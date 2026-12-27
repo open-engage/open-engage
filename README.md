@@ -1,8 +1,8 @@
 # Open-Engage
 
-**An open-source, self-hostable customer engagement platform with a deliberately small core.**
+**Open-source, self-hostable customer engagement platform.**
 
-Open-Engage is being built so teams can capture customer events, maintain a trustworthy customer profile, build behavioural audiences, run durable multi-day journeys, and deliver messages across channels — without turning their infrastructure into a distributed-systems project.
+Open-Engage helps teams turn customer activity into timely, relevant experiences — unified profiles, behavioural audiences, multi-step journeys and cross-channel delivery — on infrastructure they own and can operate without a large platform team.
 
 > **Status:** early design and development. Nothing here is production-ready yet.
 
@@ -10,72 +10,77 @@ Open-Engage is being built so teams can capture customer events, maintain a trus
 
 ## Why Open-Engage
 
-Customer engagement platforms tend to accumulate layers: separate stores for profiles, events, queues, scheduling, analytics and caching; every layer needs backups, upgrades, monitoring and an owner. For most teams that operational weight arrives long before the scale that justifies it.
+Customer engagement software often arrives with heavy operational baggage and pricing that is hard to predict. Open-Engage starts from a different idea: the essentials of customer engagement — knowing your customers, understanding their behaviour, reaching them at the right moment, and seeing what happened — should be available in an open, self-hostable product that is straightforward to run and fairly priced.
 
-Open-Engage takes the opposite starting point:
+- **Own your data and deployment.** Self-hosting is a first-class option.
+- **Start small, grow naturally.** Begin with the essentials and add capability as you need it.
+- **Predictable economics.** No per-event credits, profile cliffs or surprise overages baked into the design.
+- **Privacy and consent are part of the product.** Not reports bolted on later.
+- **Clear limits and honest behaviour.** You should always know what is included and what happens when you reach a limit.
 
-- **Own your data and infrastructure.** Self-host on one database and one application, on a laptop, a VM or your own cloud account.
-- **Simple by default, scalable on purpose.** Start with the smallest complete system. Add a component only when a measured limit proves it is needed.
-- **Real-time enough.** Near-real-time audiences and reliable journeys without asking every team to operate a streaming platform.
-- **Predictable economics.** No per-event credits or profile-count cliffs baked into the design. Self-hosted use is unmetered.
-- **Privacy and consent first.** Erasure, suppression and consent are core behaviours, not reports bolted on later.
-- **Open contracts.** A standard HTTP tracking API, JSON Schema data contracts and documented limits make integrations and migration straightforward.
+## Who it is for
 
-## What we are building
+- **Product and growth teams** who want to act on customer behaviour without waiting on a separate data or marketing platform.
+- **Engineering-led companies** that prefer to self-host and integrate directly with their own systems.
+- **Privacy-conscious teams** operating under data-residency or consent requirements.
+- **Growing companies** that have outgrown spreadsheets and basic email tools but do not want an enterprise suite.
 
-Planned capabilities for the first releases:
+## What you can do with Open-Engage
 
-- **Event collection** — HTTP tracking API and a JavaScript SDK; idempotent ingestion, schema validation, explicit per-record errors and backpressure.
-- **Unified profiles** — deterministic identity resolution, anonymous-to-known association, typed attributes plus JSON for the long tail, auditable and reversible merges.
-- **Segmentation** — behavioural rules over rolling windows evaluated incrementally, static CSV audiences, scheduled batch segments, previews and exports.
-- **Journeys** — durable waits, wait-until-event, conditions, A/B splits, goals, re-entry rules, and exit criteria that apply while a user is waiting.
-- **Delivery** — email and SMS with templates, consent and suppression checks, frequency caps and quiet hours; signed outbound webhooks; ad-audience sync.
-- **Privacy and operations** — workspaces, roles, scoped API keys, audit logs, consent records, complete erasure, retention controls, backups and a two-service `docker compose` install.
+### Capture meaningful customer signals
 
-## Design principles
+Track events from web, mobile and server-side sources, identify customers, and keep data clean and consistent. Ingestion validates input, handles retries safely and never hides failures.
 
-1. **One database first.** A single PostgreSQL database is the system of record for profiles, events, segments, journeys, outbox/queue and the delivery ledger. Every additional stateful dependency must be earned by a measured trigger.
-2. **Boring, compact, observable.** One application binary with `api` / `worker` roles beats a fleet of services. Prefer a library over a daemon, and an in-process step over a network hop.
-3. **Correctness before scale.** Idempotent ingestion, one logical send per message ID, lease fencing, deterministic timers and a durable send ledger are not optional.
-4. **Explicit limits, no silent loss.** Validate at the boundary, return clear errors, expose quota headers and publish limits in machine-readable form.
-5. **Privacy by design.** Encrypt sensitive fields with per-user keys, keep raw identifiers out of analytics rows, enforce consent at the last mile, and make erasure a tested workflow.
-6. **Clear exit ramps.** Keep narrow interfaces around events, jobs, analytics and delivery so a future add-on is a swap, not a rewrite.
+### Build a customer picture you can trust
 
-## Architecture direction (v0.1)
+Unify anonymous and known activity into one profile. Store attributes and events in a way that is understandable, auditable, and correctable when two profiles should be merged or separated again.
 
-- One **PostgreSQL** database.
-- One **application image** with `api` and `worker` roles.
-- Transactional outbox + `FOR UPDATE SKIP LOCKED` workers for background work.
-- Journeys stored as an explicit state machine in the database (runs, waiters, signals, send ledger).
-- `docker compose` with two services: `postgres` and `app`.
-- Scale-out components (embedded analytics, cache, stream fan-out, columnar store, workflow engine) are introduced only through documented trigger thresholds.
+### Create audiences that keep up
 
-```text
-  Clients / SDKs ──► API ─────────────► PostgreSQL
-                                         ├─ profiles & identity
-                                         ├─ partitioned events
-                                         ├─ segments & membership
-                                         ├─ journeys / waiters / signals
-                                         └─ outbox / jobs / send ledger
-  Providers ◄── Worker (same binary) ◄───┘
-```
+Define dynamic audiences from attributes, events and rolling time windows. Use static and scheduled lists for one-off campaigns. Preview, measure and export your audiences.
 
-## Roadmap (high level)
+### Orchestrate journeys across channels
 
-- **First milestone — the core loop:** ingestion, identity, incremental segments, durable journeys, email + SMS, signed webhooks, one ad-audience destination, erasure and tested backups on a single PostgreSQL.
-- **Next:** mobile SDKs, push and in-app channels, richer identity (including B2B accounts), experiments, more destinations, single sign-on.
-- **Later:** trigger-gated scale adapters and an optional scale topology for very large deployments. The simple self-hosted path remains supported.
+Build journeys with event, audience, scheduled or on-demand triggers, waits, conditions, splits and goals. People exit when they convert or stop matching — even while they are waiting. Re-entry rules, frequency caps and quiet hours are built in.
 
-## Non-goals (for now)
+### Reach customers on the channels they use
+
+Start with email and SMS, then add mobile push, web push, in-app messages and richer channels over time. Send through providers you already trust, and keep control of your templates and content.
+
+### Connect the rest of your stack
+
+Signed outbound webhooks, audience sync to advertising platforms, and exports let you activate audiences wherever your customers are.
+
+### Stay in control of privacy and consent
+
+Consent, suppression, retention and deletion are part of the product. Erasure requests are handled end to end, with an audit trail.
+
+## Product principles
+
+- **Simple first.** Every feature should feel obvious, and the product should stay compact and easy to operate.
+- **Own your data.** Self-hosting is a first-class way to use Open-Engage, not an afterthought.
+- **Correct by default.** No silent data loss, no duplicate sends, no hidden failures.
+- **Transparent limits and pricing.** Publish what is included and what happens at the limit.
+- **Privacy is a feature.** Consent, erasure and data minimisation are built into the flows.
+- **Open and portable.** Open standards, documented APIs and straightforward exports avoid lock-in.
+- **Earn complexity.** New capabilities are added when real usage calls for them.
+
+## Roadmap
+
+- **First release:** event tracking and customer profiles, dynamic/static/scheduled audiences, durable multi-step journeys, email and SMS, signed webhooks, one ad-audience destination, privacy and erasure workflows, and a simple self-hosted install.
+- **Next:** mobile SDKs, push and in-app channels, B2B account and relationship modelling, experiments, more destinations, and single sign-on.
+- **Later:** deeper analytics, advanced personalisation and predictive features, and options for very large deployments — while keeping the simple self-hosted path first-class.
+
+## What Open-Engage is not
 
 - Not a help desk, CRM or full product-analytics suite.
-- Not a Kubernetes-first or microservice-first system.
 - Not a managed-service-only product.
-- No billing by event credits, profile cliffs or metered per-seat surprises.
+- Not built around per-event credits, profile cliffs or seat-surprise pricing.
+- Not an enterprise suite that needs a consulting project to get started.
 
 ## Status & contributing
 
-Open-Engage is at the beginning of its journey: requirements, architecture and the first milestone are being defined. Watch the repository, open an issue with a use case or a hard problem you want solved, or start a discussion.
+Open-Engage is at the start of its journey: product scope and the first milestone are being defined. Watch the repository, open an issue with a use case or a problem you want solved, or join the discussion.
 
 ## License
 
