@@ -1,0 +1,5 @@
+# Internal research and working documents (not part of the public repository)
+/docs/research/
+
+# OS / editor files
+.DS_Store
