@@ -391,3 +391,13 @@ boundaries between domain logic, state, and UI.
   builder (NativeSelect/ToggleGroup) and shows the Base UI toast; Edit dialog saves
   ("Segment updated." toast); AlertDialog delete confirm opens and cancels; Import
   dialog Checkboxes toggle; Sends Templates tab switches.
+
+### Pass 6 cleanup — old code removed
+- Deleted dead Laravel starter code: `resources/js/pages/Welcome.tsx`, `resources/js/welcome/artwork.tsx`,
+  `src/http/handlers/welcome.rs` and the `pub mod welcome;` declaration.
+- Deleted unused UI wrappers left from the old set: `components/ui/dropdown-menu.tsx`,
+  `skeleton.tsx`, `spinner.tsx` (all app-used components remain).
+- Refactored `pages/Error.tsx` from hardcoded Laravel hex colors to semantic theme tokens.
+- Verified: tsc clean, vitest 30 passed, vite build clean, `cargo check --workspace` clean,
+  `vp check --no-fmt` 0 errors, container `/readyz` 200 and login + pages render with zero
+  browser errors.

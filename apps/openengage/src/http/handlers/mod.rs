@@ -9,7 +9,6 @@ pub mod ops;
 pub mod privacy;
 pub mod profiles;
 pub mod segments;
-pub mod welcome;
 
 /// Build an RFC 9457 Problem Details response (shared by all handlers).
 pub fn problem_response(

@@ -9,6 +9,7 @@
 - Ran the requested command: `npx shadcn@latest apply --preset becIkRR1E -y`. It regenerated all 13 existing UI wrappers to `base-sera` (alert, badge, button, card, dialog, dropdown-menu, input, label, sheet, skeleton, sonner, table, tabs) and updated `resources/css/app.css` tokens/fonts (`--primary` indigo, zinc neutrals, Raleway + Noto Sans, `shadcn/tailwind.css`).
 - Added the remaining shadcn components needed by the app: `toast`, `field`, `separator`, `textarea`, `native-select`, `alert-dialog`, `empty`, `toggle-group`, `toggle`, `spinner`, `checkbox`.
 - Removed the old version: `ui/sonner.tsx`, raw `<select>`/`<textarea>`/checkbox inputs, `selectClass`/`textareaClass`, `asChild` props, `lucide-react` icons, and the dependencies `@radix-ui/*`, `lucide-react`, `sonner`, `next-themes`, `clsx`, `tailwind-merge`.
+- Deleted the old Laravel starter leftovers (`resources/js/pages/Welcome.tsx`, `resources/js/welcome/artwork.tsx`, `src/http/handlers/welcome.rs`, `pub mod welcome`) and unused UI wrappers (`dropdown-menu`, `skeleton`, `spinner`).
 - App-code sweep:
   - `lib/toast.ts` adapter over the Base UI shadcn toast manager; `Toaster` mounted around the Inertia App in `app.tsx`; all 13 `toast` consumers now import `lib/toast`.
   - All 22 icon-using files import from `@phosphor-icons/react`; icons in buttons use `data-icon="inline-start"`.
@@ -25,7 +26,7 @@
 
 ## Left alone
 
-- `resources/js/pages/Welcome.tsx` / `resources/js/welcome/artwork.tsx` are the Laravel starter welcome page, not part of the shadcn UI system; untouched.
+- No unrelated files were touched.
 - Non-registry libraries (`@inertiajs/react`, Tailwind, Laravel Vite plugin, `vite-plus`) untouched.
 
 ## Behavior changes
