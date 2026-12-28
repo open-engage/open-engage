@@ -1,17 +1,5 @@
 /** Starter documents for the dashboard's JSON/YAML editors. */
 
-export const SEGMENT_RULE_TEMPLATE = JSON.stringify(
-    {
-        type: 'and',
-        children: [
-            { type: 'attribute', attribute: 'country', op: 'eq', value: 'TR' },
-            { type: 'event', event: 'page_viewed', window: 'P7D', op: 'gte', count: 1 },
-        ],
-    },
-    null,
-    2,
-);
-
 export const JOURNEY_DEFINITION_TEMPLATE = JSON.stringify(
     {
         trigger: { type: 'api' },

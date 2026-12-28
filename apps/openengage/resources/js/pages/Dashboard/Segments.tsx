@@ -7,10 +7,10 @@ import { toast } from 'sonner';
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
 import { usePermissions } from '../../lib/session';
-import { SEGMENT_RULE_TEMPLATE } from '../../lib/templates';
+import { useRuleComposer } from '../../lib/segmentRule/useRuleComposer';
+import { RuleEditor } from '../../components/segments/RuleEditor';
 import type { PageList, Segment, SessionInfo } from '../../lib/types';
 import { Button } from '../../components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import {
@@ -22,7 +22,7 @@ import {
     DialogTitle,
 } from '../../components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
-import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText, selectClass } from '../../components/forms';
+import { Field, ProblemAlert, fieldMessage, selectClass } from '../../components/forms';
 import { EmptyState, NextPage, PageHeader, StatusBadge, Ts } from '../../components/shared';
 import type { ApiErrorInfo } from '../../lib/api';
 
@@ -38,17 +38,15 @@ export default function Segments({ segments, filters }: Props) {
     const [name, setName] = React.useState('');
     const [description, setDescription] = React.useState('');
     const [kind, setKind] = React.useState<'dynamic' | 'static'>('dynamic');
-    const [ruleText, setRuleText] = React.useState(SEGMENT_RULE_TEMPLATE);
-    const [ruleError, setRuleError] = React.useState<string | null>(null);
     const [error, setError] = React.useState<ApiErrorInfo | null>(null);
     const [busy, setBusy] = React.useState(false);
+    const rule = useRuleComposer();
 
     const openCreate = () => {
         setName('');
         setDescription('');
         setKind('dynamic');
-        setRuleText(SEGMENT_RULE_TEMPLATE);
-        setRuleError(null);
+        rule.reset();
         setError(null);
         setOpen(true);
     };
@@ -56,22 +54,20 @@ export default function Segments({ segments, filters }: Props) {
     const submit = async (event: React.FormEvent) => {
         event.preventDefault();
         setError(null);
-        let rule: unknown = undefined;
+        let ruleJson: unknown = undefined;
         if (kind === 'dynamic') {
-            const parsed = parseJsonText(ruleText);
-            if (!parsed.ok) {
-                setRuleError(parsed.error);
+            const built = rule.build();
+            if (!built.ok) {
                 return;
             }
-            setRuleError(null);
-            rule = parsed.value;
+            ruleJson = built.rule;
         }
         const body: Record<string, unknown> = { name: name.trim(), kind };
         if (description.trim()) {
             body.description = description.trim();
         }
-        if (rule !== undefined) {
-            body.rule = rule;
+        if (ruleJson !== undefined) {
+            body.rule = ruleJson;
         }
         setBusy(true);
         const result = await apiPost<Segment>('/v1/segments', body, { csrf, quiet: true });
@@ -90,7 +86,7 @@ export default function Segments({ segments, filters }: Props) {
             <Head title="Segments" />
             <PageHeader
                 title="Segments"
-                description="Dynamic rule-based audiences and static member lists."
+                description="Dynamic audiences built with the query builder, plus static member lists."
             >
                 {canManage ? (
                     <Button type="button" onClick={openCreate}>
@@ -172,7 +168,7 @@ export default function Segments({ segments, filters }: Props) {
             )}
 
             <Dialog open={open} onOpenChange={setOpen}>
-                <DialogContent className="max-w-2xl">
+                <DialogContent className="max-w-3xl">
                     <DialogHeader>
                         <DialogTitle>New segment</DialogTitle>
                         <DialogDescription>
@@ -210,14 +206,19 @@ export default function Segments({ segments, filters }: Props) {
                             </select>
                         </Field>
                         {kind === 'dynamic' ? (
-                            <Field
-                                label="Rule (JSON, Rule IR v1)"
-                                htmlFor="segment-rule"
-                                hint="Nodes: attribute, event, and, or, not. Windows are ISO-8601 durations (P7D, PT1H)."
-                                error={ruleError ?? fieldMessage(error, 'rule')}
-                            >
-                                <JsonEditor id="segment-rule" value={ruleText} onChange={setRuleText} rows={12} />
-                            </Field>
+                            <div className="space-y-1.5">
+                                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                    <span id="segment-rule-label" className="text-sm font-medium leading-none">
+                                        Rule
+                                    </span>
+                                    <span className="text-xs text-muted-foreground">
+                                        Rule IR v1 · evaluated incrementally
+                                    </span>
+                                </div>
+                                <div role="group" aria-labelledby="segment-rule-label">
+                                    <RuleEditor composer={rule} disabled={busy} />
+                                </div>
+                            </div>
                         ) : (
                             <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
                                 Static segments start empty. After creation, upload a CSV with a <code className="font-mono">user_id</code> header on the segment page.

@@ -8,6 +8,9 @@ import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiDelete, apiGet, apiPatch, apiPost, apiText } from '../../lib/api';
 import type { ApiErrorInfo, ApiResult } from '../../lib/api';
 import { usePermissions } from '../../lib/session';
+import { describeRule } from '../../lib/segmentRule/model';
+import { useRuleComposer } from '../../lib/segmentRule/useRuleComposer';
+import { RuleEditor } from '../../components/segments/RuleEditor';
 import type { ErrorInfo, JsonObject, MemberRow, PageList, Segment, SessionInfo } from '../../lib/types';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -23,7 +26,7 @@ import {
 import { Input } from '../../components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { ConfirmDialog } from '../../components/confirm-dialog';
-import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText } from '../../components/forms';
+import { Field, ProblemAlert, fieldMessage } from '../../components/forms';
 import {
     DefinitionList,
     EmptyState,
@@ -33,9 +36,6 @@ import {
     PageHeader,
     StatusBadge,
     Ts,
-    asArray,
-    asObject,
-    str,
 } from '../../components/shared';
 
 interface Preview {
@@ -64,71 +64,6 @@ interface Props {
     session?: SessionInfo;
 }
 
-function RuleNode({ node }: { node: unknown }) {
-    const obj = asObject(node);
-    const type = str(obj.type);
-    if (!type) {
-        return <JsonView value={node} label="Rule (JSON)" />;
-    }
-    if (type === 'attribute') {
-        const field = str(obj.attribute) ?? str(obj.field) ?? '?';
-        const operator = str(obj.op) ?? str(obj.operator) ?? '';
-        const value = obj.value === undefined ? '' : ` ${JSON.stringify(obj.value)}`;
-        return (
-            <li className="text-sm">
-                <span className="font-mono text-xs text-muted-foreground">attribute</span> {field} {operator}
-                {value}
-            </li>
-        );
-    }
-    if (type === 'event') {
-        const event = str(obj.event) ?? '?';
-        const count = obj.count !== undefined ? ` × ${String(obj.count)}` : '';
-        const window = str(obj.window) ?? '';
-        const operator = str(obj.op) ?? '';
-        return (
-            <li className="text-sm">
-                <span className="font-mono text-xs text-muted-foreground">event</span> {event} {operator}
-                {count}
-                {window ? ` within ${window}` : ''}
-            </li>
-        );
-    }
-    if (type === 'and' || type === 'or') {
-        const children = asArray<unknown>(obj.children);
-        return (
-            <li className="text-sm">
-                <span className="font-mono text-xs font-semibold uppercase">{type}</span>
-                {children.length > 0 ? (
-                    <ul className="ml-4 mt-1 list-disc space-y-1 border-l pl-4">
-                        {children.map((child, index) => (
-                            <RuleNode key={index} node={child} />
-                        ))}
-                    </ul>
-                ) : (
-                    <span className="text-muted-foreground"> (no child rules)</span>
-                )}
-            </li>
-        );
-    }
-    if (type === 'not') {
-        return (
-            <li className="text-sm">
-                <span className="font-mono text-xs font-semibold uppercase">not</span>
-                <ul className="ml-4 mt-1 list-disc border-l pl-4">
-                    <RuleNode node={obj.child} />
-                </ul>
-            </li>
-        );
-    }
-    return (
-        <li className="text-sm">
-            <span className="font-mono text-xs text-muted-foreground">{type}</span>{' '}
-            <JsonView value={node} label="JSON" />
-        </li>
-    );
-}
-
 function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -139,9 +74,8 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
     const [editOpen, setEditOpen] = React.useState(false);
     const [editName, setEditName] = React.useState('');
     const [editDescription, setEditDescription] = React.useState('');
-    const [editRuleText, setEditRuleText] = React.useState('');
-    const [editRuleError, setEditRuleError] = React.useState<string | null>(null);
     const [editError, setEditError] = React.useState<ApiErrorInfo | null>(null);
+    const rule = useRuleComposer();
     const [editBusy, setEditBusy] = React.useState(false);
     const [validateBusy, setValidateBusy] = React.useState(false);
     const [deleteOpen, setDeleteOpen] = React.useState(false);
@@ -159,15 +93,13 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
     const [uploadError, setUploadError] = React.useState<ApiErrorInfo | null>(null);
     const [uploadBusy, setUploadBusy] = React.useState(false);
 
-    const segmentId = segment?.segment_id ?? '';
     const isDynamic = segment?.kind === 'dynamic';
 
     const openEdit = () => {
         if (!segment) return;
         setEditName(segment.name);
         setEditDescription(segment.description ?? '');
-        setEditRuleText(segment.rule ? JSON.stringify(segment.rule, null, 2) : '');
-        setEditRuleError(null);
+        rule.reset(segment.rule ?? undefined);
         setEditError(null);
         setEditOpen(true);
     };
@@ -181,13 +113,11 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
             description: editDescription.trim() ? editDescription.trim() : null,
         };
         if (isDynamic) {
-            const parsed = parseJsonText(editRuleText);
-            if (!parsed.ok) {
-                setEditRuleError(parsed.error);
+            const built = rule.build();
+            if (!built.ok) {
                 return;
             }
-            setEditRuleError(null);
-            body.rule = parsed.value;
+            body.rule = built.rule;
         }
         setEditBusy(true);
         const result = await apiPatch<Segment>(`/v1/segments/${segment.segment_id}`, body, {
@@ -206,16 +136,15 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
 
     const validateRule = async () => {
         if (!segment) return;
-        const parsed = parseJsonText(editRuleText);
-        if (!parsed.ok) {
-            setEditRuleError(parsed.error);
+        const built = rule.build();
+        if (!built.ok) {
             return;
         }
         setValidateBusy(true);
         setEditError(null);
         const result = await apiPost<Preview>(
             `/v1/segments/${segment.segment_id}/preview`,
-            { rule: parsed.value, limit: 1 },
+            { rule: built.rule, limit: 1 },
             { csrf, quiet: true },
         );
         setValidateBusy(false);
@@ -567,19 +496,24 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                         <CardHeader>
                             <CardTitle>Rule</CardTitle>
                             <CardDescription>
-                                {isDynamic ? 'Rule IR v1 definition. Edit to change the rule; a new rule_version is created.' : 'Static segments have no rule.'}
+                                {isDynamic
+                                    ? 'Built with the visual query builder (Rule IR v1). Editing the rule creates a new rule_version.'
+                                    : 'Static segments have no rule.'}
                             </CardDescription>
                         </CardHeader>
                         <CardContent>
                             {segment.rule ? (
-                                <>
-                                    <ul className="space-y-1">
-                                        <RuleNode node={segment.rule} />
-                                    </ul>
-                                    <div className="mt-4">
-                                        <JsonView value={segment.rule} label="Raw rule JSON" />
+                                <div className="space-y-4">
+                                    <div className="rounded-md border bg-muted/30 px-4 py-3">
+                                        <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                                            Reads as
+                                        </p>
+                                        <p className="mt-1 text-sm leading-relaxed">
+                                            {describeRule(segment.rule)}
+                                        </p>
                                     </div>
-                                </>
+                                    <JsonView value={segment.rule} label="Raw rule JSON (Rule IR v1)" />
+                                </div>
                             ) : (
                                 <p className="text-sm text-muted-foreground">No rule (static segment).</p>
                             )}
@@ -636,7 +570,7 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                     </Card>
 
                     <Dialog open={editOpen} onOpenChange={setEditOpen}>
-                        <DialogContent className="max-w-2xl">
+                        <DialogContent className="max-w-3xl">
                             <DialogHeader>
                                 <DialogTitle>Edit segment</DialogTitle>
                                 <DialogDescription>
@@ -653,14 +587,25 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                     <Input id="edit-seg-desc" value={editDescription} onChange={(event) => setEditDescription(event.target.value)} maxLength={1000} />
                                 </Field>
                                 {isDynamic ? (
-                                    <Field
-                                        label="Rule (JSON, Rule IR v1)"
-                                        htmlFor="edit-seg-rule"
-                                        error={editRuleError ?? fieldMessage(editError, 'rule')}
-                                        hint="Use “Validate rule” to check against the server before saving."
-                                    >
-                                        <JsonEditor id="edit-seg-rule" value={editRuleText} onChange={setEditRuleText} rows={12} />
-                                    </Field>
+                                    <div className="space-y-1.5">
+                                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                            <span
+                                                id="edit-seg-rule-label"
+                                                className="text-sm font-medium leading-none"
+                                            >
+                                                Rule
+                                            </span>
+                                            <span className="text-xs text-muted-foreground">
+                                                Use “Validate rule” to preview against the server before saving.
+                                            </span>
+                                        </div>
+                                        <div role="group" aria-labelledby="edit-seg-rule-label">
+                                            <RuleEditor
+                                                composer={rule}
+                                                disabled={editBusy || validateBusy}
+                                            />
+                                        </div>
+                                    </div>
                                 ) : null}
                                 <ProblemAlert error={editError} />
                                 <DialogFooter className="justify-between gap-2 sm:justify-between">

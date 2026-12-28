@@ -275,3 +275,64 @@ server-enforced RBAC mirrored in the UI.
   version, entry epoch, current node, goal, end reason, waiting state, timestamps, and
   expandable Context/Waiting state JSON. Cancel stays owner/admin-only. Verified via
   agent-browser against a real run (dialog opens, zero page errors).
+
+---
+
+## Pass 5 — Segment Query Builder (2026-12-28)
+
+Goal: give segmentation a visual query builder so operators select audiences cleanly
+without hand-writing Rule IR JSON, with production-grade code architecture and clean
+boundaries between domain logic, state, and UI.
+
+### Architecture (clean separation)
+- `resources/js/lib/segmentRule/model.ts` — pure domain layer for Rule IR v1:
+  - typed drafts (`AttributeDraft`, `EventDraft`, `GroupDraft`) with stable ids and explicit
+    value types (`string | number | boolean | null`) so partial edits stay representable;
+  - lossless conversions `parseRule` (Rule IR → draft, unwraps double NOT, canonicalises
+    ISO-8601 windows to the largest exact unit) and `buildRule` / `serializeDraft`
+    (draft → Rule IR);
+  - validation mirroring server limits (attr path grammar, event naming, window ≤ 90 days,
+    count bounds, `in` 1–100 scalars, depth 8, 100 nodes, 20 children, 20 event / 50
+    attribute predicates, value lengths) with structured `RuleIssue { nodeId, field, message }`;
+  - immutable tree helpers (`mapDraftNode`, `addChild`, `removeNode`, `draftStats`);
+  - human summaries (`summarizeDraft`, `describeRule`) for live previews and detail pages;
+  - operator/unit/limit metadata and curated attribute/event suggestions (datalists).
+- `resources/js/lib/segmentRule/useRuleComposer.ts` — state controller hook syncing the
+  visual draft and raw JSON text, exposing a single `build()` for save + validate in both
+  modes. Valid Rule IR shapes outside the visual subset open in JSON mode, keep the visual
+  tab disabled, and save verbatim (validated by the server) instead of being dropped.
+- `resources/js/components/segments/RuleBuilder.tsx` — recursive visual builder:
+  nested AND/OR groups (All/Any), per-node NOT toggles, attribute rows (operator, typed
+  value/list/value-less null, exists), event rows (at least/at most × count in window
+  seconds/minutes/hours/days), add/remove controls gated by limits, datalist suggestions,
+  per-field errors, node/limit counters.
+- `resources/js/components/segments/RuleEditor.tsx` — Visual builder ↔ JSON toggle,
+  synced JSON editor, live "Reads as" sentence, unsupported-shape notice.
+- Wired into `Segments.tsx` (create) and `SegmentDetail.tsx` (edit + Validate rule via
+  preview endpoint); detail page now renders the readable query summary + raw JSON.
+
+### Tests
+- `resources/js/lib/segmentRule/model.test.ts` + `useRuleComposer.test.ts` (Vitest,
+  `npm run test:unit`): **30 passed** — golden-path round trip, single-predicate wrapping,
+  double-NOT normalisation, typed values (`in` strings/numbers/booleans, comparisons,
+  null, exists), window unit normalisation (`P1DT2H` → 26 hours etc.), malformed shape
+  rejection, all validation limits, NOT/group serialisation, summaries/parenthesisation,
+  immutable tree helpers, JSON parsing (syntax, non-object, supported, exotic).
+- `npx tsc --noEmit` clean; `npm run build` clean; `vp check --no-fmt` zero warnings in
+  new/modified files; existing untouched warnings remain in the repo.
+- `cargo test --workspace` **137 passed, 0 failed** (21 suites, exit 0).
+- Live browser E2E (agent-browser, real Postgres/app container):
+  - created a segment via the visual builder with attribute + event + nested negated OR
+    group, verified summary, stats, and stored Rule IR JSON in Postgres;
+  - Save with a blank attribute shows inline "Attribute is required." and blocks the PATCH;
+    fixing the field clears the error; Validate rule returns "Rule is valid.";
+  - edit dialog pre-fills from existing Rule IR; saving value change bumps rule_version to
+    2 and updates the detail "Reads as" sentence;
+  - JSON mode: invalid JSON blocks save and shows the parse error; switching back restores
+    the last valid draft; valid JSON edit updates the builder (`plan is "pro"`) on switch
+    to Visual and saves (rule_version 3);
+  - exotic API-created rule (`eq` with array) opens in JSON mode with Visual disabled,
+    saves verbatim after name change, Validate rule succeeds;
+  - end-to-end evaluation: OR rule `country is "TR" OR country is "US"` built in the UI
+    evaluated to the two matching profiles (members table shows both), proving the builder
+    output drives the real segmentation engine.
