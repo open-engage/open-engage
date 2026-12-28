@@ -41,9 +41,18 @@ function useSession(): SessionInfo | undefined {
     return (page.props as unknown as { session?: SessionInfo }).session;
 }
 
+/** Map the canonical /console/* page URLs onto the short nav hrefs. */
+function navPath(urlPath: string): string {
+    if (urlPath === '/console/overview') return '/';
+    if (urlPath === '/console/settings') return '/usage';
+    if (urlPath === '/console/settings/audit') return '/audit';
+    if (urlPath.startsWith('/console/')) return urlPath.slice('/console'.length);
+    return urlPath;
+}
+
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
     const page = usePage();
-    const path = page.url.split('?')[0];
+    const path = navPath(page.url.split('?')[0]);
     return (
         <nav aria-label="Dashboard" className="flex flex-col gap-1">
             {NAV.map((item) => {
@@ -92,8 +101,9 @@ function SessionFooter() {
     };
     return (
         <div className="border-t p-4">
-            <p className="truncate text-sm font-medium">{session.email ?? 'API key'}</p>
+            <p className="truncate text-sm font-medium">{session.display_name ?? session.email ?? 'API key'}</p>
             <p className="truncate text-xs text-muted-foreground">
+                {session.email ? `${session.email} · ` : ''}
                 {session.role ?? (session.scopes.length ? session.scopes.join(', ') : 'signed in')}
             </p>
             {session.user_id ? (
@@ -128,7 +138,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     <Link href="/" className="text-base font-semibold tracking-tight">
                         Open-Engage
                     </Link>
-                    <p className="text-xs text-muted-foreground">Read-only console</p>
+                    <p className="text-xs text-muted-foreground">Console</p>
                 </div>
                 <div className="flex-1 overflow-y-auto p-3">
                     <NavLinks />

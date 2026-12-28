@@ -418,6 +418,85 @@ async fn authenticate_session(request: &Request) -> Result<Option<Principal>, Au
     }))
 }
 
+fn raw_header<'a>(headers: &'a laravel::http::HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// Authenticate a raw-header request (the multipart import-create path
+/// consumes the body outside the framework `Request` extractor, so it
+/// cannot use the normal middleware helpers). Accepts an API key (Bearer or
+/// X-Write-Key) or a browser console session cookie plus CSRF header, then
+/// enforces `scope` with the same role/scope rules as `/v1` requests.
+pub async fn authorize_raw_headers(
+    headers: &laravel::http::HeaderMap,
+    scope: Scope,
+) -> Result<Principal, AuthError> {
+    if let Some(auth) = raw_header(headers, "authorization").map(str::trim) {
+        if auth
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("bearer "))
+        {
+            let token = auth[7..].trim();
+            if token.is_empty() {
+                return Err(AuthError::invalid_api_key());
+            }
+            let principal = authenticate_raw(token).await?;
+            require_scope(&principal, scope)?;
+            return Ok(principal);
+        }
+        return Err(AuthError::invalid_api_key());
+    }
+    if let Some(raw) = raw_header(headers, "x-write-key")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let principal = authenticate_raw(raw).await?;
+        require_scope(&principal, scope)?;
+        return Ok(principal);
+    }
+    let cookie = raw_header(headers, "cookie").unwrap_or("");
+    let cookie = cookie.split(';').find_map(|part| {
+        part.trim()
+            .strip_prefix("oe_session=")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    });
+    let Some(cookie) = cookie else {
+        return Err(AuthError::missing_credentials());
+    };
+    let svc = services().await.map_err(|_| AuthError::internal())?;
+    let Some(session) = open_engage_engine::security::verify_session(&svc.config, &cookie) else {
+        return Err(AuthError::invalid_api_key());
+    };
+    let csrf = raw_header(headers, "x-csrf-token").unwrap_or("");
+    let eq: bool = csrf.as_bytes().ct_eq(session.csrf.as_bytes()).into();
+    if !eq {
+        return Err(AuthError::csrf());
+    }
+    let user = open_engage_storage::security::find_console_user(&svc.pool, session.user_id)
+        .await
+        .map_err(|_| AuthError::internal())?;
+    let Some(user) = user else {
+        return Err(AuthError::invalid_api_key());
+    };
+    if user.status != "active" {
+        return Err(AuthError::invalid_api_key());
+    }
+    let role = user
+        .role
+        .as_deref()
+        .and_then(Role::parse)
+        .ok_or_else(AuthError::invalid_api_key)?;
+    let principal = Principal {
+        api_key_id: Uuid::nil(),
+        actor: format!("user:{}", session.user_id),
+        scopes: role.scopes(),
+    };
+    require_scope(&principal, scope)?;
+    Ok(principal)
+}
+
 pub fn require_scope(p: &Principal, scope: Scope) -> Result<(), AuthError> {
     if p.scopes.contains(&scope) {
         Ok(())

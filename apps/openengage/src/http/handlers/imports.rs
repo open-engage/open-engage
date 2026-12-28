@@ -47,7 +47,7 @@ use sqlx::Acquire;
 use super::common::{
     auth_problem, b64_decode, b64_encode, internal, percent_decode, svc_or_internal,
 };
-use crate::http::auth::{AuthError, Principal, authenticate_raw, authorize, require_scope};
+use crate::http::auth::{Principal, authorize};
 use crate::http::handlers::problem_response;
 use crate::services::services;
 
@@ -104,31 +104,12 @@ fn not_found() -> Response {
 
 /// Auth for `create`: the raw axum request has not been turned into a
 /// laravel `Request` (its extractor would consume the multipart body), so
-/// mirror `auth::key_from_request` (Bearer, then `x-write-key`) on the
-/// headers and reuse `authenticate_raw` + `require_scope`.
+/// header auth (API key or console session + CSRF) is shared via
+/// `auth::authorize_raw_headers`.
 async fn authorize_headers(headers: &laravel::http::HeaderMap) -> Result<Principal, Response> {
-    let raw = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| {
-            s.strip_prefix("Bearer ")
-                .or_else(|| s.strip_prefix("bearer "))
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-        })
-        .or_else(|| {
-            headers
-                .get("x-write-key")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        });
-    let Some(raw) = raw else {
-        return Err(auth_problem(AuthError::missing_credentials()));
-    };
-    let principal = authenticate_raw(&raw).await.map_err(auth_problem)?;
-    require_scope(&principal, Scope::ImportManage).map_err(auth_problem)?;
-    Ok(principal)
+    crate::http::auth::authorize_raw_headers(headers, Scope::ImportManage)
+        .await
+        .map_err(auth_problem)
 }
 
 // ---------------------------------------------------------------------------

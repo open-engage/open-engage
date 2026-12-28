@@ -1,15 +1,16 @@
 import * as React from 'react';
 
 import { Head, router } from '@inertiajs/react';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiDelete, apiPatch, apiPost } from '../../lib/api';
+import type { ApiErrorInfo } from '../../lib/api';
+import { usePermissions } from '../../lib/session';
 import type { Destination, JsonObject, OutboundDelivery, PageList, SessionInfo } from '../../lib/types';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
-import { Input } from '../../components/ui/input';
-import { Label } from '../../components/ui/label';
 import {
     Dialog,
     DialogContent,
@@ -18,9 +19,12 @@ import {
     DialogHeader,
     DialogTitle,
 } from '../../components/ui/dialog';
+import { Input } from '../../components/ui/input';
+import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { ConfirmDialog } from '../../components/confirm-dialog';
-import { EmptyState, JsonView, NextPage, PageHeader, ShortId, StatusBadge, Ts } from '../../components/shared';
+import { Field, ProblemAlert, fieldMessage, selectClass } from '../../components/forms';
+import { CopyButton, EmptyState, JsonView, NextPage, PageHeader, ShortId, StatusBadge, Ts } from '../../components/shared';
 
 interface Props {
     destinations: PageList<Destination>;
@@ -29,84 +33,201 @@ interface Props {
     session?: SessionInfo;
 }
 
-const selectClass =
-    'flex h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const EVENT_TYPES = [
+    'journey.entered',
+    'journey.completed',
+    'journey.exited',
+    'message.sent',
+    'message.delivered',
+    'message.bounced',
+    'message.failed',
+    'segment.membership.changed',
+    'profile.deleted',
+];
 
 const REPLAYABLE = new Set(['failed', 'dead', 'cancelled']);
 
-export default function Destinations({ destinations, deliveries_by_destination, filters, session }: Props) {
+function EventTypePicker({ value, onChange }: { value: string[]; onChange: (next: string[]) => void }) {
+    const toggle = (type: string) => {
+        onChange(value.includes(type) ? value.filter((entry) => entry !== type) : [...value, type]);
+    };
+    return (
+        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+            {EVENT_TYPES.map((type) => (
+                <label key={type} className="flex items-center gap-2 text-xs">
+                    <input
+                        type="checkbox"
+                        checked={value.includes(type)}
+                        onChange={() => toggle(type)}
+                        className="h-3.5 w-3.5 rounded border-input"
+                    />
+                    <code className="font-mono">{type}</code>
+                </label>
+            ))}
+        </div>
+    );
+}
+
+interface DestinationForm {
+    name: string;
+    endpointUrl: string;
+    eventTypes: string[];
+    signingSecret: string;
+    concurrencyLimit: string;
+    timeoutMs: string;
+    maxAttempts: string;
+}
+
+const EMPTY_FORM: DestinationForm = {
+    name: '',
+    endpointUrl: '',
+    eventTypes: [],
+    signingSecret: '',
+    concurrencyLimit: '',
+    timeoutMs: '',
+    maxAttempts: '',
+};
+
+function formFromDestination(d: Destination): DestinationForm {
+    return {
+        name: d.name,
+        endpointUrl: d.endpoint_url,
+        eventTypes: d.event_types ?? [],
+        signingSecret: '',
+        concurrencyLimit: d.concurrency_limit != null ? String(d.concurrency_limit) : '',
+        timeoutMs: d.timeout_ms != null ? String(d.timeout_ms) : '',
+        maxAttempts: d.max_attempts != null ? String(d.max_attempts) : '',
+    };
+}
+
+export default function Destinations({ destinations, deliveries_by_destination, filters }: Props) {
+    const { csrf, canManage } = usePermissions();
     const [replayTarget, setReplayTarget] = React.useState<OutboundDelivery | null>(null);
     const [deleteTarget, setDeleteTarget] = React.useState<Destination | null>(null);
-    const [createOpen, setCreateOpen] = React.useState(false);
-    const [newName, setNewName] = React.useState('');
-    const [newEndpoint, setNewEndpoint] = React.useState('');
-    const [newEventTypes, setNewEventTypes] = React.useState('');
-    const [newSecret, setNewSecret] = React.useState('');
-    const [busy, setBusy] = React.useState(false);
+    const [editTarget, setEditTarget] = React.useState<Destination | null>(null);
+    const [formOpen, setFormOpen] = React.useState(false);
+    const [form, setForm] = React.useState<DestinationForm>(EMPTY_FORM);
+    const [formError, setFormError] = React.useState<ApiErrorInfo | null>(null);
+    const [formBusy, setFormBusy] = React.useState(false);
+    const [createdSecret, setCreatedSecret] = React.useState<{ name: string; secret: string } | null>(null);
     const [dialogError, setDialogError] = React.useState<string | null>(null);
-    const canManage = session?.role === 'owner' || session?.role === 'admin';
+    const [busyId, setBusyId] = React.useState<string | null>(null);
 
-    const destinationAction = async (destination: Destination, action: 'test' | 'toggle' | 'delete') => {
-        setBusy(true);
-        setDialogError(null);
-        let result;
-        if (action === 'test') {
-            result = await apiPost(`/v1/destinations/${destination.destination_id}/test`, {}, session?.csrf);
-        } else if (action === 'toggle') {
-            result = await apiPatch(
-                `/v1/destinations/${destination.destination_id}`,
-                { status: destination.status === 'active' ? 'disabled' : 'active' },
-                session?.csrf,
-            );
-        } else {
-            result = await apiDelete(`/v1/destinations/${destination.destination_id}`, session?.csrf);
+    const patchForm = (patch: Partial<DestinationForm>) => setForm((prev) => ({ ...prev, ...patch }));
+
+    const openCreate = () => {
+        setEditTarget(null);
+        setForm(EMPTY_FORM);
+        setFormError(null);
+        setFormOpen(true);
+    };
+
+    const openEdit = (destination: Destination) => {
+        setEditTarget(destination);
+        setForm(formFromDestination(destination));
+        setFormError(null);
+        setFormOpen(true);
+    };
+
+    const submitForm = async (event: React.FormEvent) => {
+        event.preventDefault();
+        setFormError(null);
+        if (form.eventTypes.length === 0) {
+            setFormError({ detail: 'Select at least one event type.', code: 'invalid_payload' });
+            return;
         }
-        setBusy(false);
-        if (result.ok) {
-            toast.success(
-                action === 'test'
-                    ? 'Test request sent.'
-                    : action === 'toggle'
-                      ? 'Destination updated.'
-                      : 'Destination deleted.',
-            );
-            setDeleteTarget(null);
+        const body: Record<string, unknown> = {
+            name: form.name.trim(),
+            endpoint_url: form.endpointUrl.trim(),
+            event_types: form.eventTypes,
+        };
+        if (form.signingSecret.trim()) {
+            body.signing_secret = form.signingSecret.trim();
+        }
+        if (form.concurrencyLimit.trim()) {
+            body.concurrency_limit = Number(form.concurrencyLimit);
+        }
+        if (form.timeoutMs.trim()) {
+            body.timeout_ms = Number(form.timeoutMs);
+        }
+        if (form.maxAttempts.trim()) {
+            body.max_attempts = Number(form.maxAttempts);
+        }
+        setFormBusy(true);
+        if (editTarget) {
+            const result = await apiPatch<Destination>(`/v1/destinations/${editTarget.destination_id}`, body, {
+                csrf,
+                quiet: true,
+            });
+            setFormBusy(false);
+            if (result.ok) {
+                toast.success('Destination updated.');
+                setFormOpen(false);
+                router.reload();
+            } else {
+                setFormError(result.error);
+            }
+            return;
+        }
+        const result = await apiPost<Destination & { signing_secret?: string }>('/v1/destinations', body, {
+            csrf,
+            quiet: true,
+        });
+        setFormBusy(false);
+        if (result.ok && result.data) {
+            if (result.data.signing_secret) {
+                setCreatedSecret({ name: result.data.name, secret: result.data.signing_secret });
+            } else {
+                toast.success('Destination created.');
+            }
+            setFormOpen(false);
             router.reload();
-        } else if (action === 'delete') {
-            const problem = result.data as JsonObject | null;
-            setDialogError(typeof problem?.detail === 'string' ? problem.detail : 'Delete was not accepted.');
+        } else {
+            setFormError(result.error);
         }
     };
 
-    const createDestination = async () => {
-        setBusy(true);
+    const destinationAction = async (destination: Destination, action: 'test' | 'toggle' | 'delete') => {
+        setBusyId(destination.destination_id);
         setDialogError(null);
-        const eventTypes = newEventTypes
-            .split(',')
-            .map((value) => value.trim())
-            .filter(Boolean);
-        const body: Record<string, unknown> = {
-            name: newName,
-            type: 'webhook',
-            endpoint_url: newEndpoint,
-            event_types: eventTypes,
-        };
-        if (newSecret.trim()) {
-            body.signing_secret = newSecret.trim();
+        if (action === 'test') {
+            const result = await apiPost<JsonObject>(
+                `/v1/destinations/${destination.destination_id}/test`,
+                {},
+                { csrf },
+            );
+            setBusyId(null);
+            if (result.ok && result.data) {
+                const status = result.data.http_status;
+                const delivered = result.data.delivered;
+                toast.success(
+                    delivered ? 'Test delivery succeeded.' : `Test request sent (HTTP ${String(status ?? '—')}).`,
+                );
+                router.reload();
+            }
+            return;
         }
-        const result = await apiPost('/v1/destinations', body, session?.csrf);
-        setBusy(false);
+        if (action === 'toggle') {
+            const result = await apiPatch(
+                `/v1/destinations/${destination.destination_id}`,
+                { status: destination.status === 'active' ? 'disabled' : 'active' },
+                { csrf },
+            );
+            setBusyId(null);
+            if (result.ok) {
+                toast.success(destination.status === 'active' ? 'Destination disabled.' : 'Destination enabled.');
+                router.reload();
+            }
+            return;
+        }
+        const result = await apiDelete(`/v1/destinations/${destination.destination_id}`, { csrf, quiet: true });
+        setBusyId(null);
         if (result.ok) {
-            toast.success('Destination created.');
-            setCreateOpen(false);
-            setNewName('');
-            setNewEndpoint('');
-            setNewEventTypes('');
-            setNewSecret('');
+            toast.success('Destination deleted.');
+            setDeleteTarget(null);
             router.reload();
         } else {
-            const problem = result.data as JsonObject | null;
-            setDialogError(typeof problem?.detail === 'string' ? problem.detail : 'Destination was not created.');
+            setDialogError(result.error?.detail ?? 'Delete was not accepted.');
         }
     };
 
@@ -114,26 +235,21 @@ export default function Destinations({ destinations, deliveries_by_destination, 
         if (!replayTarget?.destination_id) {
             return;
         }
-        setBusy(true);
+        setBusyId('replay');
         setDialogError(null);
         const deliveryId = replayTarget.delivery_id ?? replayTarget.webhook_event_id;
         const result = await apiPost(
             `/v1/destinations/${replayTarget.destination_id}/deliveries/${deliveryId}/replay`,
             {},
-            session?.csrf,
+            { csrf, quiet: true },
         );
-        setBusy(false);
+        setBusyId(null);
         if (result.ok) {
             toast.success('Replay queued as a new delivery.');
             setReplayTarget(null);
             router.reload();
         } else {
-            const problem = result.data as JsonObject | null;
-            setDialogError(
-                typeof problem?.detail === 'string'
-                    ? problem.detail
-                    : 'Replay was not accepted. The delivery may no longer be in a replayable state.',
-            );
+            setDialogError(result.error?.detail ?? 'Replay was not accepted. The delivery may no longer be replayable.');
         }
     };
 
@@ -142,11 +258,11 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             <Head title="Destinations" />
             <PageHeader
                 title="Destinations"
-                description="Outbound webhooks. Signing secrets are shown as a prefix only."
+                description="Outbound webhook endpoints with SSRF protection and signed payloads."
             >
                 {canManage ? (
-                    <Button size="sm" onClick={() => { setDialogError(null); setCreateOpen(true); }}>
-                        New destination
+                    <Button type="button" onClick={openCreate}>
+                        <Plus className="h-4 w-4" aria-hidden="true" /> New destination
                     </Button>
                 ) : null}
             </PageHeader>
@@ -166,34 +282,57 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             {destinations.data.length === 0 ? (
                 <EmptyState
                     title="No destinations yet"
-                    message="No webhook destinations configured yet."
+                    message={
+                        canManage
+                            ? 'Add a webhook destination to receive outbound events (messages, journeys, segment memberships).'
+                            : 'No webhook destinations configured yet.'
+                    }
                 />
             ) : (
                 <>
                     <div className="space-y-6">
                         {destinations.data.map((destination) => {
                             const deliveries = deliveries_by_destination?.[destination.destination_id] ?? [];
+                            const busy = busyId === destination.destination_id;
                             return (
                                 <Card key={destination.destination_id}>
                                     <CardHeader>
                                         <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <CardTitle>{destination.name}</CardTitle>
-                                            <div className="flex items-center gap-2">
+                                            <div>
+                                                <CardTitle>{destination.name}</CardTitle>
+                                                <CardDescription className="break-all font-mono text-xs">
+                                                    {destination.endpoint_url}
+                                                </CardDescription>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-2">
                                                 <StatusBadge value={destination.status} />
                                                 {canManage ? (
                                                     <>
-                                                        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void destinationAction(destination, 'test')}>Test</Button>
+                                                        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void destinationAction(destination, 'test')}>
+                                                            Test
+                                                        </Button>
                                                         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void destinationAction(destination, 'toggle')}>
                                                             {destination.status === 'active' ? 'Disable' : 'Enable'}
                                                         </Button>
-                                                        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setDialogError(null); setDeleteTarget(destination); }}>Delete</Button>
+                                                        <Button type="button" size="sm" variant="outline" onClick={() => openEdit(destination)}>
+                                                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Edit
+                                                        </Button>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            disabled={busy}
+                                                            onClick={() => {
+                                                                setDialogError(null);
+                                                                setDeleteTarget(destination);
+                                                            }}
+                                                        >
+                                                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
+                                                        </Button>
                                                     </>
                                                 ) : null}
                                             </div>
                                         </div>
-                                        <CardDescription className="break-all font-mono text-xs">
-                                            {destination.endpoint_url}
-                                        </CardDescription>
                                     </CardHeader>
                                     <CardContent>
                                         <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-4">
@@ -265,7 +404,7 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                                             <TableCell><Ts value={delivery.dead_lettered_at} /></TableCell>
                                                             <TableCell><JsonView value={delivery.payload} label="JSON" /></TableCell>
                                                             <TableCell>
-                                                                {REPLAYABLE.has(delivery.status) ? (
+                                                                {canManage && REPLAYABLE.has(delivery.status) ? (
                                                                     <Button
                                                                         type="button"
                                                                         variant="outline"
@@ -293,6 +432,80 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                 </>
             )}
 
+            <Dialog open={formOpen} onOpenChange={setFormOpen}>
+                <DialogContent className="max-w-2xl">
+                    <DialogHeader>
+                        <DialogTitle>{editTarget ? 'Edit destination' : 'New destination'}</DialogTitle>
+                        <DialogDescription>
+                            Webhook endpoint that receives outbound events. URLs are checked against the egress policy (HTTPS, public addresses only by default).
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={submitForm} className="space-y-4">
+                        <Field label="Name" htmlFor="dest-name" error={fieldMessage(formError, 'name')}>
+                            <Input id="dest-name" value={form.name} onChange={(event) => patchForm({ name: event.target.value })} maxLength={200} required />
+                        </Field>
+                        <Field label="Endpoint URL" htmlFor="dest-endpoint" error={fieldMessage(formError, 'endpoint_url')}>
+                            <Input
+                                id="dest-endpoint"
+                                value={form.endpointUrl}
+                                onChange={(event) => patchForm({ endpointUrl: event.target.value })}
+                                placeholder="https://example.com/hooks/open-engage"
+                                required
+                            />
+                        </Field>
+                        <Field label="Event types (select 1–9)" htmlFor="dest-events" error={fieldMessage(formError, 'event_types')}>
+                            <EventTypePicker value={form.eventTypes} onChange={(next) => patchForm({ eventTypes: next })} />
+                        </Field>
+                        <Field
+                            label={editTarget ? 'Rotate signing secret (optional)' : 'Signing secret (optional)'}
+                            htmlFor="dest-secret"
+                            hint={editTarget ? 'Leave blank to keep the current secret. 32–128 visible ASCII chars.' : 'Leave blank to generate one. 32–128 visible ASCII chars.'}
+                            error={fieldMessage(formError, 'signing_secret')}
+                        >
+                            <Input id="dest-secret" value={form.signingSecret} onChange={(event) => patchForm({ signingSecret: event.target.value })} autoComplete="off" />
+                        </Field>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            <Field label="Concurrency limit" htmlFor="dest-conc" hint="1–100 (default 5)" error={fieldMessage(formError, 'concurrency_limit')}>
+                                <Input id="dest-conc" type="number" min={1} max={100} value={form.concurrencyLimit} onChange={(event) => patchForm({ concurrencyLimit: event.target.value })} />
+                            </Field>
+                            <Field label="Timeout (ms)" htmlFor="dest-timeout" hint="100–60000 (default 5000)" error={fieldMessage(formError, 'timeout_ms')}>
+                                <Input id="dest-timeout" type="number" min={100} max={60000} value={form.timeoutMs} onChange={(event) => patchForm({ timeoutMs: event.target.value })} />
+                            </Field>
+                            <Field label="Max attempts" htmlFor="dest-attempts" hint="1–50 (default 8)" error={fieldMessage(formError, 'max_attempts')}>
+                                <Input id="dest-attempts" type="number" min={1} max={50} value={form.maxAttempts} onChange={(event) => patchForm({ maxAttempts: event.target.value })} />
+                            </Field>
+                        </div>
+                        <ProblemAlert error={formError} />
+                        <DialogFooter>
+                            <Button type="button" variant="outline" onClick={() => setFormOpen(false)} disabled={formBusy}>
+                                Cancel
+                            </Button>
+                            <Button type="submit" disabled={formBusy || !form.name.trim() || !form.endpointUrl.trim() || form.eventTypes.length === 0}>
+                                {formBusy ? 'Saving…' : editTarget ? 'Save changes' : 'Create destination'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={createdSecret !== null} onOpenChange={(open) => { if (!open) setCreatedSecret(null); }}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Signing secret</DialogTitle>
+                        <DialogDescription>
+                            Copy this secret now for <strong>{createdSecret?.name}</strong>. It is shown only once; only a prefix is stored for display.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2">
+                        <code className="flex-1 break-all font-mono text-xs">{createdSecret?.secret}</code>
+                        <CopyButton value={createdSecret?.secret ?? ''} label="Copy" />
+                    </div>
+                    <DialogFooter>
+                        <Button type="button" onClick={() => setCreatedSecret(null)}>Done</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
             <ConfirmDialog
                 open={replayTarget !== null}
                 onOpenChange={(open) => {
@@ -313,7 +526,7 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                     ) : null
                 }
                 confirmLabel="Replay delivery"
-                busy={busy}
+                busy={busyId === 'replay'}
                 error={dialogError}
                 onConfirm={confirmReplay}
             />
@@ -335,7 +548,7 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                     ) : null
                 }
                 confirmLabel="Delete destination"
-                busy={busy}
+                busy={busyId === deleteTarget?.destination_id}
                 error={dialogError}
                 onConfirm={() => {
                     if (deleteTarget) {
@@ -343,44 +556,6 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                     }
                 }}
             />
-
-            <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>New destination</DialogTitle>
-                        <DialogDescription>
-                            Webhook endpoint that receives outbound events. Leave the signing secret empty to generate one.
-                        </DialogDescription>
-                    </DialogHeader>
-                    <div className="flex flex-col gap-4">
-                        <div className="flex flex-col gap-2">
-                            <Label htmlFor="dest-name">Name</Label>
-                            <Input id="dest-name" value={newName} onChange={(event) => setNewName(event.target.value)} />
-                        </div>
-                        <div className="flex flex-col gap-2">
-                            <Label htmlFor="dest-endpoint">Endpoint URL</Label>
-                            <Input id="dest-endpoint" value={newEndpoint} onChange={(event) => setNewEndpoint(event.target.value)} placeholder="https://example.com/hooks/open-engage" />
-                        </div>
-                        <div className="flex flex-col gap-2">
-                            <Label htmlFor="dest-events">Event types (comma-separated, empty = all)</Label>
-                            <Input id="dest-events" value={newEventTypes} onChange={(event) => setNewEventTypes(event.target.value)} placeholder="message.delivered, message.bounced" />
-                        </div>
-                        <div className="flex flex-col gap-2">
-                            <Label htmlFor="dest-secret">Signing secret (optional, 32–128 chars)</Label>
-                            <Input id="dest-secret" value={newSecret} onChange={(event) => setNewSecret(event.target.value)} autoComplete="off" />
-                        </div>
-                        {dialogError && createOpen ? (
-                            <p role="alert" className="text-sm text-destructive">{dialogError}</p>
-                        ) : null}
-                    </div>
-                    <DialogFooter>
-                        <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
-                        <Button type="button" disabled={busy || !newName.trim() || !newEndpoint.trim()} onClick={() => void createDestination()}>
-                            Create destination
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
         </DashboardLayout>
     );
 }

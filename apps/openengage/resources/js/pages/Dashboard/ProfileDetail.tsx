@@ -1,19 +1,34 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { Eye, EyeOff } from 'lucide-react';
+import { Download, Eye, EyeOff, GitMerge, ShieldOff } from 'lucide-react';
+import { toast } from 'sonner';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
-import type { Consent, ErrorInfo, PageList, Profile, ProfileEvent, SendRecord, SessionInfo } from '../../lib/types';
+import { apiDelete, apiGet, apiPost } from '../../lib/api';
+import type { ApiErrorInfo } from '../../lib/api';
+import { usePermissions } from '../../lib/session';
+import type { Consent, ErrorInfo, JsonObject, PageList, Profile, ProfileEvent, SendRecord, SessionInfo } from '../../lib/types';
 import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '../../components/ui/dialog';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
+import { ConfirmDialog } from '../../components/confirm-dialog';
+import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText, selectClass } from '../../components/forms';
 import {
+    CopyButton,
     DefinitionList,
     EmptyState,
     ErrorState,
@@ -38,17 +53,245 @@ interface Props {
     session?: SessionInfo;
 }
 
+interface MergePreview {
+    dry_run: boolean;
+    merge_id?: string | null;
+    source_user_id: string;
+    target_user_id: string;
+    moved?: JsonObject;
+    conflicts?: string[];
+    [key: string]: unknown;
+}
+
+interface ExportInfo {
+    export_id: string;
+    status: string;
+    download_url?: string | null;
+    error?: string | null;
+    row_count?: number | null;
+    format?: string;
+    [key: string]: unknown;
+}
+
+const USER_ID_RE = /^usr_[0-9a-f]{32}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 export default function ProfileDetail(props: Props) {
-    const { profile, erased, error, session } = props;
+    const { profile, erased, error } = props;
+    const { csrf, canManage, canErase, canUnmask } = usePermissions();
     const userId = profile?.user_id ?? props.user_id ?? '';
-    const canUnmask = Boolean(session?.can_unmask);
     const unmasked = Boolean(profile?.pii_unmasked);
+
+    const [mergeOpen, setMergeOpen] = React.useState(false);
+    const [mergeTarget, setMergeTarget] = React.useState('');
+    const [mergeReason, setMergeReason] = React.useState('');
+    const [mergePreview, setMergePreview] = React.useState<MergePreview | null>(null);
+    const [mergeError, setMergeError] = React.useState<ApiErrorInfo | null>(null);
+    const [mergeBusy, setMergeBusy] = React.useState(false);
+
+    const [unmergeOpen, setUnmergeOpen] = React.useState(false);
+    const [unmergeId, setUnmergeId] = React.useState('');
+    const [unmergeReason, setUnmergeReason] = React.useState('');
+    const [unmergeError, setUnmergeError] = React.useState<ApiErrorInfo | null>(null);
+    const [unmergeBusy, setUnmergeBusy] = React.useState(false);
+
+    const [suppressOpen, setSuppressOpen] = React.useState(false);
+    const [suppressChannel, setSuppressChannel] = React.useState('all');
+    const [suppressReason, setSuppressReason] = React.useState('manual');
+    const [suppressExpires, setSuppressExpires] = React.useState('');
+    const [suppressCancelRuns, setSuppressCancelRuns] = React.useState(true);
+    const [suppressError, setSuppressError] = React.useState<ApiErrorInfo | null>(null);
+    const [suppressBusy, setSuppressBusy] = React.useState(false);
+
+    const [consentOpen, setConsentOpen] = React.useState(false);
+    const [consentChannel, setConsentChannel] = React.useState('email');
+    const [consentPurpose, setConsentPurpose] = React.useState('marketing');
+    const [consentStatus, setConsentStatus] = React.useState('granted');
+    const [consentSource, setConsentSource] = React.useState('api');
+    const [consentError, setConsentError] = React.useState<ApiErrorInfo | null>(null);
+    const [consentBusy, setConsentBusy] = React.useState(false);
+
+    const [eraseOpen, setEraseOpen] = React.useState(false);
+    const [eraseError, setEraseError] = React.useState<ApiErrorInfo | null>(null);
+    const [eraseBusy, setEraseBusy] = React.useState(false);
+
+    const [dsarOpen, setDsarOpen] = React.useState(false);
+    const [dsarFormat, setDsarFormat] = React.useState<'json' | 'csv'>('json');
+    const [dsarExport, setDsarExport] = React.useState<ExportInfo | null>(null);
+    const [dsarError, setDsarError] = React.useState<ApiErrorInfo | null>(null);
+    const [dsarBusy, setDsarBusy] = React.useState(false);
 
     const toggleUnmask = () => {
         if (unmasked) {
             router.visit(`/profiles/${userId}`);
         } else {
             router.get(`/profiles/${userId}`, { include_pii: 'true' });
+        }
+    };
+
+    const runMerge = async (dryRun: boolean) => {
+        setMergeError(null);
+        const target = mergeTarget.trim();
+        if (!USER_ID_RE.test(target)) {
+            setMergeError({ detail: 'target user_id must look like usr_ followed by 32 lowercase hex characters.', code: 'invalid_payload' });
+            return;
+        }
+        setMergeBusy(true);
+        const body: Record<string, unknown> = {
+            source_user_id: userId,
+            target_user_id: target,
+            dry_run: dryRun,
+        };
+        if (mergeReason.trim()) {
+            body.reason = mergeReason.trim();
+        }
+        const result = await apiPost<MergePreview>('/v1/profiles/merge', body, { csrf, quiet: true });
+        setMergeBusy(false);
+        if (!result.ok || !result.data) {
+            setMergeError(result.error);
+            setMergePreview(null);
+            return;
+        }
+        if (dryRun) {
+            setMergePreview(result.data);
+            toast.success('Dry run ready — review the moved counts before merging.');
+        } else {
+            toast.success('Profiles merged.');
+            setMergeOpen(false);
+            setMergePreview(null);
+            setMergeTarget('');
+            router.visit(`/profiles/${target}`);
+        }
+    };
+
+    const runUnmerge = async (event: React.FormEvent) => {
+        event.preventDefault();
+        setUnmergeError(null);
+        const id = unmergeId.trim();
+        if (!UUID_RE.test(id)) {
+            setUnmergeError({ detail: 'merge_id must be a uuid (from a merge response or the audit log).', code: 'invalid_payload' });
+            return;
+        }
+        setUnmergeBusy(true);
+        const body: Record<string, unknown> = {};
+        if (unmergeReason.trim()) {
+            body.reason = unmergeReason.trim();
+        }
+        const result = await apiPost<JsonObject>(`/v1/profiles/merges/${id}/unmerge`, body, { csrf, quiet: true });
+        setUnmergeBusy(false);
+        if (result.ok) {
+            toast.success('Merge reverted.');
+            setUnmergeOpen(false);
+            setUnmergeId('');
+            setUnmergeReason('');
+            router.reload();
+        } else {
+            setUnmergeError(result.error);
+        }
+    };
+
+    const runSuppress = async (event: React.FormEvent) => {
+        event.preventDefault();
+        setSuppressError(null);
+        const body: Record<string, unknown> = {
+            channel: suppressChannel === 'all' ? undefined : suppressChannel,
+            reason: suppressReason,
+            cancel_open_runs: suppressCancelRuns,
+        };
+        if (suppressExpires.trim()) {
+            const parsed = new Date(suppressExpires);
+            if (Number.isNaN(parsed.getTime())) {
+                setSuppressError({ detail: 'expires_at must be a valid date/time.', code: 'invalid_payload' });
+                return;
+            }
+            body.expires_at = parsed.toISOString();
+        }
+        setSuppressBusy(true);
+        const result = await apiPost<JsonObject>(`/v1/profiles/${userId}/suppress`, body, { csrf, quiet: true });
+        setSuppressBusy(false);
+        if (result.ok) {
+            toast.success('Profile suppressed.');
+            setSuppressOpen(false);
+            router.reload();
+        } else {
+            setSuppressError(result.error);
+        }
+    };
+
+    const runConsent = async (event: React.FormEvent) => {
+        event.preventDefault();
+        setConsentError(null);
+        setConsentBusy(true);
+        const result = await apiPost<Consent>(
+            `/v1/profiles/${userId}/consents`,
+            {
+                channel: consentChannel,
+                purpose: consentPurpose.trim(),
+                status: consentStatus,
+                source: consentSource,
+            },
+            { csrf, quiet: true },
+        );
+        setConsentBusy(false);
+        if (result.ok) {
+            toast.success('Consent recorded.');
+            setConsentOpen(false);
+            router.reload();
+        } else {
+            setConsentError(result.error);
+        }
+    };
+
+    const runErase = async () => {
+        setEraseBusy(true);
+        setEraseError(null);
+        const result = await apiDelete(`/v1/profiles/${userId}`, { csrf, quiet: true });
+        setEraseBusy(false);
+        if (result.ok) {
+            toast.success('Erasure requested. The saga runs in the background.');
+            setEraseOpen(false);
+            router.visit('/privacy');
+        } else {
+            setEraseError(result.error);
+        }
+    };
+
+    const runDsar = async (event: React.FormEvent) => {
+        event.preventDefault();
+        setDsarError(null);
+        setDsarBusy(true);
+        setDsarExport(null);
+        const created = await apiPost<ExportInfo>(
+            `/v1/profiles/${userId}/export`,
+            { format: dsarFormat },
+            { csrf, quiet: true },
+        );
+        if (!created.ok || !created.data) {
+            setDsarBusy(false);
+            setDsarError(created.error);
+            return;
+        }
+        const exportId = created.data.export_id;
+        let job: ExportInfo = created.data;
+        for (let attempt = 0; attempt < 40 && job.status !== 'completed' && job.status !== 'failed'; attempt += 1) {
+            await sleep(600);
+            const polled = await apiGet<ExportInfo>(`/v1/profiles/${userId}/export/${exportId}`, { quiet: true });
+            if (polled.ok && polled.data) {
+                job = polled.data;
+            }
+        }
+        setDsarBusy(false);
+        setDsarExport(job);
+        if (job.status === 'completed') {
+            toast.success('Export ready.');
+        } else if (job.status === 'failed') {
+            setDsarError({ detail: job.error ?? 'Export generation failed.', code: 'export_failed' });
+        } else {
+            setDsarError({ detail: 'Export is still being generated. Re-open to check again shortly.', code: 'export_not_ready' });
         }
     };
 
@@ -80,6 +323,7 @@ export default function ProfileDetail(props: Props) {
                         <div className="flex flex-wrap items-center gap-2">
                             <StatusBadge value={profile.status} />
                             {profile.suppressed ? <Badge variant="destructive">suppressed</Badge> : null}
+                            <CopyButton value={profile.user_id} label="Copy id" />
                             {canUnmask ? (
                                 <Button type="button" variant="outline" size="sm" onClick={toggleUnmask}>
                                     {unmasked ? (
@@ -91,6 +335,74 @@ export default function ProfileDetail(props: Props) {
                                             <Eye className="h-4 w-4" aria-hidden="true" /> Unmask
                                         </>
                                     )}
+                                </Button>
+                            ) : null}
+                            {canManage ? (
+                                <>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => {
+                                            setMergeTarget('');
+                                            setMergeReason('');
+                                            setMergePreview(null);
+                                            setMergeError(null);
+                                            setMergeOpen(true);
+                                        }}
+                                    >
+                                        <GitMerge className="h-3.5 w-3.5" aria-hidden="true" /> Merge
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => {
+                                            setUnmergeId('');
+                                            setUnmergeReason('');
+                                            setUnmergeError(null);
+                                            setUnmergeOpen(true);
+                                        }}
+                                    >
+                                        Unmerge
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => {
+                                            setSuppressError(null);
+                                            setSuppressOpen(true);
+                                        }}
+                                    >
+                                        <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" /> Suppress
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => {
+                                            setDsarExport(null);
+                                            setDsarError(null);
+                                            setDsarOpen(true);
+                                        }}
+                                    >
+                                        <Download className="h-3.5 w-3.5" aria-hidden="true" /> Export data
+                                    </Button>
+                                </>
+                            ) : null}
+                            {canErase ? (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="text-destructive"
+                                    onClick={() => {
+                                        setEraseError(null);
+                                        setEraseOpen(true);
+                                    }}
+                                >
+                                    Erase
                                 </Button>
                             ) : null}
                         </div>
@@ -249,7 +561,7 @@ export default function ProfileDetail(props: Props) {
                                 </TabsContent>
 
                                 <TabsContent value="consents">
-                                    <div className="mb-4 flex items-center gap-3 text-sm">
+                                    <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
                                         <span className="text-muted-foreground">
                                             {props.consents?.history ? 'Full history' : 'Latest per channel/purpose'}
                                         </span>
@@ -259,6 +571,22 @@ export default function ProfileDetail(props: Props) {
                                         >
                                             {props.consents?.history ? 'Show latest only' : 'Show history'}
                                         </Link>
+                                        {canManage ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={() => {
+                                                    setConsentPurpose('marketing');
+                                                    setConsentStatus('granted');
+                                                    setConsentChannel('email');
+                                                    setConsentSource('api');
+                                                    setConsentError(null);
+                                                    setConsentOpen(true);
+                                                }}
+                                            >
+                                                Record consent
+                                            </Button>
+                                        ) : null}
                                     </div>
                                     {props.consents && props.consents.data.length > 0 ? (
                                         <>
@@ -329,6 +657,262 @@ export default function ProfileDetail(props: Props) {
                     </Card>
                 </>
             ) : null}
+
+            <Dialog open={mergeOpen} onOpenChange={setMergeOpen}>
+                <DialogContent className="max-w-xl">
+                    <DialogHeader>
+                        <DialogTitle>Merge profile</DialogTitle>
+                        <DialogDescription>
+                            Merges <code className="font-mono text-xs">{userId}</code> (source) into another profile (target). Run a dry run first to see what moves and which identifier conflicts exist.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            void runMerge(false);
+                        }}
+                        className="space-y-4"
+                    >
+                        <Field label="Target user_id" htmlFor="merge-target" error={fieldMessage(mergeError, 'target_user_id')}>
+                            <Input
+                                id="merge-target"
+                                value={mergeTarget}
+                                onChange={(event) => {
+                                    setMergeTarget(event.target.value);
+                                    setMergePreview(null);
+                                }}
+                                placeholder="usr_…"
+                                className="font-mono text-xs"
+                                required
+                            />
+                        </Field>
+                        <Field label="Reason (optional)" htmlFor="merge-reason" error={fieldMessage(mergeError, 'reason')}>
+                            <Input id="merge-reason" value={mergeReason} onChange={(event) => setMergeReason(event.target.value)} maxLength={500} />
+                        </Field>
+                        {mergePreview ? (
+                            <div className="rounded-md border bg-muted/40 p-3 text-sm">
+                                <p className="font-medium">Dry run: what would move</p>
+                                <DefinitionList
+                                    items={Object.entries(asObject(mergePreview.moved)).map(([key, value]) => [key, String(value)])}
+                                />
+                                {(mergePreview.conflicts?.length ?? 0) > 0 ? (
+                                    <p className="mt-2 text-xs text-destructive">Conflicts: {mergePreview.conflicts?.join(', ')}</p>
+                                ) : (
+                                    <p className="mt-2 text-xs text-muted-foreground">No type conflicts.</p>
+                                )}
+                            </div>
+                        ) : null}
+                        <ProblemAlert error={mergeError} />
+                        <DialogFooter className="justify-between gap-2 sm:justify-between">
+                            <Button type="button" variant="outline" disabled={mergeBusy || !mergeTarget.trim()} onClick={() => void runMerge(true)}>
+                                {mergeBusy ? 'Working…' : 'Dry run'}
+                            </Button>
+                            <div className="flex gap-2">
+                                <Button type="button" variant="outline" onClick={() => setMergeOpen(false)} disabled={mergeBusy}>
+                                    Cancel
+                                </Button>
+                                <Button type="submit" disabled={mergeBusy || !mergeTarget.trim() || !mergePreview}>
+                                    {mergeBusy ? 'Merging…' : 'Merge into target'}
+                                </Button>
+                            </div>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={unmergeOpen} onOpenChange={setUnmergeOpen}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Unmerge a merge</DialogTitle>
+                        <DialogDescription>
+                            Restores the source profile from its snapshot and moves back the merged identifiers. Only the latest merge of a pair can be reverted within 30 days.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={runUnmerge} className="space-y-4">
+                        <Field label="merge_id" htmlFor="unmerge-id" hint="Found in the merge response or the audit log (profile.merged)." error={fieldMessage(unmergeError, 'merge_id')}>
+                            <Input
+                                id="unmerge-id"
+                                value={unmergeId}
+                                onChange={(event) => setUnmergeId(event.target.value)}
+                                placeholder="00000000-0000-0000-0000-000000000000"
+                                className="font-mono text-xs"
+                                required
+                            />
+                        </Field>
+                        <Field label="Reason (optional)" htmlFor="unmerge-reason" error={fieldMessage(unmergeError, 'reason')}>
+                            <Input id="unmerge-reason" value={unmergeReason} onChange={(event) => setUnmergeReason(event.target.value)} maxLength={500} />
+                        </Field>
+                        <ProblemAlert error={unmergeError} />
+                        <DialogFooter>
+                            <Button type="button" variant="outline" onClick={() => setUnmergeOpen(false)} disabled={unmergeBusy}>
+                                Cancel
+                            </Button>
+                            <Button type="submit" disabled={unmergeBusy || !unmergeId.trim()}>
+                                {unmergeBusy ? 'Reverting…' : 'Unmerge'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={suppressOpen} onOpenChange={setSuppressOpen}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Suppress profile</DialogTitle>
+                        <DialogDescription>
+                            Blocks future sends on the selected channel(s) for this profile&apos;s email/phone hashes.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={runSuppress} className="space-y-4">
+                        <Field label="Channel" htmlFor="suppress-channel" error={fieldMessage(suppressError, 'channel')}>
+                            <select id="suppress-channel" value={suppressChannel} onChange={(event) => setSuppressChannel(event.target.value)} className={selectClass}>
+                                <option value="all">all channels</option>
+                                <option value="email">email</option>
+                                <option value="sms">sms</option>
+                                <option value="webhook">webhook</option>
+                            </select>
+                        </Field>
+                        <Field label="Reason" htmlFor="suppress-reason" error={fieldMessage(suppressError, 'reason')}>
+                            <select id="suppress-reason" value={suppressReason} onChange={(event) => setSuppressReason(event.target.value)} className={selectClass}>
+                                <option value="manual">manual</option>
+                                <option value="bounce">bounce</option>
+                                <option value="complaint">complaint</option>
+                                <option value="unsubscribe">unsubscribe</option>
+                                <option value="invalid">invalid</option>
+                            </select>
+                        </Field>
+                        <Field label="Expires at (optional)" htmlFor="suppress-expires" hint="Empty = indefinite. Local time converted to ISO 8601." error={fieldMessage(suppressError, 'expires_at')}>
+                            <Input id="suppress-expires" type="datetime-local" value={suppressExpires} onChange={(event) => setSuppressExpires(event.target.value)} />
+                        </Field>
+                        <label className="flex items-center gap-2 text-sm">
+                            <input
+                                type="checkbox"
+                                checked={suppressCancelRuns}
+                                onChange={(event) => setSuppressCancelRuns(event.target.checked)}
+                                className="h-4 w-4 rounded border-input"
+                            />
+                            Cancel open journey runs for this profile
+                        </label>
+                        <ProblemAlert error={suppressError} />
+                        <DialogFooter>
+                            <Button type="button" variant="outline" onClick={() => setSuppressOpen(false)} disabled={suppressBusy}>
+                                Cancel
+                            </Button>
+                            <Button type="submit" disabled={suppressBusy}>
+                                {suppressBusy ? 'Suppressing…' : 'Suppress profile'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={consentOpen} onOpenChange={setConsentOpen}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Record consent</DialogTitle>
+                        <DialogDescription>
+                            Appends a consent record. The latest record per channel and purpose is the effective consent.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={runConsent} className="space-y-4">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <Field label="Channel" htmlFor="consent-channel" error={fieldMessage(consentError, 'channel')}>
+                                <select id="consent-channel" value={consentChannel} onChange={(event) => setConsentChannel(event.target.value)} className={selectClass}>
+                                    <option value="email">email</option>
+                                    <option value="sms">sms</option>
+                                    <option value="webhook">webhook</option>
+                                </select>
+                            </Field>
+                            <Field label="Status" htmlFor="consent-status" error={fieldMessage(consentError, 'status')}>
+                                <select id="consent-status" value={consentStatus} onChange={(event) => setConsentStatus(event.target.value)} className={selectClass}>
+                                    <option value="granted">granted</option>
+                                    <option value="denied">denied</option>
+                                    <option value="revoked">revoked</option>
+                                </select>
+                            </Field>
+                        </div>
+                        <Field label="Purpose" htmlFor="consent-purpose" hint="snake_case, e.g. marketing, transactional." error={fieldMessage(consentError, 'purpose')}>
+                            <Input id="consent-purpose" value={consentPurpose} onChange={(event) => setConsentPurpose(event.target.value)} maxLength={100} required />
+                        </Field>
+                        <Field label="Source" htmlFor="consent-source" error={fieldMessage(consentError, 'source')}>
+                            <select id="consent-source" value={consentSource} onChange={(event) => setConsentSource(event.target.value)} className={selectClass}>
+                                <option value="api">api</option>
+                                <option value="webhook">webhook</option>
+                                <option value="import">import</option>
+                                <option value="system">system</option>
+                            </select>
+                        </Field>
+                        <ProblemAlert error={consentError} />
+                        <DialogFooter>
+                            <Button type="button" variant="outline" onClick={() => setConsentOpen(false)} disabled={consentBusy}>
+                                Cancel
+                            </Button>
+                            <Button type="submit" disabled={consentBusy || !consentPurpose.trim()}>
+                                {consentBusy ? 'Recording…' : 'Record consent'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={dsarOpen} onOpenChange={setDsarOpen}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Export profile data (DSAR)</DialogTitle>
+                        <DialogDescription>
+                            Generates a JSON or CSV bundle of this profile&apos;s data. The download link expires after 7 days.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={runDsar} className="space-y-4">
+                        <Field label="Format" htmlFor="dsar-format">
+                            <select id="dsar-format" value={dsarFormat} onChange={(event) => setDsarFormat(event.target.value === 'csv' ? 'csv' : 'json')} className={selectClass}>
+                                <option value="json">json</option>
+                                <option value="csv">csv</option>
+                            </select>
+                        </Field>
+                        {dsarExport ? (
+                            <div className="rounded-md border bg-muted/40 p-3 text-sm">
+                                <p>
+                                    export_id: <code className="font-mono text-xs">{dsarExport.export_id}</code>
+                                </p>
+                                <p className="mt-1">status: <StatusBadge value={dsarExport.status} /></p>
+                                {dsarExport.download_url ? (
+                                    <p className="mt-2">
+                                        <a className="text-primary underline-offset-4 hover:underline" href={dsarExport.download_url}>
+                                            Download {dsarExport.format ?? dsarFormat}
+                                        </a>
+                                    </p>
+                                ) : null}
+                            </div>
+                        ) : null}
+                        <ProblemAlert error={dsarError} />
+                        <DialogFooter>
+                            <Button type="button" variant="outline" onClick={() => setDsarOpen(false)} disabled={dsarBusy}>
+                                Close
+                            </Button>
+                            <Button type="submit" disabled={dsarBusy}>
+                                {dsarBusy ? 'Generating…' : 'Create export'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
+
+            <ConfirmDialog
+                open={eraseOpen}
+                onOpenChange={setEraseOpen}
+                title="Erase this profile?"
+                description={
+                    <span>
+                        Type the user_id to confirm. This schedules the erasure saga: identifiers, events, memberships and PII vault keys are destroyed. This cannot be undone.
+                    </span>
+                }
+                confirmLabel="Erase profile"
+                expectedText={userId}
+                busy={eraseBusy}
+                error={eraseError?.detail ?? null}
+                onConfirm={() => void runErase()}
+            />
         </DashboardLayout>
     );
 }

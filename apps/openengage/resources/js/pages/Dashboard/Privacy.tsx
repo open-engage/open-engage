@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
+import { usePermissions } from '../../lib/session';
 import type { Erasure, JsonObject, PageList, SessionInfo } from '../../lib/types';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
@@ -38,8 +39,8 @@ type PurgeReport = {
     [key: string]: unknown;
 };
 
-export default function Privacy({ erasures, session }: Props) {
-    const isOwner = session?.role === 'owner';
+export default function Privacy({ erasures }: Props) {
+    const { csrf, canErase } = usePermissions();
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set());
     const [erasureOpen, setErasureOpen] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
@@ -69,7 +70,7 @@ export default function Privacy({ erasures, session }: Props) {
         const result = await apiPost(
             '/v1/privacy/erasure',
             { user_id: newUserId, reason: newReason },
-            session?.csrf,
+            { csrf, quiet: true },
         );
         setBusy(false);
         if (result.ok) {
@@ -79,17 +80,12 @@ export default function Privacy({ erasures, session }: Props) {
             setConfirmUserId('');
             router.reload();
         } else {
-            const problem = result.data as JsonObject | null;
-            setDialogError(
-                typeof problem?.detail === 'string'
-                    ? problem.detail
-                    : 'The erasure request was not created. It may already be in progress.',
-            );
+            setDialogError(result.error?.detail ?? 'The erasure request was not created. It may already be in progress.');
         }
     };
 
     const runPurge = async (dryRun: boolean) => {
-        const result = await apiPost('/v1/privacy/retention/purge', { dry_run: dryRun }, session?.csrf);
+        const result = await apiPost('/v1/privacy/retention/purge', { dry_run: dryRun }, { csrf });
         if (result.ok) {
             setPurgeReport(result.data as PurgeReport);
             if (dryRun) {
@@ -111,10 +107,12 @@ export default function Privacy({ erasures, session }: Props) {
     return (
         <DashboardLayout>
             <Head title="Privacy" />
-            <PageHeader title="Privacy" description="Erasure requests and the retention purge.">
-                <Button type="button" onClick={() => { setDialogError(null); setErasureOpen(true); }}>
-                    New erasure request
-                </Button>
+            <PageHeader title="Privacy" description="Erasure requests, DSAR exports and the retention purge.">
+                {canErase ? (
+                    <Button type="button" onClick={() => { setDialogError(null); setErasureOpen(true); }}>
+                        New erasure request
+                    </Button>
+                ) : null}
             </PageHeader>
 
             <div className="grid gap-6 lg:grid-cols-3">
@@ -223,7 +221,7 @@ export default function Privacy({ erasures, session }: Props) {
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-3">
-                        <Button type="button" variant="outline" className="w-full" onClick={() => void runPurge(true)}>
+                        <Button type="button" variant="outline" className="w-full" disabled={!canErase} onClick={() => void runPurge(true)}>
                             Report candidates (dry run)
                         </Button>
                         {purgeReport ? (
@@ -252,13 +250,13 @@ export default function Privacy({ erasures, session }: Props) {
                             type="button"
                             variant="destructive"
                             className="w-full"
-                            disabled={!isOwner || !purgeDryRunDone}
+                            disabled={!canErase || !purgeDryRunDone}
                             onClick={() => setPurgeOpen(true)}
                         >
                             Execute purge
                         </Button>
-                        {!isOwner ? (
-                            <p className="text-xs text-muted-foreground">Requires owner role.</p>
+                        {!canErase ? (
+                            <p className="text-xs text-muted-foreground">Requires the privacy:erase scope (owner/admin session).</p>
                         ) : !purgeDryRunDone ? (
                             <p className="text-xs text-muted-foreground">Run a dry run first.</p>
                         ) : null}

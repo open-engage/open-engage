@@ -149,6 +149,22 @@ export interface Consent {
     [key: string]: unknown;
 }
 
+export interface TemplateRecord {
+    template_id: string;
+    name: string;
+    channel: string;
+    version: number;
+    status: string;
+    subject?: string | null;
+    body: string;
+    from_email?: string | null;
+    from_name?: string | null;
+    reply_to?: string | null;
+    created_at?: string | null;
+    updated_at?: string | null;
+    [key: string]: unknown;
+}
+
 export interface SendRecord {
     message_id: string;
     user_id?: string | null;

@@ -1,9 +1,11 @@
-import { Head, Link } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import type { JsonObject, SessionInfo, Usage } from '../../lib/types';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
+import { Badge } from '../../components/ui/badge';
+import { Button } from '../../components/ui/button';
 import { EmptyState, PageHeader, Ts } from '../../components/shared';
 
 interface Props {
@@ -31,7 +33,7 @@ function LimitValue({ value }: { value: unknown }) {
     return <span>{String(value)}</span>;
 }
 
-export default function Usage({ usage, limits }: Props) {
+export default function Usage({ usage, limits, session }: Props) {
     const groups = limits
         ? Object.entries(limits).filter(([key]) => key !== 'version')
         : [];
@@ -40,7 +42,31 @@ export default function Usage({ usage, limits }: Props) {
     return (
         <DashboardLayout>
             <Head title="Usage" />
-            <PageHeader title="Usage and limits" description="Totals, counters, and the full limits registry (rendered generically)." />
+            <PageHeader title="Settings" description="Usage, limits registry and session access.">
+                <Button type="button" variant="outline" size="sm" onClick={() => router.reload()}>
+                    Refresh
+                </Button>
+            </PageHeader>
+
+            {session ? (
+                <Card className="mb-6">
+                    <CardHeader className="pb-3">
+                        <CardTitle className="text-base">Session &amp; access</CardTitle>
+                        <CardDescription>
+                            Role and scopes are re-read on every request. API keys, users and roles are managed with the owner CLI
+                            (<code className="font-mono text-xs">openengage api-key|user …</code>); there is no REST surface for key management in v0.1.
+                        </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-wrap items-center gap-2 text-sm">
+                        <span className="text-muted-foreground">Signed in as</span>
+                        <span className="font-medium">{session.display_name ?? session.email ?? 'API key'}</span>
+                        {session.role ? <Badge variant="secondary">role: {session.role}</Badge> : null}
+                        {(session.scopes ?? []).map((scope) => (
+                            <Badge key={scope} variant="outline" className="font-mono text-xs">{scope}</Badge>
+                        ))}
+                    </CardContent>
+                </Card>
+            ) : null}
 
             <div className="grid gap-4 sm:grid-cols-2">
                 <Card>

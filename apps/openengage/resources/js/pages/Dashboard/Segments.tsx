@@ -1,12 +1,30 @@
-import { Head, Link } from '@inertiajs/react';
+import * as React from 'react';
+
+import { Head, Link, router } from '@inertiajs/react';
+import { Plus } from 'lucide-react';
+import { toast } from 'sonner';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
+import { apiPost } from '../../lib/api';
+import { usePermissions } from '../../lib/session';
+import { SEGMENT_RULE_TEMPLATE } from '../../lib/templates';
 import type { PageList, Segment, SessionInfo } from '../../lib/types';
 import { Button } from '../../components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '../../components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
+import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText, selectClass } from '../../components/forms';
 import { EmptyState, NextPage, PageHeader, StatusBadge, Ts } from '../../components/shared';
+import type { ApiErrorInfo } from '../../lib/api';
 
 interface Props {
     segments: PageList<Segment>;
@@ -14,17 +32,72 @@ interface Props {
     session?: SessionInfo;
 }
 
-const selectClass =
-    'flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-
 export default function Segments({ segments, filters }: Props) {
+    const { csrf, canManage } = usePermissions();
+    const [open, setOpen] = React.useState(false);
+    const [name, setName] = React.useState('');
+    const [description, setDescription] = React.useState('');
+    const [kind, setKind] = React.useState<'dynamic' | 'static'>('dynamic');
+    const [ruleText, setRuleText] = React.useState(SEGMENT_RULE_TEMPLATE);
+    const [ruleError, setRuleError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<ApiErrorInfo | null>(null);
+    const [busy, setBusy] = React.useState(false);
+
+    const openCreate = () => {
+        setName('');
+        setDescription('');
+        setKind('dynamic');
+        setRuleText(SEGMENT_RULE_TEMPLATE);
+        setRuleError(null);
+        setError(null);
+        setOpen(true);
+    };
+
+    const submit = async (event: React.FormEvent) => {
+        event.preventDefault();
+        setError(null);
+        let rule: unknown = undefined;
+        if (kind === 'dynamic') {
+            const parsed = parseJsonText(ruleText);
+            if (!parsed.ok) {
+                setRuleError(parsed.error);
+                return;
+            }
+            setRuleError(null);
+            rule = parsed.value;
+        }
+        const body: Record<string, unknown> = { name: name.trim(), kind };
+        if (description.trim()) {
+            body.description = description.trim();
+        }
+        if (rule !== undefined) {
+            body.rule = rule;
+        }
+        setBusy(true);
+        const result = await apiPost<Segment>('/v1/segments', body, { csrf, quiet: true });
+        setBusy(false);
+        if (result.ok && result.data) {
+            toast.success('Segment created.');
+            setOpen(false);
+            router.visit(`/segments/${result.data.segment_id}`);
+        } else {
+            setError(result.error);
+        }
+    };
+
     return (
         <DashboardLayout>
             <Head title="Segments" />
             <PageHeader
                 title="Segments"
-                description="Audience definitions. Create and edit segments via the API (POST /v1/segments); this console is read-only."
-            />
+                description="Dynamic rule-based audiences and static member lists."
+            >
+                {canManage ? (
+                    <Button type="button" onClick={openCreate}>
+                        <Plus className="h-4 w-4" aria-hidden="true" /> New segment
+                    </Button>
+                ) : null}
+            </PageHeader>
 
             <form method="get" action="/segments" className="mb-4 flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
@@ -46,10 +119,9 @@ export default function Segments({ segments, filters }: Props) {
                 <EmptyState
                     title="No segments yet"
                     message={
-                        <>
-                            Create one via <code className="font-mono text-xs">POST /v1/segments</code>, then it
-                            will appear here with its member count and rule.
-                        </>
+                        canManage
+                            ? 'Create a dynamic rule-based segment or an empty static segment to get started.'
+                            : 'No segments have been created yet. Ask an owner or admin to create one.'
                     }
                 />
             ) : (
@@ -76,6 +148,9 @@ export default function Segments({ segments, filters }: Props) {
                                         >
                                             {segment.name}
                                         </Link>
+                                        {segment.description ? (
+                                            <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{segment.description}</p>
+                                        ) : null}
                                     </TableCell>
                                     <TableCell>{segment.kind}</TableCell>
                                     <TableCell><StatusBadge value={segment.status} /></TableCell>
@@ -95,6 +170,71 @@ export default function Segments({ segments, filters }: Props) {
                     <NextPage nextCursor={segments.next_cursor} />
                 </>
             )}
+
+            <Dialog open={open} onOpenChange={setOpen}>
+                <DialogContent className="max-w-2xl">
+                    <DialogHeader>
+                        <DialogTitle>New segment</DialogTitle>
+                        <DialogDescription>
+                            Dynamic segments evaluate a rule against profiles and events; static segments hold an explicit member list.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={submit} className="space-y-4">
+                        <Field label="Name" htmlFor="segment-name" error={fieldMessage(error, 'name')}>
+                            <Input
+                                id="segment-name"
+                                value={name}
+                                onChange={(event) => setName(event.target.value)}
+                                maxLength={200}
+                                required
+                                autoFocus
+                            />
+                        </Field>
+                        <Field label="Description (optional)" htmlFor="segment-description" error={fieldMessage(error, 'description')}>
+                            <Input
+                                id="segment-description"
+                                value={description}
+                                onChange={(event) => setDescription(event.target.value)}
+                                maxLength={1000}
+                            />
+                        </Field>
+                        <Field label="Kind" htmlFor="segment-kind" error={fieldMessage(error, 'kind')}>
+                            <select
+                                id="segment-kind"
+                                value={kind}
+                                onChange={(event) => setKind(event.target.value === 'static' ? 'static' : 'dynamic')}
+                                className={selectClass}
+                            >
+                                <option value="dynamic">dynamic (rule-based, evaluated incrementally)</option>
+                                <option value="static">static (explicit member list / CSV upload)</option>
+                            </select>
+                        </Field>
+                        {kind === 'dynamic' ? (
+                            <Field
+                                label="Rule (JSON, Rule IR v1)"
+                                htmlFor="segment-rule"
+                                hint="Nodes: attribute, event, and, or, not. Windows are ISO-8601 durations (P7D, PT1H)."
+                                error={ruleError ?? fieldMessage(error, 'rule')}
+                            >
+                                <JsonEditor id="segment-rule" value={ruleText} onChange={setRuleText} rows={12} />
+                            </Field>
+                        ) : (
+                            <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                                Static segments start empty. After creation, upload a CSV with a <code className="font-mono">user_id</code> header on the segment page.
+                            </p>
+                        )}
+                        <ProblemAlert error={error} />
+                        <DialogFooter>
+                            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+                                Cancel
+                            </Button>
+                            <Button type="submit" disabled={busy || !name.trim()}>
+                                {busy ? 'Creating…' : 'Create segment'}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
         </DashboardLayout>
     );
 }

@@ -1,8 +1,13 @@
+import * as React from 'react';
+
 import { Head, router } from '@inertiajs/react';
+import { FileDown, Play } from 'lucide-react';
 import { toast } from 'sonner';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
+import { usePermissions } from '../../lib/session';
+import { ImportCreateDialog } from '../../components/import-create-dialog';
 import type { ErrorInfo, ImportErrorRow, ImportJob, JsonObject, PageList, SessionInfo } from '../../lib/types';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -42,15 +47,20 @@ const COUNTERS: Array<[string, keyof ImportJob]> = [
     ['events_duplicate', 'events_duplicate'],
 ];
 
-export default function ImportDetail({ import: job, report, errors, error, session }: Props) {
+export default function ImportDetail({ import: job, report, errors, error }: Props) {
+    const { csrf, canImport } = usePermissions();
     const byCode = (job?.error_summary?.by_code ?? {}) as JsonObject;
-    const canManage = session?.role === 'owner' || session?.role === 'admin';
+    const canManage = canImport;
+    const [realRunOpen, setRealRunOpen] = React.useState(false);
+    const [actionBusy, setActionBusy] = React.useState<string | null>(null);
 
     const importAction = async (action: 'pause' | 'resume' | 'cancel') => {
         if (!job) return;
-        const result = await apiPost(`/v1/imports/${job.import_id}/${action}`, {}, session?.csrf);
+        setActionBusy(action);
+        const result = await apiPost(`/v1/imports/${job.import_id}/${action}`, {}, { csrf });
+        setActionBusy(null);
         if (result.ok) {
-            toast.success(`Import ${action} queued.`);
+            toast.success(`Import ${action} ${action === 'cancel' ? 'requested' : 'queued'}.`);
             router.reload();
         }
     };
@@ -74,14 +84,19 @@ export default function ImportDetail({ import: job, report, errors, error, sessi
                                     dry_run_passed: {String(job.dry_run_passed)}
                                 </Badge>
                             ) : null}
+                            {canImport && job.dry_run ? (
+                                <Button size="sm" onClick={() => setRealRunOpen(true)} disabled={job.state !== 'completed' && job.state !== 'failed'}>
+                                    <Play className="h-3.5 w-3.5" aria-hidden="true" /> Start real import
+                                </Button>
+                            ) : null}
                             {canManage && (job.state === 'running' || job.state === 'pending') ? (
-                                <Button size="sm" variant="outline" onClick={() => void importAction('pause')}>Pause</Button>
+                                <Button size="sm" variant="outline" disabled={actionBusy !== null} onClick={() => void importAction('pause')}>Pause</Button>
                             ) : null}
                             {canManage && job.state === 'paused' ? (
-                                <Button size="sm" onClick={() => void importAction('resume')}>Resume</Button>
+                                <Button size="sm" disabled={actionBusy !== null} onClick={() => void importAction('resume')}>Resume</Button>
                             ) : null}
                             {canManage && ['pending', 'running', 'paused'].includes(job.state) ? (
-                                <Button size="sm" variant="outline" onClick={() => void importAction('cancel')}>Cancel</Button>
+                                <Button size="sm" variant="outline" disabled={actionBusy !== null} onClick={() => void importAction('cancel')}>Cancel</Button>
                             ) : null}
                         </div>
                     </PageHeader>
@@ -201,11 +216,23 @@ export default function ImportDetail({ import: job, report, errors, error, sessi
                         <CardHeader>
                             <CardTitle>Row errors (DLQ)</CardTitle>
                             <CardDescription>
-                                Terminal diagnostics — fixing means a new import via the API. Rows are shown
-                                redacted, as text only.
+                                Terminal row-level diagnostics. Fixing bad rows means a new import. Rows are
+                                shown redacted, as text only.
                             </CardDescription>
                         </CardHeader>
                         <CardContent>
+                            <div className="mb-3 flex flex-wrap gap-2">
+                                <Button asChild size="sm" variant="outline">
+                                    <a href={`/v1/imports/${job.import_id}/errors/export?format=csv`}>
+                                        <FileDown className="h-3.5 w-3.5" aria-hidden="true" /> Export errors (CSV)
+                                    </a>
+                                </Button>
+                                <Button asChild size="sm" variant="outline">
+                                    <a href={`/v1/imports/${job.import_id}/errors/export?format=jsonl`}>
+                                        <FileDown className="h-3.5 w-3.5" aria-hidden="true" /> Export errors (JSONL)
+                                    </a>
+                                </Button>
+                            </div>
                             {errors && errors.data.length > 0 ? (
                                 <>
                                     <Table>
@@ -249,6 +276,19 @@ export default function ImportDetail({ import: job, report, errors, error, sessi
                     </Card>
                 </>
             )}
+
+            {job ? (
+                <ImportCreateDialog
+                    open={realRunOpen}
+                    onOpenChange={setRealRunOpen}
+                    csrf={csrf}
+                    fixedDryRunId={job.import_id}
+                    onCreated={(created) => {
+                        setRealRunOpen(false);
+                        router.visit(`/imports/${created.import_id}`);
+                    }}
+                />
+            ) : null}
         </DashboardLayout>
     );
 }

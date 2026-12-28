@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import { Link, usePage } from '@inertiajs/react';
-import { Info } from 'lucide-react';
+import { Check, Copy, Info } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { cn } from '../lib/utils';
 import type { ErrorInfo } from '../lib/types';
@@ -64,6 +65,16 @@ const STATUS_VARIANTS: Record<string, 'default' | 'secondary' | 'destructive' | 
     running: 'outline',
     sending: 'outline',
     processing: 'outline',
+    waiting: 'outline',
+    reconciled: 'default',
+    archived: 'secondary',
+    disabled: 'secondary',
+    revoked: 'destructive',
+    applied: 'default',
+    reverted: 'secondary',
+    open: 'secondary',
+    skipped: 'secondary',
+    exited: 'secondary',
 };
 
 export function StatusBadge({ value }: { value?: string | null }) {
@@ -123,6 +134,27 @@ export function JsonView({ value, label = 'Details (JSON)' }: { value: unknown; 
                 {JSON.stringify(value, null, 2)}
             </pre>
         </details>
+    );
+}
+
+/** Copy a value to the clipboard with toast feedback. */
+export function CopyButton({ value, label = 'Copy', className }: { value: string; label?: string; className?: string }) {
+    const [copied, setCopied] = React.useState(false);
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(value);
+            setCopied(true);
+            toast.success('Copied to clipboard.');
+            window.setTimeout(() => setCopied(false), 1500);
+        } catch {
+            toast.error('Could not copy to clipboard.');
+        }
+    };
+    return (
+        <Button type="button" variant="ghost" size="sm" onClick={() => void copy()} className={className}>
+            {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+            {label}
+        </Button>
     );
 }
 

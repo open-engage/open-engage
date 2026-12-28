@@ -190,3 +190,65 @@ Added `identity::tests` (5 DB/pure tests): normalization rules (email/phone/bloc
 | Compose | `OPENENGAGE_METRICS_PUBLIC` passthrough (default `false`) | docker-compose.yml |
 
 Verification after Pass 3b: `cargo test --workspace` **137 passed, 0 failed** (was 133; +4 metrics unit tests) · fmt + clippy `-D warnings` clean · Docker rebuild + live checks above.
+
+---
+
+## Pass 4 — Full Functional Dashboard (2026-12-28)
+
+Goal: end-to-end interactive console (not read-only), clean/production-grade UX with
+server-enforced RBAC mirrored in the UI.
+
+### Shared infrastructure
+- `lib/api.ts`: typed `ApiResult<T>` / `ApiErrorInfo` (status, code, detail, request_id,
+  `errors[]`), `apiGet/apiPost/apiPut/apiPatch/apiDelete/apiUpload/apiText`, `buildQuery`,
+  `RequestOptions` (`csrf`, `quiet`, `headers`), global error toasts unless the dialog
+  renders the problem inline.
+- `lib/session.ts`: `useSession`, `usePermissions` (`canManage` = admin, `canImport` =
+  import:manage, `canErase` = privacy:erase, `canUnmask`) derived from server-provided
+  `session.scopes` (owner/admin all five, member ingest+read).
+- `components/forms.tsx`: `Field`, `ProblemAlert` (Problem Details + field errors),
+  `fieldMessage`, `JsonEditor` (format + parse check), `parseJsonText/parseJsonObject`,
+  shared select/textarea styles.
+- `lib/templates.ts`: starter rule, journey-definition and import-mapping documents.
+- `components/import-create-dialog.tsx`: reusable multipart import dialog (files, YAML
+  mapping, options, dry_run_id, idempotency key).
+- `shared.tsx`: `CopyButton`; more status badge variants. Dialog content now scrolls
+  (`max-h-[90vh] overflow-y-auto`) so tall forms are reachable on small viewports.
+- Layout: "Console" subtitle, display_name + role in the session footer, `/console/*`
+  URL aliases highlight the right nav item.
+
+### Pages turned fully interactive
+| Page | Capabilities |
+|---|---|
+| Segments | list + New segment dialog (dynamic rule JSON / static); detail: Edit (name/description/rule, rule validation via preview), Reconcile, Snapshot-to-static, Export CSV (create+poll+download), Delete (confirm), Preview refresh, CSV member upload for static segments |
+| Journeys | list + New journey dialog (name/description/reentry/definition JSON); detail: Edit (new revision), Validate (errors/warnings panel), Activate (version), Pause (optional cancel open runs), Trigger (user_id + data), Cancel run; runs filter/pagination preserved |
+| Profiles | landing lookup (existing); detail: Unmask/Hide (role-gated, audit-logged), Merge (dry-run preview + confirm, navigates to target), Unmerge (merge_id), Suppress (channel/reason/expiry/cancel runs), Record consent, Export data (DSAR JSON/CSV create+poll+download), Erase (type-to-confirm), events/consents/sends tabs preserved |
+| Sends | Send log + filters (existing) + Send message dialog (template picker loaded from /v1/templates, channel sync, data JSON, optional Idempotency-Key) + Templates tab (list, create, preview with variables + missing-variable report) |
+| Destinations | full CRUD: create with event-type picker + optional limits/secret, one-time signing-secret reveal with copy, edit (incl. rotate secret), test, enable/disable, delete (confirm), replay, deliveries table |
+| Imports | list + New import dialog (multi-file upload, YAML mapping, dry_run/allow_errors/backfill/suppress_triggers/max_rows/sample_rows/idempotency); detail: Start real import from dry run (re-upload + dry_run_id), pause/resume/cancel, CSV/JSONL DLQ export links, report/errors/files views |
+| Privacy | erasure list/detail (steps, canary), New erasure (type-to-confirm), retention purge dry-run/execute gated by `privacy:erase` (admin now allowed, matching server scope), purge confirm dialog |
+| Settings (Usage) | totals, usage counters, limits registry + Session & access card (role/scope badges, CLI hint for owner-only API-key/user management) + Refresh |
+
+### Backend gap fixed for browser imports
+- `POST /v1/imports` used raw-header auth (Bearer / X-Write-Key only) because the
+  multipart body bypasses the framework `Request`. Added
+  `auth::authorize_raw_headers`: API key path unchanged; otherwise accepts the
+  `oe_session` cookie + `X-CSRF-Token` header and enforces the role scope ceiling
+  (`import:manage` → owner/admin), so dashboard imports work without embedding an API key.
+
+### Verification
+- `npx tsc --noEmit` clean; `npm run build` clean; `cargo fmt --check` + `clippy -D warnings`
+  clean; `cargo test --workspace` **137 passed, 0 failed**.
+- API E2E via console cookie + CSRF: segment create → invalid-rule 422 → patch (rule v2) →
+  reconcile → preview → snapshot → CSV member upload (1 accepted) → export create/poll
+  (completed, download URL); journey create → validate (valid) → activate → trigger (run
+  created) → pause; template create → preview; destination create (secret returned) → patch
+  → disable → delete; import dry run (2 rows ok, passed) → real run (2 profiles/2 events,
+  parity pass) → errors CSV export; DSAR create → poll completed → download (200; no-auth 401);
+  consent record → send message 202 → idempotent replay header; destination delete 204.
+- Browser E2E (agent-browser): login → Overview renders; `/console/*` all 10 pages render
+  with zero page errors; segment create dialog creates and navigates; segment edit dialog
+  saves ("Segment updated." toast); Sends Templates tab loads templates, preview dialog
+  opens; New journey / New import / New erasure dialogs open; profile page shows all action
+  buttons; member session sees zero mutating buttons on every list/detail page (server 403s
+  verified by scope tests).

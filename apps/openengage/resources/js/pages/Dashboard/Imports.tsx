@@ -1,7 +1,12 @@
-import { Head, Link } from '@inertiajs/react';
+import * as React from 'react';
+
+import { Head, Link, router } from '@inertiajs/react';
+import { Plus } from 'lucide-react';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
+import { usePermissions } from '../../lib/session';
 import type { ImportJob, PageList, SessionInfo } from '../../lib/types';
+import { ImportCreateDialog } from '../../components/import-create-dialog';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -38,13 +43,21 @@ function Progress({ value }: { value?: number }) {
 }
 
 export default function Imports({ imports, filters }: Props) {
+    const { csrf, canImport } = usePermissions();
+    const [createOpen, setCreateOpen] = React.useState(false);
     return (
         <DashboardLayout>
             <Head title="Imports" />
             <PageHeader
                 title="Imports"
-                description="Pipe imports run via the API/CLI only; this console monitors progress and errors."
-            />
+                description="CSV/NDJSON imports with declarative mapping, dry runs, resumable checkpoints and row-level DLQ."
+            >
+                {canImport ? (
+                    <Button type="button" onClick={() => setCreateOpen(true)}>
+                        <Plus className="h-4 w-4" aria-hidden="true" /> New import
+                    </Button>
+                ) : null}
+            </PageHeader>
 
             <form method="get" action="/imports" className="mb-4 flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
@@ -74,10 +87,9 @@ export default function Imports({ imports, filters }: Props) {
                 <EmptyState
                     title="No imports yet"
                     message={
-                        <>
-                            Start one via <code className="font-mono text-xs">POST /v1/imports</code>; progress
-                            and row errors will appear here.
-                        </>
+                        canImport
+                            ? 'Start an import with a dry run, review the report, then run the real import.'
+                            : 'No imports have been created yet. Ask an owner or admin to start one.'
                     }
                 />
             ) : (
@@ -120,6 +132,13 @@ export default function Imports({ imports, filters }: Props) {
                     <NextPage nextCursor={imports.next_cursor} />
                 </>
             )}
+
+            <ImportCreateDialog
+                open={createOpen}
+                onOpenChange={setCreateOpen}
+                csrf={csrf}
+                onCreated={(job) => router.visit(`/imports/${job.import_id}`)}
+            />
         </DashboardLayout>
     );
 }
