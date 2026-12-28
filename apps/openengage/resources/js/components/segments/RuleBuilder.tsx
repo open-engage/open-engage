@@ -1,10 +1,14 @@
 import * as React from 'react';
 
-import { Plus, Trash2, X } from 'lucide-react';
+import { PlusIcon, TrashIcon, XIcon } from '@phosphor-icons/react';
 
 import { Input } from '../ui/input';
 import { Button } from '../ui/button';
-import { selectClass } from '../forms';
+import { Badge } from '../ui/badge';
+import { Label } from '../ui/label';
+import { NativeSelect, NativeSelectOption } from '../ui/native-select';
+import { Toggle } from '../ui/toggle';
+import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
 import { cn } from '../../lib/utils';
 import {
     ATTRIBUTE_OPERATORS,
@@ -31,8 +35,6 @@ import type {
     RuleIssue,
     RuleIssueField,
 } from '../../lib/segmentRule/model';
-
-const compactSelect = cn(selectClass, 'h-8 px-2 text-xs');
 
 interface BuilderContext {
     root: GroupDraft;
@@ -65,32 +67,26 @@ function SegmentedToggle<T extends string>({
     disabled?: boolean;
 }) {
     return (
-        <div
-            role="group"
+        <ToggleGroup
             aria-label={label}
-            className="inline-flex rounded-md border border-input bg-background p-0.5 shadow-sm"
+            value={[value]}
+            onValueChange={(next) => {
+                const selected = next[0];
+                if (selected) {
+                    onChange(selected as T);
+                }
+            }}
+            disabled={disabled}
+            variant="outline"
+            size="sm"
+            spacing={0}
         >
-            {options.map((option) => {
-                const active = option.value === value;
-                return (
-                    <button
-                        key={option.value}
-                        type="button"
-                        aria-pressed={active}
-                        disabled={disabled}
-                        onClick={() => onChange(option.value)}
-                        className={cn(
-                            'rounded px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50',
-                            active
-                                ? 'bg-primary text-primary-foreground shadow-sm'
-                                : 'text-muted-foreground hover:text-foreground',
-                        )}
-                    >
-                        {option.label}
-                    </button>
-                );
-            })}
-        </div>
+            {options.map((option) => (
+                <ToggleGroupItem key={option.value} value={option.value}>
+                    {option.label}
+                </ToggleGroupItem>
+            ))}
+        </ToggleGroup>
     );
 }
 
@@ -106,22 +102,21 @@ function NegateButton({
     label: string;
 }) {
     return (
-        <button
-            type="button"
-            aria-pressed={negated}
+        <Toggle
+            pressed={negated}
+            onPressedChange={onChange}
+            disabled={disabled}
             aria-label={label}
             title={negated ? 'Remove NOT' : 'Add NOT (negate)'}
-            disabled={disabled}
-            onClick={() => onChange(!negated)}
+            variant="outline"
+            size="sm"
             className={cn(
-                'inline-flex h-6 items-center rounded border px-2 text-[10px] font-semibold uppercase tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50',
-                negated
-                    ? 'border-destructive/50 bg-destructive/10 text-destructive'
-                    : 'border-input bg-background text-muted-foreground hover:text-foreground',
+                'h-7 min-w-0 px-2 text-[10px]',
+                negated && 'border-destructive/50 text-destructive',
             )}
         >
             NOT
-        </button>
+        </Toggle>
     );
 }
 
@@ -137,10 +132,10 @@ function MiniField({
     children: React.ReactNode;
 }) {
     return (
-        <div className={cn('flex min-w-0 flex-col gap-1', className)}>
-            <label htmlFor={htmlFor} className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
+            <Label htmlFor={htmlFor} className="text-[11px] tracking-wide">
                 {label}
-            </label>
+            </Label>
             {children}
         </div>
     );
@@ -151,7 +146,7 @@ function IssueList({ issues }: { issues: RuleIssue[] }) {
         return null;
     }
     return (
-        <ul role="alert" className="mt-2 space-y-0.5 text-xs text-destructive">
+        <ul role="alert" className="mt-2 flex flex-col gap-0.5 text-xs text-destructive">
             {issues.map((issue, index) => (
                 <li key={`${issue.field}-${index}`}>{issue.message}</li>
             ))}
@@ -189,20 +184,18 @@ function PredicateHeader({
                     disabled={disabled}
                     label={`Negate ${kind.toLowerCase()} condition`}
                 />
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    {kind}
-                </span>
+                <Badge variant="secondary">{kind}</Badge>
             </div>
             <Button
                 type="button"
                 variant="ghost"
-                size="icon"
-                className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                size="icon-xs"
+                className="text-muted-foreground hover:text-destructive"
                 aria-label={`Remove ${kind.toLowerCase()} condition`}
                 disabled={disabled}
                 onClick={onRemove}
             >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <TrashIcon aria-hidden="true" />
             </Button>
         </div>
     );
@@ -249,32 +242,30 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
         });
     };
 
-    const valueInputClass = cn('h-8 text-xs', hasIssue(ctx.issues, node.id, 'value') && 'border-destructive');
-
     const renderValueControl = () => {
         if (operatorKind === 'typed' && node.valueType === 'null') {
             return (
                 <div className="min-w-[9rem] flex-1">
-                    <span className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                    <span className="mb-1.5 block text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
                         Value
                     </span>
-                    <p className="flex h-8 items-center text-xs text-muted-foreground">matches missing / null</p>
+                    <p className="flex h-10 items-center text-sm text-muted-foreground">matches missing / null</p>
                 </div>
             );
         }
         if (operatorKind === 'boolean') {
             return (
-                <MiniField label="Value" htmlFor={`${node.id}-value`} className="w-36">
-                    <select
+                <MiniField label="Value" htmlFor={`${node.id}-value`} className="w-40">
+                    <NativeSelect
                         id={`${node.id}-value`}
                         value={node.value === 'false' ? 'false' : 'true'}
                         onChange={(event) => update({ value: event.target.value })}
                         disabled={ctx.disabled}
-                        className={compactSelect}
+                        className="w-full"
                     >
-                        <option value="true">exists (present)</option>
-                        <option value="false">does not exist (missing)</option>
-                    </select>
+                        <NativeSelectOption value="true">exists (present)</NativeSelectOption>
+                        <NativeSelectOption value="false">does not exist (missing)</NativeSelectOption>
+                    </NativeSelect>
                 </MiniField>
             );
         }
@@ -286,11 +277,7 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
                       ? 'e.g. true, false'
                       : 'e.g. TR, US';
             return (
-                <MiniField
-                    label="Values (comma-separated)"
-                    htmlFor={`${node.id}-value`}
-                    className="min-w-[10rem] flex-1"
-                >
+                <MiniField label="Values (comma-separated)" htmlFor={`${node.id}-value`} className="min-w-[10rem] flex-1">
                     <Input
                         id={`${node.id}-value`}
                         value={node.value}
@@ -298,7 +285,6 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
                         placeholder={placeholder}
                         disabled={ctx.disabled}
                         aria-invalid={hasIssue(ctx.issues, node.id, 'value') || undefined}
-                        className={valueInputClass}
                     />
                 </MiniField>
             );
@@ -306,16 +292,16 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
         if (operatorKind === 'typed' && node.valueType === 'boolean') {
             return (
                 <MiniField label="Value" htmlFor={`${node.id}-value`} className="w-28">
-                    <select
+                    <NativeSelect
                         id={`${node.id}-value`}
                         value={node.value === 'false' ? 'false' : 'true'}
                         onChange={(event) => update({ value: event.target.value })}
                         disabled={ctx.disabled}
-                        className={compactSelect}
+                        className="w-full"
                     >
-                        <option value="true">true</option>
-                        <option value="false">false</option>
-                    </select>
+                        <NativeSelectOption value="true">true</NativeSelectOption>
+                        <NativeSelectOption value="false">false</NativeSelectOption>
+                    </NativeSelect>
                 </MiniField>
             );
         }
@@ -331,7 +317,6 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
                         placeholder="e.g. 30"
                         disabled={ctx.disabled}
                         aria-invalid={hasIssue(ctx.issues, node.id, 'value') || undefined}
-                        className={valueInputClass}
                     />
                 </MiniField>
             );
@@ -346,17 +331,18 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
                     disabled={ctx.disabled}
                     maxLength={1024}
                     aria-invalid={hasIssue(ctx.issues, node.id, 'value') || undefined}
-                    className={valueInputClass}
                 />
             </MiniField>
         );
     };
 
     const typeOptions =
-        operatorKind === 'list' ? VALUE_TYPE_OPTIONS.filter((option) => option.value !== 'null') : VALUE_TYPE_OPTIONS;
+        operatorKind === 'list'
+            ? VALUE_TYPE_OPTIONS.filter((option) => option.value !== 'null')
+            : VALUE_TYPE_OPTIONS;
 
     return (
-        <div className={cn('rounded-md border bg-background p-3', issues.length > 0 && 'border-destructive/60')}>
+        <div className={cn('border bg-background p-3', issues.length > 0 && 'border-destructive/60')}>
             <PredicateHeader
                 kind="Attribute"
                 negated={node.negated}
@@ -375,30 +361,27 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
                         maxLength={128}
                         disabled={ctx.disabled}
                         aria-invalid={hasIssue(ctx.issues, node.id, 'attribute') || undefined}
-                        className={cn(
-                            'h-8 font-mono text-xs',
-                            hasIssue(ctx.issues, node.id, 'attribute') && 'border-destructive',
-                        )}
+                        className="font-mono text-xs"
                     />
                 </MiniField>
-                <MiniField label="Operator" htmlFor={`${node.id}-op`} className="w-44">
-                    <select
+                <MiniField label="Operator" htmlFor={`${node.id}-op`} className="w-48">
+                    <NativeSelect
                         id={`${node.id}-op`}
                         value={node.op}
                         onChange={(event) => changeOperator(event.target.value as AttributeOp)}
                         disabled={ctx.disabled}
-                        className={compactSelect}
+                        className="w-full"
                     >
                         {ATTRIBUTE_OPERATORS.map((entry) => (
-                            <option key={entry.value} value={entry.value}>
+                            <NativeSelectOption key={entry.value} value={entry.value}>
                                 {entry.label}
-                            </option>
+                            </NativeSelectOption>
                         ))}
-                    </select>
+                    </NativeSelect>
                 </MiniField>
                 {showType ? (
-                    <MiniField label="Type" htmlFor={`${node.id}-type`} className="w-24">
-                        <select
+                    <MiniField label="Type" htmlFor={`${node.id}-type`} className="w-28">
+                        <NativeSelect
                             id={`${node.id}-type`}
                             value={node.valueType}
                             onChange={(event) =>
@@ -408,14 +391,14 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
                                 })
                             }
                             disabled={ctx.disabled}
-                            className={compactSelect}
+                            className="w-full"
                         >
                             {typeOptions.map((option) => (
-                                <option key={option.value} value={option.value}>
+                                <NativeSelectOption key={option.value} value={option.value}>
                                     {option.label}
-                                </option>
+                                </NativeSelectOption>
                             ))}
-                        </select>
+                        </NativeSelect>
                     </MiniField>
                 ) : null}
                 {renderValueControl()}
@@ -439,7 +422,7 @@ function EventRow({ node, ctx }: { node: EventDraft; ctx: BuilderContext }) {
     const eventError = hasIssue(ctx.issues, node.id, 'event');
 
     return (
-        <div className={cn('rounded-md border bg-background p-3', issues.length > 0 && 'border-destructive/60')}>
+        <div className={cn('border bg-background p-3', issues.length > 0 && 'border-destructive/60')}>
             <PredicateHeader
                 kind="Event"
                 negated={node.negated}
@@ -458,25 +441,25 @@ function EventRow({ node, ctx }: { node: EventDraft; ctx: BuilderContext }) {
                         maxLength={100}
                         disabled={ctx.disabled}
                         aria-invalid={eventError || undefined}
-                        className={cn('h-8 font-mono text-xs', eventError && 'border-destructive')}
+                        className="font-mono text-xs"
                     />
                 </MiniField>
-                <MiniField label="Occurs" htmlFor={`${node.id}-op`} className="w-28">
-                    <select
+                <MiniField label="Occurs" htmlFor={`${node.id}-op`} className="w-32">
+                    <NativeSelect
                         id={`${node.id}-op`}
                         value={node.op}
                         onChange={(event) => update({ op: event.target.value === 'lte' ? 'lte' : 'gte' })}
                         disabled={ctx.disabled}
-                        className={compactSelect}
+                        className="w-full"
                     >
                         {EVENT_OPERATORS.map((entry) => (
-                            <option key={entry.value} value={entry.value}>
+                            <NativeSelectOption key={entry.value} value={entry.value}>
                                 {entry.label}
-                            </option>
+                            </NativeSelectOption>
                         ))}
-                    </select>
+                    </NativeSelect>
                 </MiniField>
-                <MiniField label="Times" htmlFor={`${node.id}-count`} className="w-20">
+                <MiniField label="Times" htmlFor={`${node.id}-count`} className="w-24">
                     <Input
                         id={`${node.id}-count`}
                         type="number"
@@ -488,11 +471,10 @@ function EventRow({ node, ctx }: { node: EventDraft; ctx: BuilderContext }) {
                         onChange={(event) => update({ count: event.target.value })}
                         disabled={ctx.disabled}
                         aria-invalid={countError || undefined}
-                        className={cn('h-8 text-xs', countError && 'border-destructive')}
                     />
                 </MiniField>
-                <MiniField label="In the last" htmlFor={`${node.id}-window-amount`} className="w-44">
-                    <div className="flex gap-1">
+                <MiniField label="In the last" htmlFor={`${node.id}-window-amount`} className="w-48">
+                    <div className="flex gap-1.5">
                         <Input
                             id={`${node.id}-window-amount`}
                             type="number"
@@ -503,21 +485,23 @@ function EventRow({ node, ctx }: { node: EventDraft; ctx: BuilderContext }) {
                             onChange={(event) => update({ windowAmount: event.target.value })}
                             disabled={ctx.disabled}
                             aria-invalid={windowError || undefined}
-                            className={cn('h-8 w-16 text-xs', windowError && 'border-destructive')}
+                            className="w-16"
                         />
-                        <select
+                        <NativeSelect
                             aria-label="Window unit"
                             value={node.windowUnit}
-                            onChange={(event) => update({ windowUnit: event.target.value as EventDraft['windowUnit'] })}
+                            onChange={(event) =>
+                                update({ windowUnit: event.target.value as EventDraft['windowUnit'] })
+                            }
                             disabled={ctx.disabled}
-                            className={cn(compactSelect, 'flex-1')}
+                            className="min-w-0 flex-1"
                         >
                             {WINDOW_UNITS.map((unit) => (
-                                <option key={unit.value} value={unit.value}>
+                                <NativeSelectOption key={unit.value} value={unit.value}>
                                     {unit.plural}
-                                </option>
+                                </NativeSelectOption>
                             ))}
-                        </select>
+                        </NativeSelect>
                     </div>
                 </MiniField>
             </div>
@@ -568,7 +552,9 @@ function GroupCard({
         if (child.kind === 'event') {
             return <EventRow key={child.id} node={child} ctx={ctx} />;
         }
-        return <GroupCard key={child.id} group={child} depth={depth + 1} ctx={ctx} isRoot={false} />;
+        return (
+            <GroupCard key={child.id} group={child} depth={depth + 1} ctx={ctx} isRoot={false} />
+        );
     };
 
     return (
@@ -576,14 +562,16 @@ function GroupCard({
             role="group"
             aria-label={isRoot ? 'Segment rule' : 'Nested condition group'}
             className={cn(
-                'rounded-lg border bg-card',
+                'border bg-card',
                 isRoot ? 'p-3 sm:p-4' : 'border-l-2 border-l-primary/30 bg-muted/20 p-3',
                 issues.some((issue) => issue.field === 'depth') && 'border-destructive/60',
             )}
         >
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-medium text-muted-foreground">Match</span>
+                    <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                        Match
+                    </span>
                     <SegmentedToggle
                         label={isRoot ? 'Combine top-level conditions' : 'Combine nested conditions'}
                         value={group.combinator}
@@ -607,21 +595,21 @@ function GroupCard({
                         <Button
                             type="button"
                             variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                            size="icon-xs"
+                            className="text-muted-foreground hover:text-destructive"
                             aria-label="Remove group"
                             disabled={ctx.disabled}
                             onClick={() => ctx.onChange(removeNode(ctx.root, group.id))}
                         >
-                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                            <XIcon aria-hidden="true" />
                         </Button>
                     )}
                 </div>
             </div>
 
-            <div className="mt-3 space-y-2">
+            <div className="mt-3 flex flex-col gap-2">
                 {group.children.length === 0 ? (
-                    <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+                    <p className="border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
                         No conditions yet. Add an attribute, event, or nested group.
                     </p>
                 ) : (
@@ -633,37 +621,36 @@ function GroupCard({
                 <Button
                     type="button"
                     variant="outline"
-                    size="sm"
-                    className="h-7 px-2.5"
+                    size="xs"
                     disabled={!canAdd}
                     title={limitTitle}
                     onClick={() => append(newAttribute())}
                 >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Attribute
+                    <PlusIcon data-icon="inline-start" aria-hidden="true" /> Attribute
                 </Button>
                 <Button
                     type="button"
                     variant="outline"
-                    size="sm"
-                    className="h-7 px-2.5"
+                    size="xs"
                     disabled={!canAdd}
                     title={limitTitle}
                     onClick={() => append(newEvent())}
                 >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Event
+                    <PlusIcon data-icon="inline-start" aria-hidden="true" /> Event
                 </Button>
                 <Button
                     type="button"
                     variant="outline"
-                    size="sm"
-                    className="h-7 px-2.5"
+                    size="xs"
                     disabled={!canAddGroup}
                     title={
-                        depth >= RULE_LIMITS.maxDepth ? `Maximum nesting depth is ${RULE_LIMITS.maxDepth}.` : limitTitle
+                        depth >= RULE_LIMITS.maxDepth
+                            ? `Maximum nesting depth is ${RULE_LIMITS.maxDepth}.`
+                            : limitTitle
                     }
                     onClick={() => append(newGroup())}
                 >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Group
+                    <PlusIcon data-icon="inline-start" aria-hidden="true" /> Group
                 </Button>
             </div>
 
@@ -689,7 +676,7 @@ export function RuleBuilder({ root, onChange, issues = [], disabled = false }: R
     };
 
     return (
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
             <datalist id={attributeListId}>
                 {COMMON_ATTRIBUTES.map((attribute) => (
                     <option key={attribute} value={attribute} />

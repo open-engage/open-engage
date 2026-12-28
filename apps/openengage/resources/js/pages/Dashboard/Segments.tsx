@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { Plus } from 'lucide-react';
-import { toast } from 'sonner';
+import { PlusIcon } from '@phosphor-icons/react';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
@@ -22,7 +22,8 @@ import {
     DialogTitle,
 } from '../../components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
-import { Field, ProblemAlert, fieldMessage, selectClass } from '../../components/forms';
+import { Field, ProblemAlert, fieldMessage } from '../../components/forms';
+import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
 import { EmptyState, NextPage, PageHeader, StatusBadge, Ts } from '../../components/shared';
 import type { ApiErrorInfo } from '../../lib/api';
 
@@ -90,7 +91,7 @@ export default function Segments({ segments, filters }: Props) {
             >
                 {canManage ? (
                     <Button type="button" onClick={openCreate}>
-                        <Plus className="h-4 w-4" aria-hidden="true" /> New segment
+                        <PlusIcon data-icon="inline-start" aria-hidden="true" /> New segment
                     </Button>
                 ) : null}
             </PageHeader>
@@ -102,11 +103,11 @@ export default function Segments({ segments, filters }: Props) {
                 </div>
                 <div className="space-y-1">
                     <Label htmlFor="segments-kind">kind</Label>
-                    <select id="segments-kind" name="kind" defaultValue={filters?.kind ?? ''} className={selectClass}>
-                        <option value="">All kinds</option>
-                        <option value="dynamic">dynamic</option>
-                        <option value="static">static</option>
-                    </select>
+                    <NativeSelect id="segments-kind" name="kind" defaultValue={filters?.kind ?? ''} className="w-40">
+                        <NativeSelectOption value="">All kinds</NativeSelectOption>
+                        <NativeSelectOption value="dynamic">dynamic</NativeSelectOption>
+                        <NativeSelectOption value="static">static</NativeSelectOption>
+                    </NativeSelect>
                 </div>
                 <Button type="submit" variant="outline" size="sm">Filter</Button>
             </form>
@@ -168,7 +169,7 @@ export default function Segments({ segments, filters }: Props) {
             )}
 
             <Dialog open={open} onOpenChange={setOpen}>
-                <DialogContent className="max-w-3xl">
+                <DialogContent className="sm:max-w-3xl">
                     <DialogHeader>
                         <DialogTitle>New segment</DialogTitle>
                         <DialogDescription>
@@ -195,15 +196,15 @@ export default function Segments({ segments, filters }: Props) {
                             />
                         </Field>
                         <Field label="Kind" htmlFor="segment-kind" error={fieldMessage(error, 'kind')}>
-                            <select
+                            <NativeSelect
                                 id="segment-kind"
                                 value={kind}
                                 onChange={(event) => setKind(event.target.value === 'static' ? 'static' : 'dynamic')}
-                                className={selectClass}
+                                className="w-full"
                             >
-                                <option value="dynamic">dynamic (rule-based, evaluated incrementally)</option>
-                                <option value="static">static (explicit member list / CSV upload)</option>
-                            </select>
+                                <NativeSelectOption value="dynamic">dynamic (rule-based, evaluated incrementally)</NativeSelectOption>
+                                <NativeSelectOption value="static">static (explicit member list / CSV upload)</NativeSelectOption>
+                            </NativeSelect>
                         </Field>
                         {kind === 'dynamic' ? (
                             <div className="space-y-1.5">

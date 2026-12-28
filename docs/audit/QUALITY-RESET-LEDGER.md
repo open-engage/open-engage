@@ -336,3 +336,58 @@ boundaries between domain logic, state, and UI.
   - end-to-end evaluation: OR rule `country is "TR" OR country is "US"` built in the UI
     evaluated to the two matching profiles (members table shows both), proving the builder
     output drives the real segmentation engine.
+
+---
+
+## Pass 6 — shadcn/ui preset upgrade (Base UI + Phosphor, Sera style) (2026-12-28)
+
+### Setup
+- Installed the shadcn skill package: `npx skills add shadcn/ui -g -s '*'` → `shadcn` and
+  `migrate-radix-to-base` installed into `~/.agents/skills`.
+- The project had no `components.json`, so `apply` required initialization first:
+  `npx shadcn@latest init --preset becIkRR1E -y --force --no-reinstall` (Vite/Tailwind v4
+  detected; wrote `components.json`, rebuilt `resources/js/lib/utils.ts` to
+  `export { cn } from "cn"`, added `@base-ui/react`, `@phosphor-icons/react`,
+  `@fontsource-variable/raleway`, `@fontsource-variable/noto-sans`, `cn`, `shadcn`).
+- Ran the requested command: `npx shadcn@latest apply --preset becIkRR1E -y`
+  (`base-sera`, zinc base, indigo theme, radius default, Phosphor icons, Raleway +
+  Noto Sans). It regenerated all 13 existing `components/ui` wrappers and updated
+  `resources/css/app.css` (fonts, tokens, `shadcn/tailwind.css`; removed duplicate
+  `tw-animate-css` import).
+- Added the missing shadcn components via CLI: `toast`, `field`, `separator`,
+  `textarea`, `native-select`, `alert-dialog`, `empty`, `toggle-group`, `toggle`,
+  `spinner`, `checkbox`.
+
+### Refactor / old-version removal
+- Removed old UI stack: deleted `components/ui/sonner.tsx`; uninstalled `@radix-ui/*`,
+  `lucide-react`, `sonner`, `next-themes`, `clsx`, `tailwind-merge`.
+- Toast: new `lib/toast.ts` adapter over the Base UI shadcn `toast` manager; `Toaster`
+  wraps the Inertia app in `app.tsx`; all `toast.*` consumers migrated.
+- Icons: all app files import `@phosphor-icons/react`; button icons use `data-icon`
+  with no manual sizing classes.
+- Forms/primitives: `forms.tsx` uses Field/FieldLabel/FieldDescription/FieldError,
+  Alert for ProblemAlert, Textarea for JsonEditor; every raw `<select>` →
+  `NativeSelect`, every raw `<textarea>` → `Textarea`, every checkbox → `Checkbox`;
+  `selectClass`/`textareaClass` deleted.
+- Dialogs/confirmations: `confirm-dialog.tsx` rebuilt on `AlertDialog`; DashboardLayout
+  mobile sheet uses Base UI `render` trigger; link-buttons use `Button render`.
+- `RuleBuilder`/`RuleEditor`: Toggle & ToggleGroup for NOT/All-Any/Visual-JSON, Badge
+  for kind chips, NativeSelect/Label/Input/Button, Alert for JSON issues.
+- `vite.config.ts` + `vitest.config.ts`: `@` → `resources/js` alias for registry imports.
+- `components/ui/dialog.tsx`: kept `max-h-[90vh] overflow-y-auto` + `sm:max-w-lg`
+  wrapper default so tall forms scroll; call sites use `sm:max-w-*` overrides.
+- Migration reports written under `apps/openengage/.migration/` (per-component +
+  `project.md`); derived leftover count: **0 wrappers remain on Radix**.
+
+### Verification
+- `npx tsc --noEmit` clean; `npm run test:unit` **30 passed**; `npm run build` clean;
+  `npx vp check --no-fmt` → **0 errors** (only pre-existing warnings outside touched
+  code).
+- Old-stack grep across `resources/js` + `package.json`: no `lucide-react`, `@radix-ui`,
+  `sonner`, `next-themes`, `IconPlaceholder`, `asChild`, `selectClass`, raw
+  `<select>`/`<textarea>` outside `components/ui`.
+- Browser E2E (agent-browser, container): login renders new Sera theme; all 10 dashboard
+  pages render with zero page errors; New segment dialog creates a segment via visual
+  builder (NativeSelect/ToggleGroup) and shows the Base UI toast; Edit dialog saves
+  ("Segment updated." toast); AlertDialog delete confirm opens and cancels; Import
+  dialog Checkboxes toggle; Sends Templates tab switches.

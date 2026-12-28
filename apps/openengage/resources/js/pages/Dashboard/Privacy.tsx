@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { toast } from 'sonner';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
@@ -10,6 +10,7 @@ import type { Erasure, JsonObject, PageList, SessionInfo } from '../../lib/types
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
+import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { ConfirmDialog } from '../../components/confirm-dialog';
@@ -27,9 +28,6 @@ interface Props {
     erasures: PageList<Erasure>;
     session?: SessionInfo;
 }
-
-const selectClass =
-    'flex h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 type PurgeReport = {
     executed?: boolean;
@@ -265,7 +263,7 @@ export default function Privacy({ erasures }: Props) {
             </div>
 
             <Dialog open={erasureOpen} onOpenChange={setErasureOpen}>
-                <DialogContent role="alertdialog" aria-modal="true">
+                <DialogContent>
                     <DialogHeader>
                         <DialogTitle>New erasure request</DialogTitle>
                         <DialogDescription>
@@ -287,11 +285,16 @@ export default function Privacy({ erasures }: Props) {
                         </div>
                         <div className="space-y-1">
                             <Label htmlFor="erasure-reason">reason</Label>
-                            <select id="erasure-reason" value={newReason} onChange={(event) => setNewReason(event.target.value)} className={selectClass}>
-                                <option value="user_request">user_request</option>
-                                <option value="legal">legal</option>
-                                <option value="admin">admin</option>
-                            </select>
+                            <NativeSelect
+                                id="erasure-reason"
+                                value={newReason}
+                                onChange={(event) => setNewReason(event.target.value)}
+                                className="w-full"
+                            >
+                                <NativeSelectOption value="user_request">user_request</NativeSelectOption>
+                                <NativeSelectOption value="legal">legal</NativeSelectOption>
+                                <NativeSelectOption value="admin">admin</NativeSelectOption>
+                            </NativeSelect>
                         </div>
                         <div className="space-y-1">
                             <Label htmlFor="erasure-confirm">Type the user_id to confirm</Label>

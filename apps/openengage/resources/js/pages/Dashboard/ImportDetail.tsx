@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { Head, router } from '@inertiajs/react';
-import { FileDown, Play } from 'lucide-react';
-import { toast } from 'sonner';
+import { FileArrowDownIcon, PlayIcon } from '@phosphor-icons/react';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
@@ -86,7 +86,7 @@ export default function ImportDetail({ import: job, report, errors, error }: Pro
                             ) : null}
                             {canImport && job.dry_run ? (
                                 <Button size="sm" onClick={() => setRealRunOpen(true)} disabled={job.state !== 'completed' && job.state !== 'failed'}>
-                                    <Play className="h-3.5 w-3.5" aria-hidden="true" /> Start real import
+                                    <PlayIcon data-icon="inline-start" aria-hidden="true" /> Start real import
                                 </Button>
                             ) : null}
                             {canManage && (job.state === 'running' || job.state === 'pending') ? (
@@ -222,15 +222,19 @@ export default function ImportDetail({ import: job, report, errors, error }: Pro
                         </CardHeader>
                         <CardContent>
                             <div className="mb-3 flex flex-wrap gap-2">
-                                <Button asChild size="sm" variant="outline">
-                                    <a href={`/v1/imports/${job.import_id}/errors/export?format=csv`}>
-                                        <FileDown className="h-3.5 w-3.5" aria-hidden="true" /> Export errors (CSV)
-                                    </a>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    render={<a href={`/v1/imports/${job.import_id}/errors/export?format=csv`} />}
+                                >
+                                    <FileArrowDownIcon data-icon="inline-start" aria-hidden="true" /> Export errors (CSV)
                                 </Button>
-                                <Button asChild size="sm" variant="outline">
-                                    <a href={`/v1/imports/${job.import_id}/errors/export?format=jsonl`}>
-                                        <FileDown className="h-3.5 w-3.5" aria-hidden="true" /> Export errors (JSONL)
-                                    </a>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    render={<a href={`/v1/imports/${job.import_id}/errors/export?format=jsonl`} />}
+                                >
+                                    <FileArrowDownIcon data-icon="inline-start" aria-hidden="true" /> Export errors (JSONL)
                                 </Button>
                             </div>
                             {errors && errors.data.length > 0 ? (

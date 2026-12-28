@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { Plus } from 'lucide-react';
+import { PlusIcon } from '@phosphor-icons/react';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { usePermissions } from '../../lib/session';
@@ -10,6 +10,7 @@ import { ImportCreateDialog } from '../../components/import-create-dialog';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
+import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { EmptyState, NextPage, PageHeader, ShortId, StatusBadge, Ts } from '../../components/shared';
@@ -19,9 +20,6 @@ interface Props {
     filters?: Record<string, string | boolean | null>;
     session?: SessionInfo;
 }
-
-const selectClass =
-    'flex h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function Progress({ value }: { value?: number }) {
     const pct = Math.min(100, Math.max(0, value ?? 0));
@@ -54,7 +52,7 @@ export default function Imports({ imports, filters }: Props) {
             >
                 {canImport ? (
                     <Button type="button" onClick={() => setCreateOpen(true)}>
-                        <Plus className="h-4 w-4" aria-hidden="true" /> New import
+                        <PlusIcon data-icon="inline-start" aria-hidden="true" /> New import
                     </Button>
                 ) : null}
             </PageHeader>
@@ -66,11 +64,16 @@ export default function Imports({ imports, filters }: Props) {
                 </div>
                 <div className="space-y-1">
                     <Label htmlFor="imports-dry-run">dry_run</Label>
-                    <select id="imports-dry-run" name="dry_run" defaultValue={typeof filters?.dry_run === 'boolean' ? String(filters.dry_run) : ''} className={selectClass}>
-                        <option value="">Either</option>
-                        <option value="true">dry run</option>
-                        <option value="false">real run</option>
-                    </select>
+                    <NativeSelect
+                        id="imports-dry-run"
+                        name="dry_run"
+                        defaultValue={typeof filters?.dry_run === 'boolean' ? String(filters.dry_run) : ''}
+                        className="w-36"
+                    >
+                        <NativeSelectOption value="">Either</NativeSelectOption>
+                        <NativeSelectOption value="true">dry run</NativeSelectOption>
+                        <NativeSelectOption value="false">real run</NativeSelectOption>
+                    </NativeSelect>
                 </div>
                 <div className="space-y-1">
                     <Label htmlFor="imports-source">source_type</Label>

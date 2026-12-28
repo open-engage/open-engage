@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { Pencil, Play, Send, ShieldCheck, Square } from 'lucide-react';
-import { toast } from 'sonner';
+import { PaperPlaneTiltIcon, PencilSimpleIcon, PlayIcon, ShieldCheckIcon, SquareIcon } from '@phosphor-icons/react';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiGet, apiPost, apiPut } from '../../lib/api';
@@ -24,7 +24,10 @@ import {
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
-import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText, selectClass } from '../../components/forms';
+import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText } from '../../components/forms';
+import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import { Checkbox } from '../../components/ui/checkbox';
+import { Field as FieldRoot, FieldLabel } from '../../components/ui/field';
 import {
     DefinitionList,
     EmptyState,
@@ -295,15 +298,15 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                     {canManage ? (
                         <>
                             <Button type="button" variant="outline" size="sm" onClick={openEdit}>
-                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Edit
+                                <PencilSimpleIcon data-icon="inline-start" aria-hidden="true" /> Edit
                             </Button>
                             <Button type="button" variant="outline" size="sm" disabled={validateBusy} onClick={() => void validateJourney()}>
-                                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                <ShieldCheckIcon data-icon="inline-start" aria-hidden="true" />
                                 {validateBusy ? 'Validating…' : 'Validate'}
                             </Button>
                             {journey.status === 'draft' || journey.status === 'paused' ? (
                                 <Button type="button" size="sm" disabled={busyAction === 'activate'} onClick={() => void activate()}>
-                                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <PlayIcon data-icon="inline-start" aria-hidden="true" />
                                     {busyAction === 'activate' ? 'Activating…' : 'Activate'}
                                 </Button>
                             ) : null}
@@ -319,7 +322,7 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                                             setPauseOpen(true);
                                         }}
                                     >
-                                        <Square className="h-3.5 w-3.5" aria-hidden="true" /> Pause
+                                        <SquareIcon data-icon="inline-start" aria-hidden="true" /> Pause
                                     </Button>
                                     <Button
                                         type="button"
@@ -332,7 +335,7 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                                             setTriggerOpen(true);
                                         }}
                                     >
-                                        <Send className="h-3.5 w-3.5" aria-hidden="true" /> Trigger
+                                        <PaperPlaneTiltIcon data-icon="inline-start" aria-hidden="true" /> Trigger
                                     </Button>
                                 </>
                             ) : null}
@@ -538,7 +541,7 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
             </Card>
 
             <Dialog open={editOpen} onOpenChange={setEditOpen}>
-                <DialogContent className="max-w-2xl">
+                <DialogContent className="sm:max-w-2xl">
                     <DialogHeader>
                         <DialogTitle>Edit journey</DialogTitle>
                         <DialogDescription>
@@ -553,11 +556,16 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                             <Input id="edit-journey-description" value={editDescription} onChange={(event) => setEditDescription(event.target.value)} />
                         </Field>
                         <Field label="Re-entry policy" htmlFor="edit-journey-reentry" error={fieldMessage(editError, 'reentry_policy')}>
-                            <select id="edit-journey-reentry" value={editReentry} onChange={(event) => setEditReentry(event.target.value)} className={selectClass}>
-                                <option value="never">never</option>
-                                <option value="after_completion">after_completion</option>
-                                <option value="always">always</option>
-                            </select>
+                            <NativeSelect
+                                id="edit-journey-reentry"
+                                value={editReentry}
+                                onChange={(event) => setEditReentry(event.target.value)}
+                                className="w-full"
+                            >
+                                <NativeSelectOption value="never">never</NativeSelectOption>
+                                <NativeSelectOption value="after_completion">after_completion</NativeSelectOption>
+                                <NativeSelectOption value="always">always</NativeSelectOption>
+                            </NativeSelect>
                         </Field>
                         <Field label="Definition (JSON)" htmlFor="edit-journey-definition" error={editDefError ?? fieldMessage(editError, 'nodes')}>
                             <JsonEditor id="edit-journey-definition" value={editDefText} onChange={setEditDefText} rows={14} />
@@ -583,15 +591,14 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                             Pausing stops new entries and timer progression. Optionally cancel all open runs now.
                         </DialogDescription>
                     </DialogHeader>
-                    <label className="flex items-center gap-2 text-sm">
-                        <input
-                            type="checkbox"
+                    <FieldRoot orientation="horizontal" className="items-center gap-2">
+                        <Checkbox
+                            id="pause-cancel-runs"
                             checked={pauseCancelRuns}
-                            onChange={(event) => setPauseCancelRuns(event.target.checked)}
-                            className="h-4 w-4 rounded border-input"
+                            onCheckedChange={(checked) => setPauseCancelRuns(checked === true)}
                         />
-                        Cancel open runs
-                    </label>
+                        <FieldLabel htmlFor="pause-cancel-runs">Cancel open runs</FieldLabel>
+                    </FieldRoot>
                     <ProblemAlert error={pauseError} />
                     <DialogFooter>
                         <Button type="button" variant="outline" onClick={() => setPauseOpen(false)} disabled={pauseBusy}>
@@ -640,7 +647,7 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
             </Dialog>
 
             <Dialog open={runDetail !== null} onOpenChange={(open) => { if (!open) setRunDetail(null); }}>
-                <DialogContent className="max-w-2xl">
+                <DialogContent className="sm:max-w-2xl">
                     <DialogHeader>
                         <DialogTitle>Run detail</DialogTitle>
                         <DialogDescription className="break-all font-mono text-xs">{runDetail?.run_id}</DialogDescription>

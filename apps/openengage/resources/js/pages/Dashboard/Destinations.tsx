@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { Head, router } from '@inertiajs/react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { toast } from 'sonner';
+import { PencilSimpleIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiDelete, apiPatch, apiPost } from '../../lib/api';
@@ -20,10 +20,13 @@ import {
     DialogTitle,
 } from '../../components/ui/dialog';
 import { Input } from '../../components/ui/input';
+import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import { Checkbox } from '../../components/ui/checkbox';
+import { Field as FieldRoot, FieldLabel } from '../../components/ui/field';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { ConfirmDialog } from '../../components/confirm-dialog';
-import { Field, ProblemAlert, fieldMessage, selectClass } from '../../components/forms';
+import { Field, ProblemAlert, fieldMessage } from '../../components/forms';
 import { CopyButton, EmptyState, JsonView, NextPage, PageHeader, ShortId, StatusBadge, Ts } from '../../components/shared';
 
 interface Props {
@@ -52,17 +55,18 @@ function EventTypePicker({ value, onChange }: { value: string[]; onChange: (next
         onChange(value.includes(type) ? value.filter((entry) => entry !== type) : [...value, type]);
     };
     return (
-        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {EVENT_TYPES.map((type) => (
-                <label key={type} className="flex items-center gap-2 text-xs">
-                    <input
-                        type="checkbox"
+                <FieldRoot key={type} orientation="horizontal" className="items-center gap-2">
+                    <Checkbox
+                        id={`event-type-${type}`}
                         checked={value.includes(type)}
-                        onChange={() => toggle(type)}
-                        className="h-3.5 w-3.5 rounded border-input"
+                        onCheckedChange={() => toggle(type)}
                     />
-                    <code className="font-mono">{type}</code>
-                </label>
+                    <FieldLabel htmlFor={`event-type-${type}`}>
+                        <code className="font-mono">{type}</code>
+                    </FieldLabel>
+                </FieldRoot>
             ))}
         </div>
     );
@@ -262,7 +266,7 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             >
                 {canManage ? (
                     <Button type="button" onClick={openCreate}>
-                        <Plus className="h-4 w-4" aria-hidden="true" /> New destination
+                        <PlusIcon data-icon="inline-start" aria-hidden="true" /> New destination
                     </Button>
                 ) : null}
             </PageHeader>
@@ -270,11 +274,11 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             <form method="get" action="/destinations" className="mb-4 flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
                     <Label htmlFor="destinations-status">status</Label>
-                    <select id="destinations-status" name="status" defaultValue={filters?.status ?? ''} className={selectClass}>
-                        <option value="">All statuses</option>
-                        <option value="active">active</option>
-                        <option value="disabled">disabled</option>
-                    </select>
+                    <NativeSelect id="destinations-status" name="status" defaultValue={filters?.status ?? ''} className="w-40">
+                        <NativeSelectOption value="">All statuses</NativeSelectOption>
+                        <NativeSelectOption value="active">active</NativeSelectOption>
+                        <NativeSelectOption value="disabled">disabled</NativeSelectOption>
+                    </NativeSelect>
                 </div>
                 <Button type="submit" variant="outline" size="sm">Filter</Button>
             </form>
@@ -315,7 +319,7 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                                             {destination.status === 'active' ? 'Disable' : 'Enable'}
                                                         </Button>
                                                         <Button type="button" size="sm" variant="outline" onClick={() => openEdit(destination)}>
-                                                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Edit
+                                                            <PencilSimpleIcon data-icon="inline-start" aria-hidden="true" /> Edit
                                                         </Button>
                                                         <Button
                                                             type="button"
@@ -327,7 +331,7 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                                                 setDeleteTarget(destination);
                                                             }}
                                                         >
-                                                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
+                                                            <TrashIcon data-icon="inline-start" aria-hidden="true" /> Delete
                                                         </Button>
                                                     </>
                                                 ) : null}
@@ -433,7 +437,7 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             )}
 
             <Dialog open={formOpen} onOpenChange={setFormOpen}>
-                <DialogContent className="max-w-2xl">
+                <DialogContent className="sm:max-w-2xl">
                     <DialogHeader>
                         <DialogTitle>{editTarget ? 'Edit destination' : 'New destination'}</DialogTitle>
                         <DialogDescription>

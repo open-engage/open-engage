@@ -1,14 +1,15 @@
 import * as React from 'react';
 
 import { Link, usePage } from '@inertiajs/react';
-import { Check, Copy, Info } from 'lucide-react';
-import { toast } from 'sonner';
+import { CheckIcon, CopyIcon, InfoIcon, WarningCircleIcon } from '@phosphor-icons/react';
 
 import { cn } from '../lib/utils';
+import { toast } from '../lib/toast';
 import type { ErrorInfo } from '../lib/types';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './ui/empty';
 
 export function PageHeader({
     title,
@@ -22,7 +23,11 @@ export function PageHeader({
     return (
         <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
             <div>
-                <h1 id="page-heading" tabIndex={-1} className="text-2xl font-semibold tracking-tight outline-none">
+                <h1
+                    id="page-heading"
+                    tabIndex={-1}
+                    className="font-heading text-2xl font-semibold tracking-wider uppercase outline-none"
+                >
                     {title}
                 </h1>
                 {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
@@ -86,17 +91,22 @@ export function StatusBadge({ value }: { value?: string | null }) {
 
 export function EmptyState({ title, message }: { title: string; message: React.ReactNode }) {
     return (
-        <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center">
-            <Info className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
-            <p className="font-medium">{title}</p>
-            <div className="max-w-md text-sm text-muted-foreground">{message}</div>
-        </div>
+        <Empty className="border border-dashed">
+            <EmptyHeader>
+                <EmptyMedia variant="icon">
+                    <InfoIcon />
+                </EmptyMedia>
+                <EmptyTitle>{title}</EmptyTitle>
+                <EmptyDescription>{message}</EmptyDescription>
+            </EmptyHeader>
+        </Empty>
     );
 }
 
 export function ErrorState({ error }: { error: ErrorInfo }) {
     return (
         <Alert variant="destructive">
+            <WarningCircleIcon aria-hidden="true" />
             <AlertTitle>
                 {error.title ?? 'Request failed'}
                 {error.status ? ` (${error.status})` : ''}
@@ -130,7 +140,7 @@ export function JsonView({ value, label = 'Details (JSON)' }: { value: unknown; 
             <summary className="cursor-pointer text-sm text-primary underline-offset-4 hover:underline">
                 {label}
             </summary>
-            <pre className="mt-2 max-h-96 overflow-auto rounded-md border bg-muted/50 p-3 text-xs">
+            <pre className="mt-2 max-h-96 overflow-auto border bg-muted/50 p-3 text-xs">
                 {JSON.stringify(value, null, 2)}
             </pre>
         </details>
@@ -152,7 +162,11 @@ export function CopyButton({ value, label = 'Copy', className }: { value: string
     };
     return (
         <Button type="button" variant="ghost" size="sm" onClick={() => void copy()} className={className}>
-            {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+            {copied ? (
+                <CheckIcon data-icon="inline-start" aria-hidden="true" />
+            ) : (
+                <CopyIcon data-icon="inline-start" aria-hidden="true" />
+            )}
             {label}
         </Button>
     );
@@ -188,10 +202,8 @@ export function NextPage({ nextCursor, label = 'Next page' }: { nextCursor?: str
     const href = `${url.pathname}?${url.searchParams.toString()}`;
     return (
         <div className="mt-4 flex justify-end">
-            <Button asChild variant="outline">
-                <Link href={href} preserveScroll>
-                    {label}
-                </Link>
+            <Button variant="outline" render={<Link href={href} preserveScroll />}>
+                {label}
             </Button>
         </div>
     );

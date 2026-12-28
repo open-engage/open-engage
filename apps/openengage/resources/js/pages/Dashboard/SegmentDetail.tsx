@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { Download, Pencil, RefreshCw, Trash2, Upload } from 'lucide-react';
-import { toast } from 'sonner';
+import { ArrowsClockwiseIcon, DownloadSimpleIcon, PencilSimpleIcon, TrashIcon, UploadSimpleIcon } from '@phosphor-icons/react';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiDelete, apiGet, apiPatch, apiPost, apiText } from '../../lib/api';
@@ -307,7 +307,7 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                             {canManage ? (
                                 <>
                                     <Button type="button" variant="outline" size="sm" onClick={openEdit}>
-                                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Edit
+                                        <PencilSimpleIcon data-icon="inline-start" aria-hidden="true" /> Edit
                                     </Button>
                                     {isDynamic ? (
                                         <>
@@ -344,7 +344,7 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                                 setUploadOpen(true);
                                             }}
                                         >
-                                            <Upload className="h-3.5 w-3.5" aria-hidden="true" /> Upload CSV
+                                            <UploadSimpleIcon data-icon="inline-start" aria-hidden="true" /> Upload CSV
                                         </Button>
                                     )}
                                     <Button
@@ -354,7 +354,7 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                         disabled={working !== null}
                                         onClick={() => void startExport()}
                                     >
-                                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <DownloadSimpleIcon data-icon="inline-start" aria-hidden="true" />
                                         {working === 'export' ? 'Exporting…' : 'Export CSV'}
                                     </Button>
                                     <Button
@@ -366,7 +366,7 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                             setDeleteOpen(true);
                                         }}
                                     >
-                                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
+                                        <TrashIcon data-icon="inline-start" aria-hidden="true" /> Delete
                                     </Button>
                                 </>
                             ) : null}
@@ -438,7 +438,7 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                         disabled={working !== null}
                                         onClick={() => void refreshPreview()}
                                     >
-                                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh
+                                        <ArrowsClockwiseIcon data-icon="inline-start" aria-hidden="true" /> Refresh
                                     </Button>
                                 </div>
                             </CardHeader>
@@ -570,7 +570,7 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                     </Card>
 
                     <Dialog open={editOpen} onOpenChange={setEditOpen}>
-                        <DialogContent className="max-w-3xl">
+                        <DialogContent className="sm:max-w-3xl">
                             <DialogHeader>
                                 <DialogTitle>Edit segment</DialogTitle>
                                 <DialogDescription>

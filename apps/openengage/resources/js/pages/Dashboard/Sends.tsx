@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { Plus, Send } from 'lucide-react';
-import { toast } from 'sonner';
+import { PaperPlaneTiltIcon, PlusIcon } from '@phosphor-icons/react';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiGet, apiPost } from '../../lib/api';
@@ -23,7 +23,9 @@ import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
-import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText, selectClass, textareaClass } from '../../components/forms';
+import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText } from '../../components/forms';
+import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import { Textarea } from '../../components/ui/textarea';
 import { EmptyState, JsonView, NextPage, PageHeader, ShortId, StatusBadge, Ts } from '../../components/shared';
 
 interface Props {
@@ -123,7 +125,7 @@ function TemplateFormDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-2xl">
+            <DialogContent className="sm:max-w-2xl">
                 <DialogHeader>
                     <DialogTitle>New template</DialogTitle>
                     <DialogDescription>
@@ -136,10 +138,15 @@ function TemplateFormDialog({
                             <Input id="tpl-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} required />
                         </Field>
                         <Field label="Channel" htmlFor="tpl-channel" error={fieldMessage(error, 'channel')}>
-                            <select id="tpl-channel" value={channel} onChange={(event) => setChannel(event.target.value === 'sms' ? 'sms' : 'email')} className={selectClass}>
-                                <option value="email">email</option>
-                                <option value="sms">sms</option>
-                            </select>
+                            <NativeSelect
+                                id="tpl-channel"
+                                value={channel}
+                                onChange={(event) => setChannel(event.target.value === 'sms' ? 'sms' : 'email')}
+                                className="w-full"
+                            >
+                                <NativeSelectOption value="email">email</NativeSelectOption>
+                                <NativeSelectOption value="sms">sms</NativeSelectOption>
+                            </NativeSelect>
                         </Field>
                     </div>
                     {channel === 'email' ? (
@@ -161,12 +168,12 @@ function TemplateFormDialog({
                         </>
                     ) : null}
                     <Field label={channel === 'email' ? 'Body (HTML/text)' : 'Body (SMS text)'} htmlFor="tpl-body" error={fieldMessage(error, 'body')}>
-                        <textarea
+                        <Textarea
                             id="tpl-body"
                             value={body}
                             onChange={(event) => setBody(event.target.value)}
                             rows={8}
-                            className={textareaClass}
+                            className="resize-y"
                             required
                         />
                     </Field>
@@ -339,7 +346,7 @@ export default function Sends({ sends, filters }: Props) {
             >
                 {canManage ? (
                     <Button type="button" onClick={openSend}>
-                        <Send className="h-4 w-4" aria-hidden="true" /> Send message
+                        <PaperPlaneTiltIcon data-icon="inline-start" aria-hidden="true" /> Send message
                     </Button>
                 ) : null}
             </PageHeader>
@@ -356,22 +363,22 @@ export default function Sends({ sends, filters }: Props) {
                             <Label htmlFor="sends-user">user_id</Label>
                             <Input id="sends-user" name="user_id" defaultValue={filters?.user_id ?? ''} placeholder="usr_…" className="w-60 font-mono text-xs" />
                         </div>
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                             <Label htmlFor="sends-status">status</Label>
-                            <select id="sends-status" name="status" defaultValue={filters?.status ?? ''} className={selectClass}>
-                                <option value="">All statuses</option>
+                            <NativeSelect id="sends-status" name="status" defaultValue={filters?.status ?? ''} className="w-44">
+                                <NativeSelectOption value="">All statuses</NativeSelectOption>
                                 {LEDGER_STATUSES.map((status) => (
-                                    <option key={status} value={status}>{status}</option>
+                                    <NativeSelectOption key={status} value={status}>{status}</NativeSelectOption>
                                 ))}
-                            </select>
+                            </NativeSelect>
                         </div>
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                             <Label htmlFor="sends-channel">channel</Label>
-                            <select id="sends-channel" name="channel" defaultValue={filters?.channel ?? ''} className={selectClass}>
-                                <option value="">All channels</option>
-                                <option value="email">email</option>
-                                <option value="sms">sms</option>
-                            </select>
+                            <NativeSelect id="sends-channel" name="channel" defaultValue={filters?.channel ?? ''} className="w-40">
+                                <NativeSelectOption value="">All channels</NativeSelectOption>
+                                <NativeSelectOption value="email">email</NativeSelectOption>
+                                <NativeSelectOption value="sms">sms</NativeSelectOption>
+                            </NativeSelect>
                         </div>
                         <div className="space-y-1">
                             <Label htmlFor="sends-journey">journey_id</Label>
@@ -481,7 +488,7 @@ export default function Sends({ sends, filters }: Props) {
                                 </div>
                                 {canManage ? (
                                     <Button type="button" size="sm" onClick={() => setTemplateFormOpen(true)}>
-                                        <Plus className="h-3.5 w-3.5" aria-hidden="true" /> New template
+                                        <PlusIcon data-icon="inline-start" aria-hidden="true" /> New template
                                     </Button>
                                 ) : null}
                             </div>
@@ -548,7 +555,7 @@ export default function Sends({ sends, filters }: Props) {
             />
 
             <Dialog open={sendOpen} onOpenChange={setSendOpen}>
-                <DialogContent className="max-w-xl">
+                <DialogContent className="sm:max-w-xl">
                     <DialogHeader>
                         <DialogTitle>Send message</DialogTitle>
                         <DialogDescription>
@@ -567,7 +574,7 @@ export default function Sends({ sends, filters }: Props) {
                             />
                         </Field>
                         <Field label="Template" htmlFor="send-template" error={fieldMessage(sendError, 'template_id')}>
-                            <select
+                            <NativeSelect
                                 id="send-template"
                                 value={sendTemplateId}
                                 onChange={(event) => {
@@ -578,16 +585,16 @@ export default function Sends({ sends, filters }: Props) {
                                         setSendChannel(found.channel === 'sms' ? 'sms' : 'email');
                                     }
                                 }}
-                                className={selectClass}
+                                className="w-full"
                                 required
                             >
-                                <option value="">Select a template…</option>
+                                <NativeSelectOption value="">Select a template…</NativeSelectOption>
                                 {(templates ?? []).map((template) => (
-                                    <option key={template.template_id} value={template.template_id}>
+                                    <NativeSelectOption key={template.template_id} value={template.template_id}>
                                         {template.name} ({template.channel}{template.subject ? ` — ${template.subject}` : ''})
-                                    </option>
+                                    </NativeSelectOption>
                                 ))}
-                            </select>
+                            </NativeSelect>
                         </Field>
                         {selectedSendTemplate ? (
                             <p className="text-xs text-muted-foreground">
@@ -601,10 +608,15 @@ export default function Sends({ sends, filters }: Props) {
                             error={fieldMessage(sendError, 'channel')}
                             hint={selectedSendTemplate ? 'Must match the template channel.' : undefined}
                         >
-                            <select id="send-channel" value={sendChannel} onChange={(event) => setSendChannel(event.target.value === 'sms' ? 'sms' : 'email')} className={selectClass}>
-                                <option value="email">email</option>
-                                <option value="sms">sms</option>
-                            </select>
+                            <NativeSelect
+                                id="send-channel"
+                                value={sendChannel}
+                                onChange={(event) => setSendChannel(event.target.value === 'sms' ? 'sms' : 'email')}
+                                className="w-full"
+                            >
+                                <NativeSelectOption value="email">email</NativeSelectOption>
+                                <NativeSelectOption value="sms">sms</NativeSelectOption>
+                            </NativeSelect>
                         </Field>
                         <Field label="Template data (JSON object)" htmlFor="send-data" error={sendDataError ?? fieldMessage(sendError, 'data')}>
                             <JsonEditor id="send-data" value={sendDataText} onChange={setSendDataText} rows={5} />
@@ -626,7 +638,7 @@ export default function Sends({ sends, filters }: Props) {
             </Dialog>
 
             <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-                <DialogContent className="max-w-xl">
+                <DialogContent className="sm:max-w-xl">
                     <DialogHeader>
                         <DialogTitle>Preview template{previewTemplate ? `: ${previewTemplate.name}` : ''}</DialogTitle>
                         <DialogDescription>

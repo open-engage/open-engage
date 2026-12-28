@@ -2,6 +2,9 @@ import '../css/app.css';
 import type { ComponentType } from 'react';
 
 import { createInertiaApp, router } from '@inertiajs/react';
+import { createRoot } from 'react-dom/client';
+
+import { Toaster } from './components/ui/toast';
 
 type PageModule = { default: ComponentType<Record<string, unknown>> };
 
@@ -52,5 +55,12 @@ void createInertiaApp({
             throw new Error(`Inertia page not found: ${name}`);
         }
         return page.default;
+    },
+    setup({ el, App, props }) {
+        createRoot(el).render(
+            <Toaster>
+                <App {...props} />
+            </Toaster>,
+        );
     },
 });

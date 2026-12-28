@@ -1,10 +1,12 @@
 import * as React from 'react';
 
-import { AlertCircle } from 'lucide-react';
+import { WarningCircleIcon } from '@phosphor-icons/react';
 
+import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Button } from './ui/button';
+import { Field as FieldRoot, FieldDescription, FieldError, FieldLabel } from './ui/field';
+import { Textarea } from './ui/textarea';
 import type { ApiErrorInfo } from '../lib/api';
-import { cn } from '../lib/utils';
 
 /** Label + control + hint/error wrapper for dialog and inline forms. */
 export function Field({
@@ -23,19 +25,15 @@ export function Field({
     className?: string;
 }) {
     return (
-        <div className={cn('flex flex-col gap-1.5', className)}>
-            <label htmlFor={htmlFor} className="text-sm font-medium leading-none">
-                {label}
-            </label>
+        <FieldRoot data-invalid={error ? true : undefined} className={className}>
+            <FieldLabel htmlFor={htmlFor}>{label}</FieldLabel>
             {children}
             {error ? (
-                <p role="alert" className="text-xs text-destructive">
-                    {error}
-                </p>
+                <FieldError>{error}</FieldError>
             ) : hint ? (
-                <p className="text-xs text-muted-foreground">{hint}</p>
+                <FieldDescription>{hint}</FieldDescription>
             ) : null}
-        </div>
+        </FieldRoot>
     );
 }
 
@@ -54,18 +52,13 @@ export function ProblemAlert({ error }: { error?: ApiErrorInfo | null }) {
         (entry) => entry.message && entry.message !== detail,
     );
     return (
-        <div
-            role="alert"
-            className="flex gap-2 rounded-md border border-destructive/50 bg-destructive/5 px-3 py-2 text-sm text-destructive"
-        >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <div className="space-y-1">
-                <p>{detail}</p>
-                {error.code ? (
-                    <p className="font-mono text-xs opacity-80">{error.code}</p>
-                ) : null}
+        <Alert variant="destructive">
+            <WarningCircleIcon aria-hidden="true" />
+            <AlertTitle>{detail}</AlertTitle>
+            <AlertDescription>
+                {error.code ? <p className="font-mono text-xs opacity-80">{error.code}</p> : null}
                 {fields.length > 0 ? (
-                    <ul className="list-disc space-y-0.5 pl-4 text-xs">
+                    <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-4 text-xs">
                         {fields.map((entry, index) => (
                             <li key={`${entry.field ?? ''}-${index}`}>
                                 {entry.field ? <code className="font-mono">{entry.field}</code> : null}{' '}
@@ -74,8 +67,8 @@ export function ProblemAlert({ error }: { error?: ApiErrorInfo | null }) {
                         ))}
                     </ul>
                 ) : null}
-            </div>
-        </div>
+            </AlertDescription>
+        </Alert>
     );
 }
 
@@ -132,8 +125,8 @@ export function JsonEditor({
         }
     };
     return (
-        <div className="space-y-1">
-            <textarea
+        <div className="flex flex-col gap-1.5">
+            <Textarea
                 id={id}
                 aria-label={ariaLabel}
                 value={value}
@@ -141,11 +134,8 @@ export function JsonEditor({
                 rows={rows}
                 spellCheck={false}
                 placeholder={placeholder}
-                className={cn(
-                    'w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    error ? 'border-destructive' : '',
-                )}
+                aria-invalid={error ? true : undefined}
+                className="resize-y font-mono text-xs"
             />
             <div className="flex items-center justify-between gap-2">
                 {error ? (
@@ -162,9 +152,3 @@ export function JsonEditor({
         </div>
     );
 }
-
-export const selectClass =
-    'flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
-
-export const textareaClass =
-    'w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';

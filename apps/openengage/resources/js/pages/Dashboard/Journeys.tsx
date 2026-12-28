@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { Plus } from 'lucide-react';
-import { toast } from 'sonner';
+import { PlusIcon } from '@phosphor-icons/react';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
@@ -23,7 +23,8 @@ import {
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
-import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText, selectClass } from '../../components/forms';
+import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText } from '../../components/forms';
+import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
 import { EmptyState, NextPage, PageHeader, StatusBadge, Ts } from '../../components/shared';
 
 interface Props {
@@ -99,7 +100,7 @@ export default function Journeys({ journeys, filters }: Props) {
             >
                 {canManage ? (
                     <Button type="button" onClick={openCreate}>
-                        <Plus className="h-4 w-4" aria-hidden="true" /> New journey
+                        <PlusIcon data-icon="inline-start" aria-hidden="true" /> New journey
                     </Button>
                 ) : null}
             </PageHeader>
@@ -107,13 +108,13 @@ export default function Journeys({ journeys, filters }: Props) {
             <form method="get" action="/journeys" className="mb-4 flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
                     <Label htmlFor="journeys-status">status</Label>
-                    <select id="journeys-status" name="status" defaultValue={filters?.status ?? ''} className={selectClass}>
-                        <option value="">All statuses</option>
-                        <option value="draft">draft</option>
-                        <option value="active">active</option>
-                        <option value="paused">paused</option>
-                        <option value="archived">archived</option>
-                    </select>
+                    <NativeSelect id="journeys-status" name="status" defaultValue={filters?.status ?? ''} className="w-40">
+                        <NativeSelectOption value="">All statuses</NativeSelectOption>
+                        <NativeSelectOption value="draft">draft</NativeSelectOption>
+                        <NativeSelectOption value="active">active</NativeSelectOption>
+                        <NativeSelectOption value="paused">paused</NativeSelectOption>
+                        <NativeSelectOption value="archived">archived</NativeSelectOption>
+                    </NativeSelect>
                 </div>
                 <Button type="submit" variant="outline" size="sm">Filter</Button>
             </form>
@@ -175,7 +176,7 @@ export default function Journeys({ journeys, filters }: Props) {
             )}
 
             <Dialog open={open} onOpenChange={setOpen}>
-                <DialogContent className="max-w-2xl">
+                <DialogContent className="sm:max-w-2xl">
                     <DialogHeader>
                         <DialogTitle>New journey</DialogTitle>
                         <DialogDescription>
@@ -190,11 +191,16 @@ export default function Journeys({ journeys, filters }: Props) {
                             <Input id="journey-description" value={description} onChange={(event) => setDescription(event.target.value)} />
                         </Field>
                         <Field label="Re-entry policy" htmlFor="journey-reentry" error={fieldMessage(error, 'reentry_policy')}>
-                            <select id="journey-reentry" value={reentry} onChange={(event) => setReentry(event.target.value)} className={selectClass}>
+                            <NativeSelect
+                                id="journey-reentry"
+                                value={reentry}
+                                onChange={(event) => setReentry(event.target.value)}
+                                className="w-full"
+                            >
                                 {REENTRY_OPTIONS.map((option) => (
-                                    <option key={option.value} value={option.value}>{option.label}</option>
+                                    <NativeSelectOption key={option.value} value={option.value}>{option.label}</NativeSelectOption>
                                 ))}
-                            </select>
+                            </NativeSelect>
                         </Field>
                         <Field
                             label="Definition (JSON)"

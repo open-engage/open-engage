@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { toast } from 'sonner';
+import { toast } from '../lib/toast';
 
 import { apiUpload } from '../lib/api';
 import type { ApiErrorInfo } from '../lib/api';
@@ -16,6 +16,9 @@ import {
     DialogTitle,
 } from './ui/dialog';
 import { Input } from './ui/input';
+import { Textarea } from './ui/textarea';
+import { Checkbox } from './ui/checkbox';
+import { Field as FieldRoot, FieldLabel } from './ui/field';
 import { Field, ProblemAlert, fieldMessage } from './forms';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -131,7 +134,7 @@ export function ImportCreateDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
+            <DialogContent className="sm:max-w-3xl">
                 <DialogHeader>
                     <DialogTitle>{fixedDryRunId ? 'Start real import from dry run' : 'New import'}</DialogTitle>
                     <DialogDescription>
@@ -161,53 +164,57 @@ export function ImportCreateDialog({
                         hint="Identifiers, attributes (PII flagged), events, dedupe, chunking, error handling and parity checks."
                         error={fieldMessage(error, 'mapping')}
                     >
-                        <textarea
+                        <Textarea
                             id="import-mapping"
                             value={mappingText}
                             onChange={(event) => setMappingText(event.target.value)}
                             rows={10}
                             spellCheck={false}
-                            className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="resize-y font-mono text-xs"
                         />
                     </Field>
-                    <div className="grid grid-cols-1 gap-4 rounded-md border p-3 sm:grid-cols-2">
-                        <label className="flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
+                    <div className="grid grid-cols-1 gap-3 border p-3 sm:grid-cols-2">
+                        <FieldRoot orientation="horizontal" className="items-center gap-2">
+                            <Checkbox
+                                id="import-dry-run"
                                 checked={dryRun}
-                                onChange={(event) => setDryRun(event.target.checked)}
+                                onCheckedChange={(checked) => setDryRun(checked === true)}
                                 disabled={Boolean(fixedDryRunId)}
-                                className="h-4 w-4 rounded border-input"
                             />
-                            dry_run (no writes; produces a pass/fail report)
-                        </label>
-                        <label className="flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
+                            <FieldLabel htmlFor="import-dry-run">
+                                dry_run (no writes; produces a pass/fail report)
+                            </FieldLabel>
+                        </FieldRoot>
+                        <FieldRoot orientation="horizontal" className="items-center gap-2">
+                            <Checkbox
+                                id="import-allow-errors"
                                 checked={allowErrors}
-                                onChange={(event) => setAllowErrors(event.target.checked)}
-                                className="h-4 w-4 rounded border-input"
+                                onCheckedChange={(checked) => setAllowErrors(checked === true)}
                             />
-                            allow_errors (real run proceeds even if dry run failed)
-                        </label>
-                        <label className="flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
+                            <FieldLabel htmlFor="import-allow-errors">
+                                allow_errors (real run proceeds even if dry run failed)
+                            </FieldLabel>
+                        </FieldRoot>
+                        <FieldRoot orientation="horizontal" className="items-center gap-2">
+                            <Checkbox
+                                id="import-backfill"
                                 checked={backfill}
-                                onChange={(event) => setBackfill(event.target.checked)}
-                                className="h-4 w-4 rounded border-input"
+                                onCheckedChange={(checked) => setBackfill(checked === true)}
                             />
-                            backfill (accept historical timestamps)
-                        </label>
-                        <label className="flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
+                            <FieldLabel htmlFor="import-backfill">
+                                backfill (accept historical timestamps)
+                            </FieldLabel>
+                        </FieldRoot>
+                        <FieldRoot orientation="horizontal" className="items-center gap-2">
+                            <Checkbox
+                                id="import-suppress"
                                 checked={suppressTriggers}
-                                onChange={(event) => setSuppressTriggers(event.target.checked)}
-                                className="h-4 w-4 rounded border-input"
+                                onCheckedChange={(checked) => setSuppressTriggers(checked === true)}
                             />
-                            suppress_triggers (no journey triggers during import)
-                        </label>
+                            <FieldLabel htmlFor="import-suppress">
+                                suppress_triggers (no journey triggers during import)
+                            </FieldLabel>
+                        </FieldRoot>
                     </div>
                     {!dryRun ? (
                         <Field

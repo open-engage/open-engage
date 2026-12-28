@@ -1,9 +1,10 @@
 import * as React from 'react';
 
-import { Blocks, Braces } from 'lucide-react';
+import { BracketsCurlyIcon, SquaresFourIcon, WarningCircleIcon } from '@phosphor-icons/react';
 
+import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
+import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
 import { JsonEditor } from '../forms';
-import { cn } from '../../lib/utils';
 import { summarizeDraft } from '../../lib/segmentRule/model';
 import { RuleBuilder } from './RuleBuilder';
 import type { RuleComposer, RuleEditorMode } from '../../lib/segmentRule/useRuleComposer';
@@ -35,48 +36,51 @@ export function RuleEditor({ composer, disabled = false }: RuleEditorProps) {
         }
         return messages;
     }, [composer.issues]);
-    const unsupportedJson = composer.mode === 'json' && !composer.jsonSupported && composer.jsonError === null;
-    const visualDisabled = disabled || (composer.mode === 'json' && !composer.jsonSupported);
+    const unsupportedJson =
+        composer.mode === 'json' && !composer.jsonSupported && composer.jsonError === null;
+    const visualDisabled =
+        disabled || (composer.mode === 'json' && !composer.jsonSupported);
 
     return (
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <div
-                    role="group"
+                <ToggleGroup
                     aria-label="Rule editor mode"
-                    className="inline-flex rounded-md border border-input bg-background p-0.5 shadow-sm"
+                    value={[composer.mode]}
+                    onValueChange={(next) => {
+                        const selected = next[0];
+                        if (!selected) {
+                            return;
+                        }
+                        if (selected === 'visual' && visualDisabled) {
+                            return;
+                        }
+                        composer.setMode(selected as RuleEditorMode);
+                    }}
+                    variant="outline"
+                    size="sm"
+                    spacing={0}
                 >
-                    {MODES.map((entry) => {
-                        const active = composer.mode === entry.value;
-                        return (
-                            <button
-                                key={entry.value}
-                                type="button"
-                                aria-pressed={active}
-                                disabled={entry.value === 'visual' ? visualDisabled : disabled}
-                                title={
-                                    entry.value === 'visual' && visualDisabled && !disabled
-                                        ? 'This rule uses Rule IR features outside the visual builder.'
-                                        : undefined
-                                }
-                                onClick={() => composer.setMode(entry.value)}
-                                className={cn(
-                                    'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50',
-                                    active
-                                        ? 'bg-primary text-primary-foreground shadow-sm'
-                                        : 'text-muted-foreground hover:text-foreground',
-                                )}
-                            >
-                                {entry.value === 'visual' ? (
-                                    <Blocks className="h-3.5 w-3.5" aria-hidden="true" />
-                                ) : (
-                                    <Braces className="h-3.5 w-3.5" aria-hidden="true" />
-                                )}
-                                {entry.label}
-                            </button>
-                        );
-                    })}
-                </div>
+                    {MODES.map((entry) => (
+                        <ToggleGroupItem
+                            key={entry.value}
+                            value={entry.value}
+                            disabled={entry.value === 'visual' ? visualDisabled : disabled}
+                            title={
+                                entry.value === 'visual' && visualDisabled && !disabled
+                                    ? 'This rule uses Rule IR features outside the visual builder.'
+                                    : undefined
+                            }
+                        >
+                            {entry.value === 'visual' ? (
+                                <SquaresFourIcon data-icon="inline-start" aria-hidden="true" />
+                            ) : (
+                                <BracketsCurlyIcon data-icon="inline-start" aria-hidden="true" />
+                            )}
+                            {entry.label}
+                        </ToggleGroupItem>
+                    ))}
+                </ToggleGroup>
                 <span className="text-xs text-muted-foreground">
                     {composer.mode === 'visual'
                         ? 'Build with controls, or switch to JSON for Rule IR v1.'
@@ -92,7 +96,7 @@ export function RuleEditor({ composer, disabled = false }: RuleEditorProps) {
                     disabled={disabled}
                 />
             ) : (
-                <div className="space-y-2">
+                <div className="flex flex-col gap-2">
                     <JsonEditor
                         id={`${editorId}-json`}
                         value={composer.jsonText}
@@ -102,29 +106,31 @@ export function RuleEditor({ composer, disabled = false }: RuleEditorProps) {
                         ariaLabel="Rule (JSON, Rule IR v1)"
                     />
                     {unsupportedJson ? (
-                        <p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                            This rule uses Rule IR features outside the visual builder. It will be saved exactly as
-                            written and validated by the server.
+                        <p className="border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                            This rule uses Rule IR features outside the visual builder. It will be
+                            saved exactly as written and validated by the server.
                         </p>
                     ) : null}
                     {jsonIssues.length > 0 ? (
-                        <div
-                            role="alert"
-                            className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
-                        >
-                            <p className="font-medium">Fix these rule issues before saving:</p>
-                            <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                                {jsonIssues.map((message) => (
-                                    <li key={message}>{message}</li>
-                                ))}
-                            </ul>
-                        </div>
+                        <Alert variant="destructive">
+                            <WarningCircleIcon aria-hidden="true" />
+                            <AlertTitle>Fix these rule issues before saving</AlertTitle>
+                            <AlertDescription>
+                                <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-4 text-xs">
+                                    {jsonIssues.map((message) => (
+                                        <li key={message}>{message}</li>
+                                    ))}
+                                </ul>
+                            </AlertDescription>
+                        </Alert>
                     ) : null}
                 </div>
             )}
 
-            <div className="rounded-md border bg-muted/30 px-3 py-2">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Reads as</p>
+            <div className="border bg-muted/30 px-3 py-2">
+                <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+                    Reads as
+                </p>
                 <p className="mt-0.5 text-sm leading-relaxed">
                     {unsupportedJson
                         ? 'Saved as raw Rule IR JSON; the server validates this shape.'

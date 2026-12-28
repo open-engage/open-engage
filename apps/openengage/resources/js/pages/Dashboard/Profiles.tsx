@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { Head, router } from '@inertiajs/react';
-import { Search } from 'lucide-react';
+import { MagnifyingGlassIcon } from '@phosphor-icons/react';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { Button } from '../../components/ui/button';
@@ -59,7 +59,7 @@ export default function Profiles() {
                                 />
                             </div>
                             <Button type="submit">
-                                <Search className="h-4 w-4" aria-hidden="true" />
+                                <MagnifyingGlassIcon data-icon="inline-start" aria-hidden="true" />
                                 Look up
                             </Button>
                         </div>

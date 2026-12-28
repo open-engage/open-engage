@@ -1,16 +1,18 @@
 import * as React from 'react';
 
-import { Button } from './ui/button';
 import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-} from './ui/dialog';
+    AlertDialog,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from './ui/alert-dialog';
+import { Alert, AlertDescription } from './ui/alert';
+import { Button } from './ui/button';
 import { Input } from './ui/input';
-import { Label } from './ui/label';
+import { Field } from './forms';
 
 interface ConfirmDialogProps {
     open: boolean;
@@ -39,7 +41,6 @@ export function ConfirmDialog({
     onConfirm,
 }: ConfirmDialogProps) {
     const [typed, setTyped] = React.useState('');
-    const cancelRef = React.useRef<HTMLButtonElement>(null);
 
     React.useEffect(() => {
         if (open) {
@@ -50,63 +51,48 @@ export function ConfirmDialog({
     const armed = !expectedText || typed === expectedText;
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent
-                role="alertdialog"
-                aria-modal="true"
-                onOpenAutoFocus={(event) => {
-                    event.preventDefault();
-                    cancelRef.current?.focus();
-                }}
-            >
-                <DialogHeader>
-                    <DialogTitle>{title}</DialogTitle>
-                    <DialogDescription asChild>
-                        <div>{description}</div>
-                    </DialogDescription>
-                </DialogHeader>
+        <AlertDialog open={open} onOpenChange={onOpenChange}>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>{title}</AlertDialogTitle>
+                    <AlertDialogDescription>{description}</AlertDialogDescription>
+                </AlertDialogHeader>
 
                 {expectedText ? (
-                    <div className="space-y-2">
-                        <Label htmlFor="confirm-type-input">
-                            {expectedHint ?? `Type ${expectedText} to confirm`}
-                        </Label>
+                    <Field
+                        label={expectedHint ?? `Type ${expectedText} to confirm`}
+                        htmlFor="confirm-type-input"
+                        hint={
+                            <>
+                                Type <code className="font-mono">{expectedText}</code> exactly (case-sensitive)
+                                to enable the button.
+                            </>
+                        }
+                    >
                         <Input
                             id="confirm-type-input"
                             value={typed}
                             onChange={(event) => setTyped(event.target.value)}
                             autoComplete="off"
                             autoCorrect="off"
-                            aria-describedby="confirm-type-hint"
                             placeholder={expectedText}
                         />
-                        <p id="confirm-type-hint" className="text-xs text-muted-foreground">
-                            Type <code className="font-mono">{expectedText}</code> exactly (case-sensitive) to
-                            enable the button.
-                        </p>
-                    </div>
+                    </Field>
                 ) : null}
 
                 {error ? (
-                    <p role="alert" className="rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">
-                        {error}
-                    </p>
+                    <Alert variant="destructive">
+                        <AlertDescription>{error}</AlertDescription>
+                    </Alert>
                 ) : null}
 
-                <DialogFooter>
-                    <Button
-                        ref={cancelRef}
-                        variant="outline"
-                        onClick={() => onOpenChange(false)}
-                        disabled={busy}
-                    >
-                        Cancel
-                    </Button>
+                <AlertDialogFooter>
+                    <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
                     <Button variant="destructive" onClick={onConfirm} disabled={!armed || busy}>
                         {busy ? 'Working…' : confirmLabel}
                     </Button>
-                </DialogFooter>
-            </DialogContent>
-        </Dialog>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
     );
 }

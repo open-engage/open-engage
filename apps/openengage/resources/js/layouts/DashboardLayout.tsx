@@ -2,38 +2,37 @@ import * as React from 'react';
 
 import { Link, router, usePage } from '@inertiajs/react';
 import {
-    Gauge,
-    Layers,
-    LayoutDashboard,
-    LogOut,
-    Menu,
-    ScrollText,
-    Send,
-    ShieldCheck,
-    Upload,
-    Users,
-    Webhook,
-    Workflow,
-} from 'lucide-react';
-import { toast } from 'sonner';
+    GaugeIcon,
+    ListIcon,
+    PaperPlaneTiltIcon,
+    ScrollIcon,
+    ShieldCheckIcon,
+    SignOutIcon,
+    SquaresFourIcon,
+    StackIcon,
+    TreeStructureIcon,
+    UploadSimpleIcon,
+    UsersIcon,
+    WebhooksLogoIcon,
+} from '@phosphor-icons/react';
 
 import { cn } from '../lib/utils';
 import type { SessionInfo } from '../lib/types';
+import { toast } from '../lib/toast';
 import { Button } from '../components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '../components/ui/sheet';
-import { Toaster } from '../components/ui/sonner';
 
 const NAV = [
-    { label: 'Overview', href: '/', icon: LayoutDashboard },
-    { label: 'Profiles', href: '/profiles', icon: Users },
-    { label: 'Segments', href: '/segments', icon: Layers },
-    { label: 'Journeys', href: '/journeys', icon: Workflow },
-    { label: 'Sends', href: '/sends', icon: Send },
-    { label: 'Destinations', href: '/destinations', icon: Webhook },
-    { label: 'Privacy', href: '/privacy', icon: ShieldCheck },
-    { label: 'Imports', href: '/imports', icon: Upload },
-    { label: 'Usage', href: '/usage', icon: Gauge },
-    { label: 'Audit', href: '/audit', icon: ScrollText },
+    { label: 'Overview', href: '/', icon: SquaresFourIcon },
+    { label: 'Profiles', href: '/profiles', icon: UsersIcon },
+    { label: 'Segments', href: '/segments', icon: StackIcon },
+    { label: 'Journeys', href: '/journeys', icon: TreeStructureIcon },
+    { label: 'Sends', href: '/sends', icon: PaperPlaneTiltIcon },
+    { label: 'Destinations', href: '/destinations', icon: WebhooksLogoIcon },
+    { label: 'Privacy', href: '/privacy', icon: ShieldCheckIcon },
+    { label: 'Imports', href: '/imports', icon: UploadSimpleIcon },
+    { label: 'Usage', href: '/usage', icon: GaugeIcon },
+    { label: 'Audit', href: '/audit', icon: ScrollIcon },
 ] as const;
 
 function useSession(): SessionInfo | undefined {
@@ -66,13 +65,13 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
                         aria-current={active ? 'page' : undefined}
                         onClick={onNavigate}
                         className={cn(
-                            'flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                            'flex items-center gap-3 px-3 py-2 text-xs font-semibold tracking-wider uppercase transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                             active
                                 ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                                : 'text-muted-foreground',
+                                : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
                         )}
                     >
-                        <Icon className="h-4 w-4" aria-hidden="true" />
+                        <Icon className="size-4" aria-hidden="true" />
                         {item.label}
                     </Link>
                 );
@@ -107,8 +106,8 @@ function SessionFooter() {
                 {session.role ?? (session.scopes.length ? session.scopes.join(', ') : 'signed in')}
             </p>
             {session.user_id ? (
-                <Button variant="ghost" size="sm" className="mt-2 -ml-2 px-2" onClick={logout}>
-                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                <Button variant="ghost" size="sm" className="mt-2 -ml-3" onClick={logout}>
+                    <SignOutIcon data-icon="inline-start" aria-hidden="true" />
                     Sign out
                 </Button>
             ) : null}
@@ -134,11 +133,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </a>
 
             <aside className="sticky top-0 hidden h-screen flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex">
-                <div className="border-b border-sidebar-border px-4 py-4">
-                    <Link href="/" className="text-base font-semibold tracking-tight">
+                <div className="border-b border-sidebar-border px-4 py-5">
+                    <Link href="/" className="font-heading text-base font-semibold tracking-wider uppercase">
                         Open-Engage
                     </Link>
-                    <p className="text-xs text-muted-foreground">Console</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">Console</p>
                 </div>
                 <div className="flex-1 overflow-y-auto p-3">
                     <NavLinks />
@@ -149,10 +148,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <div className="flex min-w-0 flex-col">
                 <header className="sticky top-0 z-40 flex items-center gap-3 border-b bg-background/95 px-4 py-3 md:hidden">
                     <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-                        <SheetTrigger asChild>
-                            <Button variant="outline" size="icon" aria-label="Open navigation">
-                                <Menu className="h-5 w-5" aria-hidden="true" />
-                            </Button>
+                        <SheetTrigger
+                            render={
+                                <Button variant="outline" size="icon-sm" aria-label="Open navigation" />
+                            }
+                        >
+                            <ListIcon />
                         </SheetTrigger>
                         <SheetContent side="left" className="flex flex-col p-0">
                             <SheetHeader className="border-b px-4 py-4 text-left">
@@ -164,7 +165,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                             <SessionFooter />
                         </SheetContent>
                     </Sheet>
-                    <Link href="/" className="font-semibold tracking-tight">
+                    <Link href="/" className="font-heading font-semibold tracking-wider uppercase">
                         Open-Engage
                     </Link>
                 </header>
@@ -174,7 +175,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 </main>
             </div>
 
-            <Toaster />
         </div>
     );
 }

@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { Download, Eye, EyeOff, GitMerge, ShieldOff } from 'lucide-react';
-import { toast } from 'sonner';
+import { DownloadSimpleIcon, EyeIcon, EyeSlashIcon, GitMergeIcon, ShieldSlashIcon } from '@phosphor-icons/react';
+import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiDelete, apiGet, apiPost } from '../../lib/api';
@@ -22,11 +22,14 @@ import {
     DialogTitle,
 } from '../../components/ui/dialog';
 import { Input } from '../../components/ui/input';
+import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import { Checkbox } from '../../components/ui/checkbox';
+import { Field as FieldRoot, FieldLabel } from '../../components/ui/field';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
 import { ConfirmDialog } from '../../components/confirm-dialog';
-import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText, selectClass } from '../../components/forms';
+import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText } from '../../components/forms';
 import {
     CopyButton,
     DefinitionList,
@@ -328,11 +331,11 @@ export default function ProfileDetail(props: Props) {
                                 <Button type="button" variant="outline" size="sm" onClick={toggleUnmask}>
                                     {unmasked ? (
                                         <>
-                                            <EyeOff className="h-4 w-4" aria-hidden="true" /> Hide PII
+                                            <EyeSlashIcon data-icon="inline-start" aria-hidden="true" /> Hide PII
                                         </>
                                     ) : (
                                         <>
-                                            <Eye className="h-4 w-4" aria-hidden="true" /> Unmask
+                                            <EyeIcon data-icon="inline-start" aria-hidden="true" /> Unmask
                                         </>
                                     )}
                                 </Button>
@@ -351,7 +354,7 @@ export default function ProfileDetail(props: Props) {
                                             setMergeOpen(true);
                                         }}
                                     >
-                                        <GitMerge className="h-3.5 w-3.5" aria-hidden="true" /> Merge
+                                        <GitMergeIcon data-icon="inline-start" aria-hidden="true" /> Merge
                                     </Button>
                                     <Button
                                         type="button"
@@ -375,7 +378,7 @@ export default function ProfileDetail(props: Props) {
                                             setSuppressOpen(true);
                                         }}
                                     >
-                                        <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" /> Suppress
+                                        <ShieldSlashIcon data-icon="inline-start" aria-hidden="true" /> Suppress
                                     </Button>
                                     <Button
                                         type="button"
@@ -387,7 +390,7 @@ export default function ProfileDetail(props: Props) {
                                             setDsarOpen(true);
                                         }}
                                     >
-                                        <Download className="h-3.5 w-3.5" aria-hidden="true" /> Export data
+                                        <DownloadSimpleIcon data-icon="inline-start" aria-hidden="true" /> Export data
                                     </Button>
                                 </>
                             ) : null}
@@ -659,7 +662,7 @@ export default function ProfileDetail(props: Props) {
             ) : null}
 
             <Dialog open={mergeOpen} onOpenChange={setMergeOpen}>
-                <DialogContent className="max-w-xl">
+                <DialogContent className="sm:max-w-xl">
                     <DialogHeader>
                         <DialogTitle>Merge profile</DialogTitle>
                         <DialogDescription>
@@ -765,34 +768,45 @@ export default function ProfileDetail(props: Props) {
                     </DialogHeader>
                     <form onSubmit={runSuppress} className="space-y-4">
                         <Field label="Channel" htmlFor="suppress-channel" error={fieldMessage(suppressError, 'channel')}>
-                            <select id="suppress-channel" value={suppressChannel} onChange={(event) => setSuppressChannel(event.target.value)} className={selectClass}>
-                                <option value="all">all channels</option>
-                                <option value="email">email</option>
-                                <option value="sms">sms</option>
-                                <option value="webhook">webhook</option>
-                            </select>
+                            <NativeSelect
+                                id="suppress-channel"
+                                value={suppressChannel}
+                                onChange={(event) => setSuppressChannel(event.target.value)}
+                                className="w-full"
+                            >
+                                <NativeSelectOption value="all">all channels</NativeSelectOption>
+                                <NativeSelectOption value="email">email</NativeSelectOption>
+                                <NativeSelectOption value="sms">sms</NativeSelectOption>
+                                <NativeSelectOption value="webhook">webhook</NativeSelectOption>
+                            </NativeSelect>
                         </Field>
                         <Field label="Reason" htmlFor="suppress-reason" error={fieldMessage(suppressError, 'reason')}>
-                            <select id="suppress-reason" value={suppressReason} onChange={(event) => setSuppressReason(event.target.value)} className={selectClass}>
-                                <option value="manual">manual</option>
-                                <option value="bounce">bounce</option>
-                                <option value="complaint">complaint</option>
-                                <option value="unsubscribe">unsubscribe</option>
-                                <option value="invalid">invalid</option>
-                            </select>
+                            <NativeSelect
+                                id="suppress-reason"
+                                value={suppressReason}
+                                onChange={(event) => setSuppressReason(event.target.value)}
+                                className="w-full"
+                            >
+                                <NativeSelectOption value="manual">manual</NativeSelectOption>
+                                <NativeSelectOption value="bounce">bounce</NativeSelectOption>
+                                <NativeSelectOption value="complaint">complaint</NativeSelectOption>
+                                <NativeSelectOption value="unsubscribe">unsubscribe</NativeSelectOption>
+                                <NativeSelectOption value="invalid">invalid</NativeSelectOption>
+                            </NativeSelect>
                         </Field>
                         <Field label="Expires at (optional)" htmlFor="suppress-expires" hint="Empty = indefinite. Local time converted to ISO 8601." error={fieldMessage(suppressError, 'expires_at')}>
                             <Input id="suppress-expires" type="datetime-local" value={suppressExpires} onChange={(event) => setSuppressExpires(event.target.value)} />
                         </Field>
-                        <label className="flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
+                        <FieldRoot orientation="horizontal" className="items-center gap-2">
+                            <Checkbox
+                                id="suppress-cancel-runs"
                                 checked={suppressCancelRuns}
-                                onChange={(event) => setSuppressCancelRuns(event.target.checked)}
-                                className="h-4 w-4 rounded border-input"
+                                onCheckedChange={(checked) => setSuppressCancelRuns(checked === true)}
                             />
-                            Cancel open journey runs for this profile
-                        </label>
+                            <FieldLabel htmlFor="suppress-cancel-runs">
+                                Cancel open journey runs for this profile
+                            </FieldLabel>
+                        </FieldRoot>
                         <ProblemAlert error={suppressError} />
                         <DialogFooter>
                             <Button type="button" variant="outline" onClick={() => setSuppressOpen(false)} disabled={suppressBusy}>
@@ -817,30 +831,45 @@ export default function ProfileDetail(props: Props) {
                     <form onSubmit={runConsent} className="space-y-4">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <Field label="Channel" htmlFor="consent-channel" error={fieldMessage(consentError, 'channel')}>
-                                <select id="consent-channel" value={consentChannel} onChange={(event) => setConsentChannel(event.target.value)} className={selectClass}>
-                                    <option value="email">email</option>
-                                    <option value="sms">sms</option>
-                                    <option value="webhook">webhook</option>
-                                </select>
+                                <NativeSelect
+                                    id="consent-channel"
+                                    value={consentChannel}
+                                    onChange={(event) => setConsentChannel(event.target.value)}
+                                    className="w-full"
+                                >
+                                    <NativeSelectOption value="email">email</NativeSelectOption>
+                                    <NativeSelectOption value="sms">sms</NativeSelectOption>
+                                    <NativeSelectOption value="webhook">webhook</NativeSelectOption>
+                                </NativeSelect>
                             </Field>
                             <Field label="Status" htmlFor="consent-status" error={fieldMessage(consentError, 'status')}>
-                                <select id="consent-status" value={consentStatus} onChange={(event) => setConsentStatus(event.target.value)} className={selectClass}>
-                                    <option value="granted">granted</option>
-                                    <option value="denied">denied</option>
-                                    <option value="revoked">revoked</option>
-                                </select>
+                                <NativeSelect
+                                    id="consent-status"
+                                    value={consentStatus}
+                                    onChange={(event) => setConsentStatus(event.target.value)}
+                                    className="w-full"
+                                >
+                                    <NativeSelectOption value="granted">granted</NativeSelectOption>
+                                    <NativeSelectOption value="denied">denied</NativeSelectOption>
+                                    <NativeSelectOption value="revoked">revoked</NativeSelectOption>
+                                </NativeSelect>
                             </Field>
                         </div>
                         <Field label="Purpose" htmlFor="consent-purpose" hint="snake_case, e.g. marketing, transactional." error={fieldMessage(consentError, 'purpose')}>
                             <Input id="consent-purpose" value={consentPurpose} onChange={(event) => setConsentPurpose(event.target.value)} maxLength={100} required />
                         </Field>
                         <Field label="Source" htmlFor="consent-source" error={fieldMessage(consentError, 'source')}>
-                            <select id="consent-source" value={consentSource} onChange={(event) => setConsentSource(event.target.value)} className={selectClass}>
-                                <option value="api">api</option>
-                                <option value="webhook">webhook</option>
-                                <option value="import">import</option>
-                                <option value="system">system</option>
-                            </select>
+                            <NativeSelect
+                                id="consent-source"
+                                value={consentSource}
+                                onChange={(event) => setConsentSource(event.target.value)}
+                                className="w-full"
+                            >
+                                <NativeSelectOption value="api">api</NativeSelectOption>
+                                <NativeSelectOption value="webhook">webhook</NativeSelectOption>
+                                <NativeSelectOption value="import">import</NativeSelectOption>
+                                <NativeSelectOption value="system">system</NativeSelectOption>
+                            </NativeSelect>
                         </Field>
                         <ProblemAlert error={consentError} />
                         <DialogFooter>
@@ -865,10 +894,15 @@ export default function ProfileDetail(props: Props) {
                     </DialogHeader>
                     <form onSubmit={runDsar} className="space-y-4">
                         <Field label="Format" htmlFor="dsar-format">
-                            <select id="dsar-format" value={dsarFormat} onChange={(event) => setDsarFormat(event.target.value === 'csv' ? 'csv' : 'json')} className={selectClass}>
-                                <option value="json">json</option>
-                                <option value="csv">csv</option>
-                            </select>
+                            <NativeSelect
+                                id="dsar-format"
+                                value={dsarFormat}
+                                onChange={(event) => setDsarFormat(event.target.value === 'csv' ? 'csv' : 'json')}
+                                className="w-full"
+                            >
+                                <NativeSelectOption value="json">json</NativeSelectOption>
+                                <NativeSelectOption value="csv">csv</NativeSelectOption>
+                            </NativeSelect>
                         </Field>
                         {dsarExport ? (
                             <div className="rounded-md border bg-muted/40 p-3 text-sm">
