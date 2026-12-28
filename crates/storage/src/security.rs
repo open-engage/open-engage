@@ -1590,7 +1590,7 @@ pub struct UsageRow {
 
 pub async fn usage_summary(pool: &PgPool) -> Result<Vec<UsageRow>> {
     let rows: Vec<(String, String, DateTime<Utc>, i64)> = sqlx::query_as(
-        "SELECT counter_key, bucket_kind, bucket_start, COALESCE(SUM(value),0) \
+        "SELECT counter_key, bucket_kind, bucket_start, COALESCE(SUM(value),0)::bigint \
          FROM app.usage_counters \
          WHERE bucket_start >= date_trunc('hour', clock_timestamp()) - interval '1 hour' \
          GROUP BY counter_key, bucket_kind, bucket_start \

@@ -27,7 +27,9 @@ async fn build() -> Result<Arc<Services>, String> {
 }
 
 pub async fn services() -> laravel::Result<&'static Services> {
-    let cell = SERVICES.get_or_init(|| async { Arc::new(build().await) }).await;
+    let cell = SERVICES
+        .get_or_init(|| async { Arc::new(build().await) })
+        .await;
     match &**cell {
         Ok(svc) => Ok(svc),
         Err(e) => Err(laravel::Error::msg(e.clone())),

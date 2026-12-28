@@ -21,6 +21,9 @@ pub fn configure() -> ApplicationBuilder {
                 .health("/up");
         })
         .with_middleware(|middleware, _| {
+            // Our oe_session cookie is self-signed (HMAC), so EncryptCookies
+            // must pass it through unchanged instead of decrypting/dropping it.
+            middleware.replace(laravel::cookie::EncryptCookies::except(["oe_session"]));
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });

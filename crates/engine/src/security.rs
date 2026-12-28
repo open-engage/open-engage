@@ -1014,6 +1014,7 @@ async fn execute_step(
             let c = store::delete_identity_rows(&mut tx, &req.related_user_ids)
                 .await
                 .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
             Ok(json!({
                 "identifiers": c.identifiers, "consents": c.consents,
                 "merge_log": c.merge_log, "pii_vault": c.vault,
@@ -1029,6 +1030,7 @@ async fn execute_step(
                     .await
                     .map_err(SecurityError::from)?;
                 total += n;
+                tx.commit().await.map_err(SecurityError::from)?;
                 if n == 0 {
                     break;
                 }
@@ -1042,6 +1044,7 @@ async fn execute_step(
             let c = store::delete_delivery_rows(&mut tx, &req.related_user_ids, &hashes)
                 .await
                 .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
             Ok(json!({
                 "send_ledger": c.send_ledger, "provider_events": c.provider_events,
                 "outbound_webhook_events": c.outbound, "jobs": c.jobs,
@@ -1054,6 +1057,7 @@ async fn execute_step(
             let (c, files) = store::delete_analytics_rows(&mut tx, &req.related_user_ids)
                 .await
                 .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
             for path in &files {
                 let full = format!("{}/{}", cfg_export_dir(cfg), path.trim_start_matches('/'));
                 // std::fs: engine has no direct tokio dep (v0.1 export
@@ -1089,6 +1093,7 @@ async fn execute_step(
                     }));
                 }
             }
+            tx.commit().await.map_err(SecurityError::from)?;
             Ok(json!({"destination_jobs": jobs}))
         }
         "canary_reads" => {
@@ -1134,6 +1139,7 @@ async fn execute_step(
             store::set_canary_result(&mut tx, req.request_id, &canary_value)
                 .await
                 .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
             Ok(json!({"canary_result": canary_value}))
         }
         "audit_bundle" => {
@@ -1214,6 +1220,7 @@ async fn execute_step(
             store::complete_request(&mut tx, req.request_id, &bundle)
                 .await
                 .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
             Ok(json!({"audit_bundle_recorded": true}))
         }
         other => Err(SecurityError::InvalidInput(format!("unknown step {other}"))),
@@ -1323,10 +1330,9 @@ pub async fn create_dsar_export(
     };
     let params = json!({"user_id": user_id, "format": format});
     let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-    let export_id =
-        store::insert_export_job(&mut tx, "dsar_access", &params, content_type, caller)
-            .await
-            .map_err(SecurityError::from)?;
+    let export_id = store::insert_export_job(&mut tx, "dsar_access", &params, content_type, caller)
+        .await
+        .map_err(SecurityError::from)?;
     tx.commit().await.map_err(SecurityError::from)?;
     store::get_export_job(pool, export_id)
         .await
@@ -1533,6 +1539,7 @@ async fn generate_dsar_export(
         store::mark_export_running(&mut tx, job.export_id)
             .await
             .map_err(SecurityError::from)?;
+        tx.commit().await.map_err(SecurityError::from)?;
     }
     let result = async {
         let bundle = build_dsar_bundle(pool, kdl, cfg, &user_id).await?;
@@ -1580,6 +1587,7 @@ async fn generate_dsar_export(
         )
         .await
         .map_err(SecurityError::from)?;
+        tx.commit().await.map_err(SecurityError::from)?;
         Ok::<(), SecurityError>(())
     }
     .await;

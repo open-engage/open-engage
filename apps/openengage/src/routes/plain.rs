@@ -7,4 +7,6 @@ pub fn routes(route: &mut Router) {
     route.get("/healthz", ops::healthz);
     route.get("/readyz", ops::readyz);
     route.get("/openapi.json", ops::openapi_json);
+    crate::http::handlers::admin::register_plain(route);
+    crate::http::handlers::delivery::register_plain(route);
 }

@@ -10,8 +10,8 @@
 //!   and cannot join the import batch transaction (checkpoint atomicity);
 //!   switch to a shared tx-scoped event store when one is exposed.
 //! - With `suppress_triggers=false` events still only get dirty-user marks
-//!   here; journey signalling stays with the journey runtime (its engine
-//!   module was a stub at write time).
+//!   here; journey signalling stays with the journey runtime (implemented
+//!   in `crate::journeys`).
 //! - CSV record boundaries are found by a bounded byte scanner (exact byte
 //!   offsets for checkpoints/resume, oversize rows discarded in place);
 //!   each bounded record is then parsed with the `csv` crate.
@@ -2691,7 +2691,7 @@ fn map_one_event(
                 "could not parse timestamp",
             )
         })?;
-    if occurred_at > now + chrono::Duration::seconds(300) {
+    if occurred_at > now + chrono::Duration::seconds(crate::ingestion::FUTURE_SKEW_SECONDS) {
         return Err(RowErr::new(
             "invalid_timestamp",
             &occ_field,

@@ -1,16 +1,19 @@
 import '../css/app.css';
-import { createInertiaApp, router } from '@inertiajs/react';
+import type { ComponentType } from 'react';
+
+import { createInertiaApp } from '@inertiajs/react';
+
+type PageModule = { default: ComponentType<Record<string, unknown>> };
+
+const pages = import.meta.glob<PageModule>('./pages/**/*.tsx', { eager: true });
 
 void createInertiaApp({
-    serverHead: true,
-    progress: {
-        color: '#F53003',
+    title: (title) => (title ? `${title} · Open-Engage` : 'Open-Engage'),
+    resolve: (name) => {
+        const page = pages[`./pages/${name}.tsx`];
+        if (!page) {
+            throw new Error(`Inertia page not found: ${name}`);
+        }
+        return page.default;
     },
 });
-
-if (import.meta.env.DEV && typeof document !== 'undefined') {
-    document.addEventListener('laravel:restarted', (event) => {
-        event.preventDefault();
-        router.reload();
-    });
-}

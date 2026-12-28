@@ -1,12 +1,11 @@
 //! Import job storage (CARD-009): `app.import_jobs` / `app.import_files` /
 //! `app.import_errors` plus the import-side identity/event writes.
 //!
-//! Seam note (orchestrator): W2-A's `crates/engine/src/ingestion.rs` +
-//! `identity.rs` are still stubs, so the import path writes profiles,
-//! identifiers, events and dirty-user marks through the functions here.
-//! When W2-A lands, these should become thin adapters over the shared
-//! `IdentityService`/`EventStore` use cases (same normalization/hashing
-//! formulas — see `normalize_identifier` — must be kept byte-identical).
+//! Seam note: import writes profiles, identifiers, events and dirty-user
+//! marks through the functions here, reusing the shared identity
+//! normalization/hashing formulas (byte-identical with `crate::identity`).
+//! Journey signalling for `suppress_triggers=false` imports is handled by
+//! the journey runtime tick, not here.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;

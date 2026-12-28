@@ -6,3 +6,6 @@
 
 /target
 **/node_modules/
+apps/openengage/.env
+apps/openengage/public/build/
+data/exports/

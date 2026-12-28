@@ -21,6 +21,11 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_URL: http://localhost:${OPENENGAGE_PORT:-8080}
+      APP_KEY: "${APP_KEY:?set APP_KEY}"
+      SESSION_DRIVER: cookie
+      DATABASE_URL: postgres://${POSTGRES_USER:-openengage}:${POSTGRES_PASSWORD:-oe_dev_pass}@postgres:5432/${POSTGRES_DB:-openengage}
       OPENENGAGE_DATABASE_URL: postgres://${POSTGRES_USER:-openengage}:${POSTGRES_PASSWORD:-oe_dev_pass}@postgres:5432/${POSTGRES_DB:-openengage}
       # Required in production; generate 32-byte unpadded base64url values.
       OPENENGAGE_MASTER_KEY: ${OPENENGAGE_MASTER_KEY:?set OPENENGAGE_MASTER_KEY (32-byte base64url)}

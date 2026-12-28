@@ -2959,29 +2959,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
-name = "open-engage-api"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "chrono",
- "hex",
- "open-engage-contracts",
- "open-engage-domain",
- "open-engage-engine",
- "open-engage-storage",
- "open-engage-testkit",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "subtle",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "open-engage-connectors"
 version = "0.1.0"
 dependencies = [
@@ -3081,8 +3058,6 @@ dependencies = [
  "chrono",
  "hex",
  "hmac 0.12.1",
- "open-engage-contracts",
- "open-engage-domain",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3105,22 +3080,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "open-engage-worker"
-version = "0.1.0"
-dependencies = [
- "open-engage-contracts",
- "open-engage-engine",
- "open-engage-storage",
- "sqlx",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "openengage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "hex",
  "laravel-rust",

@@ -8,8 +8,6 @@ members = [
     "crates/migrators",
     "crates/connectors",
     "crates/testkit",
-    "apps/api",
-    "apps/worker",
     "apps/openengage",
     "sdks/server-rust",
 ]

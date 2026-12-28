@@ -13,9 +13,20 @@ pub enum StorageError {
 
 pub type Result<T> = std::result::Result<T, StorageError>;
 
+/// Default pool size when `OPENENGAGE_DB_MAX_CONNECTIONS` is unset/invalid.
+pub const DEFAULT_MAX_CONNECTIONS: u32 = 20;
+
+pub fn max_connections_from_env() -> u32 {
+    std::env::var("OPENENGAGE_DB_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|n| *n >= 1)
+        .unwrap_or(DEFAULT_MAX_CONNECTIONS)
+}
+
 pub async fn connect(database_url: &str) -> Result<PgPool> {
     let pool = PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(max_connections_from_env())
         .connect(database_url)
         .await?;
     Ok(pool)

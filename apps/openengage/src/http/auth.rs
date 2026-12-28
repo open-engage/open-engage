@@ -16,6 +16,9 @@ use crate::services::services;
 #[derive(Debug, Clone)]
 pub struct Principal {
     pub api_key_id: uuid::Uuid,
+    /// Audit actor label: `api_key:<id>` for API keys, `user:<id>` for
+    /// console sessions.
+    pub actor: String,
     pub scopes: Vec<Scope>,
 }
 
@@ -36,13 +39,30 @@ fn key_from_request(request: &Request) -> Option<String> {
             return Some(t.to_string());
         }
     }
+    // HTTP Basic compatibility for Segment-style clients: base64(api_key + ":")
+    if let Some(v) = request.header("authorization")
+        && let Some(rest) = v.strip_prefix("Basic ")
+    {
+        use base64::Engine;
+        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(rest.trim()) {
+            let text = String::from_utf8_lossy(&decoded);
+            let key = text.split(':').next().unwrap_or("").trim();
+            if !key.is_empty() {
+                return Some(key.to_string());
+            }
+        }
+    }
     None
 }
 
 pub async fn authenticate(request: &Request) -> laravel::Result<Principal> {
-    let raw = key_from_request(request)
-        .ok_or_else(|| laravel::Error::new(401, anyhow::anyhow!("missing api key")))?;
-    authenticate_raw(&raw).await
+    match key_from_request(request) {
+        Some(raw) => authenticate_raw(&raw).await,
+        None => match authenticate_session(request).await? {
+            Some(principal) => Ok(principal),
+            None => Err(laravel::Error::new(401, anyhow::anyhow!("missing api key"))),
+        },
+    }
 }
 
 pub async fn authenticate_raw(raw: &str) -> laravel::Result<Principal> {
@@ -70,15 +90,80 @@ pub async fn authenticate_raw(raw: &str) -> laravel::Result<Principal> {
     if status != "active" {
         return Err(laravel::Error::new(401, anyhow::anyhow!("api key revoked")));
     }
-    if let Some(exp) = expires_at {
-        if exp <= chrono::Utc::now() {
-            return Err(laravel::Error::new(401, anyhow::anyhow!("api key expired")));
-        }
+    if let Some(exp) = expires_at
+        && exp <= chrono::Utc::now()
+    {
+        return Err(laravel::Error::new(401, anyhow::anyhow!("api key expired")));
     }
     Ok(Principal {
         api_key_id: id,
+        actor: format!("api_key:{id}"),
         scopes: scopes.iter().filter_map(|s| Scope::parse(s)).collect(),
     })
+}
+
+/// Console-session authentication for browser (dashboard) calls to /v1:
+/// the self-signed `oe_session` cookie maps the user's current role to
+/// scopes (owner/admin operators get admin/read/import/privacy; members
+/// are read-only), and mutating methods must present the session CSRF
+/// token. API keys remain the machine credential and are tried first.
+async fn authenticate_session(request: &Request) -> laravel::Result<Option<Principal>> {
+    let raw = request.header("cookie").unwrap_or("");
+    let cookie = raw.split(';').find_map(|part| {
+        part.trim()
+            .strip_prefix("oe_session=")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    });
+    let Some(cookie) = cookie else {
+        return Ok(None);
+    };
+    let svc = match services().await {
+        Ok(s) => s,
+        Err(_) => return Ok(None),
+    };
+    let Some(session) = open_engage_engine::security::verify_session(&svc.config, cookie) else {
+        return Ok(None);
+    };
+    let user = open_engage_storage::security::find_user_by_id(&svc.pool, session.user_id)
+        .await
+        .ok()
+        .flatten();
+    let Some((_email, status)) = user else {
+        return Ok(None);
+    };
+    if status != "active" {
+        return Ok(None);
+    }
+    let method = request.method().as_str();
+    if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
+        let header = request.header("x-csrf-token").unwrap_or_default();
+        let eq: bool = header.as_bytes().ct_eq(session.csrf.as_bytes()).into();
+        if !eq {
+            return Err(laravel::Error::new(
+                403,
+                anyhow::anyhow!("CSRF token mismatch"),
+            ));
+        }
+    }
+    let role = open_engage_storage::security::user_role(&svc.pool, session.user_id)
+        .await
+        .ok()
+        .flatten();
+    let scopes = match role.as_deref() {
+        Some("owner") | Some("admin") => vec![
+            Scope::Admin,
+            Scope::Read,
+            Scope::ImportManage,
+            Scope::PrivacyErase,
+        ],
+        _ => vec![Scope::Read],
+    };
+    Ok(Some(Principal {
+        api_key_id: uuid::Uuid::nil(),
+        actor: format!("user:{}", session.user_id),
+        scopes,
+    }))
 }
 
 pub fn require_scope(p: &Principal, scope: Scope) -> laravel::Result<()> {

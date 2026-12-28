@@ -12,7 +12,9 @@ pub async fn healthz() -> Json<serde_json::Value> {
 pub async fn readyz() -> laravel::Result<Json<serde_json::Value>> {
     let svc = services().await?;
     let db_ok = open_engage_storage::ping(&svc.pool).await.is_ok();
-    let migrated = open_engage_storage::migrated(&svc.pool).await.unwrap_or(false);
+    let migrated = open_engage_storage::migrated(&svc.pool)
+        .await
+        .unwrap_or(false);
     if db_ok && migrated {
         Ok(Json(json!({
             "status": "ready",

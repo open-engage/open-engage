@@ -20,22 +20,22 @@ webhooks; Meta = v0.2; console read-only v0.1.
 
 | ID | Title | Priority | Depends on | Status |
 |---|---|---|---|---|
-| CARD-001 | Monorepo bootstrap & `crates/contracts` source of truth | P0 | — | READY |
-| CARD-002 | Database schema & migrations (stock PG18) | P0 | CARD-001 | READY |
-| CARD-003 | Ingestion API + idempotency ledger + quotas | P0 | CARD-002, CARD-004, CARD-010 | READY |
-| CARD-004 | Identity resolution, merge/unmerge & PII vault | P0 | CARD-002, CARD-010 | READY |
-| CARD-005 | Segment evaluator (dirty-user) + preview/count | P0 | CARD-003, CARD-004, CARD-010 | READY |
-| CARD-006 | Journey runtime (state machine, timers, event waits, A/B, goals) | P0 | CARD-003, CARD-005, CARD-007, CARD-010 | READY |
-| CARD-007 | Delivery: send ledger + SendPolicyGate + SES/Twilio + provider feedback | P0 | CARD-002, CARD-004, CARD-010 | READY |
-| CARD-008 | Destinations: signed webhooks + Destination port + mock | P0 | CARD-002, CARD-007, CARD-010 | READY |
-| CARD-009 | Import/migration engine + provider presets + dry_run/DLQ/parity | P0 | CARD-002, CARD-003, CARD-004, CARD-010 | READY |
-| CARD-010 | Security middleware, audit chain & erasure pipeline (+DSAR, retention) | P0 | CARD-001, CARD-002 | READY |
-| CARD-011 | Dashboard read-only MVP (embedded assets) | P1 | CARD-003, CARD-005, CARD-006, CARD-007, CARD-010 | READY |
-| CARD-012 | SDK web-js | P0 | CARD-003 | READY |
-| CARD-013 | SDK android (Kotlin) | P1 | CARD-003 | READY |
-| CARD-014 | SDK ios (Swift) | P1 | CARD-003 | READY |
-| CARD-015 | SDK server-rust | P0 | CARD-003 | READY |
-| CARD-016 | Ops: compose, backup/restore drill, metrics/limits, validation spike | P0 | CARD-006, CARD-007, CARD-011 | READY |
+| CARD-001 | Monorepo bootstrap & `crates/contracts` source of truth | P0 | — | DONE |
+| CARD-002 | Database schema & migrations (stock PG18) | P0 | CARD-001 | DONE |
+| CARD-003 | Ingestion API + idempotency ledger + quotas | P0 | CARD-002, CARD-004, CARD-010 | DONE |
+| CARD-004 | Identity resolution, merge/unmerge & PII vault | P0 | CARD-002, CARD-010 | DONE |
+| CARD-005 | Segment evaluator (dirty-user) + preview/count | P0 | CARD-003, CARD-004, CARD-010 | DONE |
+| CARD-006 | Journey runtime (state machine, timers, event waits, A/B, goals) | P0 | CARD-003, CARD-005, CARD-007, CARD-010 | DONE |
+| CARD-007 | Delivery: send ledger + SendPolicyGate + SES/Twilio + provider feedback | P0 | CARD-002, CARD-004, CARD-010 | DONE |
+| CARD-008 | Destinations: signed webhooks + Destination port + mock | P0 | CARD-002, CARD-007, CARD-010 | DONE |
+| CARD-009 | Import/migration engine + provider presets + dry_run/DLQ/parity | P0 | CARD-002, CARD-003, CARD-004, CARD-010 | DONE |
+| CARD-010 | Security middleware, audit chain & erasure pipeline (+DSAR, retention) | P0 | CARD-001, CARD-002 | DONE |
+| CARD-011 | Dashboard (read-only MVP, expanded in quality reset) | P1 | CARD-003, CARD-005, CARD-006, CARD-007, CARD-010 | DONE |
+| CARD-012 | SDK web-js | P0 | CARD-003 | DONE |
+| CARD-013 | SDK android (Kotlin) | P1 | CARD-003 | BLOCKED_TOOLCHAIN |
+| CARD-014 | SDK ios (Swift) | P1 | CARD-003 | DONE_WITH_CAVEAT |
+| CARD-015 | SDK server-rust | P0 | CARD-003 | DONE |
+| CARD-016 | Ops: compose, backup/restore drill, metrics/limits, validation spike | P0 | CARD-006, CARD-007, CARD-011 | PARTIAL |
 
 ## P0 execution order (topological; dependencies are acyclic)
 
