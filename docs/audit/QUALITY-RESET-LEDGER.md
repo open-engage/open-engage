@@ -252,3 +252,19 @@ server-enforced RBAC mirrored in the UI.
   opens; New journey / New import / New erasure dialogs open; profile page shows all action
   buttons; member session sees zero mutating buttons on every list/detail page (server 403s
   verified by scope tests).
+
+### Follow-up polish (session expiry + navigation feedback)
+- `lib/api.ts`: a 401 from any API call now sends the browser to `/console/login` (unless
+  already there), so an expired session on a mutation lands on the sign-in screen instead of
+  only toasting an error.
+- `Login.tsx`: when the server renders the sign-in page for a deep console URL (401 after
+  session expiry during Inertia navigation), the address bar is normalized to
+  `/console/login`, so refresh/back behave predictably.
+- `app.tsx`: slim 2px top progress bar on Inertia visits (`start` / `finish` /
+  `httpException` / `networkError`); fixed TS event name (`exception` → the real
+  `httpException` + `networkError` events).
+- Verified in agent-browser: expired cookie + segment Reconcile (API mutation) → redirected
+  to `/console/login`; expired cookie + profile Unmask (Inertia visit) → sign-in page with
+  URL `/console/login`; progress bar element present; all 24 console URLs and filtered list
+  URLs return 200; `tsc` + `vite build` clean; `cargo fmt --check`, `clippy -D warnings`
+  clean; `cargo test --workspace` 137 passed.

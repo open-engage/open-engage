@@ -1,5 +1,5 @@
 import { Head } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 
 import { Button } from '../components/ui/button';
@@ -12,6 +12,16 @@ export default function Login() {
     const [password, setPassword] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+
+    // A deep console page rendered the sign-in screen after the session expired
+    // (server answers 401 with the Login page). Point the address bar at the
+    // login route so a refresh or back-navigation behaves predictably.
+    useEffect(() => {
+        const path = window.location.pathname;
+        if (path !== '/' && path !== '/console/login') {
+            window.history.replaceState(null, '', '/console/login');
+        }
+    }, []);
 
     async function submit(event: FormEvent) {
         event.preventDefault();

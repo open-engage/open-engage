@@ -96,6 +96,15 @@ async function send<T>(
             const detail = error.detail ?? error.title ?? `Request failed (${response.status}).`;
             toast.error(detail, error.code ? { description: error.code } : undefined);
         }
+        // An expired/invalid console session cannot be recovered from inside a
+        // page: send the browser to the login screen (05 §4.2).
+        if (
+            response.status === 401 &&
+            typeof window !== 'undefined' &&
+            window.location.pathname !== '/console/login'
+        ) {
+            window.location.assign('/console/login');
+        }
         return { ok: false, status: response.status, data: null, error };
     }
     return { ok: true, status: response.status, data: data as T | null, error: null };
