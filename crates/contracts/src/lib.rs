@@ -29,15 +29,6 @@ pub struct FieldError {
     pub message: String,
 }
 
-impl axum::response::IntoResponse for ProblemDetails {
-    fn into_response(self) -> axum::response::Response {
-        use axum::response::IntoResponse;
-        let status = axum::http::StatusCode::from_u16(self.status)
-            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-        (status, axum::Json(serde_json::to_value(&self).unwrap_or(serde_json::json!({})))).into_response()
-    }
-}
-
 impl ProblemDetails {
     pub fn new(status: u16, code: &str, title: &str, detail: &str) -> Self {
         ProblemDetails {
@@ -150,14 +141,16 @@ pub const LIMITS_JSON: &str = include_str!("../limits.json");
 pub const OPENAPI_JSON: &str = include_str!("../openapi.json");
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
     #[test]
     fn problem_details_serializes_rfc9457_shape() {
         let p = ProblemDetails::new(404, codes::NOT_FOUND, "Not Found", "missing");
-        let v: serde_json::Value = serde_json::from_str(&serde_json::to_string(&p).unwrap_or_default())
-            .unwrap_or(serde_json::Value::Null);
+        let v: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&p).unwrap_or_default())
+                .unwrap_or(serde_json::Value::Null);
         assert_eq!(v["code"], "not_found");
         assert_eq!(v["status"], 404);
         assert!(v["type"].as_str().unwrap_or("").contains("not_found"));

@@ -1,25 +1,43 @@
 [package]
 name = "openengage"
 version = "0.1.0"
-edition.workspace = true
-license.workspace = true
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "app"
+path = "src/lib.rs"
 
 [[bin]]
 name = "openengage"
 path = "src/main.rs"
 
 [dependencies]
+laravel-rust = { version = "0.7", features = ["database-postgres"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+open-engage-domain = { path = "../../crates/domain" }
 open-engage-contracts = { path = "../../crates/contracts" }
-open-engage-api = { path = "../api" }
-open-engage-worker = { path = "../worker" }
 open-engage-storage = { path = "../../crates/storage" }
-open-engage-migrators = { path = "../../crates/migrators" }
 open-engage-engine = { path = "../../crates/engine" }
-tokio = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-axum = { workspace = true }
+open-engage-migrators = { path = "../../crates/migrators" }
+open-engage-connectors = { path = "../../crates/connectors" }
+sqlx = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
 anyhow = { workspace = true }
 
-[lints]
-workspace = true
+[dev-dependencies]
+open-engage-testkit = { path = "../../crates/testkit" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

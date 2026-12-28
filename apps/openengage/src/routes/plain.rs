@@ -1,0 +1,10 @@
+use laravel::prelude::*;
+
+use crate::http::handlers::ops;
+
+/// Ungrouped routes: no session, no CSRF, no prefix.
+pub fn routes(route: &mut Router) {
+    route.get("/healthz", ops::healthz);
+    route.get("/readyz", ops::readyz);
+    route.get("/openapi.json", ops::openapi_json);
+}

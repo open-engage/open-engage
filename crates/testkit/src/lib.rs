@@ -53,11 +53,9 @@ impl TestDb {
         let name = self.name.clone();
         self.pool.close().await;
         if let Ok(mut conn) = PgConnection::connect(&self.admin_url).await {
-            let _ = sqlx::query(&format!(
-                "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
-            ))
-            .execute(&mut conn)
-            .await;
+            let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"))
+                .execute(&mut conn)
+                .await;
             let _ = conn.close().await;
         }
     }

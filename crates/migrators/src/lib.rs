@@ -24,7 +24,10 @@ pub enum UpOutcome {
 }
 
 pub async fn up(pool: &PgPool) -> Result<UpOutcome> {
-    if open_engage_storage::migrated(pool).await.map_err(MigrateError::Storage)? {
+    if open_engage_storage::migrated(pool)
+        .await
+        .map_err(MigrateError::Storage)?
+    {
         return Ok(UpOutcome::AlreadyApplied);
     }
     let mut tx = pool.begin().await?;
@@ -70,5 +73,7 @@ pub async fn down(pool: &PgPool) -> Result<()> {
 }
 
 pub async fn status(pool: &PgPool) -> Result<bool> {
-    Ok(open_engage_storage::migrated(pool).await.map_err(MigrateError::Storage)?)
+    open_engage_storage::migrated(pool)
+        .await
+        .map_err(MigrateError::Storage)
 }

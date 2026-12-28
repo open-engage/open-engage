@@ -1,0 +1,129 @@
+package com.openengage.sdk
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Raw HTTP result; transport failures throw [IOException] (retryable). */
+data class RawResponse(
+    val status: Int,
+    val bodyText: String,
+    val retryAfterSeconds: Long?,
+)
+
+data class BatchBodyResult(
+    val requestId: String = "",
+    val received: Int = 0,
+    val accepted: Int = 0,
+    val duplicates: Int = 0,
+    val rejected: Int = 0,
+    val errors: List<BatchErrorEntry> = emptyList(),
+)
+
+/**
+ * Platform HTTP transport (HttpURLConnection, 10 s timeouts, no redirect
+ * following beyond platform default for POST). Auth: Authorization Bearer
+ * with the write key (01 §5.1). No payload is ever logged.
+ */
+object Transport {
+    const val TIMEOUT_MS = 10_000
+
+    fun postJson(apiHost: String, path: String, bodyJson: String, writeKey: String): RawResponse {
+        val conn = (URL(apiHost.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $writeKey")
+            instanceFollowRedirects = false
+        }
+        try {
+            conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+            return RawResponse(status, text, retryAfter)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun parseBatchBody(text: String): BatchBodyResult? {
+        if (text.isBlank()) return null
+        return try {
+            val obj = JSONObject(text)
+            if (!obj.has("accepted") && !obj.has("received")) return null
+            val errors = mutableListOf<BatchErrorEntry>()
+            val arr: JSONArray = obj.optJSONArray("errors") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val e = arr.optJSONObject(i) ?: continue
+                errors.add(
+                    BatchErrorEntry(
+                        index = e.optInt("index", -1),
+                        messageId = e.optString("messageId").ifEmpty { null },
+                        field = e.optString("field"),
+                        code = e.optString("code"),
+                        message = e.optString("message"),
+                    ),
+                )
+            }
+            BatchBodyResult(
+                requestId = obj.optString("request_id"),
+                received = obj.optInt("received", 0),
+                accepted = obj.optInt("accepted", 0),
+                duplicates = obj.optInt("duplicates", 0),
+                rejected = obj.optInt("rejected", 0),
+                errors = errors,
+            )
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    fun parseProblem(text: String, status: Int): Problem {
+        if (text.isNotBlank()) {
+            try {
+                val o = JSONObject(text)
+                val errs = mutableListOf<FieldError>()
+                val arr: JSONArray = o.optJSONArray("errors") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONObject(i) ?: continue
+                    errs.add(FieldError(e.optString("field"), e.optString("code"), e.optString("message")))
+                }
+                return Problem(
+                    type = o.optString("type").ifEmpty { "about:blank" },
+                    title = o.optString("title").ifEmpty { "HTTP $status" },
+                    status = o.optInt("status", status),
+                    detail = o.optString("detail"),
+                    instance = o.optString("instance"),
+                    code = o.optString("code").ifEmpty { codeForStatus(status) },
+                    requestId = o.optString("request_id"),
+                    errors = errs,
+                )
+            } catch (t: Throwable) {
+                // fall through to synthetic
+            }
+        }
+        val code = codeForStatus(status)
+        return Problem.synthetic(status, code, "HTTP $status", "")
+    }
+
+    fun codeForStatus(status: Int): String = when (status) {
+        400 -> "invalid_payload"
+        401 -> "invalid_api_key"
+        403 -> "insufficient_scope"
+        404 -> "not_found"
+        408 -> "timeout"
+        409 -> "duplicate_event"
+        410 -> "user_erased"
+        413 -> "payload_too_large"
+        415 -> "unsupported_media_type"
+        422 -> "invalid_payload"
+        429 -> "rate_limited"
+        in 500..599 -> "internal_error"
+        else -> "error"
+    }
+}

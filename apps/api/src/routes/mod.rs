@@ -16,15 +16,9 @@ pub mod templates_messages;
 pub mod webhooks_in;
 
 pub fn mount(router: Router<AppState>) -> Router<AppState> {
-    let router = ingest::mount(router);
-    let router = profiles::mount(router);
-    let router = segments::mount(router);
-    let router = journeys::mount(router);
-    let router = templates_messages::mount(router);
-    let router = destinations::mount(router);
-    let router = privacy::mount(router);
-    let router = imports::mount(router);
-    let router = admin_ops::mount(router);
-    let router = webhooks_in::mount(router);
-    router
+    webhooks_in::mount(admin_ops::mount(imports::mount(privacy::mount(
+        destinations::mount(templates_messages::mount(journeys::mount(segments::mount(
+            profiles::mount(ingest::mount(router)),
+        )))),
+    ))))
 }

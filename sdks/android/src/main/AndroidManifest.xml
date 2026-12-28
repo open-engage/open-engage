@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Library manifest: namespace comes from build.gradle.kts (AGP 8+). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- WorkManager's default initializer is contributed by the
+         work-runtime library dependency; no host manifest entries needed. -->
+</manifest>
