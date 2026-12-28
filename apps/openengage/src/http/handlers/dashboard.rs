@@ -1171,4 +1171,20 @@ pub fn register(route: &mut Router) {
     route.get("/imports/{import_id}", import_detail);
     route.get("/usage", usage_index);
     route.get("/audit", audit_index);
+    // Spec 05 §4.1 canonical /console/* paths (the short paths above remain
+    // as aliases for links already in the layout).
+    route.get("/console/overview", overview);
+    route.get("/console/profiles", profiles_index);
+    route.get("/console/profiles/{user_id}", profile_detail);
+    route.get("/console/segments", segments_index);
+    route.get("/console/segments/{segment_id}", segment_detail);
+    route.get("/console/journeys", journeys_index);
+    route.get("/console/journeys/{journey_id}", journey_detail);
+    route.get("/console/sends", sends_index);
+    route.get("/console/destinations", destinations_index);
+    route.get("/console/privacy", privacy_index);
+    route.get("/console/imports", imports_index);
+    route.get("/console/imports/{import_id}", import_detail);
+    route.get("/console/settings", usage_index);
+    route.get("/console/settings/audit", audit_index);
 }

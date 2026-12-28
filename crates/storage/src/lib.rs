@@ -62,5 +62,6 @@ pub mod imports;
 pub mod ingestion;
 pub mod journeys;
 pub mod maintenance;
+pub mod metrics;
 pub mod security;
 pub mod segments;

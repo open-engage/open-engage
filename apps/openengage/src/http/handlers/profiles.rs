@@ -303,6 +303,13 @@ fn check_user_id(user_id: &str, req: &str) -> Result<(), Response> {
 // ---------------------------------------------------------------- handlers
 
 async fn get_profile(Params(params): Params<UserIdParam>, request: Request) -> Response {
+    let started = std::time::Instant::now();
+    let response = get_profile_inner(Params(params), request).await;
+    crate::metrics::observe_profile_read(started.elapsed());
+    response
+}
+
+async fn get_profile_inner(Params(params): Params<UserIdParam>, request: Request) -> Response {
     let req = request_id(&request);
     let principal = match auth_scope(&request, Scope::Read, &req).await {
         Ok(p) => p,

@@ -37,3 +37,29 @@ pub async fn openapi_json() -> Json<serde_json::Value> {
         serde_json::from_str(open_engage_contracts::OPENAPI_JSON).unwrap_or(json!({}));
     Json(v)
 }
+
+/// `GET /metrics` — Prometheus text format (01 §12.3). Requires `read`
+/// unless `OPENENGAGE_METRICS_PUBLIC=true`.
+pub async fn metrics(request: Request) -> Response {
+    let svc = match services().await {
+        Ok(s) => s,
+        Err(_) => return problem_unavailable(),
+    };
+    if !svc.config.metrics_public
+        && let Err(err) =
+            crate::http::auth::authorize(&request, open_engage_domain::Scope::Read).await
+    {
+        return crate::http::handlers::common::auth_problem(err);
+    }
+    let body = crate::metrics::render(&svc.pool).await;
+    Response::new(body).with_header("content-type", "text/plain; version=0.0.4; charset=utf-8")
+}
+
+fn problem_unavailable() -> Response {
+    crate::http::handlers::problem_response(
+        503,
+        open_engage_contracts::codes::SERVICE_UNAVAILABLE,
+        "Service Unavailable",
+        "metrics are unavailable: services not initialized",
+    )
+}

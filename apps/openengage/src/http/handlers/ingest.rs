@@ -148,6 +148,15 @@ fn parse_json(bytes: &[u8], req: &str) -> Result<Value, Response> {
 }
 
 async fn handle_single(request: Request, forced: CallType) -> Response {
+    let started = std::time::Instant::now();
+    let endpoint = forced.as_str();
+    let response = handle_single_inner(request, forced, endpoint).await;
+    crate::metrics::record_ingest_request(endpoint, response.status().as_u16());
+    crate::metrics::observe_ingest_ack(started.elapsed());
+    response
+}
+
+async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str) -> Response {
     let req_id = request_id(&request);
     if let Err(resp) = require_ingest(&request, &req_id).await {
         return resp;
@@ -169,6 +178,11 @@ async fn handle_single(request: Request, forced: CallType) -> Response {
     };
     match ingestion::ingest_single(&svc.pool, &identity_keys(svc).await, forced, &value).await {
         Ok(ack) => {
+            if ack.accepted {
+                crate::metrics::record_ingest_events(endpoint, "accepted", 1);
+            } else {
+                crate::metrics::record_ingest_events(endpoint, "quarantined", 1);
+            }
             let mut body_json = serde_json::json!({
                 "accepted": ack.accepted,
                 "duplicate": false,
@@ -197,11 +211,30 @@ async fn handle_single(request: Request, forced: CallType) -> Response {
                 &ack.rate,
             )
         }
-        Err(e) => map_ingest_error(&e, &req_id),
+        Err(e) => {
+            match &e {
+                IngestError::Duplicate { .. } => {
+                    crate::metrics::record_ingest_events(endpoint, "duplicate", 1)
+                }
+                IngestError::Validation(_) => {
+                    crate::metrics::record_ingest_events(endpoint, "rejected", 1)
+                }
+                _ => {}
+            }
+            map_ingest_error(&e, &req_id)
+        }
     }
 }
 
 async fn handle_batch(request: Request) -> Response {
+    let started = std::time::Instant::now();
+    let response = handle_batch_inner(request).await;
+    crate::metrics::record_ingest_request("batch", response.status().as_u16());
+    crate::metrics::observe_ingest_ack(started.elapsed());
+    response
+}
+
+async fn handle_batch_inner(request: Request) -> Response {
     let req_id = request_id(&request);
     if let Err(resp) = require_ingest(&request, &req_id).await {
         return resp;
@@ -276,6 +309,16 @@ async fn handle_batch(request: Request) -> Response {
     }
     match ingestion::ingest_batch(&svc.pool, &identity_keys(svc).await, items).await {
         Ok(out) => {
+            crate::metrics::record_ingest_events("batch", "accepted", out.accepted as u64);
+            crate::metrics::record_ingest_events("batch", "duplicate", out.duplicates as u64);
+            crate::metrics::record_ingest_events("batch", "rejected", out.rejected as u64);
+            let quarantined: std::collections::HashSet<usize> = out
+                .errors
+                .iter()
+                .filter(|e| e.code == "schema_violation" || e.code == "identity_quarantined")
+                .map(|e| e.index)
+                .collect();
+            crate::metrics::record_ingest_events("batch", "quarantined", quarantined.len() as u64);
             let errs: Vec<Value> = out
                 .errors
                 .iter()
@@ -299,7 +342,12 @@ async fn handle_batch(request: Request) -> Response {
             });
             add_rate_headers(Response::new(Json(body_json)).with_status(202), &out.rate)
         }
-        Err(e) => map_ingest_error(&e, &req_id),
+        Err(e) => {
+            if matches!(e, IngestError::Validation(_)) {
+                crate::metrics::record_ingest_events("batch", "rejected", items.len() as u64);
+            }
+            map_ingest_error(&e, &req_id)
+        }
     }
 }
 
