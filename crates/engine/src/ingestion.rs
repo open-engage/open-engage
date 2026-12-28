@@ -24,6 +24,18 @@ pub const MESSAGE_ID_MAX_CHARS: usize = 100;
 pub const CHUNK_SIZE: usize = 250;
 pub const RETENTION_DAYS: i64 = 30;
 pub const FUTURE_SKEW_SECONDS: i64 = 300;
+/// Default ingest admission caps (overridable through `app.limits`).
+pub const DEFAULT_EVENTS_PER_SECOND: i64 = 5_000;
+pub const DEFAULT_EVENTS_PER_MINUTE: i64 = 300_000;
+pub const DEFAULT_EVENTS_PER_HOUR: i64 = 3_600_000;
+pub const DEFAULT_BATCH_REQUESTS_PER_MINUTE: i64 = 120;
+pub const DEFAULT_SINGLE_REQUESTS_PER_MINUTE: i64 = 1_200;
+/// Shard fan-out for sharded usage counters (schema-notes §8).
+pub const USAGE_COUNTER_SHARDS: i64 = 10;
+/// Fresh-transaction retry budget for transient lock/deadlock conflicts.
+pub const TX_RETRY_MAX_ATTEMPTS: u32 = 8;
+/// Linear retry backoff step (attempt N waits N * this many milliseconds).
+pub const TX_RETRY_BASE_BACKOFF_MS: u64 = 10;
 
 const PII_KEYS: [&str; 10] = [
     "email",
@@ -125,7 +137,12 @@ pub enum IngestError {
         detail: String,
         rate: RateInfo,
     },
-    Internal(String),
+    Internal {
+        message: String,
+        /// True when a fresh transaction may succeed (deadlock, serialization
+        /// failure, lock/statement timeout).
+        retryable: bool,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, IngestError>;
@@ -136,8 +153,43 @@ impl std::fmt::Display for IngestError {
             IngestError::Validation(e) => write!(f, "{}: {}", e.code, e.message),
             IngestError::Duplicate { message_id } => write!(f, "duplicate_event: {message_id}"),
             IngestError::RateLimited { code, detail, .. } => write!(f, "{code}: {detail}"),
-            IngestError::Internal(m) => write!(f, "internal: {m}"),
+            IngestError::Internal { message, .. } => write!(f, "internal: {message}"),
         }
+    }
+}
+
+/// PostgreSQL SQLSTATEs worth retrying in a fresh transaction:
+/// serialization_failure, deadlock_detected, lock_not_available,
+/// query_canceled (lock/statement timeout).
+fn is_retryable_db_error(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Database(db) => matches!(
+            db.code().as_deref(),
+            Some("40001" | "40P01" | "55P03" | "57014")
+        ),
+        _ => false,
+    }
+}
+
+/// Fallback for error strings flattened upstream (identity engine maps
+/// sqlx errors to `Storage(String)` before they reach ingestion).
+fn is_retryable_message(m: &str) -> bool {
+    m.contains("deadlock detected")
+        || m.contains("could not serialize access")
+        || m.contains("canceling statement due to")
+}
+
+impl IngestError {
+    /// Transient transaction conflicts that a fresh-transaction retry can
+    /// resolve (03 §4 concurrency: concurrent identify/merge races).
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            IngestError::Internal {
+                retryable: true,
+                ..
+            }
+        )
     }
 }
 
@@ -145,13 +197,23 @@ impl std::error::Error for IngestError {}
 
 impl From<sqlx::Error> for IngestError {
     fn from(e: sqlx::Error) -> Self {
-        IngestError::Internal(e.to_string())
+        IngestError::Internal {
+            retryable: is_retryable_db_error(&e),
+            message: e.to_string(),
+        }
     }
 }
 
 impl From<open_engage_storage::StorageError> for IngestError {
     fn from(e: open_engage_storage::StorageError) -> Self {
-        IngestError::Internal(e.to_string())
+        let retryable = match &e {
+            open_engage_storage::StorageError::Db(db) => is_retryable_db_error(db),
+            _ => false,
+        };
+        IngestError::Internal {
+            message: e.to_string(),
+            retryable,
+        }
     }
 }
 
@@ -165,7 +227,14 @@ impl From<IdentityError> for IngestError {
                 "identifier value is blocked",
             )),
             IdentityError::Invalid(m) => IngestError::Validation(RecordError::invalid("", &m)),
-            other => IngestError::Internal(other.to_string()),
+            IdentityError::Storage(m) => IngestError::Internal {
+                retryable: is_retryable_message(&m),
+                message: m,
+            },
+            other => IngestError::Internal {
+                message: other.to_string(),
+                retryable: false,
+            },
         }
     }
 }
@@ -584,58 +653,75 @@ fn bucket_seconds(kind: &str) -> i64 {
 }
 
 /// Admission check + increment over sharded counters. Returns the tightest
-/// bucket's rate info for response headers.
+/// bucket's rate info for response headers. Limits and current usage are
+/// fetched in two batched queries (not one round-trip per bucket).
 #[allow(clippy::result_large_err)]
 pub async fn admit(pool: &PgPool, event_delta: i64, is_batch: bool) -> Result<RateInfo> {
     let mut tx = pool.begin().await?;
     let now = gdb::now(&mut tx).await?;
-    let buckets: Vec<(String, String, String, i64, i64)> = vec![
+    let request_bucket = if is_batch {
         (
-            "ingest.events".to_string(),
-            "1s".to_string(),
-            "ingest.events_per_second".to_string(),
-            5000,
+            "rl.ingest.batch",
+            "1m",
+            "ingest.batch_requests_per_minute",
+            DEFAULT_BATCH_REQUESTS_PER_MINUTE,
+            1,
+        )
+    } else {
+        (
+            "rl.ingest.single",
+            "1m",
+            "ingest.single_requests_per_minute",
+            DEFAULT_SINGLE_REQUESTS_PER_MINUTE,
+            1,
+        )
+    };
+    let buckets: [(&str, &str, &str, i64, i64); 4] = [
+        (
+            "ingest.events",
+            "1s",
+            "ingest.events_per_second",
+            DEFAULT_EVENTS_PER_SECOND,
             event_delta,
         ),
         (
-            "ingest.events".to_string(),
-            "1m".to_string(),
-            "ingest.events_per_minute".to_string(),
-            300000,
+            "ingest.events",
+            "1m",
+            "ingest.events_per_minute",
+            DEFAULT_EVENTS_PER_MINUTE,
             event_delta,
         ),
         (
-            "ingest.events".to_string(),
-            "1h".to_string(),
-            "ingest.events_per_hour".to_string(),
-            3600000,
+            "ingest.events",
+            "1h",
+            "ingest.events_per_hour",
+            DEFAULT_EVENTS_PER_HOUR,
             event_delta,
         ),
-        if is_batch {
-            (
-                "rl.ingest.batch".to_string(),
-                "1m".to_string(),
-                "ingest.batch_requests_per_minute".to_string(),
-                120,
-                1,
-            )
-        } else {
-            (
-                "rl.ingest.single".to_string(),
-                "1m".to_string(),
-                "ingest.single_requests_per_minute".to_string(),
-                1200,
-                1,
-            )
-        },
+        request_bucket,
     ];
+    let limit_keys: Vec<&str> = buckets.iter().map(|b| b.2).collect();
+    let limits = gdb::get_limits(&limit_keys, &mut tx).await?;
+    let usage_keys: Vec<(String, String, DateTime<Utc>)> = buckets
+        .iter()
+        .map(|(counter_key, kind, ..)| {
+            (
+                (*counter_key).to_string(),
+                (*kind).to_string(),
+                bucket_start(now, kind),
+            )
+        })
+        .collect();
+    let usage = gdb::usage_totals(&usage_keys, &mut tx).await?;
+
     let mut tightest: Option<RateInfo> = None;
     for (counter_key, kind, limit_key, default_limit, delta) in &buckets {
-        let limit = gdb::get_limit(&mut tx, limit_key)
-            .await?
-            .unwrap_or(*default_limit);
+        let limit = limits.get(*limit_key).copied().unwrap_or(*default_limit);
         let start = bucket_start(now, kind);
-        let used = gdb::usage_total(&mut tx, counter_key, kind, start).await?;
+        let used = usage
+            .get(&((*counter_key).to_string(), (*kind).to_string()))
+            .copied()
+            .unwrap_or(0);
         let retry_after = (start.timestamp() + bucket_seconds(kind) - now.timestamp()).max(1);
         let rate = RateInfo {
             limit,
@@ -643,7 +729,7 @@ pub async fn admit(pool: &PgPool, event_delta: i64, is_batch: bool) -> Result<Ra
             reset: start.timestamp() + bucket_seconds(kind),
             retry_after,
         };
-        let is_event_bucket = counter_key == "ingest.events";
+        let is_event_bucket = *counter_key == "ingest.events";
         if used + delta > limit {
             let code = if is_event_bucket {
                 "quota_exceeded"
@@ -666,7 +752,15 @@ pub async fn admit(pool: &PgPool, event_delta: i64, is_batch: bool) -> Result<Ra
     }
     for (counter_key, kind, _, _, delta) in &buckets {
         let start = bucket_start(now, kind);
-        gdb::usage_increment(&mut tx, counter_key, kind, start, *delta, 10).await?;
+        gdb::usage_increment(
+            &mut tx,
+            counter_key,
+            kind,
+            start,
+            *delta,
+            USAGE_COUNTER_SHARDS,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(tightest.unwrap_or(RateInfo {
@@ -1031,14 +1125,11 @@ pub async fn ingest_single(
     loop {
         attempt += 1;
         match ingest_single_once(pool, keys, forced, raw).await {
-            Err(IngestError::Internal(m))
-                if attempt < 8
-                    && (m.contains("deadlock detected")
-                        || m.contains("could not serialize access")
-                        || m.contains("canceling statement due to lock timeout")
-                        || m.contains("canceling statement due to statement timeout")) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(10 * u64::from(attempt)));
+            Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    TX_RETRY_BASE_BACKOFF_MS * u64::from(attempt),
+                ))
+                .await;
             }
             other => return other,
         }
@@ -1151,6 +1242,29 @@ mod tests {
             master_key: vec![7u8; 32],
             kdl,
         }
+    }
+
+    #[test]
+    fn retryable_classification_matches_transient_conflicts() {
+        assert!(is_retryable_message("deadlock detected"));
+        assert!(is_retryable_message(
+            "could not serialize access due to concurrent update"
+        ));
+        assert!(is_retryable_message(
+            "canceling statement due to lock timeout"
+        ));
+        assert!(!is_retryable_message("connection refused"));
+        let retryable = IngestError::Internal {
+            message: "deadlock detected".into(),
+            retryable: true,
+        };
+        assert!(retryable.is_retryable());
+        let fatal = IngestError::Internal {
+            message: "boom".into(),
+            retryable: false,
+        };
+        assert!(!fatal.is_retryable());
+        assert!(!IngestError::Validation(RecordError::invalid("event", "bad")).is_retryable());
     }
 
     type BoxErr = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -1771,9 +1885,10 @@ pub async fn ingest_batch(
         let conn: &mut PgConnection = match tx.as_mut() {
             Some(t) => t,
             None => {
-                return Err(IngestError::Internal(
-                    "ingestion chunk transaction missing".to_string(),
-                ));
+                return Err(IngestError::Internal {
+                    message: "ingestion chunk transaction missing".to_string(),
+                    retryable: false,
+                });
             }
         };
         savepoint(conn, &sp_name).await?;

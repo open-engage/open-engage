@@ -4142,6 +4142,9 @@ struct RunState {
     dry_failed: bool,
     seen_created: HashSet<(String, String)>,
     seen_event_ids: HashSet<Uuid>,
+    /// Partition days already ensured during this run (the per-row DDL
+    /// check is skipped; a rollback ends the run, dropping this state).
+    ensured_days: HashSet<String>,
 }
 
 enum Prepared {
@@ -4873,6 +4876,7 @@ async fn flush_batch(
                     &mut delta,
                     &mut new_samples,
                     sample_budget,
+                    &mut state.ensured_days,
                 )
                 .await
                 {
@@ -5015,6 +5019,7 @@ async fn apply_real_row(
     delta: &mut CounterDelta,
     new_samples: &mut Vec<Value>,
     sample_cap: usize,
+    ensured_days: &mut HashSet<String>,
 ) -> Result<(), RowOutcomeError> {
     let mut profile_written = false;
     let mut user_id: Option<String> = None;
@@ -5085,9 +5090,12 @@ async fn apply_real_row(
     if let Some(uid) = &user_id {
         for ev in &out.events {
             let day = ev.occurred_at.format("%Y%m%d").to_string();
-            db::ensure_event_partition(tx, &day)
-                .await
-                .map_err(|e| RowOutcomeError::Fatal(e.into()))?;
+            if !ensured_days.contains(&day) {
+                db::ensure_event_partition(tx, &day)
+                    .await
+                    .map_err(|e| RowOutcomeError::Fatal(e.into()))?;
+                ensured_days.insert(day);
+            }
             let inserted = db::insert_import_event(
                 tx,
                 ev.event_id,

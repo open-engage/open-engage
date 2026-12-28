@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicI64, Ordering};
+
 use laravel::foundation::ApplicationBuilder;
 use laravel::time::ToSpan;
 use laravel::{Application, inertia};
@@ -40,6 +42,28 @@ pub fn configure() -> ApplicationBuilder {
         })
 }
 
+/// Hourly events-partition maintenance cadence (idempotent lookahead).
+const PARTITION_MAINTENANCE_INTERVAL_SECS: i64 = 3600;
+static LAST_PARTITION_MAINTENANCE: AtomicI64 = AtomicI64::new(0);
+
+async fn maintain_partitions(svc: &crate::services::Services) {
+    let now = chrono::Utc::now().timestamp();
+    if now - LAST_PARTITION_MAINTENANCE.load(Ordering::Relaxed)
+        < PARTITION_MAINTENANCE_INTERVAL_SECS
+    {
+        return;
+    }
+    LAST_PARTITION_MAINTENANCE.store(now, Ordering::Relaxed);
+    if let Err(e) = open_engage_engine::maintenance::ensure_event_partitions(&svc.pool).await {
+        tracing::warn!(error = %e, "partition maintenance failed");
+        // Retry after a minute instead of on every tick.
+        LAST_PARTITION_MAINTENANCE.store(
+            now - PARTITION_MAINTENANCE_INTERVAL_SECS + 60,
+            Ordering::Relaxed,
+        );
+    }
+}
+
 async fn tick_all(svc: &crate::services::Services) {
     let pool = &svc.pool;
     let cfg = &svc.config;
@@ -58,6 +82,7 @@ async fn tick_all(svc: &crate::services::Services) {
     if let Err(e) = open_engage_engine::import_engine::tick(pool, cfg).await {
         tracing::warn!(error = %e, "import tick failed");
     }
+    maintain_partitions(svc).await;
 }
 
 pub fn create() -> Application {

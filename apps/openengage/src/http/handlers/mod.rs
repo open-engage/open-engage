@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod common;
 pub mod dashboard;
 pub mod delivery;
 pub mod imports;

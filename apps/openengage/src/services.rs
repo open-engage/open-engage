@@ -1,19 +1,24 @@
 //! Shared services handle: the sqlx pool + validated config used by every
 //! engine call. Initialized lazily from the environment on first use
 //! (framework `run()` owns process lifecycle and CLI dispatch).
+//!
+//! Only a successful initialization is cached: if the database or config is
+//! temporarily unavailable at startup, the next request retries instead of
+//! the process staying permanently broken until restarted.
 
 use std::sync::Arc;
 
 use open_engage_contracts::Config;
 use sqlx::PgPool;
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell};
 
 pub struct Services {
     pub pool: PgPool,
     pub config: Arc<Config>,
 }
 
-static SERVICES: OnceCell<Arc<Result<Arc<Services>, String>>> = OnceCell::const_new();
+static SERVICES: OnceCell<Arc<Services>> = OnceCell::const_new();
+static INIT_LOCK: Mutex<()> = Mutex::const_new(());
 
 async fn build() -> Result<Arc<Services>, String> {
     let config = Config::from_env().map_err(|e| format!("invalid configuration: {e}"))?;
@@ -27,11 +32,17 @@ async fn build() -> Result<Arc<Services>, String> {
 }
 
 pub async fn services() -> laravel::Result<&'static Services> {
-    let cell = SERVICES
-        .get_or_init(|| async { Arc::new(build().await) })
-        .await;
-    match &**cell {
-        Ok(svc) => Ok(svc),
-        Err(e) => Err(laravel::Error::msg(e.clone())),
+    if let Some(svc) = SERVICES.get() {
+        return Ok(svc);
     }
+    let _guard = INIT_LOCK.lock().await;
+    if let Some(svc) = SERVICES.get() {
+        return Ok(svc);
+    }
+    let built = build().await.map_err(laravel::Error::msg)?;
+    let _ = SERVICES.set(built);
+    SERVICES
+        .get()
+        .map(|svc| svc.as_ref())
+        .ok_or_else(|| laravel::Error::msg("services unavailable"))
 }

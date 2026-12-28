@@ -15,195 +15,22 @@ use open_engage_engine::security as sec;
 use open_engage_storage::security as store;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
-use super::problem_response;
+use super::common::{
+    auth_problem, b64url_decode, b64url_encode, internal, json_resp, prob, query_limit,
+    query_param, session_cookie, svc_or_internal,
+};
 use crate::http::auth::authorize;
-use crate::services::{Services, services};
 
-fn prob(status: u16, code: &str, title: &str, detail: &str) -> Response {
-    problem_response(status, code, title, detail)
-}
-
-fn internal() -> Response {
-    prob(
-        500,
-        "internal_error",
-        "Internal Server Error",
-        "internal error",
-    )
-}
-
-fn invalid_payload() -> Response {
-    prob(
-        422,
-        codes::INVALID_PAYLOAD,
-        "Invalid payload",
-        "Request body failed validation.",
-    )
-}
-
-fn json_resp(value: Value, status: u16) -> Response {
-    Response::new(Json(value)).with_status(status)
-}
-
-fn auth_problem(err: laravel::Error) -> Response {
-    match err.status().as_u16() {
-        401 => prob(401, codes::UNAUTHORIZED, "Unauthorized", &err.to_string()),
-        403 => prob(
-            403,
-            codes::INSUFFICIENT_SCOPE,
-            "Forbidden",
-            &err.to_string(),
-        ),
-        _ => internal(),
-    }
-}
-
-async fn svc_or_internal() -> Result<&'static Services, Response> {
-    services().await.map_err(|_| internal())
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hex = |b: u8| -> Option<u8> {
-                    match b {
-                        b'0'..=b'9' => Some(b - b'0'),
-                        b'a'..=b'f' => Some(b - b'a' + 10),
-                        b'A'..=b'F' => Some(b - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    (Some(hi), Some(lo)) => {
-                        out.push(hi * 16 + lo);
-                        i += 3;
-                    }
-                    _ => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn query_param(request: &Request, name: &str) -> Option<String> {
-    let query = request.uri().query()?;
-    for pair in query.split('&') {
-        let (key, value) = match pair.split_once('=') {
-            Some((k, v)) => (k, v),
-            None => (pair, ""),
-        };
-        if percent_decode(key) == name {
-            return Some(percent_decode(value));
-        }
-    }
-    None
-}
-
-/// `limit` query param: default 50, clamped 1..=200 (axum behaviour).
-fn query_limit(request: &Request) -> Result<i64, Response> {
-    match query_param(request, "limit") {
-        None => Ok(50),
-        Some(raw) => match raw.parse::<i64>() {
-            Ok(n) => Ok(n.clamp(1, 200)),
-            Err(_) => Err(invalid_payload()),
-        },
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Signed audit cursor (identical wire format to axum admin_ops:
-// `{b64url(seq)}.{b64url(HMAC-SHA256(master_key, payload))}`, no padding).
-// `base64` is not a direct dependency of this crate, so the URL-safe
-// no-pad codec is implemented here.
-// ---------------------------------------------------------------------------
-
-const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-fn b64url_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(B64URL[(n >> 18) as usize & 63] as char);
-        out.push(B64URL[(n >> 12) as usize & 63] as char);
-        if chunk.len() > 1 {
-            out.push(B64URL[(n >> 6) as usize & 63] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(B64URL[n as usize & 63] as char);
-        }
-    }
-    out
-}
-
-fn b64url_decode(text: &str) -> Option<Vec<u8>> {
-    fn value(b: u8) -> Option<u32> {
-        match b {
-            b'A'..=b'Z' => Some(u32::from(b - b'A')),
-            b'a'..=b'z' => Some(u32::from(b - b'a' + 26)),
-            b'0'..=b'9' => Some(u32::from(b - b'0' + 52)),
-            b'-' => Some(62),
-            b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes = text.as_bytes();
-    if bytes.len() % 4 == 1 {
-        return None;
-    }
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() * 3 / 4 + 3);
-    let mut acc: u32 = 0;
-    let mut bits: u32 = 0;
-    for &b in bytes {
-        acc = (acc << 6) | value(b)?;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((acc >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
-}
-
-/// HMAC-SHA-256 built on `sha2` (the `hmac` crate is not an api dep).
+/// HMAC-SHA-256 over `msg` with `key` (audit cursor signature).
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    let mut block = [0u8; 64];
-    if key.len() > 64 {
-        let digest = Sha256::digest(key);
-        block[..32].copy_from_slice(&digest);
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let ipad: Vec<u8> = block.iter().map(|b| b ^ 0x36).collect();
-    let opad: Vec<u8> = block.iter().map(|b| b ^ 0x5c).collect();
-    let mut inner = Sha256::new();
-    inner.update(&ipad);
-    inner.update(msg);
-    let inner_hash = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(&opad);
-    outer.update(inner_hash);
-    outer.finalize().to_vec()
+    use hmac::{Hmac, Mac};
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
+        return Vec::new();
+    };
+    mac.update(msg);
+    mac.finalize().into_bytes().to_vec()
 }
 
 fn cursor_sign(master_key: &[u8], seq: i64) -> String {
@@ -398,17 +225,6 @@ fn session_cookie_value(cookie_value: &str) -> String {
     format!("oe_session={cookie_value}; HttpOnly{secure}; SameSite=Lax; Path=/; Max-Age=43200")
 }
 
-fn parse_session_cookie(request: &Request) -> Option<String> {
-    let raw = request.header("cookie")?;
-    for part in raw.split(';') {
-        let part = part.trim();
-        if let Some(v) = part.strip_prefix("oe_session=") {
-            return Some(v.to_string());
-        }
-    }
-    None
-}
-
 fn unauthorized(detail: &str) -> Response {
     prob(401, codes::UNAUTHORIZED, "Unauthorized", detail)
 }
@@ -498,7 +314,7 @@ async fn console_logout(request: Request) -> laravel::Result<Response> {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
-    if let Some(cookie) = parse_session_cookie(&request)
+    if let Some(cookie) = session_cookie(&request)
         && let Some(session) = sec::verify_session(&svc.config, &cookie)
     {
         let csrf_header = request.header("x-csrf-token").unwrap_or_default();
@@ -533,7 +349,7 @@ async fn console_session(request: Request) -> laravel::Result<Response> {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
-    let cookie = match parse_session_cookie(&request) {
+    let cookie = match session_cookie(&request) {
         Some(c) => c,
         None => return Ok(unauthorized("No console session.")),
     };

@@ -773,7 +773,7 @@ pub async fn apply_batch_counters(
     .execute(&mut *conn)
     .await?;
     if fres.rows_affected() == 0 {
-        return Err(StorageError::InvalidUrl(
+        return Err(StorageError::NotFound(
             "import file row missing".to_string(),
         ));
     }
@@ -1292,18 +1292,9 @@ pub async fn insert_vault(
 
 /// Ensure the daily partition for `day` (YYYYMMDD validated by caller format).
 pub async fn ensure_event_partition(conn: &mut PgConnection, day: &str) -> Result<()> {
-    if day.len() != 8 || !day.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(StorageError::InvalidUrl("bad partition day".into()));
-    }
-    let part = format!("events_p{day}");
-    let (y, m, d) = (&day[0..4], &day[4..6], &day[6..8]);
-    let from = format!("{y}-{m}-{d} 00:00:00+00");
-    sqlx::query(&format!(
-        "CREATE TABLE IF NOT EXISTS events.{part} PARTITION OF events.events \
-         FOR VALUES FROM ('{from}') TO ('{from}'::timestamptz + interval '1 day')"
-    ))
-    .execute(&mut *conn)
-    .await?;
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y%m%d")
+        .map_err(|_| StorageError::Invalid("bad partition day".into()))?;
+    crate::maintenance::ensure_event_partition(conn, date).await?;
     Ok(())
 }
 

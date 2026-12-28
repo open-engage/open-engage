@@ -10,12 +10,16 @@
 
 use chrono::{DateTime, Utc};
 use laravel::prelude::*;
-use open_engage_contracts::{FieldError, ProblemDetails};
+use open_engage_contracts::FieldError;
 use open_engage_domain::Scope;
-use open_engage_engine::identity::{self, IdentityError, IdentityKeys};
+use open_engage_engine::identity::{self, IdentityError};
 use open_engage_storage::ingestion as gdb;
 use serde::Deserialize;
 
+use super::common::{
+    b64url_decode, b64url_encode, fmt_ts, identity_keys, percent_decode, req_auth_problem,
+    req_internal, req_problem, request_id,
+};
 use crate::http::auth::{Principal, authorize};
 use crate::services::{Services, services};
 
@@ -32,38 +36,8 @@ struct MergeIdParam {
     merge_id: String,
 }
 
-fn request_id(request: &Request) -> String {
-    if let Some(v) = request.header("x-request-id") {
-        let ok = !v.is_empty()
-            && v.len() <= 128
-            && v.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
-        if ok {
-            return v.to_string();
-        }
-    }
-    uuid::Uuid::now_v7().to_string()
-}
-
-fn problem(
-    status: u16,
-    code: &str,
-    title: &str,
-    detail: &str,
-    req: &str,
-    errors: Vec<FieldError>,
-) -> Response {
-    let mut p = ProblemDetails::new(status, code, title, detail);
-    p.request_id = Some(req.to_string());
-    p.instance = Some(format!("urn:openengage:request:{req}"));
-    p.errors = errors;
-    Response::new(Json(p))
-        .with_status(status)
-        .with_header("content-type", "application/problem+json")
-}
-
 fn invalid_payload(field: &str, message: &str, req: &str) -> Response {
-    problem(
+    req_problem(
         422,
         "invalid_payload",
         "Unprocessable Entity",
@@ -77,34 +51,13 @@ fn invalid_payload(field: &str, message: &str, req: &str) -> Response {
     )
 }
 
-fn internal(req: &str) -> Response {
-    problem(
-        500,
-        "internal_error",
-        "Internal Server Error",
-        "internal error",
-        req,
-        Vec::new(),
-    )
-}
-
-async fn keys(svc: &Services) -> IdentityKeys {
-    IdentityKeys {
-        pii_hash_key: svc.config.pii_hash_key.clone(),
-        master_key: svc.config.master_key.clone(),
-        kdl: open_engage_engine::security::kdl_pool(&svc.pool, &svc.config)
-            .await
-            .unwrap_or_else(|_| svc.pool.clone()),
-    }
-}
-
 fn actor_label(principal: &Principal) -> String {
     principal.actor.clone()
 }
 
 fn map_identity_error(e: &IdentityError, req: &str) -> Response {
     match e {
-        IdentityError::Blocked => problem(
+        IdentityError::Blocked => req_problem(
             422,
             "identifier_blocked",
             "Unprocessable Entity",
@@ -117,7 +70,7 @@ fn map_identity_error(e: &IdentityError, req: &str) -> Response {
             }],
         ),
         IdentityError::Invalid(m) => invalid_payload("", m, req),
-        IdentityError::ProfileNotFound => problem(
+        IdentityError::ProfileNotFound => req_problem(
             404,
             "profile_not_found",
             "Not Found",
@@ -125,7 +78,7 @@ fn map_identity_error(e: &IdentityError, req: &str) -> Response {
             req,
             Vec::new(),
         ),
-        IdentityError::UserErased => problem(
+        IdentityError::UserErased => req_problem(
             410,
             "user_erased",
             "Gone",
@@ -133,7 +86,7 @@ fn map_identity_error(e: &IdentityError, req: &str) -> Response {
             req,
             Vec::new(),
         ),
-        IdentityError::MergeNotFound => problem(
+        IdentityError::MergeNotFound => req_problem(
             404,
             "merge_not_found",
             "Not Found",
@@ -142,9 +95,9 @@ fn map_identity_error(e: &IdentityError, req: &str) -> Response {
             Vec::new(),
         ),
         IdentityError::MergeConflict(m) => {
-            problem(409, "merge_conflict", "Conflict", m, req, Vec::new())
+            req_problem(409, "merge_conflict", "Conflict", m, req, Vec::new())
         }
-        IdentityError::UnmergeNotLatest => problem(
+        IdentityError::UnmergeNotLatest => req_problem(
             409,
             "unmerge_not_latest",
             "Conflict",
@@ -152,7 +105,7 @@ fn map_identity_error(e: &IdentityError, req: &str) -> Response {
             req,
             Vec::new(),
         ),
-        IdentityError::UnmergeWindowExpired => problem(
+        IdentityError::UnmergeWindowExpired => req_problem(
             409,
             "unmerge_window_expired",
             "Conflict",
@@ -160,7 +113,7 @@ fn map_identity_error(e: &IdentityError, req: &str) -> Response {
             req,
             Vec::new(),
         ),
-        IdentityError::Storage(_) => internal(req),
+        IdentityError::Storage(_) => req_internal(req),
     }
 }
 
@@ -176,16 +129,12 @@ pub fn valid_user_id(s: &str) -> bool {
     }
 }
 
-fn fmt_ts(ts: DateTime<Utc>) -> String {
-    ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
 fn parse_json_body(body: &[u8], req: &str) -> Result<serde_json::Value, Response> {
     if body.is_empty() {
         return Ok(serde_json::json!({}));
     }
     serde_json::from_slice(body).map_err(|_| {
-        problem(
+        req_problem(
             400,
             "invalid_json",
             "Bad Request",
@@ -221,7 +170,7 @@ async fn read_body(request: Request, req: &str) -> Result<Vec<u8>, Response> {
 }
 
 fn too_large(req: &str, got: usize) -> Response {
-    problem(
+    req_problem(
         413,
         "payload_too_large",
         "Payload Too Large",
@@ -236,45 +185,6 @@ fn too_large(req: &str, got: usize) -> Response {
 }
 
 // ---------------------------------------------------------------- query
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if i + 2 < bytes.len() => {
-                let hex = |b: u8| -> Option<u8> {
-                    match b {
-                        b'0'..=b'9' => Some(b - b'0'),
-                        b'a'..=b'f' => Some(b - b'a' + 10),
-                        b'A'..=b'F' => Some(b - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    (Some(hi), Some(lo)) => {
-                        out.push((hi << 4) | lo);
-                        i += 3;
-                    }
-                    _ => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
-                }
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 /// First value of a query parameter (percent-decoded), as axum's
 /// `Query` extractor would produce for well-formed inputs.
@@ -348,56 +258,6 @@ fn snake_type_ok(s: &str) -> bool {
 
 // ---------------------------------------------------------------- cursor helpers
 
-const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-fn b64url_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(B64URL[(n >> 18) as usize & 63] as char);
-        out.push(B64URL[(n >> 12) as usize & 63] as char);
-        if chunk.len() > 1 {
-            out.push(B64URL[(n >> 6) as usize & 63] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(B64URL[n as usize & 63] as char);
-        }
-    }
-    out
-}
-
-fn b64url_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 4 == 1 {
-        return None;
-    }
-    let val = |b: u8| -> Option<u32> { B64URL.iter().position(|&c| c == b).map(|p| p as u32) };
-    let mut out: Vec<u8> = Vec::with_capacity(s.len() * 3 / 4 + 3);
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let take = (bytes.len() - i).min(4);
-        let mut acc: u32 = 0;
-        for a in 0..take {
-            acc = (acc << 6) | val(bytes[i + a])?;
-        }
-        let bits = take * 6;
-        let nbytes = match take {
-            4 => 3,
-            3 => 2,
-            2 => 1,
-            _ => return None,
-        };
-        for shift in (0..nbytes).map(|k| bits - 8 * (k + 1)) {
-            out.push((acc >> shift) as u8);
-        }
-        i += take;
-    }
-    Some(out)
-}
-
 fn sign_cursor(master_key: &[u8], payload: &str) -> String {
     let mac = identity::hmac_sha256(master_key, payload.as_bytes());
     let tag = hex::encode(&mac[..16.min(mac.len())]);
@@ -419,38 +279,14 @@ fn verify_cursor(master_key: &[u8], cursor: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- auth
 
-/// Map a `laravel::Error` from `authorize` onto the axum-era Problem
-/// Details bodies (`unauthorized` / `insufficient_scope` / `internal_error`).
-fn auth_problem(error: &laravel::Error, req: &str) -> Response {
-    match error.status().as_u16() {
-        401 => problem(
-            401,
-            "unauthorized",
-            "Unauthorized",
-            &error.to_string(),
-            req,
-            Vec::new(),
-        ),
-        403 => problem(
-            403,
-            "insufficient_scope",
-            "Forbidden",
-            &error.to_string(),
-            req,
-            Vec::new(),
-        ),
-        _ => internal(req),
-    }
-}
-
 async fn auth_scope(request: &Request, scope: Scope, req: &str) -> Result<Principal, Response> {
     authorize(request, scope)
         .await
-        .map_err(|e| auth_problem(&e, req))
+        .map_err(|e| req_auth_problem(&e, req))
 }
 
 async fn svc_or_internal(req: &str) -> Result<&'static Services, Response> {
-    services().await.map_err(|_| internal(req))
+    services().await.map_err(|_| req_internal(req))
 }
 
 fn check_user_id(user_id: &str, req: &str) -> Result<(), Response> {
@@ -480,7 +316,7 @@ async fn get_profile(Params(params): Params<UserIdParam>, request: Request) -> R
         Err(resp) => return resp,
     };
     if include_pii && !principal.scopes.contains(&Scope::Admin) {
-        return problem(
+        return req_problem(
             403,
             "insufficient_scope",
             "Forbidden",
@@ -500,7 +336,7 @@ async fn get_profile(Params(params): Params<UserIdParam>, request: Request) -> R
     let actor = actor_label(&principal);
     match identity::get_profile_view(
         &svc.pool,
-        &keys(svc).await,
+        &identity_keys(svc).await,
         &params.user_id,
         include_pii,
         Some(&actor),
@@ -581,7 +417,7 @@ async fn get_profile_events(Params(params): Params<UserIdParam>, request: Reques
         }) {
             Some(v) => Some(v),
             None => {
-                return problem(
+                return req_problem(
                     422,
                     "invalid_cursor",
                     "Unprocessable Entity",
@@ -595,7 +431,7 @@ async fn get_profile_events(Params(params): Params<UserIdParam>, request: Reques
 
     let mut tx = match svc.pool.begin().await {
         Ok(t) => t,
-        Err(_) => return internal(&req),
+        Err(_) => return req_internal(&req),
     };
     // Existence / erased checks share the read transaction.
     let profile = open_engage_storage::identity::get_profile(&mut tx, &params.user_id).await;
@@ -604,14 +440,14 @@ async fn get_profile_events(Params(params): Params<UserIdParam>, request: Reques
         Ok(None) => {
             return map_identity_error(&IdentityError::ProfileNotFound, &req);
         }
-        Err(_) => return internal(&req),
+        Err(_) => return req_internal(&req),
     };
     if profile.status == "erased" {
         return map_identity_error(&IdentityError::UserErased, &req);
     }
     let group = match open_engage_storage::identity::merge_group(&mut tx, &params.user_id).await {
         Ok(g) => g,
-        Err(_) => return internal(&req),
+        Err(_) => return req_internal(&req),
     };
     let rows = gdb::list_profile_events(
         &mut tx,
@@ -624,7 +460,7 @@ async fn get_profile_events(Params(params): Params<UserIdParam>, request: Reques
     )
     .await;
     match rows {
-        Err(_) => internal(&req),
+        Err(_) => req_internal(&req),
         Ok(mut rows) => {
             let has_more = rows.len() as i64 > limit;
             if has_more {
@@ -754,7 +590,7 @@ async fn post_unmerge(Params(params): Params<MergeIdParam>, request: Request) ->
     let merge_id = match uuid::Uuid::parse_str(&params.merge_id) {
         Ok(u) => u,
         Err(_) => {
-            return problem(
+            return req_problem(
                 404,
                 "merge_not_found",
                 "Not Found",
@@ -851,7 +687,7 @@ async fn post_suppress(Params(params): Params<UserIdParam>, request: Request) ->
     let actor = actor_label(&principal);
     match identity::suppress_profile(
         &svc.pool,
-        &keys(svc).await,
+        &identity_keys(svc).await,
         &params.user_id,
         channel.as_deref(),
         &reason,
@@ -985,7 +821,7 @@ async fn get_consents(Params(params): Params<UserIdParam>, request: Request) -> 
         {
             Some(v) => v,
             None => {
-                return problem(
+                return req_problem(
                     422,
                     "invalid_cursor",
                     "Unprocessable Entity",

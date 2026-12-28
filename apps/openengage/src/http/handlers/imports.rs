@@ -44,6 +44,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::Acquire;
 
+use super::common::{
+    auth_problem, b64_decode, b64_encode, internal, percent_decode, svc_or_internal,
+};
 use crate::http::auth::{Principal, authenticate_raw, authorize, require_scope};
 use crate::http::handlers::problem_response;
 use crate::services::services;
@@ -95,25 +98,8 @@ fn problem_from(e: ImportError) -> Response {
     problem_errors(e.status, &e.code, &e.detail, errors)
 }
 
-fn internal() -> Response {
-    problem_response(
-        500,
-        "internal_error",
-        "Internal Server Error",
-        "internal error",
-    )
-}
-
 fn not_found() -> Response {
     problem(404, "import_not_found", "import not found")
-}
-
-fn auth_problem(e: laravel::Error) -> Response {
-    match e.status().as_u16() {
-        401 => problem_response(401, codes::UNAUTHORIZED, "Unauthorized", &e.to_string()),
-        403 => problem_response(403, codes::INSUFFICIENT_SCOPE, "Forbidden", &e.to_string()),
-        _ => internal(),
-    }
 }
 
 /// Auth for `create`: the raw axum request has not been turned into a
@@ -447,68 +433,6 @@ async fn create_import_handler(request: AxumRequest) -> Response {
 // Cursor + query helpers (copied semantics from the axum version)
 // ---------------------------------------------------------------------------
 
-const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn b64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(B64_ALPHABET[(n >> 18) as usize & 63] as char);
-        out.push(B64_ALPHABET[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            B64_ALPHABET[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64_ALPHABET[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-fn b64_decode(s: &str) -> Result<Vec<u8>, ()> {
-    let bytes = s.as_bytes();
-    let pad = bytes.iter().rev().take_while(|&&c| c == b'=').count();
-    if pad > 2 {
-        return Err(());
-    }
-    let body = &bytes[..bytes.len() - pad];
-    if body.is_empty() && pad > 0 {
-        return Err(());
-    }
-    if body.len() % 4 == 1 {
-        return Err(());
-    }
-    let val = |c: u8| -> Result<u32, ()> {
-        match c {
-            b'A'..=b'Z' => Ok(u32::from(c - b'A')),
-            b'a'..=b'z' => Ok(u32::from(c - b'a' + 26)),
-            b'0'..=b'9' => Ok(u32::from(c - b'0' + 52)),
-            b'+' | b'-' => Ok(62),
-            b'/' | b'_' => Ok(63),
-            _ => Err(()),
-        }
-    };
-    let mut out = Vec::with_capacity(body.len() * 3 / 4 + 3);
-    let mut acc: u32 = 0;
-    let mut nbits: u32 = 0;
-    for &c in body {
-        acc = (acc << 6) | val(c)?;
-        nbits += 6;
-        if nbits >= 8 {
-            nbits -= 8;
-            out.push((acc >> nbits) as u8);
-        }
-    }
-    Ok(out)
-}
-
 fn encode_cursor(created_at: chrono::DateTime<chrono::Utc>, id: uuid::Uuid) -> String {
     let raw = format!(
         "{}|{id}",
@@ -519,7 +443,7 @@ fn encode_cursor(created_at: chrono::DateTime<chrono::Utc>, id: uuid::Uuid) -> S
 
 fn decode_cursor(s: &str) -> Result<(chrono::DateTime<chrono::Utc>, uuid::Uuid), Response> {
     let bad = || problem(422, "invalid_cursor", "malformed cursor");
-    let decoded = b64_decode(s).map_err(|_| bad())?;
+    let decoded = b64_decode(s).ok_or_else(bad)?;
     let text = String::from_utf8(decoded).map_err(|_| bad())?;
     let (ts, id) = text.split_once('|').ok_or_else(bad)?;
     let dt = chrono::DateTime::parse_from_rfc3339(ts)
@@ -576,29 +500,6 @@ fn query_map(query: &str) -> serde_json::Map<String, Value> {
         }
     }
     map
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-            if let Ok(n) = u8::from_str_radix(hex, 16) {
-                out.push(n);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
-
-async fn svc_or_internal() -> Result<&'static crate::services::Services, Response> {
-    services().await.map_err(|_| internal())
 }
 
 // ---------------------------------------------------------------------------

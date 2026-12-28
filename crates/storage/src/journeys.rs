@@ -120,7 +120,7 @@ pub async fn create_journey(
     tx.commit().await?;
     match get_journey_version(pool, id, 1).await? {
         Some(j) => Ok(j),
-        None => Err(crate::StorageError::InvalidUrl("journey vanished".into())),
+        None => Err(crate::StorageError::NotFound("journey vanished".into())),
     }
 }
 
@@ -229,7 +229,7 @@ pub async fn insert_revision(
     tx.commit().await?;
     match get_journey_version(pool, journey_id, next).await? {
         Some(j) => Ok(j),
-        None => Err(crate::StorageError::InvalidUrl("revision vanished".into())),
+        None => Err(crate::StorageError::NotFound("revision vanished".into())),
     }
 }
 
@@ -495,7 +495,7 @@ pub async fn create_run(
     .await?;
     match get_run(pool, id).await? {
         Some(r) => Ok(r),
-        None => Err(crate::StorageError::InvalidUrl("run vanished".into())),
+        None => Err(crate::StorageError::NotFound("run vanished".into())),
     }
 }
 

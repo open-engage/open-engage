@@ -102,27 +102,39 @@ pub async fn authenticate_raw(raw: &str) -> laravel::Result<Principal> {
     })
 }
 
+/// `oe_session` cookie value: the framework cookie jar first, then the raw
+/// header (the cookie is self-signed, not encrypted).
+pub fn session_cookie(request: &Request) -> Option<String> {
+    if let Some(v) = request.cookie("oe_session") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let raw = request.header("cookie")?;
+    raw.split(';').find_map(|part| {
+        part.trim()
+            .strip_prefix("oe_session=")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    })
+}
+
 /// Console-session authentication for browser (dashboard) calls to /v1:
 /// the self-signed `oe_session` cookie maps the user's current role to
 /// scopes (owner/admin operators get admin/read/import/privacy; members
 /// are read-only), and mutating methods must present the session CSRF
 /// token. API keys remain the machine credential and are tried first.
 async fn authenticate_session(request: &Request) -> laravel::Result<Option<Principal>> {
-    let raw = request.header("cookie").unwrap_or("");
-    let cookie = raw.split(';').find_map(|part| {
-        part.trim()
-            .strip_prefix("oe_session=")
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-    });
-    let Some(cookie) = cookie else {
+    let Some(cookie) = session_cookie(request) else {
         return Ok(None);
     };
     let svc = match services().await {
         Ok(s) => s,
         Err(_) => return Ok(None),
     };
-    let Some(session) = open_engage_engine::security::verify_session(&svc.config, cookie) else {
+    let Some(session) = open_engage_engine::security::verify_session(&svc.config, &cookie) else {
         return Ok(None);
     };
     let user = open_engage_storage::security::find_user_by_id(&svc.pool, session.user_id)

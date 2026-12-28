@@ -12,7 +12,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use open_engage_domain::Scope;
 use open_engage_engine::delivery as deng;
-use open_engage_engine::identity::{self, IdentityError, IdentityKeys};
+use open_engage_engine::identity::{self, IdentityError};
 use open_engage_engine::import_engine::{error_json, job_json};
 use open_engage_engine::journeys as jeng;
 use open_engage_engine::security as sec;
@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::common::{fmt_ts, identity_keys, query_map, session_cookie};
 use crate::http::auth::authorize;
 use crate::http::handlers::privacy::erasure_json;
 use crate::http::handlers::profiles::valid_user_id;
@@ -71,21 +72,6 @@ fn session_json(s: &DashSession) -> Value {
         "csrf": s.csrf,
         "can_unmask": s.can_unmask,
     })
-}
-
-fn session_cookie(request: &Request) -> Option<String> {
-    if let Some(v) = request.cookie("oe_session")
-        && !v.trim().is_empty()
-    {
-        return Some(v.trim().to_string());
-    }
-    let raw = request.header("cookie")?;
-    for part in raw.split(';') {
-        if let Some(v) = part.trim().strip_prefix("oe_session=") {
-            return Some(v.to_string());
-        }
-    }
-    None
 }
 
 /// Console session first (oe_session cookie + active user + current role,
@@ -138,57 +124,6 @@ async fn svc_or_500() -> laravel::Result<&'static Services> {
     services().await.map_err(|_| laravel::abort(500))
 }
 
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if i + 2 < bytes.len() => {
-                let hex = |b: u8| -> Option<u8> {
-                    match b {
-                        b'0'..=b'9' => Some(b - b'0'),
-                        b'a'..=b'f' => Some(b - b'a' + 10),
-                        b'A'..=b'F' => Some(b - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    (Some(hi), Some(lo)) => {
-                        out.push((hi << 4) | lo);
-                        i += 3;
-                    }
-                    _ => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
-                }
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn query_map(request: &Request) -> HashMap<String, String> {
-    let mut query = HashMap::new();
-    for pair in request.uri().query().unwrap_or("").split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        query.insert(percent_decode(key), percent_decode(value));
-    }
-    query
-}
-
 fn parse_limit(query: &HashMap<String, String>) -> i64 {
     query
         .get("limit")
@@ -239,10 +174,6 @@ fn signed_after(
     query
         .get("cursor")
         .and_then(|c| deng::decode_cursor(&svc.config.master_key, c))
-}
-
-fn fmt_ts(d: DateTime<Utc>) -> String {
-    d.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 fn fmt_opt(d: &Option<DateTime<Utc>>) -> Option<String> {
@@ -396,16 +327,6 @@ fn audit_json(row: &secstore::AuditRow) -> Value {
         "entry_hash": row.entry_hash,
         "created_at": fmt_ts(row.created_at),
     })
-}
-
-async fn identity_keys(svc: &Services) -> IdentityKeys {
-    IdentityKeys {
-        pii_hash_key: svc.config.pii_hash_key.clone(),
-        master_key: svc.config.master_key.clone(),
-        kdl: sec::kdl_pool(&svc.pool, &svc.config)
-            .await
-            .unwrap_or_else(|_| svc.pool.clone()),
-    }
 }
 
 // ---------------------------------------------------------------------------

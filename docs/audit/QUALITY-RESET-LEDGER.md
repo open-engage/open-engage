@@ -87,3 +87,43 @@ Counts: DONE 13 · DONE_WITH_CAVEAT 1 · PARTIAL 1 · BLOCKED_TOOLCHAIN 1 · OUT
 3. CARD-016 spike (1M profiles/1K eps envelope), backup/restore drill, SIGTERM-under-load drill: not executed this reset.
 4. Segment/journey/import *authoring* forms (rule/graph builders, multipart upload UI) remain API-first; dashboard covers lifecycle actions. Import multipart still capped at 512 MiB buffered (framework limitation, documented in handler).
 5. Remaining in-domain magic numbers (retry/lease/timeout values) are named consts; full env-tuning deferred (P2).
+
+---
+
+## Pass 2 — Deep Cleanup, Deduplication & Durability Hardening (2026-12-28, post-reset)
+
+All items verified against disk; evidence = code + tests cited.
+
+### Bugs fixed (correctness / data loss / durability)
+
+| # | Defect | Fix | Regression evidence |
+|---|---|---|---|
+| P2-1 | `retention_purge` dry-run tx returned without `tx.commit()` → dry-run audit row rolled back | commit before return | `security::tests::retention_purge_dry_run_then_execute` now asserts the `privacy.retention.purge.dry_run` audit row = 1 |
+| P2-2 | Retention execute fetched expired DSAR export paths **after** `retention_delete_all` removed their rows → export files (PII) leaked on disk forever | paths collected before delete; file removal failures logged (NotFound ignored) | same test inserts an 8-day-old export + file, asserts file removed and row gone |
+| P2-3 | Both retained `events` partition maintenance gap: bootstrap only covers yesterday..+3 days; no worker creates future partitions → after 3 days events fall into `events_default`, new partition creation fails on those rows, retention skips default | new `crates/engine/src/maintenance.rs` + `crates/storage/src/maintenance.rs`: advisory-locked `[today, today+3]` ensure, with default-partition drain (standalone + move + ATTACH) per 02-schema-notes §3.3; hourly from app tick (`app.rs`, 1-min retry on failure) | `maintenance::tests::creates_missing_partition_and_drains_default`, `lookahead_partitions_exist_after_tick` |
+| P2-4 | `ensure_event_partition` ran `CREATE TABLE IF NOT EXISTS` **per imported event** (DDL per row) | storage fast-path `to_regclass`; `RunState.ensured_days` caches days per run (rollback ends the run so cache can't go stale); one shared implementation with maintenance | `import_engine::tests` 12/12 (`dry_run_writes_nothing`, `pause_resume_checkpoint_no_duplicates`, …) |
+| P2-5 | `IngestError` lost SQLSTATE and retried via `std::thread::sleep` (blocks tokio worker) with string matching | `Internal { message, retryable }`; `is_retryable_db_error` matches SQLSTATE `40001/40P01/55P03/57014` (+ message fallback for upstream-flattened errors); `tokio::time::sleep`; named `TX_RETRY_*` consts | `ingestion::tests::retryable_classification_matches_transient_conflicts`, `quota_tiny_limit_returns_429` |
+| P2-6 | `services()` `OnceCell` cached `Err` forever → transient DB outage at boot bricked the process until restart | only success is cached; mutex-guarded retry on next call | compile + boot path (`/readyz`) |
+| P2-7 | `ensure_kdl_tables` executed 5 DDL statements on every encrypt/tick (catalog churn + "already exists" log spam); `resolve_kdl_pool` opened a new pool every second when `OPENENGAGE_KDL_DSN` set | catalog fast-path probe (tables + `key_secret_sha256` column); process-cached KDL pool keyed by DSN | `security::tests` 12/12 |
+| P2-8 | `delivery::tick` rebuilt SES/Twilio adapters (reqwest clients) every second, defeating connection pooling | `OnceLock` adapters reused across ticks/sends | `delivery::tests` full suite |
+| P2-9 | Provider adapters' callback URL defaulted to hardcoded `http://localhost:8080` ignoring `APP_URL` | `public_base_url()` falls back to `APP_URL` | compile; compose sets `APP_URL` |
+| P2-10 | SQL identifier interpolation (`events.{name}`) relied on "caller MUST validate" comments | validation moved into storage (`valid_event_partition_name`), typed `StorageError::Invalid` | compile + retention test |
+
+### Refactors (duplication / structure / typing)
+
+- **Handler helper consolidation** (`apps/openengage/src/http/handlers/common.rs`, 563 lines): one canonical copy of Problem Details builders (`prob`/`internal`/`field_err`/`problem_field`/`req_problem` family/`pd_*` ApiResult family), auth error mapping, `svc_or_*`, `percent_decode`, `query_map`/`query_param`/`query_limit`, pagination limits, `fmt_ts`, `request_id`, `session_cookie`, cursor codecs. Removed 8–10 local copies per helper across admin/dashboard/delivery/imports/ingest/journeys/privacy/profiles/segments — **net −1,100 lines** in handlers.
+- **Hand-rolled codecs replaced with crates**: `base64` engine for b64url/standard codecs (admin, profiles, journeys, segments, imports) and `hmac` crate for admin audit-cursor HMAC; dead `B64_ALPHABET` tables and `hmac_key_block` math deleted.
+- **Engine crypto consolidated** (`crates/engine/src/crypto.rs`): single `hmac_sha256`/`hmac_sha256_parts`/`ct_eq`/`b64url_nopad` used by security, delivery, identity; hand-rolled constant-time compare in delivery replaced with `subtle`.
+- **Typed storage errors** (`StorageError::{Db, Invalid, NotFound, Conflict}`): removed `InvalidUrl` sentinel-string abuse (`"erasure_in_progress"`, `"destination_delete_duplicate"`, `"segment vanished"`); engine maps `Conflict` structurally instead of string equality.
+- **Batched admission queries** (`admit`): 4×`get_limit` + 4×`usage_total` → 1 `get_limits` (`ANY($1)`) + 1 `usage_totals` (`unnest` 3-array join), 8→2 round-trips on the ingest hot path; limit defaults and counter shard count named constants (`DEFAULT_EVENTS_*`, `USAGE_COUNTER_SHARDS`); unused single-row `get_limit`/`usage_total` removed.
+- **Workspace hygiene**: removed unused workspace deps (`axum`, `bytes`, `tracing-subscriber`, `version`), unused member deps (`open-engage-contracts`/`domain` from storage, `contracts`/`domain` from connectors), moved `[profile.*]` to root, enabled `[lints] workspace = true` on `apps/openengage` (denies `unwrap`/`expect`/`panic` in app code too).
+- `session_cookie` moved to `http/auth.rs` (auth owns credential parsing); dashboard/admin/common share it.
+
+### Verification
+
+- `cargo fmt --all -- --check` clean.
+- `cargo clippy --workspace --all-targets -- -D warnings` clean (zero warnings).
+- `cargo test --workspace` with `OPENENGAGE_TEST_DATABASE_URL`: see `oe-test-run5.log` (all suites green, includes new maintenance + retention assertions + crypto RFC 4231 vector + retry classification).
+- `cargo test --workspace`: **116 passed, 0 failed** (was 108; suites green including new tests).
+- `apps/openengage` unit tests: 13 (was 10).
+- Live Docker smoke after refactor: `/readyz` ready, `/v1/limits` 200, `/v1/track` 200 accepted, login cookie → `/` 200, `/v1/audit-log`,`/v1/usage`,`/v1/segments`,`/v1/journeys`,`/v1/destinations`,`/v1/imports`,`/v1/privacy/erasure`,`/v1/templates`,`/v1/messages` all 200; KDL "already exists" log notices: 0 in last 3 min (was every second).

@@ -5,12 +5,12 @@
 //! session helpers. SQL lives in `crates/storage/src/security.rs`.
 
 use chrono::{Duration, Utc};
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq;
+
+use crate::crypto::{b64url_nopad, hmac_sha256_parts};
 
 use open_engage_contracts::Config;
 use open_engage_storage::security as store;
@@ -47,16 +47,9 @@ impl From<sqlx::Error> for SecurityError {
 
 impl From<open_engage_storage::StorageError> for SecurityError {
     fn from(e: open_engage_storage::StorageError) -> Self {
-        match &e {
-            open_engage_storage::StorageError::InvalidUrl(m) if m == "erasure_in_progress" => {
-                SecurityError::Conflict("erasure_in_progress".to_string())
-            }
-            open_engage_storage::StorageError::InvalidUrl(m)
-                if m == "destination_delete_duplicate" || m == "destination_job_duplicate" =>
-            {
-                SecurityError::Conflict(m.clone())
-            }
-            _ => SecurityError::Storage(e.to_string()),
+        match e {
+            open_engage_storage::StorageError::Conflict(m) => SecurityError::Conflict(m),
+            other => SecurityError::Storage(other.to_string()),
         }
     }
 }
@@ -90,36 +83,12 @@ pub fn hkdf_sha256(ikm: &[u8], salt: Option<&[u8]>, info: &[u8]) -> [u8; 32] {
     hmac_sha256(&prk, &msg)
 }
 
-/// Total HMAC-SHA-256: build the 64-byte key block ourselves (hash if
-/// longer, zero-pad if shorter) and use the infallible `KeyInit::new`.
+/// 32-byte HMAC-SHA-256 convenience wrapper (HKDF, session signing).
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    let mac = hmac_sha256_mac(key, &[msg]);
+    let mac = crate::crypto::hmac_sha256(key, msg);
     let mut arr = [0u8; 32];
     arr.copy_from_slice(&mac[..32.min(mac.len())]);
     arr
-}
-
-fn hmac_key_block(key: &[u8]) -> [u8; 64] {
-    let mut block = [0u8; 64];
-    if key.len() > 64 {
-        let digest = Sha256::digest(key);
-        block[..32].copy_from_slice(&digest);
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    block
-}
-
-fn hmac_sha256_mac(key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-    use aes_gcm::aes::cipher::generic_array::GenericArray;
-    let block = hmac_key_block(key);
-    let key_arr = GenericArray::clone_from_slice(&block);
-    // KeyInit::new is infallible (unlike new_from_slice).
-    let mut mac = <Hmac<Sha256> as hmac::digest::KeyInit>::new(&key_arr);
-    for part in parts {
-        mac.update(part);
-    }
-    mac.finalize().into_bytes().to_vec()
 }
 
 /// KEK per 04 §4.2: HKDF(master, salt=key_secret, "openengage:v1:pii-wrap").
@@ -302,7 +271,7 @@ pub fn normalize_phone(raw: &str) -> String {
 }
 
 fn identifier_digest(hash_key: &[u8], kind: &str, normalized: &str) -> Vec<u8> {
-    hmac_sha256_mac(hash_key, &[format!("{kind}|{normalized}").as_bytes()])
+    hmac_sha256_parts(hash_key, &[format!("{kind}|{normalized}").as_bytes()])
 }
 
 pub fn email_digest(cfg: &Config, raw_email: &str) -> Vec<u8> {
@@ -735,11 +704,6 @@ fn session_key(master_key: &[u8]) -> [u8; 32] {
     hkdf_sha256(master_key, None, b"openengage:v1:session")
 }
 
-fn b64url_nopad(bytes: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
 /// Sign a console session cookie; returns (cookie value, csrf token).
 pub fn sign_session(cfg: &Config, user_id: uuid::Uuid) -> (String, String) {
     let csrf = b64url_nopad(&rand_bytes(16));
@@ -751,7 +715,7 @@ pub fn sign_session(cfg: &Config, user_id: uuid::Uuid) -> (String, String) {
         "csrf": csrf.clone(),
     });
     let payload_b64 = b64url_nopad(payload.to_string().as_bytes());
-    let sig = b64url_nopad(&hmac_sha256_mac(
+    let sig = b64url_nopad(&hmac_sha256_parts(
         &session_key(&cfg.master_key),
         &[payload_b64.as_bytes()],
     ));
@@ -762,7 +726,7 @@ pub fn sign_session(cfg: &Config, user_id: uuid::Uuid) -> (String, String) {
 /// re-checked by the caller per request (04 §2.2).
 pub fn verify_session(cfg: &Config, cookie: &str) -> Option<Session> {
     let (payload_b64, sig_b64) = cookie.split_once('.')?;
-    let expected = b64url_nopad(&hmac_sha256_mac(
+    let expected = b64url_nopad(&hmac_sha256_parts(
         &session_key(&cfg.master_key),
         &[payload_b64.as_bytes()],
     ));
@@ -1707,6 +1671,7 @@ pub async fn retention_purge(
         )
         .await
         .map_err(SecurityError::from)?;
+        tx.commit().await.map_err(SecurityError::from)?;
         return Ok(json!({
             "dry_run": true,
             "at": at,
@@ -1732,6 +1697,11 @@ pub async fn retention_purge(
             }
         }
     }
+    // Collect expired export files BEFORE the delete removes their rows
+    // (otherwise the paths are gone and the files leak on disk).
+    let expired = store::expired_export_paths(pool)
+        .await
+        .map_err(SecurityError::from)?;
     let deleted = {
         let mut tx = pool.begin().await.map_err(SecurityError::from)?;
         let d = store::retention_delete_all(&mut tx)
@@ -1740,16 +1710,17 @@ pub async fn retention_purge(
         tx.commit().await.map_err(SecurityError::from)?;
         d
     };
-    let expired = store::expired_export_paths(pool)
-        .await
-        .map_err(SecurityError::from)?;
     for (_id, path) in &expired {
         let full = format!(
             "{}/{}",
             cfg.export_dir.trim_end_matches('/'),
             path.trim_start_matches('/')
         );
-        let _ = std::fs::remove_file(&full);
+        if let Err(e) = std::fs::remove_file(&full) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(error = %e, "failed to remove expired export file");
+            }
+        }
     }
     let deleted_json = json!({
         "ingest_dedupe_rows": deleted.ingest_dedupe,
@@ -1796,13 +1767,29 @@ pub async fn kdl_pool(pool: &PgPool, cfg: &Config) -> Result<PgPool> {
     resolve_kdl_pool(pool, cfg).await
 }
 
+/// KDL pool for this process. A separate `kdl_dsn` is connected once and
+/// reused (ticks run every second; opening a pool per tick would churn
+/// connections). A changed DSN reconnects.
 async fn resolve_kdl_pool(pool: &PgPool, cfg: &Config) -> Result<PgPool> {
-    match &cfg.kdl_dsn {
-        Some(dsn) if !dsn.is_empty() => open_engage_storage::connect(dsn)
-            .await
-            .map_err(SecurityError::from),
-        _ => Ok(pool.clone()),
+    let Some(dsn) = cfg.kdl_dsn.as_deref().filter(|d| !d.is_empty()) else {
+        return Ok(pool.clone());
+    };
+    static KDL_POOL: std::sync::OnceLock<tokio::sync::Mutex<Option<(String, PgPool)>>> =
+        std::sync::OnceLock::new();
+    let mut guard = KDL_POOL
+        .get_or_init(|| tokio::sync::Mutex::new(None))
+        .lock()
+        .await;
+    if let Some((cached_dsn, cached)) = guard.as_ref() {
+        if cached_dsn == dsn {
+            return Ok(cached.clone());
+        }
     }
+    let opened = open_engage_storage::connect(dsn)
+        .await
+        .map_err(SecurityError::from)?;
+    *guard = Some((dsn.to_string(), opened.clone()));
+    Ok(opened)
 }
 
 pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<TickReport> {
@@ -2501,11 +2488,47 @@ mod tests {
                 .await
                 .unwrap();
         assert!(still);
+        // The dry-run audit entry is committed (not rolled back on return).
+        let (dry_audits,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM app.audit_log \
+              WHERE event_type='privacy.retention.purge.dry_run'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(dry_audits, 1);
+
+        // Expired DSAR export file on disk must be deleted by the purge
+        // (its export_jobs row is removed too).
+        std::fs::create_dir_all(&cfg.export_dir).unwrap();
+        let export_id = uuid::Uuid::now_v7();
+        let export_rel = format!("{export_id}.json");
+        std::fs::write(format!("{}/{}", cfg.export_dir, export_rel), b"{}").unwrap();
+        sqlx::query(
+            "INSERT INTO analytics.export_jobs (export_id, kind, status, file_path, created_at) \
+             VALUES ($1, 'dsar_access', 'completed', $2, now() - interval '8 days')",
+        )
+        .bind(export_id)
+        .bind(&export_rel)
+        .execute(pool)
+        .await
+        .unwrap();
 
         let executed = retention_purge(pool, &cfg, "api_key:test", false)
             .await
             .unwrap();
         assert_eq!(executed["executed"], true);
+        assert!(
+            !std::path::Path::new(&format!("{}/{}", cfg.export_dir, export_rel)).exists(),
+            "expired export file must be removed from disk"
+        );
+        let (export_rows,): (i64,) =
+            sqlx::query_as("SELECT count(*) FROM analytics.export_jobs WHERE export_id = $1")
+                .bind(export_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(export_rows, 0);
         let (gone,): (bool,) =
             sqlx::query_as("SELECT to_regclass('events.events_p20200101') IS NULL")
                 .fetch_one(pool)

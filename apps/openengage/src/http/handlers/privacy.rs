@@ -12,53 +12,11 @@ use open_engage_engine::security as sec;
 use open_engage_storage::security as store;
 use serde_json::{Value, json};
 
-use super::problem_response;
-use crate::http::auth::{Principal, authorize};
-use crate::services::services;
-
-fn prob(status: u16, code: &str, title: &str, detail: &str) -> Response {
-    problem_response(status, code, title, detail)
-}
-
-fn internal() -> Response {
-    prob(
-        500,
-        "internal_error",
-        "Internal Server Error",
-        "internal error",
-    )
-}
-
-fn invalid_payload() -> Response {
-    prob(
-        422,
-        codes::INVALID_PAYLOAD,
-        "Invalid payload",
-        "Request body failed validation.",
-    )
-}
-
-fn json_resp(value: Value, status: u16) -> Response {
-    Response::new(Json(value)).with_status(status)
-}
-
-/// Map an `auth::authorize` failure (401/403) to a Problem Details response.
-fn auth_problem(err: laravel::Error) -> Response {
-    match err.status().as_u16() {
-        401 => prob(401, codes::UNAUTHORIZED, "Unauthorized", &err.to_string()),
-        403 => prob(
-            403,
-            codes::INSUFFICIENT_SCOPE,
-            "Forbidden",
-            &err.to_string(),
-        ),
-        _ => internal(),
-    }
-}
-
-async fn authorize_scope(request: &Request, scope: Scope) -> Result<Principal, Response> {
-    authorize(request, scope).await.map_err(auth_problem)
-}
+use super::common::{
+    authorize_scope, internal, invalid_payload, json_resp, prob, query_limit, route_param,
+    svc_or_internal,
+};
+use crate::http::auth::Principal;
 
 fn map_err(e: sec::SecurityError) -> Response {
     match e {
@@ -100,12 +58,6 @@ fn map_err(e: sec::SecurityError) -> Response {
     }
 }
 
-fn svc_or_internal(
-    svc: Result<&'static crate::services::Services, laravel::Error>,
-) -> Result<&'static crate::services::Services, Response> {
-    svc.map_err(|_| internal())
-}
-
 /// Read the JSON body as an object, rejecting unknown keys (axum used
 /// `#[serde(deny_unknown_fields)]`). Any failure is 422 invalid_payload.
 fn json_object(
@@ -132,75 +84,6 @@ fn optional_string(
         Some(Value::String(s)) => Ok(Some(s.clone())),
         Some(_) => Err(invalid_payload()),
     }
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hex = |b: u8| -> Option<u8> {
-                    match b {
-                        b'0'..=b'9' => Some(b - b'0'),
-                        b'a'..=b'f' => Some(b - b'a' + 10),
-                        b'A'..=b'F' => Some(b - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    (Some(hi), Some(lo)) => {
-                        out.push(hi * 16 + lo);
-                        i += 3;
-                    }
-                    _ => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn query_param(request: &Request, name: &str) -> Option<String> {
-    let query = request.uri().query()?;
-    for pair in query.split('&') {
-        let (key, value) = match pair.split_once('=') {
-            Some((k, v)) => (k, v),
-            None => (pair, ""),
-        };
-        if percent_decode(key) == name {
-            return Some(percent_decode(value));
-        }
-    }
-    None
-}
-
-/// `limit` query param: default 50, clamped 1..=200 (axum behaviour).
-/// A non-numeric value is 422 invalid_payload.
-fn query_limit(request: &Request) -> Result<i64, Response> {
-    match query_param(request, "limit") {
-        None => Ok(50),
-        Some(raw) => match raw.parse::<i64>() {
-            Ok(n) => Ok(n.clamp(1, 200)),
-            Err(_) => Err(invalid_payload()),
-        },
-    }
-}
-
-fn route_param<'a>(request: &'a Request, name: &str) -> &'a str {
-    request.route(name).unwrap_or_default()
 }
 
 pub fn erasure_json(req: &store::DeletionRequestRow, steps: &[store::StepRow]) -> Value {
@@ -246,7 +129,7 @@ async fn create_erasure_inner(
     user_id: &str,
     reason: &str,
 ) -> Result<Response, Response> {
-    let svc = svc_or_internal(services().await)?;
+    let svc = svc_or_internal().await?;
     let caller = principal.actor.clone();
     match sec::create_erasure(&svc.pool, &caller, user_id, reason).await {
         Ok((req, steps)) => Ok(json_resp(erasure_json(&req, &steps), 202)),
@@ -288,7 +171,7 @@ async fn list_erasures(request: Request) -> laravel::Result<Response> {
         Ok(n) => n,
         Err(resp) => return Ok(resp),
     };
-    let svc = match svc_or_internal(services().await) {
+    let svc = match svc_or_internal().await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -320,7 +203,7 @@ async fn get_erasure(request: Request) -> laravel::Result<Response> {
             ));
         }
     };
-    let svc = match svc_or_internal(services().await) {
+    let svc = match svc_or_internal().await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -363,7 +246,7 @@ async fn create_dsar(request: Request) -> laravel::Result<Response> {
         Err(resp) => return Ok(resp),
     };
     let user_id = route_param(&request, "user_id").to_string();
-    let svc = match svc_or_internal(services().await) {
+    let svc = match svc_or_internal().await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -393,7 +276,7 @@ async fn poll_dsar(request: Request) -> laravel::Result<Response> {
         Ok(u) => u,
         Err(_) => return Ok(export_not_found()),
     };
-    let svc = match svc_or_internal(services().await) {
+    let svc = match svc_or_internal().await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -417,7 +300,7 @@ async fn download_export(request: Request) -> laravel::Result<Response> {
         Ok(u) => u,
         Err(_) => return Ok(export_not_found()),
     };
-    let svc = match svc_or_internal(services().await) {
+    let svc = match svc_or_internal().await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -503,7 +386,7 @@ async fn retention_purge_route(request: Request) -> laravel::Result<Response> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Ok(invalid_payload()),
     };
-    let svc = match svc_or_internal(services().await) {
+    let svc = match svc_or_internal().await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };

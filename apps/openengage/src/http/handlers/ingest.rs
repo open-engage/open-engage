@@ -9,96 +9,23 @@
 //! `400 invalid_json`.
 
 use laravel::prelude::*;
-use open_engage_contracts::{FieldError, ProblemDetails};
+use open_engage_contracts::FieldError;
 use open_engage_domain::Scope;
-use open_engage_engine::identity::IdentityKeys;
 use open_engage_engine::ingestion::{
     self, BATCH_MAX_BYTES, BATCH_MAX_EVENTS, CallType, IngestError, RateInfo, SINGLE_MAX_BYTES,
 };
 use serde_json::Value;
 
+use super::common::{
+    fmt_ts, identity_keys, req_auth_problem, req_internal, req_problem, request_id,
+};
 use crate::http::auth::{Principal, authorize};
-use crate::services::{Services, services};
-
-fn request_id(request: &Request) -> String {
-    if let Some(v) = request.header("x-request-id") {
-        let ok = !v.is_empty()
-            && v.len() <= 128
-            && v.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'));
-        if ok {
-            return v.to_string();
-        }
-    }
-    uuid::Uuid::now_v7().to_string()
-}
-
-fn problem(
-    status: u16,
-    code: &str,
-    title: &str,
-    detail: &str,
-    req: &str,
-    errors: Vec<FieldError>,
-) -> Response {
-    let mut p = ProblemDetails::new(status, code, title, detail);
-    p.instance = Some(format!("urn:openengage:request:{req}"));
-    p.request_id = Some(req.to_string());
-    p.errors = errors;
-    Response::new(Json(p))
-        .with_status(status)
-        .with_header("content-type", "application/problem+json")
-}
-
-fn internal(req: &str) -> Response {
-    problem(
-        500,
-        "internal_error",
-        "Internal Server Error",
-        "internal error",
-        req,
-        Vec::new(),
-    )
-}
-
-/// Map a `laravel::Error` from `authorize` onto the axum-era Problem
-/// Details bodies (`unauthorized` / `insufficient_scope` / `internal_error`).
-fn auth_problem(error: &laravel::Error, req: &str) -> Response {
-    match error.status().as_u16() {
-        401 => problem(
-            401,
-            "unauthorized",
-            "Unauthorized",
-            &error.to_string(),
-            req,
-            Vec::new(),
-        ),
-        403 => problem(
-            403,
-            "insufficient_scope",
-            "Forbidden",
-            &error.to_string(),
-            req,
-            Vec::new(),
-        ),
-        _ => internal(req),
-    }
-}
+use crate::services::services;
 
 async fn require_ingest(request: &Request, req: &str) -> Result<Principal, Response> {
     authorize(request, Scope::IngestWrite)
         .await
-        .map_err(|e| auth_problem(&e, req))
-}
-
-async fn keys(svc: &Services) -> IdentityKeys {
-    IdentityKeys {
-        pii_hash_key: svc.config.pii_hash_key.clone(),
-        master_key: svc.config.master_key.clone(),
-        kdl: open_engage_engine::security::kdl_pool(&svc.pool, &svc.config)
-            .await
-            .unwrap_or_else(|_| svc.pool.clone()),
-    }
+        .map_err(|e| req_auth_problem(&e, req))
 }
 
 fn add_rate_headers(resp: Response, rate: &RateInfo) -> Response {
@@ -110,13 +37,9 @@ fn add_rate_headers(resp: Response, rate: &RateInfo) -> Response {
         .with_header("x-ratelimit-reset", reset.as_str())
 }
 
-fn fmt_ts(ts: chrono::DateTime<chrono::Utc>) -> String {
-    ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
 fn map_ingest_error(e: &IngestError, req: &str) -> Response {
     match e {
-        IngestError::Validation(rec) => problem(
+        IngestError::Validation(rec) => req_problem(
             rec.status,
             &rec.code,
             "Unprocessable Entity",
@@ -128,7 +51,7 @@ fn map_ingest_error(e: &IngestError, req: &str) -> Response {
                 message: rec.message.clone(),
             }],
         ),
-        IngestError::Duplicate { message_id } => problem(
+        IngestError::Duplicate { message_id } => req_problem(
             409,
             "duplicate_event",
             "Duplicate event",
@@ -143,12 +66,12 @@ fn map_ingest_error(e: &IngestError, req: &str) -> Response {
         IngestError::RateLimited { code, detail, rate } => {
             let retry_after = rate.retry_after.max(1).to_string();
             add_rate_headers(
-                problem(429, code, "Too Many Requests", detail, req, Vec::new()),
+                req_problem(429, code, "Too Many Requests", detail, req, Vec::new()),
                 rate,
             )
             .with_header("retry-after", retry_after.as_str())
         }
-        IngestError::Internal(_) => internal(req),
+        IngestError::Internal { .. } => req_internal(req),
     }
 }
 
@@ -162,7 +85,7 @@ fn check_content_type(request: &Request, req: &str) -> Result<(), Response> {
         .eq_ignore_ascii_case("application/json");
     match ok {
         true => Ok(()),
-        false => Err(problem(
+        false => Err(req_problem(
             415,
             "unsupported_media_type",
             "Unsupported Media Type",
@@ -178,7 +101,7 @@ fn check_content_type(request: &Request, req: &str) -> Result<(), Response> {
 }
 
 fn too_large(req: &str, limit: usize, got: usize) -> Response {
-    problem(
+    req_problem(
         413,
         "payload_too_large",
         "Payload Too Large",
@@ -213,7 +136,7 @@ async fn read_body(request: Request, limit: usize) -> Result<Vec<u8>, usize> {
 
 fn parse_json(bytes: &[u8], req: &str) -> Result<Value, Response> {
     serde_json::from_slice(bytes).map_err(|_| {
-        problem(
+        req_problem(
             400,
             "invalid_json",
             "Bad Request",
@@ -234,7 +157,7 @@ async fn handle_single(request: Request, forced: CallType) -> Response {
     }
     let svc = match services().await {
         Ok(svc) => svc,
-        Err(_) => return internal(&req_id),
+        Err(_) => return req_internal(&req_id),
     };
     let body = match read_body(request, SINGLE_MAX_BYTES).await {
         Ok(b) => b,
@@ -244,7 +167,7 @@ async fn handle_single(request: Request, forced: CallType) -> Response {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match ingestion::ingest_single(&svc.pool, &keys(svc).await, forced, &value).await {
+    match ingestion::ingest_single(&svc.pool, &identity_keys(svc).await, forced, &value).await {
         Ok(ack) => {
             let mut body_json = serde_json::json!({
                 "accepted": ack.accepted,
@@ -288,7 +211,7 @@ async fn handle_batch(request: Request) -> Response {
     }
     let svc = match services().await {
         Ok(svc) => svc,
-        Err(_) => return internal(&req_id),
+        Err(_) => return req_internal(&req_id),
     };
     let body = match read_body(request, BATCH_MAX_BYTES).await {
         Ok(b) => b,
@@ -301,7 +224,7 @@ async fn handle_batch(request: Request) -> Response {
     let items = match value.get("batch").and_then(Value::as_array) {
         Some(a) if !a.is_empty() => a.clone(),
         _ => {
-            return problem(
+            return req_problem(
                 400,
                 "invalid_payload",
                 "Bad Request",
@@ -316,7 +239,7 @@ async fn handle_batch(request: Request) -> Response {
         }
     };
     if items.len() > BATCH_MAX_EVENTS {
-        return problem(
+        return req_problem(
             422,
             "invalid_payload",
             "Unprocessable Entity",
@@ -337,7 +260,7 @@ async fn handle_batch(request: Request) -> Response {
                 .and_then(Value::as_str)
                 .is_some_and(|t| CallType::parse(t).is_some());
         if !ok {
-            return problem(
+            return req_problem(
                 400,
                 "invalid_payload",
                 "Bad Request",
@@ -351,7 +274,7 @@ async fn handle_batch(request: Request) -> Response {
             );
         }
     }
-    match ingestion::ingest_batch(&svc.pool, &keys(svc).await, &items).await {
+    match ingestion::ingest_batch(&svc.pool, &identity_keys(svc).await, &items).await {
         Ok(out) => {
             let errs: Vec<Value> = out
                 .errors

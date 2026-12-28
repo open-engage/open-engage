@@ -2,6 +2,8 @@
 //! strict-schema registry reads, quarantine sink, journey signals and the
 //! sharded usage counters.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::postgres::PgConnection;
@@ -151,31 +153,46 @@ pub async fn insert_journey_signal(
 
 // ---------------------------------------------------------------- usage counters
 
-pub async fn get_limit(conn: &mut PgConnection, limit_key: &str) -> Result<Option<i64>> {
-    let row: Option<(i64,)> =
-        sqlx::query_as("SELECT limit_value FROM app.limits WHERE limit_key = $1")
-            .bind(limit_key)
-            .fetch_optional(conn)
+/// Every configured limit override for `keys` in one round-trip (missing
+/// keys simply stay absent).
+pub async fn get_limits(keys: &[&str], conn: &mut PgConnection) -> Result<HashMap<String, i64>> {
+    let keys: Vec<String> = keys.iter().map(|k| (*k).to_string()).collect();
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT limit_key, limit_value FROM app.limits WHERE limit_key = ANY($1)")
+            .bind(&keys)
+            .fetch_all(conn)
             .await?;
-    Ok(row.map(|r| r.0))
+    Ok(rows.into_iter().collect())
 }
 
-pub async fn usage_total(
+/// Sums every requested `(counter_key, bucket_kind, bucket_start)` tuple in
+/// one round-trip. Absent tuples are reported as 0.
+pub async fn usage_totals(
+    keys: &[(String, String, DateTime<Utc>)],
     conn: &mut PgConnection,
-    counter_key: &str,
-    bucket_kind: &str,
-    bucket_start: DateTime<Utc>,
-) -> Result<i64> {
-    let row: (i64,) = sqlx::query_as(
-        "SELECT COALESCE(SUM(value), 0)::bigint FROM app.usage_counters \
-         WHERE counter_key = $1 AND bucket_kind = $2 AND bucket_start = $3",
+) -> Result<HashMap<(String, String), i64>> {
+    let counter_keys: Vec<String> = keys.iter().map(|(c, _, _)| c.clone()).collect();
+    let kinds: Vec<String> = keys.iter().map(|(_, k, _)| k.clone()).collect();
+    let starts: Vec<DateTime<Utc>> = keys.iter().map(|(_, _, s)| *s).collect();
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT b.counter_key, b.bucket_kind, COALESCE(SUM(u.value), 0)::bigint \
+           FROM unnest($1::text[], $2::text[], $3::timestamptz[]) \
+                AS b(counter_key, bucket_kind, bucket_start) \
+           LEFT JOIN app.usage_counters u \
+             ON u.counter_key = b.counter_key \
+            AND u.bucket_kind = b.bucket_kind \
+            AND u.bucket_start = b.bucket_start \
+          GROUP BY b.counter_key, b.bucket_kind",
     )
-    .bind(counter_key)
-    .bind(bucket_kind)
-    .bind(bucket_start)
-    .fetch_one(conn)
+    .bind(&counter_keys)
+    .bind(&kinds)
+    .bind(&starts)
+    .fetch_all(conn)
     .await?;
-    Ok(row.0)
+    Ok(rows
+        .into_iter()
+        .map(|(counter_key, bucket_kind, total)| ((counter_key, bucket_kind), total))
+        .collect())
 }
 
 /// Atomic sharded increment (schema-notes §8 upsert).

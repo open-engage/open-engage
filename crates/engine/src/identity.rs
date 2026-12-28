@@ -210,16 +210,7 @@ pub struct SuppressOutcome {
 
 // ---------------------------------------------------------------- primitives
 
-pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
-        Ok(m) => m,
-        Err(_) => return Vec::new(),
-    };
-    mac.update(msg);
-    mac.finalize().into_bytes().to_vec()
-}
+pub use crate::crypto::hmac_sha256;
 
 pub fn pii_hash_bytes(keys: &IdentityKeys, kind: &str, normalized: &str) -> Vec<u8> {
     hmac_sha256(

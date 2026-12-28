@@ -360,6 +360,22 @@ pub async fn destroy_vault_rows(
 // ---------------------------------------------------------------------------
 
 pub async fn ensure_kdl_tables(pool: &PgPool) -> Result<()> {
+    // Fast path: the ledger tables are created on first use and never
+    // dropped; re-running DDL on every encrypt/tick only churns catalog
+    // locks and logs "already exists" notices. One catalog probe instead.
+    let ready: bool = sqlx::query_scalar(
+        "SELECT to_regclass('identity.key_destruction_ledger') IS NOT NULL \
+            AND to_regclass('identity.key_secrets') IS NOT NULL \
+            AND EXISTS (SELECT 1 FROM information_schema.columns \
+                        WHERE table_schema = 'identity' \
+                          AND table_name = 'key_destruction_ledger' \
+                          AND column_name = 'key_secret_sha256')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if ready {
+        return Ok(());
+    }
     sqlx::query("CREATE SCHEMA IF NOT EXISTS identity")
         .execute(pool)
         .await?;
@@ -841,7 +857,7 @@ pub async fn insert_request(
     .fetch_one(&mut *conn)
     .await?;
     if open.0 {
-        return Err(StorageError::InvalidUrl("erasure_in_progress".to_string()));
+        return Err(StorageError::Conflict("erasure_in_progress".to_string()));
     }
     let (request_id,): (uuid::Uuid,) = sqlx::query_as(
         "INSERT INTO identity.deletion_requests \
@@ -1243,7 +1259,7 @@ pub async fn insert_destination_delete(
     .bind(payload)
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or_else(|| StorageError::InvalidUrl("destination_delete_duplicate".to_string()))?;
+    .ok_or_else(|| StorageError::Conflict("destination_delete_duplicate".to_string()))?;
     let (job_id,): (uuid::Uuid,) = sqlx::query_as(
         "INSERT INTO delivery.jobs (kind, status, payload, dedupe_key, max_attempts) \
          VALUES ('delivery.webhook','pending',$1,$2,8) \
@@ -1254,7 +1270,7 @@ pub async fn insert_destination_delete(
     .bind(format!("webhook:{destination_id}:{event_id}"))
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or_else(|| StorageError::InvalidUrl("destination_job_duplicate".to_string()))?;
+    .ok_or_else(|| StorageError::Conflict("destination_job_duplicate".to_string()))?;
     Ok((event_id, job_id))
 }
 
@@ -1640,8 +1656,21 @@ pub async fn event_partition_names(pool: &PgPool) -> Result<Vec<String>> {
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// Only `events_pYYYYMMDD` child tables may be interpolated into DDL/DML.
+fn valid_event_partition_name(name: &str) -> bool {
+    name.strip_prefix("events_p").is_some_and(|digits| {
+        digits.len() == 8
+            && digits.chars().all(|c| c.is_ascii_digit())
+            && chrono::NaiveDate::parse_from_str(digits, "%Y%m%d").is_ok()
+    })
+}
+
 pub async fn drop_event_partition(conn: &mut PgConnection, name: &str) -> Result<()> {
-    // Caller MUST validate `name` against ^events_p\d{8}$ (engine does).
+    if !valid_event_partition_name(name) {
+        return Err(StorageError::Invalid(format!(
+            "invalid event partition name: {name}"
+        )));
+    }
     sqlx::query(&format!("DROP TABLE IF EXISTS events.{name}"))
         .execute(&mut *conn)
         .await?;
@@ -1649,7 +1678,11 @@ pub async fn drop_event_partition(conn: &mut PgConnection, name: &str) -> Result
 }
 
 pub async fn count_partition_rows(pool: &PgPool, name: &str) -> Result<i64> {
-    // Caller MUST validate `name` (engine does).
+    if !valid_event_partition_name(name) {
+        return Err(StorageError::Invalid(format!(
+            "invalid event partition name: {name}"
+        )));
+    }
     let (n,): (i64,) = sqlx::query_as(&format!("SELECT count(*) FROM events.{name}"))
         .fetch_one(pool)
         .await?;

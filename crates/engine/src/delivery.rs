@@ -9,7 +9,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
-use hmac::{Hmac, Mac};
 use open_engage_connectors::ses::SesError;
 use open_engage_connectors::twilio::TwilioError;
 use open_engage_connectors::webhooks::{
@@ -47,23 +46,6 @@ fn se(e: open_engage_storage::StorageError) -> EngineError {
     EngineError::Storage(e.to_string())
 }
 
-fn hmac256(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
-        Ok(m) => m,
-        Err(_) => return vec![0u8; 32],
-    };
-    mac.update(msg);
-    mac.finalize().into_bytes().to_vec()
-}
-
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = (a.len() ^ b.len()) as u8;
-    for i in 0..a.len().max(b.len()) {
-        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
-    }
-    diff == 0
-}
-
 // ---------------------------------------------------------------------------
 // Deterministic message identity (01 §9.1)
 // ---------------------------------------------------------------------------
@@ -94,7 +76,7 @@ pub fn encode_cursor(key: &[u8], created_at: DateTime<Utc>, id: &str) -> String 
     });
     let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(serde_json::to_vec(&payload).unwrap_or_default());
-    let sig = hmac256(key, payload_b64.as_bytes());
+    let sig = crate::crypto::hmac_sha256(key, payload_b64.as_bytes());
     let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig);
     format!("{payload_b64}.{sig_b64}")
 }
@@ -105,8 +87,8 @@ pub fn decode_cursor(key: &[u8], token: &str) -> Option<(DateTime<Utc>, String)>
     let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(sig_b64)
         .ok()?;
-    let expected = hmac256(key, payload_b64.as_bytes());
-    if !ct_eq(&sig, &expected) {
+    let expected = crate::crypto::hmac_sha256(key, payload_b64.as_bytes());
+    if !crate::crypto::ct_eq(&sig, &expected) {
         return None;
     }
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -131,7 +113,7 @@ pub fn decode_cursor(key: &[u8], token: &str) -> Option<(DateTime<Utc>, String)>
 // ---------------------------------------------------------------------------
 
 fn derived_key(master_key: &[u8], info: &str) -> [u8; 32] {
-    let out = hmac256(master_key, info.as_bytes());
+    let out = crate::crypto::hmac_sha256(master_key, info.as_bytes());
     let mut key = [0u8; 32];
     key.copy_from_slice(&out[..32]);
     key
@@ -246,16 +228,15 @@ pub fn unsubscribe_secret(cfg: &Config) -> Vec<u8> {
     }
 }
 
+/// Public origin used in unsubscribe links and provider status callbacks:
+/// `OPENENGAGE_PUBLIC_BASE_URL`, then the framework's `APP_URL`, then the
+/// local development default.
 pub fn public_base_url() -> String {
     std::env::var("OPENENGAGE_PUBLIC_BASE_URL")
+        .or_else(|_| std::env::var("APP_URL"))
         .unwrap_or_else(|_| "http://localhost:8080".into())
         .trim_end_matches('/')
         .to_string()
-}
-
-fn b64url(data: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
 pub fn mint_unsubscribe_token(secret: &[u8], user_id: &str) -> String {
@@ -266,9 +247,10 @@ pub fn mint_unsubscribe_token(secret: &[u8], user_id: &str) -> String {
         "purpose": "marketing",
         "exp": exp,
     });
-    let payload_b64 = b64url(&serde_json::to_vec(&payload).unwrap_or_default());
-    let sig = hmac256(secret, payload_b64.as_bytes());
-    format!("{payload_b64}.{}", b64url(&sig))
+    let payload_b64 =
+        crate::crypto::b64url_nopad(&serde_json::to_vec(&payload).unwrap_or_default());
+    let sig = crate::crypto::hmac_sha256(secret, payload_b64.as_bytes());
+    format!("{payload_b64}.{}", crate::crypto::b64url_nopad(&sig))
 }
 
 pub fn verify_unsubscribe_token(
@@ -283,7 +265,10 @@ pub fn verify_unsubscribe_token(
     let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(sig_b64)
         .map_err(|_| "malformed token".to_string())?;
-    if !ct_eq(&sig, &hmac256(secret, payload_b64.as_bytes())) {
+    if !crate::crypto::ct_eq(
+        &sig,
+        &crate::crypto::hmac_sha256(secret, payload_b64.as_bytes()),
+    ) {
         return Err("bad signature".into());
     }
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -307,7 +292,7 @@ pub fn verify_unsubscribe_token(
 }
 
 pub fn hmac_hash(key: &[u8], channel: &str, value: &str) -> Vec<u8> {
-    hmac256(key, format!("{channel}|{value}").as_bytes())
+    crate::crypto::hmac_sha256(key, format!("{channel}|{value}").as_bytes())
 }
 
 pub fn normalize_address(channel: &str, address: &str) -> String {
@@ -3074,10 +3059,26 @@ async fn retry_or_dead(
 // Tick + reconciler
 // ---------------------------------------------------------------------------
 
+/// Process-wide provider adapters. Built once so the HTTP clients (and
+/// their connection pools) are reused across ticks and sends instead of
+/// being reconstructed every second.
+fn default_adapters() -> (&'static SesChannelAdapter, &'static TwilioChannelAdapter) {
+    static EMAIL: std::sync::OnceLock<SesChannelAdapter> = std::sync::OnceLock::new();
+    static SMS: std::sync::OnceLock<TwilioChannelAdapter> = std::sync::OnceLock::new();
+    (
+        EMAIL.get_or_init(SesChannelAdapter::from_env),
+        SMS.get_or_init(TwilioChannelAdapter::from_env),
+    )
+}
+
+/// Max jobs claimed per tick (one short claim transaction each).
+const TICK_MAX_JOBS: usize = 20;
+/// Lease for a claimed delivery job before the reconciler may reclaim it.
+const JOB_LEASE_SECONDS: i64 = 300;
+
 pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
-    let email = SesChannelAdapter::from_env();
-    let sms = TwilioChannelAdapter::from_env();
-    tick_with_adapters(pool, cfg, &email, &sms).await
+    let (email, sms) = default_adapters();
+    tick_with_adapters(pool, cfg, email, sms).await
 }
 
 pub async fn tick_with_adapters(
@@ -3088,13 +3089,13 @@ pub async fn tick_with_adapters(
 ) -> Result<()> {
     // Reconciler: stale `sending` rows with no scheduled job retry.
     let _ = store::reconcile_stale_sending(pool).await;
-    for _ in 0..20 {
+    for _ in 0..TICK_MAX_JOBS {
         // Claim one job per short transaction (provider calls happen
         // outside any transaction).
         let job_lease = Uuid::now_v7();
         let claimed = {
             let mut tx = pool.begin().await.map_err(EngineError::from)?;
-            let until = Utc::now() + chrono::Duration::seconds(300);
+            let until = Utc::now() + chrono::Duration::seconds(JOB_LEASE_SECONDS);
             let jobs = store::claim_jobs(
                 &mut tx,
                 &["delivery.send", "delivery.webhook"],
@@ -3847,8 +3848,11 @@ mod tests {
         let expired = {
             let payload =
                 json!({"user_id":"usr_abc","channel":"email","purpose":"marketing","exp":1});
-            let p = b64url(&serde_json::to_vec(&payload).unwrap());
-            format!("{p}.{}", b64url(&hmac256(secret, p.as_bytes())))
+            let p = crate::crypto::b64url_nopad(&serde_json::to_vec(&payload).unwrap());
+            format!(
+                "{p}.{}",
+                crate::crypto::b64url_nopad(&crate::crypto::hmac_sha256(secret, p.as_bytes()))
+            )
         };
         assert!(verify_unsubscribe_token(secret, &expired, Utc::now().timestamp()).is_err());
     }

@@ -7,8 +7,15 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 pub enum StorageError {
     #[error("database error: {0}")]
     Db(#[from] sqlx::Error),
-    #[error("invalid url: {0}")]
-    InvalidUrl(String),
+    /// Caller-supplied value failed validation (bad identifier, bad cursor).
+    #[error("invalid input: {0}")]
+    Invalid(String),
+    /// A row expected to exist was missing (concurrent delete).
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// Domain conflict (erasure already running, duplicate enqueue).
+    #[error("conflict: {0}")]
+    Conflict(String),
 }
 
 pub type Result<T> = std::result::Result<T, StorageError>;
@@ -53,5 +60,6 @@ pub mod identity;
 pub mod imports;
 pub mod ingestion;
 pub mod journeys;
+pub mod maintenance;
 pub mod security;
 pub mod segments;

@@ -12,7 +12,6 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use laravel::http::NoContent;
 use laravel::prelude::*;
-use open_engage_contracts::{FieldError, ProblemDetails, codes};
 use open_engage_domain::Scope;
 use open_engage_engine::delivery as eng;
 use open_engage_storage::delivery as store;
@@ -20,9 +19,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::problem_response;
-use crate::http::auth::{Principal, authorize};
-use crate::services::{Services, services};
+use super::common::{
+    authorize_scope, field_err, fmt_ts, internal, json_resp, prob, problem_field, query_map,
+    route_param, service_unavailable, svc_or_internal, svc_or_unavailable,
+};
+use crate::services::Services;
 
 pub const EVENT_TYPES: &[&str] = &[
     "journey.entered",
@@ -59,91 +60,8 @@ const DELIVERY_STATUSES: &[&str] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// Problem-response helpers. Plain problems go through the shared
-// `problem_response`; field-carrying problems cannot (it has no errors
-// parameter), so they build the identical response with `errors[]` here.
+// Request/response helpers specific to delivery handlers.
 // ---------------------------------------------------------------------------
-
-fn prob(status: u16, code: &str, title: &str, detail: &str) -> Response {
-    problem_response(status, code, title, detail)
-}
-
-fn problem_field(
-    status: u16,
-    code: &str,
-    title: &str,
-    detail: &str,
-    field: &str,
-    field_code: &str,
-    message: &str,
-) -> Response {
-    let problem = ProblemDetails::new(status, code, title, detail).with_errors(vec![FieldError {
-        field: field.to_string(),
-        code: field_code.to_string(),
-        message: message.to_string(),
-    }]);
-    Response::new(Json(problem))
-        .with_status(status)
-        .with_header("content-type", "application/problem+json")
-}
-
-fn field_err(field: &str, code: &str, message: &str) -> Response {
-    problem_field(
-        422,
-        "invalid_payload",
-        "Invalid payload",
-        message,
-        field,
-        code,
-        message,
-    )
-}
-
-fn internal() -> Response {
-    prob(
-        500,
-        "internal_error",
-        "Internal Server Error",
-        "internal error",
-    )
-}
-
-fn service_unavailable(detail: &str) -> Response {
-    prob(503, "service_unavailable", "Service Unavailable", detail)
-}
-
-fn auth_problem(err: laravel::Error) -> Response {
-    match err.status().as_u16() {
-        401 => prob(401, codes::UNAUTHORIZED, "Unauthorized", &err.to_string()),
-        403 => prob(
-            403,
-            codes::INSUFFICIENT_SCOPE,
-            "Forbidden",
-            &err.to_string(),
-        ),
-        _ => internal(),
-    }
-}
-
-async fn authorize_scope(request: &Request, scope: Scope) -> Result<Principal, Response> {
-    authorize(request, scope).await.map_err(auth_problem)
-}
-
-async fn svc_or_internal() -> Result<&'static Services, Response> {
-    services().await.map_err(|_| internal())
-}
-
-async fn svc_or_unavailable(detail: &str) -> Result<&'static Services, Response> {
-    services().await.map_err(|_| service_unavailable(detail))
-}
-
-fn route_param<'a>(request: &'a Request, name: &str) -> &'a str {
-    request.route(name).unwrap_or_default()
-}
-
-fn json_resp(value: Value, status: u16) -> Response {
-    Response::new(Json(value)).with_status(status)
-}
 
 /// Parse the raw body exactly as the axum routes did: content-type gate,
 /// 1 MiB cap, JSON syntax, object shape. `lenient` mirrors the
@@ -218,62 +136,6 @@ fn str_field<'a>(obj: &'a serde_json::Map<String, Value>, name: &str) -> Option<
     obj.get(name).and_then(|v| v.as_str())
 }
 
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hex = |b: u8| -> Option<u8> {
-                    match b {
-                        b'0'..=b'9' => Some(b - b'0'),
-                        b'a'..=b'f' => Some(b - b'a' + 10),
-                        b'A'..=b'F' => Some(b - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    (Some(hi), Some(lo)) => {
-                        out.push(hi * 16 + lo);
-                        i += 3;
-                    }
-                    _ => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn query_map(request: &Request) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    if let Some(query) = request.uri().query() {
-        for pair in query.split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let (key, value) = match pair.split_once('=') {
-                Some((k, v)) => (k, v),
-                None => (pair, ""),
-            };
-            map.insert(percent_decode(key), percent_decode(value));
-        }
-    }
-    map
-}
-
 fn parse_limit(query: &HashMap<String, String>) -> Result<i64, Response> {
     match query.get("limit") {
         None => Ok(50),
@@ -324,10 +186,6 @@ fn parse_cursor_uuid(
             decoded.map(Some).ok_or_else(invalid_cursor)
         }
     }
-}
-
-fn fmt_ts(d: DateTime<Utc>) -> String {
-    d.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 fn template_json(t: &store::TemplateRecord) -> Value {

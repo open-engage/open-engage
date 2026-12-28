@@ -280,7 +280,7 @@ pub async fn create_segment(
     .await?;
     match get_segment(pool, id).await? {
         Some(s) => Ok(s),
-        None => Err(crate::StorageError::InvalidUrl("segment vanished".into())),
+        None => Err(crate::StorageError::NotFound("segment vanished".into())),
     }
 }
 
@@ -316,7 +316,7 @@ pub async fn update_segment(
     .await?;
     match get_segment(pool, segment_id).await? {
         Some(s) => Ok(s),
-        None => Err(crate::StorageError::InvalidUrl("segment vanished".into())),
+        None => Err(crate::StorageError::NotFound("segment vanished".into())),
     }
 }
 
@@ -939,7 +939,7 @@ pub async fn snapshot_segment(
     tx.commit().await?;
     match get_segment(pool, target_id).await? {
         Some(s) => Ok(s),
-        None => Err(crate::StorageError::InvalidUrl("snapshot vanished".into())),
+        None => Err(crate::StorageError::NotFound("snapshot vanished".into())),
     }
 }
 
@@ -973,9 +973,7 @@ pub async fn enqueue_job(
             .await?;
     match existing {
         Some(id) => Ok(id),
-        None => Err(crate::StorageError::InvalidUrl(
-            "job enqueue conflict".into(),
-        )),
+        None => Err(crate::StorageError::Conflict("job enqueue conflict".into())),
     }
 }
 
@@ -1077,7 +1075,7 @@ pub async fn create_export(
     tx.commit().await?;
     match get_export(pool, id).await? {
         Some(e) => Ok(e),
-        None => Err(crate::StorageError::InvalidUrl("export vanished".into())),
+        None => Err(crate::StorageError::NotFound("export vanished".into())),
     }
 }
 
