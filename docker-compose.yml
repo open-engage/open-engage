@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-openengage}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-oe_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-openengage}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-openengage}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    volumes:
+      - oe-pgdata:/var/lib/postgresql
+
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      OPENENGAGE_DATABASE_URL: postgres://${POSTGRES_USER:-openengage}:${POSTGRES_PASSWORD:-oe_dev_pass}@postgres:5432/${POSTGRES_DB:-openengage}
+      # Required in production; generate 32-byte unpadded base64url values.
+      OPENENGAGE_MASTER_KEY: ${OPENENGAGE_MASTER_KEY:?set OPENENGAGE_MASTER_KEY (32-byte base64url)}
+      PII_HASH_KEY: ${PII_HASH_KEY:?set PII_HASH_KEY (32-byte base64url)}
+      OPENENGAGE_HTTP_ADDR: 0.0.0.0:8080
+    ports:
+      - "127.0.0.1:${OPENENGAGE_PORT:-8080}:8080"
+
+volumes:
+  oe-pgdata:

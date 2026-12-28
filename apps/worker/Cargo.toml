@@ -1,0 +1,16 @@
+[package]
+name = "open-engage-worker"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+open-engage-contracts = { path = "../../crates/contracts" }
+open-engage-engine = { path = "../../crates/engine" }
+open-engage-storage = { path = "../../crates/storage" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+sqlx = { workspace = true }
+
+[lints]
+workspace = true

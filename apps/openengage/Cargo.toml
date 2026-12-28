@@ -1,0 +1,25 @@
+[package]
+name = "openengage"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "openengage"
+path = "src/main.rs"
+
+[dependencies]
+open-engage-contracts = { path = "../../crates/contracts" }
+open-engage-api = { path = "../api" }
+open-engage-worker = { path = "../worker" }
+open-engage-storage = { path = "../../crates/storage" }
+open-engage-migrators = { path = "../../crates/migrators" }
+open-engage-engine = { path = "../../crates/engine" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+axum = { workspace = true }
+anyhow = { workspace = true }
+
+[lints]
+workspace = true

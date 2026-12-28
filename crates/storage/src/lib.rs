@@ -1,0 +1,46 @@
+//! PostgreSQL storage layer. SQL lives here (and in `crates/migrators`
+//! for DDL only). Engine code calls these repositories; no SQL elsewhere.
+
+use sqlx::postgres::{PgPool, PgPoolOptions};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StorageError {
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("invalid url: {0}")]
+    InvalidUrl(String),
+}
+
+pub type Result<T> = std::result::Result<T, StorageError>;
+
+pub async fn connect(database_url: &str) -> Result<PgPool> {
+    let pool = PgPoolOptions::new()
+        .max_connections(20)
+        .connect(database_url)
+        .await?;
+    Ok(pool)
+}
+
+pub async fn ping(pool: &PgPool) -> Result<()> {
+    sqlx::query("SELECT 1").execute(pool).await?;
+    Ok(())
+}
+
+/// True when the v0.1 schema has been applied (`app.api_keys` exists).
+pub async fn migrated(pool: &PgPool) -> Result<bool> {
+    let row: (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = 'app' AND table_name = 'api_keys')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(row.0)
+}
+
+pub mod delivery;
+pub mod identity;
+pub mod imports;
+pub mod ingestion;
+pub mod journeys;
+pub mod security;
+pub mod segments;

@@ -23,13 +23,13 @@ Customer engagement software often arrives with heavy operational baggage and pr
 - **Product and growth teams** who want to act on customer behaviour without waiting on a separate data or marketing platform.
 - **Engineering-led companies** that prefer to self-host and integrate directly with their own systems.
 - **Privacy-conscious teams** operating under data-residency or consent requirements.
-- **Growing companies** that have outgrown spreadsheets and basic email tools but do not want an enterprise suite.
+- **Engineering-led product and growth teams** with roughly 100K–1M+ customer profiles who have outgrown basic tools but do not want an enterprise suite or a consulting project.
 
 ## What you can do with Open-Engage
 
 ### Capture meaningful customer signals
 
-Track events from web, mobile and server-side sources, identify customers, and keep data clean and consistent. Ingestion validates input, handles retries safely and never hides failures.
+Track events from web and server-side sources today — mobile SDKs are next — identify customers, and keep data clean and consistent. The HTTP tracking API follows the common identify/track/page/screen/group/alias convention used by popular analytics tooling, and ingestion validates input, handles retries safely and never hides failures.
 
 ### Build a customer picture you can trust
 
@@ -37,7 +37,7 @@ Unify anonymous and known activity into one profile. Store attributes and events
 
 ### Create audiences that keep up
 
-Define dynamic audiences from attributes, events and rolling time windows. Use static and scheduled lists for one-off campaigns. Preview, measure and export your audiences.
+Define dynamic audiences from attributes, events and rolling windows. Use static lists and one-off snapshots for campaigns. Preview, count, inspect freshness and export your audiences.
 
 ### Orchestrate journeys across channels
 
@@ -49,11 +49,11 @@ Start with email and SMS, then add mobile push, web push, in-app messages and ri
 
 ### Connect the rest of your stack
 
-Signed outbound webhooks, audience sync to advertising platforms, and exports let you activate audiences wherever your customers are.
+Signed outbound webhooks and exports let you activate audiences wherever your customers are now; ad-platform audience sync comes next.
 
 ### Stay in control of privacy and consent
 
-Consent, suppression, retention and deletion are part of the product. Erasure requests are handled end to end, with an audit trail.
+Consent, suppression, retention and deletion are part of the product. Access requests (DSAR) and erasure requests are handled end to end with an audit trail: profile rows are deleted, and sensitive data in backups is rendered unreadable by key destruction; pseudonymous identifiers expire with retention.
 
 ## Product principles
 
@@ -65,10 +65,25 @@ Consent, suppression, retention and deletion are part of the product. Erasure re
 - **Open and portable.** Open standards, documented APIs and straightforward exports avoid lock-in.
 - **Earn complexity.** New capabilities are added when real usage calls for them.
 
+## First release focus
+
+The first release is deliberately small and is being validated before it is frozen:
+
+- Event tracking (HTTP API + JavaScript SDK) and customer profiles
+- Dynamic audiences with visible freshness, static lists and snapshots
+- Durable multi-step journeys with waits, conditions, splits and goals
+- Email and SMS delivery, signed outbound webhooks
+- Privacy workflows: consent, retention (30-day default for raw events), DSAR export and erasure
+- A simple two-service self-hosted install
+
+**Evidence-backed envelope for the first release** (targets to be validated by the benchmark plan, not yet measured): 1M customer profiles, up to 1,000 events/sec sustained with 5,000 events/sec bursts, 30-day default raw-event retention, segment membership typically within seconds (p95 target ≤5 s). A 15-minute quickstart is planned with the first release.
+
+**Not in the first release yet:** mobile SDKs, push/web push/in-app messages, additional messaging channels, B2B account relationships, predictive/AI features, ad-platform audience sync, single sign-on, and a visual journey/segment builder. If you need mobile push or a visual builder today, Open-Engage is not the right fit yet.
+
 ## Roadmap
 
-- **First release:** event tracking and customer profiles, dynamic/static/scheduled audiences, durable multi-step journeys, email and SMS, signed webhooks, one ad-audience destination, privacy and erasure workflows, and a simple self-hosted install.
-- **Next:** mobile SDKs, push and in-app channels, B2B account and relationship modelling, experiments, more destinations, and single sign-on.
+- **First release:** the focus above.
+- **Next:** mobile SDKs, push and in-app channels, additional messaging channels, B2B account and relationship modelling, experiments, ad-platform audience sync, visual builders, and single sign-on.
 - **Later:** deeper analytics, advanced personalisation and predictive features, and options for very large deployments — while keeping the simple self-hosted path first-class.
 
 ## What Open-Engage is not
