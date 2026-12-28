@@ -5,7 +5,7 @@ import { Pencil, Play, Send, ShieldCheck, Square } from 'lucide-react';
 import { toast } from 'sonner';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
-import { apiPost, apiPut } from '../../lib/api';
+import { apiGet, apiPost, apiPut } from '../../lib/api';
 import type { ApiErrorInfo } from '../../lib/api';
 import { usePermissions } from '../../lib/session';
 import { JOURNEY_DEFINITION_TEMPLATE } from '../../lib/templates';
@@ -118,6 +118,7 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
     const [triggerError, setTriggerError] = React.useState<ApiErrorInfo | null>(null);
     const [triggerBusy, setTriggerBusy] = React.useState(false);
     const [busyAction, setBusyAction] = React.useState<string | null>(null);
+    const [runDetail, setRunDetail] = React.useState<JourneyRun | null>(null);
 
     if (!journey) {
         return (
@@ -264,6 +265,17 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
         if (result.ok) {
             toast.success('Run cancelled.');
             router.reload();
+        }
+    };
+
+    const inspectRun = async (runId: string) => {
+        setBusyAction(`inspect:${runId}`);
+        const result = await apiGet<JourneyRun>(`/v1/journey-runs/${runId}`, { quiet: true });
+        setBusyAction(null);
+        if (result.ok && result.data) {
+            setRunDetail(result.data);
+        } else {
+            toast.error(result.error?.detail ?? 'Could not load the run.');
         }
     };
 
@@ -463,7 +475,7 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                                         <TableHead scope="col">Waiting</TableHead>
                                         <TableHead scope="col">Started</TableHead>
                                         <TableHead scope="col">Ended</TableHead>
-                                        {canManage ? <TableHead scope="col">Actions</TableHead> : null}
+                                        <TableHead scope="col">Actions</TableHead>
                                     </TableRow>
                                 </TableHeader>
                                 <TableBody>
@@ -489,9 +501,18 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                                             <TableCell className="text-xs">{waitingText(run) ?? '—'}</TableCell>
                                             <TableCell><Ts value={run.started_at} /></TableCell>
                                             <TableCell><Ts value={run.ended_at} /></TableCell>
-                                            {canManage ? (
-                                                <TableCell>
-                                                    {['running', 'waiting', 'active'].includes(run.status) ? (
+                                            <TableCell>
+                                                <div className="flex items-center gap-2">
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="ghost"
+                                                        disabled={busyAction === `inspect:${run.run_id}`}
+                                                        onClick={() => void inspectRun(run.run_id)}
+                                                    >
+                                                        {busyAction === `inspect:${run.run_id}` ? 'Loading…' : 'Inspect'}
+                                                    </Button>
+                                                    {canManage && ['running', 'waiting', 'active'].includes(run.status) ? (
                                                         <Button
                                                             type="button"
                                                             size="sm"
@@ -502,8 +523,8 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                                                             {busyAction === `cancel:${run.run_id}` ? 'Cancelling…' : 'Cancel'}
                                                         </Button>
                                                     ) : null}
-                                                </TableCell>
-                                            ) : null}
+                                                </div>
+                                            </TableCell>
                                         </TableRow>
                                     ))}
                                 </TableBody>
@@ -615,6 +636,52 @@ export default function JourneyDetail({ journey, runs, filters, error }: Props) 
                             </Button>
                         </DialogFooter>
                     </form>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={runDetail !== null} onOpenChange={(open) => { if (!open) setRunDetail(null); }}>
+                <DialogContent className="max-w-2xl">
+                    <DialogHeader>
+                        <DialogTitle>Run detail</DialogTitle>
+                        <DialogDescription className="break-all font-mono text-xs">{runDetail?.run_id}</DialogDescription>
+                    </DialogHeader>
+                    {runDetail ? (
+                        <div className="space-y-4">
+                            <DefinitionList
+                                items={[
+                                    [
+                                        'User',
+                                        <Link
+                                            key="user"
+                                            href={`/profiles/${runDetail.user_id}`}
+                                            className="font-mono text-xs underline-offset-4 hover:underline"
+                                        >
+                                            {runDetail.user_id}
+                                        </Link>,
+                                    ],
+                                    ['Status', <StatusBadge key="status" value={runDetail.status} />],
+                                    ['Version', runDetail.journey_version],
+                                    ['Entry epoch', runDetail.entry_epoch ?? '—'],
+                                    ['Current node', <span className="font-mono text-xs">{runDetail.current_node_id ?? '—'}</span>],
+                                    ['Goal', runDetail.goal_name ?? '—'],
+                                    ['End reason', runDetail.end_reason ?? '—'],
+                                    ['Waiting on', waitingText(runDetail) ?? '—'],
+                                    ['Started', <Ts key="started" value={runDetail.started_at} />],
+                                    ['Ended', <Ts key="ended" value={runDetail.ended_at} />],
+                                    ['Updated', <Ts key="updated" value={runDetail.updated_at} />],
+                                ]}
+                            />
+                            {runDetail.waiting_on ? (
+                                <JsonView value={runDetail.waiting_on} label="Waiting state (JSON)" />
+                            ) : null}
+                            <JsonView value={runDetail.context ?? {}} label="Context (JSON)" />
+                        </div>
+                    ) : null}
+                    <DialogFooter>
+                        <Button type="button" variant="outline" onClick={() => setRunDetail(null)}>
+                            Close
+                        </Button>
+                    </DialogFooter>
                 </DialogContent>
             </Dialog>
         </DashboardLayout>

@@ -268,3 +268,10 @@ server-enforced RBAC mirrored in the UI.
   URL `/console/login`; progress bar element present; all 24 console URLs and filtered list
   URLs return 200; `tsc` + `vite build` clean; `cargo fmt --check`, `clippy -D warnings`
   clean; `cargo test --workspace` 137 passed.
+
+### Follow-up polish (journey run inspector)
+- `JourneyDetail`: runs table now has an always-visible **Inspect** action (read scope) that
+  fetches `GET /v1/journey-runs/{run_id}` and opens a detail dialog with user link, status,
+  version, entry epoch, current node, goal, end reason, waiting state, timestamps, and
+  expandable Context/Waiting state JSON. Cancel stays owner/admin-only. Verified via
+  agent-browser against a real run (dialog opens, zero page errors).
