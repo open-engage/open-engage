@@ -75,6 +75,8 @@ pub mod codes {
     pub const INVALID_CURSOR: &str = "invalid_cursor";
     pub const INSUFFICIENT_SCOPE: &str = "insufficient_scope";
     pub const UNAUTHORIZED: &str = "unauthorized";
+    pub const MISSING_CREDENTIALS: &str = "missing_credentials";
+    pub const INVALID_API_KEY: &str = "invalid_api_key";
     pub const FORBIDDEN: &str = "forbidden";
     pub const CONFLICT: &str = "conflict";
 }

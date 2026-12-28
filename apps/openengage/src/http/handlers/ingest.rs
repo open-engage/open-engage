@@ -222,7 +222,7 @@ async fn handle_batch(request: Request) -> Response {
         Err(resp) => return resp,
     };
     let items = match value.get("batch").and_then(Value::as_array) {
-        Some(a) if !a.is_empty() => a.clone(),
+        Some(a) if !a.is_empty() => a,
         _ => {
             return req_problem(
                 400,
@@ -253,7 +253,7 @@ async fn handle_batch(request: Request) -> Response {
         );
     }
     // Envelope validation: every item must be an object with a known type.
-    for item in &items {
+    for item in items {
         let ok = item.is_object()
             && item
                 .get("type")
@@ -274,7 +274,7 @@ async fn handle_batch(request: Request) -> Response {
             );
         }
     }
-    match ingestion::ingest_batch(&svc.pool, &identity_keys(svc).await, &items).await {
+    match ingestion::ingest_batch(&svc.pool, &identity_keys(svc).await, items).await {
         Ok(out) => {
             let errs: Vec<Value> = out
                 .errors

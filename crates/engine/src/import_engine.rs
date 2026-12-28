@@ -3539,11 +3539,7 @@ impl ImportRuntime {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(&cfg.export_dir).join("imports"));
-        let retention_days = std::env::var("OPENENGAGE_RAW_RETENTION_DAYS")
-            .ok()
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(30)
-            .clamp(7, 90);
+        let retention_days = crate::ingestion::event_retention_days();
         let dry_run_validity_hours = std::env::var("OPENENGAGE_IMPORT_VALIDITY_HOURS")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())

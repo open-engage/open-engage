@@ -3,6 +3,7 @@
 //! journeys (CARD-006), delivery (CARD-007/008), security (CARD-010),
 //! import_engine (CARD-009).
 
+pub mod accounts;
 pub mod crypto;
 pub mod delivery;
 pub mod identity;

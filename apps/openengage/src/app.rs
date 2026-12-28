@@ -12,6 +12,11 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        .with_commands(|commands, _| {
+            commands.add::<crate::console::UserCli>();
+            commands.add::<crate::console::ApiKeyCli>();
+            commands.add::<crate::console::AuditCli>();
+        })
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_routing(|routing, _| {

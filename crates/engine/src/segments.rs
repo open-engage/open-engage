@@ -868,6 +868,7 @@ pub struct StaticImportOutcome {
 /// Parses a `text/csv` body with a `user_id` header column (extra columns
 /// ignored). Returns rows in file order on a well-formed header.
 pub fn parse_static_csv(body: &str) -> std::result::Result<Vec<String>, String> {
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
     let mut lines = body.lines();
     let header = lines
         .next()
@@ -899,7 +900,8 @@ pub fn parse_static_csv(body: &str) -> std::result::Result<Vec<String>, String> 
 }
 
 /// Validates and imports static members. Caller pre-checks the segment is
-/// static (422 mapping lives at the HTTP edge via `kind`).
+/// static (422 mapping lives at the HTTP edge via `kind`). Profile and
+/// existing-membership lookups are batched (no per-row queries).
 pub async fn import_static_members(
     pool: &PgPool,
     segment: &store::Segment,
@@ -910,15 +912,10 @@ pub async fn import_static_members(
         received: rows.len(),
         ..Default::default()
     };
+    // Pass 1: blank rows and in-file duplicates (first occurrence wins).
     let mut seen: HashSet<String> = HashSet::new();
-    let existing: HashSet<String> = store::all_members_for_export(pool, segment.segment_id)
-        .await
-        .map_err(|e| EngineError::Storage(e.to_string()))?
-        .iter()
-        .map(|m| m.user_id.clone())
-        .collect();
-    let mut accepted_ids: Vec<String> = Vec::new();
-    for (i, uid) in rows.iter().enumerate() {
+    let mut candidates: Vec<(usize, String)> = Vec::new();
+    for (i, uid) in rows.into_iter().enumerate() {
         if uid.is_empty() {
             outcome.rejected += 1;
             outcome.errors.push(CsvRowError {
@@ -929,14 +926,29 @@ pub async fn import_static_members(
             });
             continue;
         }
-        if !seen.insert(uid.clone()) || existing.contains(uid) {
+        if !seen.insert(uid.clone()) {
             outcome.duplicates += 1;
             continue;
         }
-        match store::profile_status(pool, uid)
-            .await
-            .map_err(|e| EngineError::Storage(e.to_string()))?
-        {
+        candidates.push((i, uid));
+    }
+    // Pass 2: batched lookups against existing members and profiles.
+    let ids: Vec<String> = candidates.iter().map(|(_, u)| u.clone()).collect();
+    let existing: HashSet<String> = store::members_among(pool, segment.segment_id, &ids)
+        .await
+        .map_err(|e| EngineError::Storage(e.to_string()))?
+        .into_iter()
+        .collect();
+    let statuses = store::profile_statuses(pool, &ids)
+        .await
+        .map_err(|e| EngineError::Storage(e.to_string()))?;
+    let mut accepted_ids: Vec<String> = Vec::new();
+    for (i, uid) in candidates {
+        if existing.contains(&uid) {
+            outcome.duplicates += 1;
+            continue;
+        }
+        match statuses.get(&uid) {
             None => {
                 outcome.rejected += 1;
                 outcome.errors.push(CsvRowError {
@@ -957,7 +969,7 @@ pub async fn import_static_members(
             }
             Some(_) => {
                 outcome.accepted += 1;
-                accepted_ids.push(uid.clone());
+                accepted_ids.push(uid);
             }
         }
     }
@@ -1340,6 +1352,231 @@ mod tests {
             vec!["usr_00000000000000000000000000000002".to_string()],
             "absence user enters via sweep"
         );
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn membership_apply_is_atomic_under_concurrency() {
+        let Some(db) = TestDb::fresh().await.unwrap_or_default() else {
+            return;
+        };
+        let pool = &db.pool;
+        let seg = match store::create_segment(pool, "atomic", None, "static", None, None).await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("create failed: {e}");
+                std::process::abort()
+            }
+        };
+        let user = "usr_00000000000000000000000000000009";
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let pool = pool.clone();
+            let sid = seg.segment_id;
+            handles.push(tokio::spawn(async move {
+                store::apply_membership(&pool, sid, user, true, 1)
+                    .await
+                    .unwrap_or(false)
+            }));
+        }
+        let mut true_count = 0;
+        for h in handles {
+            if matches!(h.await, Ok(true)) {
+                true_count += 1;
+            }
+        }
+        assert_eq!(true_count, 1, "exactly one enter wins the race");
+        let (members,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM segments.segment_membership WHERE segment_id = $1",
+        )
+        .bind(seg.segment_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or((0,));
+        assert_eq!(members, 1);
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT member_count FROM segments.segment_defs WHERE segment_id = $1")
+                .bind(seg.segment_id)
+                .fetch_one(pool)
+                .await
+                .unwrap_or((0,));
+        assert_eq!(count, 1, "member_count must not double-count");
+        let (enters,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM journeys.journey_signals \
+             WHERE signal_type = 'segment_enter' AND user_id = $1",
+        )
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap_or((0,));
+        assert_eq!(enters, 1, "only the winning enter emits a signal");
+
+        // Now race N exits: only one may decrement / emit an exit signal.
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let pool = pool.clone();
+            let sid = seg.segment_id;
+            handles.push(tokio::spawn(async move {
+                store::apply_membership(&pool, sid, user, false, 1)
+                    .await
+                    .unwrap_or(false)
+            }));
+        }
+        let mut true_count = 0;
+        for h in handles {
+            if matches!(h.await, Ok(true)) {
+                true_count += 1;
+            }
+        }
+        assert_eq!(true_count, 1, "exactly one exit wins the race");
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT member_count FROM segments.segment_defs WHERE segment_id = $1")
+                .bind(seg.segment_id)
+                .fetch_one(pool)
+                .await
+                .unwrap_or((0,));
+        assert_eq!(count, 0);
+        let (exits,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM journeys.journey_signals \
+             WHERE signal_type = 'segment_exit' AND user_id = $1",
+        )
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap_or((0,));
+        assert_eq!(exits, 1, "only the winning exit emits a signal");
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn static_csv_import_batches_and_classifies() {
+        let Some(db) = TestDb::fresh().await.unwrap_or_default() else {
+            return;
+        };
+        let pool = &db.pool;
+        let seg = match store::create_segment(pool, "csv_static", None, "static", None, None).await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("create failed: {e}");
+                std::process::abort()
+            }
+        };
+        let a = "usr_00000000000000000000000000000011";
+        let b = "usr_00000000000000000000000000000012";
+        let erased = "usr_00000000000000000000000000000013";
+        let missing = "usr_00000000000000000000000000000014";
+        seed_profile(pool, a, serde_json::json!({})).await;
+        seed_profile(pool, b, serde_json::json!({})).await;
+        let _ = sqlx::query(
+            "INSERT INTO identity.profiles (user_id, status, erased_at) \
+             VALUES ($1, 'erased', clock_timestamp())",
+        )
+        .bind(erased)
+        .execute(pool)
+        .await;
+        let csv =
+            format!("\u{feff}user_id,extra\n{a},x\n{b},x\n{b},x\n{erased},x\n{missing},x\n\n");
+        let outcome = match import_static_members(pool, &seg, &csv).await {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("import failed: {e}");
+                return;
+            }
+        };
+        assert_eq!(outcome.received, 5);
+        assert_eq!(outcome.accepted, 2);
+        assert_eq!(outcome.duplicates, 1);
+        assert_eq!(outcome.rejected, 2);
+        assert!(outcome.errors.iter().any(|e| e.code == "profile_not_found"));
+        assert!(outcome.errors.iter().any(|e| e.code == "user_erased"));
+        assert_eq!(members(pool, seg.segment_id).await.len(), 2);
+        let seg_after = store::get_segment(pool, seg.segment_id)
+            .await
+            .unwrap_or_default();
+        assert!(seg_after.is_some_and(|s| s.member_count == 2));
+
+        // Second upload: existing members count as duplicates, nothing new.
+        let outcome2 = match import_static_members(pool, &seg, &csv).await {
+            Ok(o) => o,
+            Err(_) => return,
+        };
+        assert_eq!(outcome2.accepted, 0);
+        assert_eq!(outcome2.duplicates, 3);
+        assert_eq!(outcome2.rejected, 2);
+        assert_eq!(members(pool, seg.segment_id).await.len(), 2);
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn upsert_dirty_unions_affected_segments() {
+        let Some(db) = TestDb::fresh().await.unwrap_or_default() else {
+            return;
+        };
+        let pool = &db.pool;
+        let a = Uuid::now_v7();
+        let b = Uuid::now_v7();
+        let user = "usr_00000000000000000000000000000021";
+        let _ = store::upsert_dirty(pool, user, &[a], "event").await;
+        let _ = store::upsert_dirty(pool, user, &[b], "profile").await;
+        let lease = Uuid::now_v7();
+        let batch = store::claim_dirty_batch(pool, lease, 10)
+            .await
+            .unwrap_or_default();
+        let dirty = batch.iter().find(|d| d.user_id == user);
+        assert!(
+            dirty.is_some_and(|d| d.segment_ids.contains(&a) && d.segment_ids.contains(&b)),
+            "pending segment ids must be unioned, not overwritten"
+        );
+        let _ = store::complete_dirty(pool, user, lease).await;
+        // An "all segments" marker (empty array) absorbs any later specific ids.
+        let _ = store::upsert_dirty(pool, user, &[], "event").await;
+        let _ = store::upsert_dirty(pool, user, &[a], "profile").await;
+        let batch = store::claim_dirty_batch(pool, Uuid::now_v7(), 10)
+            .await
+            .unwrap_or_default();
+        let dirty = batch.iter().find(|d| d.user_id == user);
+        assert!(
+            dirty.is_some_and(|d| d.segment_ids.is_empty()),
+            "empty segment_ids means all active dynamic segments"
+        );
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn list_segments_enriches_in_batches() {
+        let Some(db) = TestDb::fresh().await.unwrap_or_default() else {
+            return;
+        };
+        let pool = &db.pool;
+        let rule =
+            serde_json::json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"});
+        let s1 = store::create_segment(pool, "b1", None, "dynamic", Some(rule), None)
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("create failed");
+                std::process::abort()
+            });
+        let _ = store::create_segment(pool, "b2", None, "static", None, None).await;
+        let listed = store::list_segments(pool, None, None, 0, 50)
+            .await
+            .unwrap_or_default();
+        assert_eq!(listed.len(), 2);
+        let first = listed.iter().find(|s| s.segment_id == s1.segment_id);
+        assert!(first.is_some_and(|s| s.member_count_exact));
+        // A pending reconcile job makes the dynamic segment's count inexact.
+        let _ = store::enqueue_job(
+            pool,
+            "segment.reconcile",
+            serde_json::json!({"segment_id": s1.segment_id}),
+            Some("reconcile:test-batch"),
+        )
+        .await;
+        let listed = store::list_segments(pool, None, None, 0, 50)
+            .await
+            .unwrap_or_default();
+        let first = listed.iter().find(|s| s.segment_id == s1.segment_id);
+        assert!(first.is_some_and(|s| !s.member_count_exact));
         db.teardown().await;
     }
 

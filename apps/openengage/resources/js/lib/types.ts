@@ -9,6 +9,7 @@ export interface PageList<T> {
 export interface SessionInfo {
     user_id: string | null;
     email: string | null;
+    display_name?: string | null;
     role: string | null;
     scopes: string[];
     csrf: string | null;

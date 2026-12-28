@@ -79,18 +79,18 @@ impl Role {
         }
     }
 
-    /// API-key scope ceiling for keys created by a user with this role.
+    /// API-key scope ceiling for this role (04 §2.1.2): owner and admin
+    /// carry all five scopes; member is limited to ingest + read.
     pub fn scopes(self) -> Vec<Scope> {
         match self {
-            Role::Owner => Scope::all().to_vec(),
-            Role::Admin => vec![
-                Scope::Read,
-                Scope::Admin,
-                Scope::ImportManage,
-                Scope::PrivacyErase,
-            ],
+            Role::Owner | Role::Admin => Scope::all().to_vec(),
             Role::Member => vec![Scope::IngestWrite, Scope::Read],
         }
+    }
+
+    /// True when `scope` is within this role's ceiling.
+    pub fn allows(self, scope: Scope) -> bool {
+        self.scopes().contains(&scope)
     }
 }
 

@@ -1,6 +1,8 @@
 //! Segment storage: segment_defs/membership/dirty/runs/snapshots/exports
 //! plus the generic delivery.jobs helpers used by the segment worker.
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -204,6 +206,83 @@ pub async fn get_segment(pool: &PgPool, segment_id: Uuid) -> Result<Option<Segme
     }
 }
 
+/// Batched enrichment for a page of segments: one query each for last
+/// runs, pending reconcile jobs/runs and snapshot provenance (instead of
+/// three queries per segment).
+async fn enrich_many(pool: &PgPool, mut segments: Vec<Segment>) -> Result<Vec<Segment>> {
+    if segments.is_empty() {
+        return Ok(segments);
+    }
+    let ids: Vec<Uuid> = segments.iter().map(|s| s.segment_id).collect();
+    let id_texts: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+
+    let run_rows = sqlx::query(
+        "SELECT DISTINCT ON (segment_id) run_id, segment_id, run_type, status, rule_version, \
+         users_evaluated, members_added, members_removed, member_count, started_at, completed_at, error \
+         FROM segments.segment_runs WHERE segment_id = ANY($1) \
+         ORDER BY segment_id, started_at DESC, run_id DESC",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    let mut runs: HashMap<Uuid, SegmentRun> = HashMap::new();
+    for r in &run_rows {
+        let run = run_from_row(r);
+        runs.insert(run.segment_id, run);
+    }
+
+    let pending_rows: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT DISTINCT payload->>'segment_id' FROM delivery.jobs \
+         WHERE kind = 'segment.reconcile' AND status IN ('pending', 'processing', 'failed') \
+           AND payload->>'segment_id' = ANY($1)",
+    )
+    .bind(&id_texts)
+    .fetch_all(pool)
+    .await?;
+    let pending_jobs: HashSet<String> = pending_rows.into_iter().flatten().collect();
+
+    let running_rows: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT segment_id, rule_version FROM segments.segment_runs \
+         WHERE segment_id = ANY($1) AND run_type = 'reconcile' AND status = 'running'",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    let running: HashSet<(Uuid, i32)> = running_rows.into_iter().collect();
+
+    let snap_rows = sqlx::query(
+        "SELECT DISTINCT ON (target_segment_id) segment_id, target_segment_id, rule_version \
+         FROM segments.segment_snapshots WHERE target_segment_id = ANY($1) \
+         ORDER BY target_segment_id, started_at DESC",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    let mut snapshots: HashMap<Uuid, (Uuid, i32)> = HashMap::new();
+    for r in &snap_rows {
+        snapshots.insert(
+            r.get("target_segment_id"),
+            (r.get("segment_id"), r.get("rule_version")),
+        );
+    }
+
+    for seg in &mut segments {
+        seg.last_run = runs.remove(&seg.segment_id);
+        seg.member_count_exact = if seg.kind == "dynamic" {
+            let pending = pending_jobs.contains(&seg.segment_id.to_string())
+                || running.contains(&(seg.segment_id, seg.rule_version));
+            !pending
+        } else {
+            true
+        };
+        if let Some((source, rule_version)) = snapshots.get(&seg.segment_id) {
+            seg.snapshot_of = Some(*source);
+            seg.snapshot_rule_version = Some(*rule_version);
+        }
+    }
+    Ok(segments)
+}
+
 pub async fn list_segments(
     pool: &PgPool,
     kind: Option<&str>,
@@ -223,11 +302,8 @@ pub async fn list_segments(
     .bind(offset)
     .fetch_all(pool)
     .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
-        out.push(enrich(pool, segment_from_row(r)).await?);
-    }
-    Ok(out)
+    let segments: Vec<Segment> = rows.iter().map(segment_from_row).collect();
+    enrich_many(pool, segments).await
 }
 
 pub async fn list_dynamic_segments(pool: &PgPool) -> Result<Vec<Segment>> {
@@ -408,6 +484,11 @@ pub async fn user_memberships(pool: &PgPool, user_id: &str) -> Result<Vec<(Uuid,
 /// Applies one membership diff atomically: membership row, def counters,
 /// journey segment_enter/exit signal, and outbound membership-changed rows.
 /// Returns true when membership actually changed.
+///
+/// Concurrency-safe: the insert is `ON CONFLICT DO NOTHING RETURNING` and
+/// the delete returns `rows_affected`, so two evaluators racing on the same
+/// user can never double-count `member_count` or emit duplicate enter/exit
+/// signals (the loser observes "already member" / "already removed").
 pub async fn apply_membership(
     pool: &PgPool,
     segment_id: Uuid,
@@ -416,26 +497,38 @@ pub async fn apply_membership(
     rule_version: i32,
 ) -> Result<bool> {
     let mut tx = pool.begin().await?;
-    let exists: (bool,) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM segments.segment_membership \
-          WHERE segment_id = $1 AND user_id = $2)",
-    )
-    .bind(segment_id)
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let exists = exists.0;
-    let mut changed = false;
-    if matched && !exists {
-        let matched_at: DateTime<Utc> = sqlx::query_scalar(
+    if matched {
+        let matched_at: Option<DateTime<Utc>> = sqlx::query_scalar(
             "INSERT INTO segments.segment_membership (segment_id, user_id, rule_version, source) \
-             VALUES ($1, $2, $3, 'evaluator') RETURNING matched_at",
+             VALUES ($1, $2, $3, 'evaluator') \
+             ON CONFLICT (segment_id, user_id) DO NOTHING RETURNING matched_at",
         )
         .bind(segment_id)
         .bind(user_id)
         .bind(rule_version)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
+        let Some(matched_at) = matched_at else {
+            // Already a member: refresh version/evaluated_at only.
+            sqlx::query(
+                "UPDATE segments.segment_membership SET rule_version = $3, \
+                 evaluated_at = clock_timestamp() WHERE segment_id = $1 AND user_id = $2",
+            )
+            .bind(segment_id)
+            .bind(user_id)
+            .bind(rule_version)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE segments.segment_defs SET evaluated_at = clock_timestamp() \
+                 WHERE segment_id = $1",
+            )
+            .bind(segment_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(false);
+        };
         sqlx::query(
             "UPDATE segments.segment_defs SET member_count = member_count + 1, \
              evaluated_at = clock_timestamp(), updated_at = clock_timestamp() \
@@ -461,62 +554,50 @@ pub async fn apply_membership(
         .await?;
         emit_membership_outbound(&mut tx, segment_id, user_id, "entered", rule_version, &at)
             .await?;
-        changed = true;
-    } else if matched && exists {
-        sqlx::query(
-            "UPDATE segments.segment_membership SET rule_version = $3, evaluated_at = clock_timestamp() \
-             WHERE segment_id = $1 AND user_id = $2",
-        )
-        .bind(segment_id)
-        .bind(user_id)
-        .bind(rule_version)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE segments.segment_defs SET evaluated_at = clock_timestamp() WHERE segment_id = $1",
-        )
-        .bind(segment_id)
-        .execute(&mut *tx)
-        .await?;
-    } else if !matched && exists {
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&mut *tx)
-            .await?;
-        sqlx::query(
-            "DELETE FROM segments.segment_membership WHERE segment_id = $1 AND user_id = $2",
-        )
-        .bind(segment_id)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE segments.segment_defs SET member_count = GREATEST(member_count - 1, 0), \
-             evaluated_at = clock_timestamp(), updated_at = clock_timestamp() \
-             WHERE segment_id = $1",
-        )
-        .bind(segment_id)
-        .execute(&mut *tx)
-        .await?;
-        let millis = now.timestamp_millis();
-        let at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        sqlx::query(
-            "INSERT INTO journeys.journey_signals \
-             (signal_type, dedupe_key, user_id, occurred_at, payload) \
-             VALUES ('segment_exit', $1, $2, $3, $4) ON CONFLICT (dedupe_key) DO NOTHING",
-        )
-        .bind(format!(
-            "segment_exit:{segment_id}:{user_id}:{rule_version}:{millis}"
-        ))
-        .bind(user_id)
-        .bind(now)
-        .bind(serde_json::json!({"segment_id": segment_id, "rule_version": rule_version}))
-        .execute(&mut *tx)
-        .await?;
-        emit_membership_outbound(&mut tx, segment_id, user_id, "exited", rule_version, &at).await?;
-        changed = true;
+        tx.commit().await?;
+        return Ok(true);
     }
+    let deleted = sqlx::query(
+        "DELETE FROM segments.segment_membership WHERE segment_id = $1 AND user_id = $2",
+    )
+    .bind(segment_id)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if deleted == 0 {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE segments.segment_defs SET member_count = GREATEST(member_count - 1, 0), \
+         evaluated_at = clock_timestamp(), updated_at = clock_timestamp() \
+         WHERE segment_id = $1",
+    )
+    .bind(segment_id)
+    .execute(&mut *tx)
+    .await?;
+    let millis = now.timestamp_millis();
+    let at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    sqlx::query(
+        "INSERT INTO journeys.journey_signals \
+         (signal_type, dedupe_key, user_id, occurred_at, payload) \
+         VALUES ('segment_exit', $1, $2, $3, $4) ON CONFLICT (dedupe_key) DO NOTHING",
+    )
+    .bind(format!(
+        "segment_exit:{segment_id}:{user_id}:{rule_version}:{millis}"
+    ))
+    .bind(user_id)
+    .bind(now)
+    .bind(serde_json::json!({"segment_id": segment_id, "rule_version": rule_version}))
+    .execute(&mut *tx)
+    .await?;
+    emit_membership_outbound(&mut tx, segment_id, user_id, "exited", rule_version, &at).await?;
     tx.commit().await?;
-    Ok(changed)
+    Ok(true)
 }
 
 async fn emit_membership_outbound(
@@ -564,9 +645,13 @@ pub async fn upsert_dirty(
          VALUES ($1, $2, $3) \
          ON CONFLICT (user_id) DO UPDATE SET \
            reason = EXCLUDED.reason, \
-           segment_ids = CASE WHEN cardinality(EXCLUDED.segment_ids) > 0 \
-                              THEN EXCLUDED.segment_ids \
-                              ELSE segments.segment_dirty_users.segment_ids END, \
+           segment_ids = CASE \
+             WHEN cardinality(EXCLUDED.segment_ids) = 0 \
+               OR cardinality(segments.segment_dirty_users.segment_ids) = 0 THEN '{}'::uuid[] \
+             ELSE ARRAY(SELECT DISTINCT v \
+                        FROM unnest(segments.segment_dirty_users.segment_ids \
+                                    || EXCLUDED.segment_ids) AS t(v) ORDER BY v) \
+           END, \
            due_at = LEAST(segments.segment_dirty_users.due_at, clock_timestamp())",
     )
     .bind(user_id)
@@ -844,27 +929,30 @@ pub async fn import_static_members(
     user_ids: &[String],
 ) -> Result<i64> {
     let mut tx = pool.begin().await?;
-    let mut inserted: i64 = 0;
-    for uid in user_ids {
-        let res = sqlx::query(
+    let inserted: i64 = if user_ids.is_empty() {
+        0
+    } else {
+        sqlx::query(
             "INSERT INTO segments.segment_membership (segment_id, user_id, rule_version, source) \
-             VALUES ($1, $2, $3, 'static_import') ON CONFLICT (segment_id, user_id) DO NOTHING",
+             SELECT $1, u, $3, 'static_import' FROM unnest($2::text[]) AS t(u) \
+             ON CONFLICT (segment_id, user_id) DO NOTHING",
         )
         .bind(segment_id)
-        .bind(uid)
+        .bind(user_ids)
         .bind(rule_version)
         .execute(&mut *tx)
-        .await?;
-        inserted += res.rows_affected() as i64;
-    }
+        .await?
+        .rows_affected() as i64
+    };
     let run_id: Uuid = sqlx::query_scalar(
         "INSERT INTO segments.segment_runs (segment_id, run_type, rule_version, status, \
          users_evaluated, members_added, completed_at) \
-         VALUES ($1, 'static_import', $2, 'completed', $3, $3, clock_timestamp()) RETURNING run_id",
+         VALUES ($1, 'static_import', $2, 'completed', $3, $4, clock_timestamp()) RETURNING run_id",
     )
     .bind(segment_id)
     .bind(rule_version)
     .bind(user_ids.len() as i32)
+    .bind(inserted as i32)
     .fetch_one(&mut *tx)
     .await?;
     let _ = run_id;
@@ -884,6 +972,49 @@ pub async fn import_static_members(
     .await?;
     tx.commit().await?;
     Ok(inserted)
+}
+
+/// Candidate ids that are already members of `segment_id` (batched lookup
+/// for static CSV imports; avoids loading the full membership).
+pub async fn members_among(
+    pool: &PgPool,
+    segment_id: Uuid,
+    user_ids: &[String],
+) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for chunk in user_ids.chunks(5000) {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT user_id FROM segments.segment_membership \
+             WHERE segment_id = $1 AND user_id = ANY($2)",
+        )
+        .bind(segment_id)
+        .bind(chunk)
+        .fetch_all(pool)
+        .await?;
+        out.extend(rows.into_iter().map(|r| r.0));
+    }
+    Ok(out)
+}
+
+/// Existence/erased status for a batch of profiles (unknown ids absent).
+pub async fn profile_statuses(
+    pool: &PgPool,
+    user_ids: &[String],
+) -> Result<HashMap<String, (String, bool)>> {
+    let mut out = HashMap::new();
+    for chunk in user_ids.chunks(5000) {
+        let rows: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT user_id, status, erased_at IS NOT NULL \
+             FROM identity.profiles WHERE user_id = ANY($1)",
+        )
+        .bind(chunk)
+        .fetch_all(pool)
+        .await?;
+        for (user_id, status, erased) in rows {
+            out.insert(user_id, (status, erased));
+        }
+    }
+    Ok(out)
 }
 
 /// Snapshot-to-static in one transaction.

@@ -127,3 +127,54 @@ All items verified against disk; evidence = code + tests cited.
 - `cargo test --workspace`: **116 passed, 0 failed** (was 108; suites green including new tests).
 - `apps/openengage` unit tests: 13 (was 10).
 - Live Docker smoke after refactor: `/readyz` ready, `/v1/limits` 200, `/v1/track` 200 accepted, login cookie → `/` 200, `/v1/audit-log`,`/v1/usage`,`/v1/segments`,`/v1/journeys`,`/v1/destinations`,`/v1/imports`,`/v1/privacy/erasure`,`/v1/templates`,`/v1/messages` all 200; KDL "already exists" log notices: 0 in last 3 min (was every second).
+
+---
+
+## Pass 3 — Core Structures Focus: Segmentation, Auth, Management, Event Processing (2026-12-28)
+
+Scope decision (user directive): channel providers (Twilio/SES) are intentionally
+not developed further in this pass; they stay behind the existing `ChannelAdapter`
+boundary for a future marketplace phase. Effort goes to the core structures:
+
+### Auth & RBAC (04 §2.1–2.3) — contract drift fixed
+
+| # | Defect vs spec | Fix | Evidence |
+|---|---|---|---|
+| C3-1 | `Role::Admin` scope ceiling missed `ingest:write` (spec: owner + admin = all five) | `Role::scopes()` admin → all five; added `Role::allows` | `domain_tests` (assertions updated to spec), live member/admin checks |
+| C3-2 | Session→scope map omitted `ingest:write`; member only had `read` | owner/admin → all five, member → `ingest:write + read` (via `Role::scopes()`) | live member session: track 200, create segment 403 |
+| C3-3 | API keys ignored creator role ceiling, creator existence/status; a demoted user's key kept admin | `authenticate_raw` resolves creator via `find_console_user` (active + role required → else generic 401), effective scopes = role ceiling ∩ key scopes | `auth::tests::effective_scopes_intersect_role_ceiling`; live: member-owned key with admin scope gets 403 admin |
+| C3-4 | 401 codes were `unauthorized`; spec: `missing_credentials` / `invalid_api_key`; missing-scope detail didn't name scope reliably | typed `AuthError {status, code, detail, retry_after}`; `auth_problem`/`req_auth_problem`/`pd_auth_problem` map codes + titles; `403 insufficient_scope` detail names required scope; CSRF → `403 forbidden` | live curl: no creds → `missing_credentials`; old/unknown key → `invalid_api_key`; ingest key on limits → `insufficient_scope` detail "missing 'read'" |
+| C3-5 | No key-format validation (`^oe_(live|test)_[A-Za-z0-9_]{8,64}$`) | `valid_api_key_format` before lookup | `auth::tests::key_format_matches_spec_regex`; old `oe_ingest_demo_key_0001` → 401 |
+| C3-6 | `X-Write-Key` and Basic accepted on every route; malformed Basic silently ignored | `extract_from_parts`: Authorization wins; Basic/X-Write-Key only on the 7 ingest paths; malformed/empty → `invalid_api_key` | `auth::tests::auth_extraction_precedence_and_scoping`; live: X-Write-Key on /v1/limits → 401, Basic on ingest → 200 |
+| C3-7 | Constant-time check compared hash to itself (no-op) | select stored `key_hash` + `subtle::ct_eq` against computed digest | code review + live auth |
+| C3-8 | `last_used_at` never updated | debounced update (≤1 write/60 s) per spec query | live `/v1/limits` then DB check |
+| C3-9 | No auth-failure throttling or console login throttling | in-process sliding-window limiter (`http/throttle.rs`): API keys 20/5 min per prefix, 100/5 min per IP → 429 + `Retry-After`; console login 10/5 min per email, 100/5 min per IP; success resets prefix/email window; aggregated `api_key.auth_failed` audit when prefix limit trips | `throttle::tests`; live: 10 bad logins → 11th 429 (Retry-After 299), 20 bad keys same prefix → 21st 429, valid key elsewhere 200 |
+| C3-10 | `/v1/imports` reads required `import:manage` (spec G6: `read`) | list/get/errors/errors-export/report → `Scope::Read`; writes stay `ImportManage` | live: read-only key list 200 / pause 403 |
+| C3-11 | `/console/session` + dashboard session lacked `display_name` and `scopes` (05 §4.2 principal shape) | `find_console_user` (single query) returns email/display_name/status/role; JSON now `{user_id,email,display_name,role,scopes,csrf,expires_at}`; dashboard same | live `/console/session` owner `[ingest:write,admin,import:manage,privacy:erase,read]`, member `[ingest:write,read]` |
+| C3-12 | No CLI for the owner-only auth surface (users, roles, API keys, audit verify) — auth was unusable without manual SQL | `engine::accounts` + `storage::accounts` + `console` commands: `user create|set-role|disable`, `api-key create|rotate|revoke|list`, `audit verify`; last-owner guard (`409 conflict`), scope-ceiling enforcement at creation, default TTL 90d (max 365), rotation grace 24h (max 168), old expiry capped `min(old, now+grace)`, secrets printed once and never stored/audited | `accounts::tests` (2 DB tests incl. audit-chain verify + secret-leak check); live CLI against local DB + inside container: create/rotate/revoke changed HTTP acceptance (200→200→401), last-owner refused exit 1, `audit verify` `{"ok":true,"checked":22}` |
+
+### Segmentation core
+
+| # | Defect | Fix | Evidence |
+|---|---|---|---|
+| C3-13 | `apply_membership` check-then-insert/delete: concurrent evaluators could double-decrement `member_count` and emit duplicate exit signals (deletes of 0 rows still decremented) | atomic `INSERT … ON CONFLICT DO NOTHING RETURNING` for enters and `DELETE … rows_affected` gate for exits; only the winning transition updates counters and emits signals | new `segments::tests::membership_apply_is_atomic_under_concurrency` (8 concurrent enters / exits → exactly one winner, count 1→0, one enter + one exit signal) |
+| C3-14 | `upsert_dirty` overwrote pending `segment_ids` with the latest non-empty list → an earlier pending segment could be skipped | union of pending + incoming ids; empty list (all segments) stays empty and dominates | `segments::tests::upsert_dirty_unions_affected_segments` |
+| C3-15 | Static CSV import did 1 profile query per row and loaded the entire membership to detect duplicates; inserted rows one-by-one | batched `members_among` + `profile_statuses` (5000-id chunks, `ANY`); single `INSERT … SELECT unnest` bulk insert; `members_added` = actual inserted; BOM-tolerant header parse | `segments::tests::static_csv_import_batches_and_classifies` (dupes/erased/missing/unknown, second upload = duplicates only) |
+| C3-16 | `list_segments` did 3 queries per segment (N+1: runs, exactness, snapshot) | batched enrichment: `DISTINCT ON` last runs, pending reconcile jobs/runs, snapshots in 4 queries total | `segments::tests::list_segments_enriches_in_batches` |
+
+### Event ingestion / processing core
+
+| # | Defect | Fix | Evidence |
+|---|---|---|---|
+| C3-17 | Ingest timestamp retention check hardcoded 30 days despite `OPENENGAGE_RAW_RETENTION_DAYS` (7–90) | `event_retention_days()` (clamped env, default 30) + `parse_call_with_retention`; single/ batch runtime paths and import runtime reuse it | `ingestion::tests::retention_window_is_configurable_and_bounded` |
+| C3-18 | Batch handler cloned the whole `batch` array (≤2,500 events) before validation/ingest | borrow slice in place | compile + `batch_partial_errors_shape` |
+
+### Identity core test coverage (was 0 direct tests)
+
+Added `identity::tests` (5 DB/pure tests): normalization rules (email/phone/blocked), deterministic anonymous-only merge into identified profile, quarantine (no merge) for two identified owners, consent effective-latest/history/validation/erased rejection, suppression hashing + idempotent upsert + invalid reason.
+
+### Verification (this pass)
+
+- `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean.
+- `cargo test --workspace` (`OPENENGAGE_TEST_DATABASE_URL`): **133 passed, 0 failed** (Pass 2 ended at 116; new this pass: auth 3, throttle 2, segments 4, identity 5, accounts 2, ingestion retention 1 = 17 new, some landing before the mid-pass 123 run).
+- Docker rebuild + live smoke: `/readyz` ready; session principal shapes; member/admin scopes; 401/403 codes; CSRF 403; X-Write-Key/Basic scoping; throttles (429 + Retry-After); CLI commands inside container (`audit verify`, `api-key list`, `user --help`).

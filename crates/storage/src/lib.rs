@@ -55,6 +55,7 @@ pub async fn migrated(pool: &PgPool) -> Result<bool> {
     Ok(row.0)
 }
 
+pub mod accounts;
 pub mod delivery;
 pub mod identity;
 pub mod imports;

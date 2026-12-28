@@ -1,104 +1,360 @@
-//! API-key authentication for the /v1 API (single-tenant, exactly five
-//! scopes). Ported from the former axum `apps/api` helpers: keys are
-//! SHA-256 hashed at rest, compared in constant time, and checked for
-//! expiry/revocation on every request. Scope enforcement happens in
-//! handlers via `require_scope` (route-level middleware remains available
-//! through `#[middleware]` wrappers below for group application).
+//! API key + console-session authentication (04 §2.1–2.3, single org).
+//!
+//! API keys: format `oe_(live|test)_[A-Za-z0-9_]{8,64}`; only the SHA-256
+//! hex of the full key is stored. A key's effective scopes are
+//! `creator role ceiling AND key scopes`; a key whose creator has no role
+//! (or is disabled) is rejected with the same generic 401 as an unknown key.
+//! `X-Write-Key` and HTTP Basic are accepted only on ingest endpoints.
+//!
+//! Console sessions: `oe_session` is an HMAC-signed payload (see
+//! `open_engage_engine::security::verify_session`); mutating requests must
+//! echo the session CSRF token in `X-CSRF-Token`.
 
 use laravel::prelude::*;
 use open_engage_contracts::codes;
-use open_engage_domain::Scope;
+use open_engage_domain::{Role, Scope};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
+use super::throttle::SlidingWindowLimiter;
 use crate::services::services;
+
+/// Paths where `X-Write-Key` and HTTP Basic are accepted in addition to
+/// `Authorization: Bearer` (04 §2.1.2 step 1).
+pub const INGEST_PATHS: [&str; 7] = [
+    "/v1/identify",
+    "/v1/track",
+    "/v1/page",
+    "/v1/screen",
+    "/v1/group",
+    "/v1/alias",
+    "/v1/batch",
+];
 
 #[derive(Debug, Clone)]
 pub struct Principal {
-    pub api_key_id: uuid::Uuid,
+    pub api_key_id: Uuid,
     /// Audit actor label: `api_key:<id>` for API keys, `user:<id>` for
     /// console sessions.
     pub actor: String,
     pub scopes: Vec<Scope>,
 }
 
+/// Typed authentication failure; mapped to Problem Details by the handler
+/// helpers (`auth_problem` / `req_auth_problem` / `pd_auth_problem`).
+#[derive(Debug, Clone)]
+pub struct AuthError {
+    pub status: u16,
+    pub code: &'static str,
+    pub detail: String,
+    /// Seconds for the `Retry-After` header on 429 throttles.
+    pub retry_after: Option<u64>,
+}
+
+impl AuthError {
+    fn new(status: u16, code: &'static str, detail: impl Into<String>) -> Self {
+        AuthError {
+            status,
+            code,
+            detail: detail.into(),
+            retry_after: None,
+        }
+    }
+    pub fn missing_credentials() -> Self {
+        Self::new(
+            401,
+            codes::MISSING_CREDENTIALS,
+            "An API key is required in the Authorization header (or X-Write-Key on ingest endpoints).",
+        )
+    }
+    pub fn invalid_api_key() -> Self {
+        Self::new(
+            401,
+            codes::INVALID_API_KEY,
+            "The supplied API key is unknown, expired or revoked.",
+        )
+    }
+    pub fn insufficient_scope(scope: Scope) -> Self {
+        Self::new(
+            403,
+            codes::INSUFFICIENT_SCOPE,
+            format!(
+                "The API key is missing the required scope '{}'.",
+                scope.as_str()
+            ),
+        )
+    }
+    pub fn csrf() -> Self {
+        Self::new(403, codes::FORBIDDEN, "CSRF token mismatch.")
+    }
+    pub fn internal() -> Self {
+        Self::new(500, "internal_error", "internal error")
+    }
+    pub fn rate_limited(retry_after: u64) -> Self {
+        let mut e = Self::new(
+            429,
+            codes::RATE_LIMITED,
+            "Too many failed authentication attempts. Retry later.",
+        );
+        e.retry_after = Some(retry_after);
+        e
+    }
+}
+
+/// Failed-authentication throttles (01 §14.3): 20 failures / 5 min per key
+/// prefix, 100 / 5 min per client IP.
+const AUTH_FAILURE_WINDOW_SECS: u64 = 300;
+pub const API_KEY_PREFIX_FAILURE_LIMIT: usize = 20;
+pub const API_KEY_IP_FAILURE_LIMIT: usize = 100;
+static KEY_PREFIX_FAILURES: std::sync::LazyLock<SlidingWindowLimiter> =
+    std::sync::LazyLock::new(|| {
+        SlidingWindowLimiter::new(API_KEY_PREFIX_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_SECS)
+    });
+static KEY_IP_FAILURES: std::sync::LazyLock<SlidingWindowLimiter> =
+    std::sync::LazyLock::new(|| {
+        SlidingWindowLimiter::new(API_KEY_IP_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_SECS)
+    });
+
+fn client_ip(request: &Request) -> String {
+    request.ip().to_string()
+}
+
+/// Throttle key for the first 12 characters of a presented key (the spec
+/// "key prefix"); malformed keys are still bucketed by their first chars.
+fn presented_prefix(raw: &str) -> String {
+    raw.chars().take(12).collect()
+}
+
+fn check_key_throttle(prefix: &str, ip: &str) -> Result<(), AuthError> {
+    if let Err(retry) = KEY_PREFIX_FAILURES.check(prefix) {
+        return Err(AuthError::rate_limited(retry));
+    }
+    if let Err(retry) = KEY_IP_FAILURES.check(ip) {
+        return Err(AuthError::rate_limited(retry));
+    }
+    Ok(())
+}
+
+async fn record_key_failure(prefix: Option<&str>, ip: &str) {
+    let count = prefix.map(|p| KEY_PREFIX_FAILURES.record(p));
+    KEY_IP_FAILURES.record(ip);
+    // One aggregated audit entry when the threshold trips (not per request).
+    if count == Some(API_KEY_PREFIX_FAILURE_LIMIT)
+        && let Some(prefix) = prefix
+        && let Ok(svc) = services().await
+    {
+        let _ = open_engage_engine::security::record_audit(
+            &svc.pool,
+            open_engage_storage::security::NewAudit {
+                event_type: "api_key.auth_failed".to_string(),
+                actor_type: "system".to_string(),
+                actor_id: None,
+                subject_type: Some("api_key".to_string()),
+                subject_id: Some(prefix.to_string()),
+                payload: serde_json::json!({
+                    "key_prefix": prefix,
+                    "failures": API_KEY_PREFIX_FAILURE_LIMIT,
+                    "window_seconds": AUTH_FAILURE_WINDOW_SECS,
+                }),
+            },
+        )
+        .await;
+    }
+}
+
 pub fn hash_api_key(raw: &str) -> String {
     hex::encode(Sha256::digest(raw.as_bytes()))
 }
 
-fn key_from_request(request: &Request) -> Option<String> {
-    if let Some(bearer) = request.bearer_token() {
-        let t = bearer.trim();
-        if !t.is_empty() {
-            return Some(t.to_string());
-        }
-    }
-    if let Some(v) = request.header("x-write-key") {
-        let t = v.trim();
-        if !t.is_empty() {
-            return Some(t.to_string());
-        }
-    }
-    // HTTP Basic compatibility for Segment-style clients: base64(api_key + ":")
-    if let Some(v) = request.header("authorization")
-        && let Some(rest) = v.strip_prefix("Basic ")
-    {
-        use base64::Engine;
-        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(rest.trim()) {
-            let text = String::from_utf8_lossy(&decoded);
-            let key = text.split(':').next().unwrap_or("").trim();
-            if !key.is_empty() {
-                return Some(key.to_string());
-            }
-        }
-    }
-    None
+/// `^oe_(live|test)_[A-Za-z0-9_]{8,64}$` (04 §2.1.1).
+pub fn valid_api_key_format(raw: &str) -> bool {
+    let Some(secret) = raw
+        .strip_prefix("oe_live_")
+        .or_else(|| raw.strip_prefix("oe_test_"))
+    else {
+        return false;
+    };
+    (8..=64).contains(&secret.len())
+        && secret
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-pub async fn authenticate(request: &Request) -> laravel::Result<Principal> {
-    match key_from_request(request) {
-        Some(raw) => authenticate_raw(&raw).await,
-        None => match authenticate_session(request).await? {
+enum KeyExtraction {
+    Missing,
+    Key(String),
+    Invalid,
+}
+
+fn extract_from_parts(
+    path: &str,
+    authorization: Option<&str>,
+    x_write_key: Option<&str>,
+) -> KeyExtraction {
+    let ingest = INGEST_PATHS.contains(&path);
+    if let Some(auth) = authorization {
+        let auth = auth.trim();
+        if auth
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("bearer "))
+        {
+            let token = auth[7..].trim();
+            if token.is_empty() {
+                return KeyExtraction::Invalid;
+            }
+            return KeyExtraction::Key(token.to_string());
+        }
+        if auth
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("basic "))
+        {
+            // Basic is ignored outside ingest endpoints.
+            if !ingest {
+                return KeyExtraction::Missing;
+            }
+            use base64::Engine;
+            let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(auth[6..].trim())
+            else {
+                return KeyExtraction::Invalid;
+            };
+            let text = String::from_utf8_lossy(&decoded);
+            let username = text.split(':').next().unwrap_or("").trim();
+            if username.is_empty() {
+                return KeyExtraction::Invalid;
+            }
+            return KeyExtraction::Key(username.to_string());
+        }
+        // Any other Authorization scheme is malformed.
+        return KeyExtraction::Invalid;
+    }
+    if ingest && let Some(value) = x_write_key {
+        let key = value.trim();
+        if key.is_empty() {
+            return KeyExtraction::Invalid;
+        }
+        return KeyExtraction::Key(key.to_string());
+    }
+    KeyExtraction::Missing
+}
+
+fn extract_key(request: &Request) -> KeyExtraction {
+    extract_from_parts(
+        request.path(),
+        request.header("authorization"),
+        request.header("x-write-key"),
+    )
+}
+
+pub async fn authenticate(request: &Request) -> Result<Principal, AuthError> {
+    let ip = client_ip(request);
+    match extract_key(request) {
+        KeyExtraction::Key(raw) => {
+            let prefix = presented_prefix(&raw);
+            check_key_throttle(&prefix, &ip)?;
+            match authenticate_raw(&raw).await {
+                Ok(principal) => {
+                    // A successful authentication resets the per-prefix window.
+                    KEY_PREFIX_FAILURES.reset(&prefix);
+                    Ok(principal)
+                }
+                Err(e) if e.status == 401 => {
+                    record_key_failure(Some(&prefix), &ip).await;
+                    Err(e)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        KeyExtraction::Invalid => {
+            check_key_throttle(&presented_prefix("<malformed>"), &ip)?;
+            record_key_failure(None, &ip).await;
+            Err(AuthError::invalid_api_key())
+        }
+        KeyExtraction::Missing => match authenticate_session(request).await? {
             Some(principal) => Ok(principal),
-            None => Err(laravel::Error::new(401, anyhow::anyhow!("missing api key"))),
+            None => {
+                if let Err(retry) = KEY_IP_FAILURES.check(&ip) {
+                    return Err(AuthError::rate_limited(retry));
+                }
+                Err(AuthError::missing_credentials())
+            }
         },
     }
 }
 
-pub async fn authenticate_raw(raw: &str) -> laravel::Result<Principal> {
-    let svc = services().await?;
+/// Effective scopes for an API key: the creator role's ceiling AND the
+/// scopes stored on the key (04 §2.1.2 step 5).
+pub fn effective_scopes(role: Role, key_scopes: &[String]) -> Vec<Scope> {
+    key_scopes
+        .iter()
+        .filter_map(|s| Scope::parse(s))
+        .filter(|scope| role.allows(*scope))
+        .collect()
+}
+
+pub async fn authenticate_raw(raw: &str) -> Result<Principal, AuthError> {
+    if !valid_api_key_format(raw) {
+        return Err(AuthError::invalid_api_key());
+    }
+    let svc = services().await.map_err(|_| AuthError::internal())?;
     let hash = hash_api_key(raw);
     type ApiKeyRow = (
-        uuid::Uuid,
+        Uuid,
+        String,
         Vec<String>,
+        Option<Uuid>,
         String,
         Option<chrono::DateTime<chrono::Utc>>,
     );
     let row: Option<ApiKeyRow> = sqlx::query_as(
-        "SELECT api_key_id, scopes, status, expires_at FROM app.api_keys WHERE key_hash = $1",
+        "SELECT api_key_id, key_hash, scopes, created_by, status, expires_at \
+         FROM app.api_keys WHERE key_hash = $1",
     )
     .bind(&hash)
     .fetch_optional(&svc.pool)
     .await
-    .map_err(|_| laravel::Error::new(500, anyhow::anyhow!("internal error")))?;
-    let (id, scopes, status, expires_at) =
-        row.ok_or_else(|| laravel::Error::new(401, anyhow::anyhow!("invalid api key")))?;
-    let eq: bool = hash.as_bytes().ct_eq(hash.as_bytes()).into();
-    if !eq {
-        return Err(laravel::Error::new(401, anyhow::anyhow!("invalid api key")));
-    }
-    if status != "active" {
-        return Err(laravel::Error::new(401, anyhow::anyhow!("api key revoked")));
+    .map_err(|_| AuthError::internal())?;
+    let invalid = || AuthError::invalid_api_key();
+    let (id, stored_hash, scopes, created_by, status, expires_at) = row.ok_or_else(invalid)?;
+    // Constant-time digest check (defence in depth over the indexed lookup).
+    let eq: bool = stored_hash.as_bytes().ct_eq(hash.as_bytes()).into();
+    if !eq || status != "active" {
+        return Err(invalid());
     }
     if let Some(exp) = expires_at
         && exp <= chrono::Utc::now()
     {
-        return Err(laravel::Error::new(401, anyhow::anyhow!("api key expired")));
+        return Err(invalid());
     }
+    // Creator must still exist (active user with a single-org role).
+    let creator = created_by.ok_or_else(invalid)?;
+    let user = open_engage_storage::security::find_console_user(&svc.pool, creator)
+        .await
+        .map_err(|_| AuthError::internal())?;
+    let Some(user) = user else {
+        return Err(invalid());
+    };
+    if user.status != "active" {
+        return Err(invalid());
+    }
+    let role = user
+        .role
+        .as_deref()
+        .and_then(Role::parse)
+        .ok_or_else(invalid)?;
+    // Debounced last_used_at (at most one write per key per 60 s).
+    let _ = sqlx::query(
+        "UPDATE app.api_keys SET last_used_at = clock_timestamp() \
+         WHERE api_key_id = $1 \
+           AND (last_used_at IS NULL OR last_used_at < clock_timestamp() - interval '60 seconds')",
+    )
+    .bind(id)
+    .execute(&svc.pool)
+    .await;
     Ok(Principal {
         api_key_id: id,
         actor: format!("api_key:{id}"),
-        scopes: scopes.iter().filter_map(|s| Scope::parse(s)).collect(),
+        scopes: effective_scopes(role, &scopes),
     })
 }
 
@@ -122,81 +378,165 @@ pub fn session_cookie(request: &Request) -> Option<String> {
 }
 
 /// Console-session authentication for browser (dashboard) calls to /v1:
-/// the self-signed `oe_session` cookie maps the user's current role to
-/// scopes (owner/admin operators get admin/read/import/privacy; members
-/// are read-only), and mutating methods must present the session CSRF
-/// token. API keys remain the machine credential and are tried first.
-async fn authenticate_session(request: &Request) -> laravel::Result<Option<Principal>> {
+/// the self-signed `oe_session` cookie maps the user's current role to its
+/// scope ceiling; mutating methods must present the session CSRF token.
+/// API keys remain the machine credential and are tried first.
+async fn authenticate_session(request: &Request) -> Result<Option<Principal>, AuthError> {
     let Some(cookie) = session_cookie(request) else {
         return Ok(None);
     };
-    let svc = match services().await {
-        Ok(s) => s,
-        Err(_) => return Ok(None),
-    };
+    let svc = services().await.map_err(|_| AuthError::internal())?;
     let Some(session) = open_engage_engine::security::verify_session(&svc.config, &cookie) else {
-        return Ok(None);
+        return Err(AuthError::invalid_api_key());
     };
-    let user = open_engage_storage::security::find_user_by_id(&svc.pool, session.user_id)
+    let user = open_engage_storage::security::find_console_user(&svc.pool, session.user_id)
         .await
-        .ok()
-        .flatten();
-    let Some((_email, status)) = user else {
-        return Ok(None);
+        .map_err(|_| AuthError::internal())?;
+    let Some(user) = user else {
+        return Err(AuthError::invalid_api_key());
     };
-    if status != "active" {
-        return Ok(None);
+    if user.status != "active" {
+        return Err(AuthError::invalid_api_key());
     }
     let method = request.method().as_str();
     if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
         let header = request.header("x-csrf-token").unwrap_or_default();
         let eq: bool = header.as_bytes().ct_eq(session.csrf.as_bytes()).into();
         if !eq {
-            return Err(laravel::Error::new(
-                403,
-                anyhow::anyhow!("CSRF token mismatch"),
-            ));
+            return Err(AuthError::csrf());
         }
     }
-    let role = open_engage_storage::security::user_role(&svc.pool, session.user_id)
-        .await
-        .ok()
-        .flatten();
-    let scopes = match role.as_deref() {
-        Some("owner") | Some("admin") => vec![
-            Scope::Admin,
-            Scope::Read,
-            Scope::ImportManage,
-            Scope::PrivacyErase,
-        ],
-        _ => vec![Scope::Read],
-    };
+    let role = user
+        .role
+        .as_deref()
+        .and_then(Role::parse)
+        .ok_or_else(AuthError::invalid_api_key)?;
     Ok(Some(Principal {
-        api_key_id: uuid::Uuid::nil(),
+        api_key_id: Uuid::nil(),
         actor: format!("user:{}", session.user_id),
-        scopes,
+        scopes: role.scopes(),
     }))
 }
 
-pub fn require_scope(p: &Principal, scope: Scope) -> laravel::Result<()> {
+pub fn require_scope(p: &Principal, scope: Scope) -> Result<(), AuthError> {
     if p.scopes.contains(&scope) {
         Ok(())
     } else {
-        Err(laravel::Error::new(
-            403,
-            anyhow::anyhow!("missing scope: {}", scope.as_str()),
-        ))
+        Err(AuthError::insufficient_scope(scope))
     }
 }
 
 /// Authenticate + require one scope in a single call (handler helper).
-pub async fn authorize(request: &Request, scope: Scope) -> laravel::Result<Principal> {
+pub async fn authorize(request: &Request, scope: Scope) -> Result<Principal, AuthError> {
     let principal = authenticate(request).await?;
     require_scope(&principal, scope)?;
     Ok(principal)
 }
 
-#[allow(dead_code)]
-fn _codes_anchor() {
-    let _ = codes::INSUFFICIENT_SCOPE;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_format_matches_spec_regex() {
+        assert!(valid_api_key_format(
+            "oe_live_7Qm2x8Vb1Nc4Rt6Yz9Ka3Ld5Pw8Ss0Uf2Hj"
+        ));
+        assert!(valid_api_key_format("oe_test_abcdefgh"));
+        assert!(valid_api_key_format(&format!("oe_live_{}", "a".repeat(64))));
+        assert!(!valid_api_key_format(&format!(
+            "oe_live_{}",
+            "a".repeat(65)
+        )));
+        assert!(!valid_api_key_format("oe_live_short"));
+        assert!(!valid_api_key_format("oe_prod_abcdefgh"));
+        assert!(!valid_api_key_format("oe_live_abcdefgh-"));
+        assert!(!valid_api_key_format("oe_ingest_demo_key_0001"));
+        assert!(!valid_api_key_format(""));
+    }
+
+    #[test]
+    fn auth_extraction_precedence_and_scoping() {
+        let hut = |r: KeyExtraction| match r {
+            KeyExtraction::Key(k) => k,
+            KeyExtraction::Missing => "<missing>".to_string(),
+            KeyExtraction::Invalid => "<invalid>".to_string(),
+        };
+        // Bearer wins over X-Write-Key on any path.
+        assert_eq!(
+            hut(extract_from_parts(
+                "/v1/track",
+                Some("Bearer oe_live_aaaaaaaa"),
+                Some("oe_live_bbbbbbbb")
+            )),
+            "oe_live_aaaaaaaa"
+        );
+        // X-Write-Key accepted on ingest, ignored elsewhere.
+        assert_eq!(
+            hut(extract_from_parts(
+                "/v1/track",
+                None,
+                Some("oe_live_aaaaaaaa")
+            )),
+            "oe_live_aaaaaaaa"
+        );
+        assert_eq!(
+            hut(extract_from_parts(
+                "/v1/segments",
+                None,
+                Some("oe_live_aaaaaaaa")
+            )),
+            "<missing>"
+        );
+        // Basic: username before ':', ingest only.
+        let basic = format!(
+            "Basic {}",
+            base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                b"oe_live_aaaaaaaa:"
+            )
+        );
+        assert_eq!(
+            hut(extract_from_parts("/v1/identify", Some(&basic), None)),
+            "oe_live_aaaaaaaa"
+        );
+        assert_eq!(
+            hut(extract_from_parts("/v1/segments", Some(&basic), None)),
+            "<missing>"
+        );
+        let malformed = format!(
+            "Basic {}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b":secret")
+        );
+        assert_eq!(
+            hut(extract_from_parts("/v1/identify", Some(&malformed), None)),
+            "<invalid>"
+        );
+        assert_eq!(
+            hut(extract_from_parts("/v1/identify", Some("Bearer "), None)),
+            "<invalid>"
+        );
+        assert_eq!(
+            hut(extract_from_parts("/v1/identify", Some("Token abc"), None)),
+            "<invalid>"
+        );
+    }
+
+    #[test]
+    fn effective_scopes_intersect_role_ceiling() {
+        let owner_key = vec![
+            "ingest:write".to_string(),
+            "admin".to_string(),
+            "import:manage".to_string(),
+            "privacy:erase".to_string(),
+            "read".to_string(),
+        ];
+        assert_eq!(effective_scopes(Role::Owner, &owner_key).len(), 5);
+        // A former admin demoted to member: key keeps at most ingest + read.
+        let member = effective_scopes(Role::Member, &owner_key);
+        assert_eq!(member, vec![Scope::IngestWrite, Scope::Read]);
+        // Unknown scope strings are dropped.
+        let bogus = vec!["admin".to_string(), "superuser".to_string()];
+        assert_eq!(effective_scopes(Role::Member, &bogus), Vec::new());
+    }
 }

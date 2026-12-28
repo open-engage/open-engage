@@ -23,6 +23,8 @@ pub const BATCH_MAX_EVENTS: usize = 2500;
 pub const MESSAGE_ID_MAX_CHARS: usize = 100;
 pub const CHUNK_SIZE: usize = 250;
 pub const RETENTION_DAYS: i64 = 30;
+pub const MIN_RETENTION_DAYS: i64 = 7;
+pub const MAX_RETENTION_DAYS: i64 = 90;
 pub const FUTURE_SKEW_SECONDS: i64 = 300;
 /// Default ingest admission caps (overridable through `app.limits`).
 pub const DEFAULT_EVENTS_PER_SECOND: i64 = 5_000;
@@ -309,9 +311,20 @@ fn snake_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// Effective raw-retention window for ingest timestamp rejection
+/// (`OPENENGAGE_RAW_RETENTION_DAYS`, default 30, clamped 7–90).
+pub fn event_retention_days() -> i64 {
+    std::env::var("OPENENGAGE_RAW_RETENTION_DAYS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(RETENTION_DAYS)
+        .clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
+}
+
 fn parse_timestamp(
     raw: &Value,
     now: DateTime<Utc>,
+    retention_days: i64,
 ) -> std::result::Result<Option<DateTime<Utc>>, RecordError> {
     match raw {
         Value::Null => Ok(None),
@@ -334,7 +347,7 @@ fn parse_timestamp(
                     "timestamp is more than 300s in the future",
                 ));
             }
-            if parsed < now - Duration::days(RETENTION_DAYS) {
+            if parsed < now - Duration::days(retention_days) {
                 return Err(RecordError::new(
                     422,
                     "event_out_of_retention",
@@ -357,6 +370,17 @@ pub fn parse_call(
     raw: &Value,
     forced: Option<CallType>,
     now: DateTime<Utc>,
+) -> std::result::Result<ParsedCall, RecordError> {
+    parse_call_with_retention(raw, forced, now, event_retention_days())
+}
+
+/// `parse_call` with an explicit retention window (callers with a
+/// configured runtime pass `event_retention_days()` once per request).
+pub fn parse_call_with_retention(
+    raw: &Value,
+    forced: Option<CallType>,
+    now: DateTime<Utc>,
+    retention_days: i64,
 ) -> std::result::Result<ParsedCall, RecordError> {
     let obj = match raw.as_object() {
         Some(o) => o,
@@ -420,7 +444,7 @@ pub fn parse_call(
     }
 
     let timestamp = match obj.get("timestamp") {
-        Some(v) => parse_timestamp(v, now)?,
+        Some(v) => parse_timestamp(v, now, retention_days)?,
         None => None,
     };
 
@@ -1143,7 +1167,8 @@ async fn ingest_single_once(
     raw: &Value,
 ) -> Result<SingleAck> {
     let now = Utc::now();
-    let parsed = parse_call(raw, Some(forced), now).map_err(IngestError::Validation)?;
+    let parsed = parse_call_with_retention(raw, Some(forced), now, event_retention_days())
+        .map_err(IngestError::Validation)?;
     let rate = admit(pool, 1, false).await?;
     let mut tx = pool.begin().await?;
     set_tx_timeouts(&mut tx).await;
@@ -1265,6 +1290,35 @@ mod tests {
         };
         assert!(!fatal.is_retryable());
         assert!(!IngestError::Validation(RecordError::invalid("event", "bad")).is_retryable());
+    }
+
+    #[test]
+    fn retention_window_is_configurable_and_bounded() {
+        let now = Utc::now();
+        let ten_days_ago = (now - Duration::days(10)).to_rfc3339();
+        let raw = serde_json::json!({
+            "userId": "u1", "event": "x_y", "timestamp": ten_days_ago
+        });
+        // 7-day window rejects; 30-day window accepts.
+        let rejected = parse_call_with_retention(&raw, Some(CallType::Track), now, 7).err();
+        assert_eq!(
+            rejected.map(|e| e.code),
+            Some("event_out_of_retention".to_string())
+        );
+        assert!(
+            parse_call_with_retention(&raw, Some(CallType::Track), now, 30).is_ok(),
+            "10-day-old event is within a 30-day window"
+        );
+        // Future skew stays at 300s regardless of retention.
+        let too_far = (now + Duration::seconds(FUTURE_SKEW_SECONDS + 61)).to_rfc3339();
+        let raw_future = serde_json::json!({
+            "userId": "u1", "event": "x_y", "timestamp": too_far
+        });
+        let rejected = parse_call_with_retention(&raw_future, Some(CallType::Track), now, 30).err();
+        assert_eq!(
+            rejected.map(|e| e.code),
+            Some("invalid_timestamp".to_string())
+        );
     }
 
     type BoxErr = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -1835,6 +1889,7 @@ pub async fn ingest_batch(
     items: &[Value],
 ) -> Result<BatchOutcome> {
     let rate = admit(pool, items.len() as i64, true).await?;
+    let retention_days = event_retention_days();
     let received = items.len();
     let mut accepted = 0usize;
     let mut duplicates = 0usize;
@@ -1860,7 +1915,7 @@ pub async fn ingest_batch(
             });
             continue;
         }
-        let parsed = match parse_call(item, None, Utc::now()) {
+        let parsed = match parse_call_with_retention(item, None, Utc::now(), retention_days) {
             Ok(p) => p,
             Err(e) => {
                 rejected += 1;

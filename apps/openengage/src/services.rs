@@ -46,3 +46,23 @@ pub async fn services() -> laravel::Result<&'static Services> {
         .map(|svc| svc.as_ref())
         .ok_or_else(|| laravel::Error::msg("services unavailable"))
 }
+
+/// Pool-only handle for CLI management commands that do not need secrets
+/// (user/role/API-key bootstrap, audit verify). Reads
+/// `OPENENGAGE_DATABASE_URL` then `DATABASE_URL`.
+pub async fn database_pool() -> laravel::Result<PgPool> {
+    let url = std::env::var("OPENENGAGE_DATABASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("DATABASE_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .ok_or_else(|| {
+            laravel::Error::msg("DATABASE_URL (or OPENENGAGE_DATABASE_URL) is not set")
+        })?;
+    open_engage_storage::connect(&url)
+        .await
+        .map_err(|e| laravel::Error::msg(format!("postgres unreachable: {e}")))
+}

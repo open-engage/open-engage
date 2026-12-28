@@ -229,6 +229,33 @@ fn unauthorized(detail: &str) -> Response {
     prob(401, codes::UNAUTHORIZED, "Unauthorized", detail)
 }
 
+/// Console login failure throttles (04 §2.2): 10 failed attempts / 5 min
+/// per email address, 100 / 5 min per client IP.
+const LOGIN_WINDOW_SECS: u64 = 300;
+const LOGIN_EMAIL_FAILURE_LIMIT: usize = 10;
+const LOGIN_IP_FAILURE_LIMIT: usize = 100;
+static LOGIN_EMAIL_FAILURES: std::sync::LazyLock<crate::http::throttle::SlidingWindowLimiter> =
+    std::sync::LazyLock::new(|| {
+        crate::http::throttle::SlidingWindowLimiter::new(
+            LOGIN_EMAIL_FAILURE_LIMIT,
+            LOGIN_WINDOW_SECS,
+        )
+    });
+static LOGIN_IP_FAILURES: std::sync::LazyLock<crate::http::throttle::SlidingWindowLimiter> =
+    std::sync::LazyLock::new(|| {
+        crate::http::throttle::SlidingWindowLimiter::new(LOGIN_IP_FAILURE_LIMIT, LOGIN_WINDOW_SECS)
+    });
+
+fn login_rate_limited(retry_after: u64) -> Response {
+    prob(
+        429,
+        codes::RATE_LIMITED,
+        "Too Many Requests",
+        "Too many failed login attempts. Retry later.",
+    )
+    .with_header("retry-after", retry_after.to_string())
+}
+
 async fn console_login(request: Request) -> laravel::Result<Response> {
     let content_type_ok = request
         .header("content-type")
@@ -257,19 +284,32 @@ async fn console_login(request: Request) -> laravel::Result<Response> {
         Err(resp) => return Ok(resp),
     };
     let email = form.email.trim().to_lowercase();
+    let ip = request.ip().to_string();
+    if let Err(retry) = LOGIN_EMAIL_FAILURES.check(&email) {
+        return Ok(login_rate_limited(retry));
+    }
+    if let Err(retry) = LOGIN_IP_FAILURES.check(&ip) {
+        return Ok(login_rate_limited(retry));
+    }
     let user = match store::find_user_by_email(&svc.pool, &email).await {
         Ok(u) => u,
         Err(_) => return Ok(internal()),
     };
     let (user_id, _user_email, password_hash, status) = match user {
         Some(u) => u,
-        None => return Ok(unauthorized("Invalid email or password.")),
+        None => {
+            LOGIN_EMAIL_FAILURES.record(&email);
+            LOGIN_IP_FAILURES.record(&ip);
+            return Ok(unauthorized("Invalid email or password."));
+        }
     };
     let password_ok = match &password_hash {
         Some(phc) => sec::verify_password(&form.password, phc),
         None => false,
     };
     if !password_ok || status != "active" {
+        LOGIN_EMAIL_FAILURES.record(&email);
+        LOGIN_IP_FAILURES.record(&ip);
         let _ = sec::record_audit(
             &svc.pool,
             store::NewAudit {
@@ -284,6 +324,7 @@ async fn console_login(request: Request) -> laravel::Result<Response> {
         .await;
         return Ok(unauthorized("Invalid email or password."));
     }
+    LOGIN_EMAIL_FAILURES.reset(&email);
     let role = match store::user_role(&svc.pool, user_id).await {
         Ok(r) => r,
         Err(_) => return Ok(internal()),
@@ -357,26 +398,26 @@ async fn console_session(request: Request) -> laravel::Result<Response> {
         Some(s) => s,
         None => return Ok(unauthorized("Invalid console session.")),
     };
-    let user = match store::find_user_by_id(&svc.pool, session.user_id).await {
-        Ok(u) => u,
-        Err(_) => return Ok(internal()),
+    let user = match store::find_console_user(&svc.pool, session.user_id).await {
+        Ok(Some(u)) => u,
+        Ok(None) | Err(_) => return Ok(unauthorized("Invalid console session.")),
     };
-    let user = match user {
-        Some(u) => u,
-        None => return Ok(unauthorized("Invalid console session.")),
-    };
-    if user.1 != "active" {
+    if user.status != "active" {
         return Ok(unauthorized("Invalid console session."));
     }
-    let role = match store::user_role(&svc.pool, session.user_id).await {
-        Ok(r) => r,
-        Err(_) => return Ok(internal()),
-    };
+    let scopes: Vec<&str> = user
+        .role
+        .as_deref()
+        .and_then(open_engage_domain::Role::parse)
+        .map(|r| r.scopes().into_iter().map(|s| s.as_str()).collect())
+        .unwrap_or_default();
     Ok(json_resp(
         json!({
             "user_id": session.user_id.to_string(),
-            "email": user.0,
-            "role": role,
+            "email": user.email,
+            "display_name": user.display_name,
+            "role": user.role,
+            "scopes": scopes,
             "csrf": session.csrf,
             "expires_at": session.exp,
         }),

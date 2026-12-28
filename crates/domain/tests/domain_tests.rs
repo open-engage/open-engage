@@ -32,10 +32,15 @@ fn scope_round_trips() {
 #[test]
 fn role_ceilings_match_spec() {
     assert_eq!(Role::Owner.scopes().len(), 5);
-    assert!(Role::Admin.scopes().contains(&Scope::PrivacyErase));
-    assert!(Role::Admin.scopes().contains(&Scope::ImportManage));
-    assert!(!Role::Admin.scopes().contains(&Scope::IngestWrite) || Role::Admin.scopes().len() == 4);
+    assert_eq!(Role::Admin.scopes().len(), 5);
+    assert!(Role::Admin.allows(Scope::PrivacyErase));
+    assert!(Role::Admin.allows(Scope::ImportManage));
+    assert!(Role::Admin.allows(Scope::IngestWrite));
+    assert!(Role::Admin.allows(Scope::Read));
+    assert!(Role::Admin.allows(Scope::Admin));
     assert_eq!(Role::Member.scopes(), vec![Scope::IngestWrite, Scope::Read]);
+    assert!(Role::Member.allows(Scope::IngestWrite));
+    assert!(!Role::Member.allows(Scope::Admin));
 }
 
 #[test]

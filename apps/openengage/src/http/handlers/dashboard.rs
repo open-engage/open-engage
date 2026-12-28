@@ -57,6 +57,7 @@ struct ImportPath {
 struct DashSession {
     user_id: Option<String>,
     email: Option<String>,
+    display_name: Option<String>,
     role: Option<String>,
     scopes: Vec<String>,
     csrf: Option<String>,
@@ -67,6 +68,7 @@ fn session_json(s: &DashSession) -> Value {
     json!({
         "user_id": s.user_id,
         "email": s.email,
+        "display_name": s.display_name,
         "role": s.role,
         "scopes": s.scopes,
         "csrf": s.csrf,
@@ -79,19 +81,31 @@ fn session_json(s: &DashSession) -> Value {
 async fn dash_session(request: &Request, svc: &Services) -> Option<DashSession> {
     if let Some(cookie) = session_cookie(request)
         && let Some(sess) = sec::verify_session(&svc.config, &cookie)
-        && let Ok(Some((email, status))) = secstore::find_user_by_id(&svc.pool, sess.user_id).await
-        && status == "active"
+        && let Ok(Some(user)) = secstore::find_console_user(&svc.pool, sess.user_id).await
+        && user.status == "active"
     {
-        let role = secstore::user_role(&svc.pool, sess.user_id)
-            .await
-            .ok()
-            .flatten();
-        let can_unmask = matches!(role.as_deref(), Some("owner") | Some("admin"));
+        let role = user
+            .role
+            .as_deref()
+            .and_then(open_engage_domain::Role::parse);
+        let scopes: Vec<String> = role
+            .map(|r| {
+                r.scopes()
+                    .into_iter()
+                    .map(|s| s.as_str().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let can_unmask = matches!(
+            role,
+            Some(open_engage_domain::Role::Owner | open_engage_domain::Role::Admin)
+        );
         return Some(DashSession {
             user_id: Some(sess.user_id.to_string()),
-            email: Some(email),
-            role,
-            scopes: Vec::new(),
+            email: Some(user.email),
+            display_name: user.display_name,
+            role: user.role,
+            scopes,
             csrf: Some(sess.csrf),
             can_unmask,
         });
@@ -101,6 +115,7 @@ async fn dash_session(request: &Request, svc: &Services) -> Option<DashSession> 
         return Some(DashSession {
             user_id: None,
             email: None,
+            display_name: None,
             role: None,
             scopes: principal
                 .scopes

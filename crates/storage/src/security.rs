@@ -1576,6 +1576,33 @@ pub async fn find_user_by_id(
     Ok(row)
 }
 
+/// Console identity row: user profile fields plus the current single-org
+/// role (None when the user has no role assignment).
+#[derive(Debug, Clone)]
+pub struct ConsoleUser {
+    pub email: String,
+    pub display_name: Option<String>,
+    pub status: String,
+    pub role: Option<String>,
+}
+
+pub async fn find_console_user(pool: &PgPool, user_id: uuid::Uuid) -> Result<Option<ConsoleUser>> {
+    let row: Option<(String, Option<String>, String, Option<String>)> = sqlx::query_as(
+        "SELECT u.email, u.display_name, u.status, r.role \
+           FROM app.users u LEFT JOIN app.roles r ON r.user_id = u.user_id \
+          WHERE u.user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(email, display_name, status, role)| ConsoleUser {
+        email,
+        display_name,
+        status,
+        role,
+    }))
+}
+
 pub async fn user_role(pool: &PgPool, user_id: uuid::Uuid) -> Result<Option<String>> {
     let row: Option<(String,)> = sqlx::query_as("SELECT role FROM app.roles WHERE user_id=$1")
         .bind(user_id)

@@ -33,7 +33,7 @@ use std::time::Duration;
 use laravel::axum::extract::Request as AxumRequest;
 use laravel::http::middleware::{LimitBody, LimitUploads, Timeout};
 use laravel::prelude::*;
-use open_engage_contracts::{FieldError, ProblemDetails, codes};
+use open_engage_contracts::{FieldError, ProblemDetails};
 use open_engage_domain::Scope;
 use open_engage_engine::import_engine::{
     ImportError, ImportRuntime, StagedFile, create_import, error_json, format_errors_csv,
@@ -47,7 +47,7 @@ use sqlx::Acquire;
 use super::common::{
     auth_problem, b64_decode, b64_encode, internal, percent_decode, svc_or_internal,
 };
-use crate::http::auth::{Principal, authenticate_raw, authorize, require_scope};
+use crate::http::auth::{AuthError, Principal, authenticate_raw, authorize, require_scope};
 use crate::http::handlers::problem_response;
 use crate::services::services;
 
@@ -124,12 +124,7 @@ async fn authorize_headers(headers: &laravel::http::HeaderMap) -> Result<Princip
                 .filter(|s| !s.is_empty())
         });
     let Some(raw) = raw else {
-        return Err(problem_response(
-            401,
-            codes::UNAUTHORIZED,
-            "Unauthorized",
-            "missing api key",
-        ));
+        return Err(auth_problem(AuthError::missing_credentials()));
     };
     let principal = authenticate_raw(&raw).await.map_err(auth_problem)?;
     require_scope(&principal, Scope::ImportManage).map_err(auth_problem)?;
@@ -507,10 +502,7 @@ fn query_map(query: &str) -> serde_json::Map<String, Value> {
 // ---------------------------------------------------------------------------
 
 async fn list_imports(request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::ImportManage)
-        .await
-        .map_err(auth_problem)
-    {
+    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
         return resp;
     }
     let svc = match svc_or_internal().await {
@@ -577,10 +569,7 @@ async fn get_job_required(
 }
 
 async fn get_import(Params(id): Params<String>, request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::ImportManage)
-        .await
-        .map_err(auth_problem)
-    {
+    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
         return resp;
     }
     let svc = match svc_or_internal().await {
@@ -851,10 +840,7 @@ fn parse_errors_query(q: &serde_json::Map<String, Value>) -> Result<ErrorsQuery,
 }
 
 async fn list_errors(Params(id): Params<String>, request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::ImportManage)
-        .await
-        .map_err(auth_problem)
-    {
+    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
         return resp;
     }
     let svc = match svc_or_internal().await {
@@ -898,10 +884,7 @@ async fn list_errors(Params(id): Params<String>, request: Request) -> Response {
 }
 
 async fn export_errors(Params(id): Params<String>, request: Request) -> Response {
-    let principal = match authorize(&request, Scope::ImportManage)
-        .await
-        .map_err(auth_problem)
-    {
+    let principal = match authorize(&request, Scope::Read).await.map_err(auth_problem) {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -967,10 +950,7 @@ async fn export_errors(Params(id): Params<String>, request: Request) -> Response
 }
 
 async fn get_report(Params(id): Params<String>, request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::ImportManage)
-        .await
-        .map_err(auth_problem)
-    {
+    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
         return resp;
     }
     let svc = match svc_or_internal().await {

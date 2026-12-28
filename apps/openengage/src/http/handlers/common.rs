@@ -14,7 +14,7 @@ use open_engage_domain::Scope;
 
 use super::problem_response;
 use super::problem_response_with_errors;
-use crate::http::auth::{Principal, authorize};
+use crate::http::auth::{AuthError, Principal, authorize};
 use crate::services::Services;
 
 // ---------------------------------------------------------------------------
@@ -98,16 +98,24 @@ pub fn field_err(field: &str, code: &str, message: &str) -> Response {
 }
 
 /// Map an `auth::authorize` failure (401/403) to a Problem Details response.
-pub fn auth_problem(err: laravel::Error) -> Response {
-    match err.status().as_u16() {
-        401 => prob(401, codes::UNAUTHORIZED, "Unauthorized", &err.to_string()),
-        403 => prob(
-            403,
-            codes::INSUFFICIENT_SCOPE,
-            "Forbidden",
-            &err.to_string(),
-        ),
-        _ => internal(),
+fn auth_title(status: u16) -> &'static str {
+    match status {
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        429 => "Too Many Requests",
+        _ => "Internal Server Error",
+    }
+}
+
+/// Convert a typed authentication failure into a Problem Details response
+/// carrying the spec error code (`missing_credentials`, `invalid_api_key`,
+/// `insufficient_scope`, `forbidden`).
+pub fn auth_problem(err: AuthError) -> Response {
+    let retry_after = err.retry_after;
+    let response = prob(err.status, err.code, auth_title(err.status), &err.detail);
+    match retry_after {
+        Some(secs) => response.with_header("retry-after", secs.to_string()),
+        None => response,
     }
 }
 
@@ -164,25 +172,18 @@ pub fn req_internal(req: &str) -> Response {
 
 /// Map a `laravel::Error` from `authorize` onto the request-correlated
 /// Problem Details bodies.
-pub fn req_auth_problem(error: &laravel::Error, req: &str) -> Response {
-    match error.status().as_u16() {
-        401 => req_problem(
-            401,
-            codes::UNAUTHORIZED,
-            "Unauthorized",
-            &error.to_string(),
-            req,
-            Vec::new(),
-        ),
-        403 => req_problem(
-            403,
-            codes::INSUFFICIENT_SCOPE,
-            "Forbidden",
-            &error.to_string(),
-            req,
-            Vec::new(),
-        ),
-        _ => req_internal(req),
+pub fn req_auth_problem(error: &AuthError, req: &str) -> Response {
+    let response = req_problem(
+        error.status,
+        error.code,
+        auth_title(error.status),
+        &error.detail,
+        req,
+        Vec::new(),
+    );
+    match error.retry_after {
+        Some(secs) => response.with_header("retry-after", secs.to_string()),
+        None => response,
     }
 }
 
@@ -217,17 +218,13 @@ pub fn pd_internal() -> ProblemDetails {
     )
 }
 
-pub fn pd_auth_problem(error: laravel::Error) -> ProblemDetails {
-    match error.status().as_u16() {
-        401 => pd_problem(401, codes::UNAUTHORIZED, "Unauthorized", &error.to_string()),
-        403 => pd_problem(
-            403,
-            codes::INSUFFICIENT_SCOPE,
-            "Forbidden",
-            &error.to_string(),
-        ),
-        _ => pd_internal(),
-    }
+pub fn pd_auth_problem(error: AuthError) -> ProblemDetails {
+    pd_problem(
+        error.status,
+        error.code,
+        auth_title(error.status),
+        &error.detail,
+    )
 }
 
 pub fn pd_invalid_payload(errors: Vec<FieldError>) -> ProblemDetails {
@@ -250,13 +247,21 @@ pub fn field_error(field: &str, code: &str, message: &str) -> FieldError {
 
 pub fn problem_to_response(problem: ProblemDetails) -> Response {
     let status = problem.status;
-    problem_response_with_errors(
+    let rate_limited = status == 429 && problem.code == codes::RATE_LIMITED;
+    let response = problem_response_with_errors(
         status,
         &problem.code,
         &problem.title,
         &problem.detail,
         problem.errors,
-    )
+    );
+    if rate_limited {
+        // The throttled window is 5 minutes (01 §14.3); pd-path responses
+        // carry no retry_after field, so send the full window.
+        response.with_header("retry-after", "300")
+    } else {
+        response
+    }
 }
 
 pub async fn respond<F>(inner: F) -> Response
