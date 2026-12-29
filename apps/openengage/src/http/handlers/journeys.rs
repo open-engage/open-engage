@@ -114,6 +114,60 @@ async fn check_valid(pool: &sqlx::PgPool, definition: &Value, reentry: &str) -> 
     }
 }
 
+/// Publish-time readiness gate: a scheduled/enter audience must have materialized
+/// membership before its journey can go live. Draft saves skip this check.
+async fn check_publishable(pool: &sqlx::PgPool, definition: &Value) -> ApiResult<()> {
+    let Some(trigger) = definition.get("trigger") else {
+        return Ok(());
+    };
+    let trigger_type = trigger.get("type").and_then(Value::as_str).unwrap_or("");
+    if !matches!(trigger_type, "scheduled" | "segment_enter") {
+        return Ok(());
+    }
+    let Some(segment_id) = trigger
+        .get("segment_id")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<Uuid>().ok())
+    else {
+        return Ok(());
+    };
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT membership_status FROM segments.segment_defs \
+         WHERE segment_id = $1 AND status <> 'deleted'",
+    )
+    .bind(segment_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| pd_internal())?;
+    let Some((status,)) = row else {
+        return Err(pd_problem(
+            422,
+            "invalid_journey",
+            "Invalid Journey",
+            "journey audience must exist before publishing",
+        )
+        .with_errors(vec![field_error(
+            "trigger.segment_id",
+            "journey_trigger_invalid",
+            "audience not found",
+        )]));
+    };
+    if status != "ready" {
+        return Err(pd_problem(
+            422,
+            "invalid_journey",
+            "Invalid Journey",
+            "journey audience must be ready before publishing",
+        )
+        .with_errors(vec![field_error(
+            "trigger.segment_id",
+            "journey_trigger_invalid",
+            &format!("audience membership is not ready (status: {status})"),
+        )]));
+    }
+    Ok(())
+}
+
 async fn create_journey(request: Request) -> Response {
     respond(async move {
         let principal = authorize(&request, Scope::Admin)
@@ -325,6 +379,7 @@ async fn activate_journey(Params(params): Params<JourneyPath>, request: Request)
                 )])
             })?;
         check_valid(&svc.pool, &target.definition, &target.reentry_policy).await?;
+        check_publishable(&svc.pool, &target.definition).await?;
         let _ = store::activate_journey(&svc.pool, id, version)
             .await
             .map_err(|_| pd_internal())?;

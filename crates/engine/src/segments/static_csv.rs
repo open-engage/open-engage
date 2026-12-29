@@ -88,20 +88,17 @@ pub async fn import_static_members(
         }
         candidates.push((i, uid));
     }
-    // Pass 2: batched lookups against existing members and profiles.
+    // Pass 2: classify and insert in one locked transaction so count and
+    // report agree even under concurrent erasure/merge/upload.
     let ids: Vec<String> = candidates.iter().map(|(_, u)| u.clone()).collect();
-    let existing: HashSet<String> = store::members_among(pool, segment.segment_id, &ids)
-        .await?
-        .into_iter()
-        .collect();
-    let statuses = store::profile_statuses(pool, &ids).await?;
-    let mut accepted_ids: Vec<String> = Vec::new();
+    let imported = store::import_static_candidates(pool, segment.segment_id, &ids).await?;
+    outcome.accepted = imported.inserted as usize;
     for (i, uid) in candidates {
-        if existing.contains(&uid) {
+        if imported.existing.contains(&uid) {
             outcome.duplicates += 1;
             continue;
         }
-        match statuses.get(&uid) {
+        match imported.profiles.get(&uid) {
             None => {
                 outcome.rejected += 1;
                 outcome.errors.push(CsvRowError {
@@ -120,21 +117,21 @@ pub async fn import_static_members(
                     message: format!("profile '{uid}' is erased"),
                 });
             }
-            Some(_) => {
-                accepted_ids.push(uid);
+            Some((status, _)) if status != "active" => {
+                outcome.rejected += 1;
+                outcome.errors.push(CsvRowError {
+                    index: i,
+                    field: "user_id".into(),
+                    code: if status == "merged" {
+                        "profile_merged".into()
+                    } else {
+                        "profile_not_active".into()
+                    },
+                    message: format!("profile '{uid}' is not active (status {status})"),
+                });
             }
+            Some(_) => {}
         }
-    }
-    if !accepted_ids.is_empty() {
-        let inserted = store::import_static_members(
-            pool,
-            segment.segment_id,
-            segment.rule_version,
-            &accepted_ids,
-        )
-        .await?;
-        outcome.accepted = inserted as usize;
-        outcome.duplicates += accepted_ids.len() - outcome.accepted;
     }
     Ok(outcome)
 }

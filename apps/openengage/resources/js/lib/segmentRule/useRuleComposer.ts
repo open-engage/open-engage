@@ -85,7 +85,7 @@ export interface RuleComposer {
  * the raw JSON text in sync, and exposes a single `build()` used by save and
  * validate actions so both modes go through identical validation.
  */
-export function useRuleComposer(initialRule?: unknown): RuleComposer {
+export function useRuleComposer(initialRule?: unknown, retentionDays?: number): RuleComposer {
     const [state, setState] = React.useState<ComposerState>(() => initState(initialRule));
 
     const setDraft = React.useCallback((next: GroupDraft) => {
@@ -148,15 +148,15 @@ export function useRuleComposer(initialRule?: unknown): RuleComposer {
             if (!parsed.draft) {
                 return { ok: true, rule: parsed.raw };
             }
-            const outcome = buildRule(parsed.draft);
+            const outcome = buildRule(parsed.draft, retentionDays);
             return outcome.ok ? { ok: true, rule: parsed.raw } : outcome;
         }
-        return buildRule(state.draft);
-    }, [state.mode, state.jsonText, state.draft]);
+        return buildRule(state.draft, retentionDays);
+    }, [state.mode, state.jsonText, state.draft, retentionDays]);
 
     const issues = React.useMemo(
-        () => (state.attempted ? validateDraft(state.draft) : []),
-        [state.attempted, state.draft],
+        () => (state.attempted ? validateDraft(state.draft, retentionDays) : []),
+        [state.attempted, state.draft, retentionDays],
     );
 
     return {

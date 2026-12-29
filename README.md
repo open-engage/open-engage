@@ -22,6 +22,14 @@ The readiness probe can return 503 until the first successful worker passes. To 
 
 For an existing installation, back up PostgreSQL and retain its original keys. Run migrations before starting the updated binary. Read the [upgrade notes and implementation review](docs/audit/RUNTIME-AND-DATA-FLOWS.md) for replay and delivery limitations.
 
+### Set up a workspace
+
+Open **Overview → Workspace setup** to import a profile, send a first event, define an audience and prepare a journey. The guide checks current data on each visit. It never inserts sample data or activates a journey. **Integrations** lists built-in sources, signed webhook destinations and delivery channels. Owners issue scoped API keys in Governance. Email, SMS and push credentials still belong to the deployment environment. Verify delivery separately.
+
+The segment builder suggests field names from a sample of up to 64 active profiles and 64 recent events. Type a path directly when it is missing. An order can count only if it satisfies every property filter on that event. For example, select `order_completed`, add `currency is USD` and `total ≥ 100`, then set the count and rolling window. Preview checks up to 500 active profiles in ID order. Full membership comes from background evaluation.
+
+**Upgrade note.** Deploy the console, API and workers together before saving filtered or exact-count rules. Older evaluators cannot interpret them. The new evaluator includes merged source histories, which can change audience membership and trigger automation. Review audiences before reconciling. New event windows must fit raw retention (30 days by default). Review older definitions before reducing retention. Newly ingested and imported data drops classified keys inside nested properties and attributes. Review mappings that used these keys. Existing data is unchanged. See the [implementation plan and rollout checks](docs/plans/2026-12-29-postgres-audiences-and-activation.md).
+
 ## Why Open-Engage
 
 Customer engagement software often arrives with heavy operational baggage and pricing that is hard to predict. Open-Engage starts from a different idea: the essentials of customer engagement — knowing your customers, understanding their behaviour, reaching them at the right moment, and seeing what happened — should be available in an open, self-hostable product that is straightforward to run and fairly priced.

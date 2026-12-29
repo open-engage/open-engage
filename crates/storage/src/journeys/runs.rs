@@ -432,6 +432,7 @@ pub async fn list_open_runs_for_user(pool: &PgPool, user_id: &str) -> Result<Vec
 /// Atomic re-entry + timed entry-limit check and run creation. Serializes
 /// concurrent workers per (journey, user) with a transaction-scoped advisory
 /// lock so duplicate triggers/replays cannot exceed max_entries in the window.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_run_limited(
     pool: &PgPool,
     journey_id: Uuid,

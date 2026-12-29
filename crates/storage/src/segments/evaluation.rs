@@ -9,6 +9,25 @@ use crate::Result;
 
 use super::*;
 
+/// One same-occurrence property predicate on an event aggregate. `value` keeps
+/// its JSON type; comparisons never coerce strings to numbers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PropertyFilter {
+    pub property: String,
+    pub op: String,
+    pub value: Value,
+}
+
+/// One qualified occurrence aggregate: events of `event` inside the trailing
+/// window whose properties satisfy every filter, counted per candidate root
+/// plus its merged descendants. Distinct filters never share a count row.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EventPredicate {
+    pub event: String,
+    pub window_secs: i64,
+    pub filters: Vec<PropertyFilter>,
+}
+
 /// Aggregate every requested window against a single statement timestamp.
 /// The same query drives an individual user, a preview, and a reconcile page.
 pub struct EvaluationInput {
@@ -20,6 +39,8 @@ pub struct EvaluationInput {
     pub phone_hash: Option<Vec<u8>>,
     pub marketing_consents: [Option<String>; 4],
     pub has_active_device: bool,
+    /// Durable per-user input epoch read with these inputs; writers fence on it.
+    pub epoch: i64,
 }
 
 pub enum Candidates<'a> {
@@ -30,17 +51,91 @@ pub enum Candidates<'a> {
         after: Option<&'a str>,
         limit: i64,
     },
+    /// Frozen static rule capture: all active profiles in keyset pages,
+    /// evaluated at one fixed transaction timestamp/snapshot.
+    Capture {
+        after: Option<&'a str>,
+        limit: i64,
+    },
 }
 
-pub async fn evaluation_inputs(
-    pool: &PgPool,
+/// Append one validated property predicate against `properties` (the events
+/// row in scope for the aggregate). Paths and values are bound parameters;
+/// the operator is selected from a fixed whitelist, never interpolated.
+fn push_property_filter(q: &mut sqlx::QueryBuilder<sqlx::Postgres>, filter: &PropertyFilter) {
+    let path: Vec<String> = filter.property.split('.').map(str::to_string).collect();
+    if path.iter().any(|s| s.is_empty()) {
+        q.push("false");
+        return;
+    }
+    let present = |q: &mut sqlx::QueryBuilder<sqlx::Postgres>| {
+        q.push("((e.properties #> ")
+            .push_bind(path.clone())
+            .push(") IS NOT NULL AND (e.properties #> ")
+            .push_bind(path.clone())
+            .push(") <> 'null'::jsonb)");
+    };
+    match filter.op.as_str() {
+        "exists" => {
+            if filter.value.as_bool().unwrap_or(false) {
+                present(q);
+            } else {
+                q.push("((e.properties #> ")
+                    .push_bind(path.clone())
+                    .push(") IS NULL OR (e.properties #> ")
+                    .push_bind(path)
+                    .push(") = 'null'::jsonb)");
+            }
+        }
+        "eq" | "neq" => {
+            present(q);
+            q.push(" AND (e.properties #> ")
+                .push_bind(path)
+                .push(if filter.op == "eq" { ") = " } else { ") <> " })
+                .push_bind(sqlx::types::Json(filter.value.clone()));
+        }
+        "gt" | "gte" | "lt" | "lte" => {
+            if !filter.value.is_number() {
+                q.push("false");
+                return;
+            }
+            // JSONB numbers compare directly and never error on other types;
+            // the typeof guard keeps strings/arrays/null out even if the
+            // planner reorders AND terms.
+            let sql_op = match filter.op.as_str() {
+                "gt" => ">",
+                "gte" => ">=",
+                "lt" => "<",
+                _ => "<=",
+            };
+            q.push("(jsonb_typeof(e.properties #> ")
+                .push_bind(path.clone())
+                .push(") = 'number' AND (e.properties #> ")
+                .push_bind(path)
+                .push(") ")
+                .push(sql_op)
+                .push(" ")
+                .push_bind(sqlx::types::Json(filter.value.clone()))
+                .push(")");
+        }
+        _ => {
+            q.push("false");
+        }
+    }
+}
+
+pub async fn evaluation_inputs<'e, E>(
+    exec: E,
     candidates: Candidates<'_>,
-    predicates: &[(String, i64)],
+    predicates: &[EventPredicate],
     consent_preds: &[(String, String, String)],
-) -> Result<Vec<EvaluationInput>> {
+) -> Result<Vec<EvaluationInput>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     use sqlx::QueryBuilder;
     let preview = matches!(candidates, Candidates::Preview(_));
-    let mut q = QueryBuilder::new("WITH candidates AS (");
+    let mut q = QueryBuilder::new("WITH RECURSIVE candidates AS (");
     match candidates {
         Candidates::User(user) => {
             q.push("SELECT ").push_bind(user).push("::text AS user_id");
@@ -70,8 +165,20 @@ pub async fn evaluation_inputs(
                 .push(") ORDER BY user_id LIMIT ")
                 .push_bind(limit);
         }
+        Candidates::Capture { after, limit } => {
+            q.push(
+                "SELECT user_id FROM identity.profiles WHERE status='active' AND erased_at IS NULL",
+            );
+            if let Some(cursor) = after {
+                q.push(" AND user_id > ").push_bind(cursor);
+            }
+            q.push(" ORDER BY user_id LIMIT ").push_bind(limit);
+        }
     }
-    q.push(") SELECT c.user_id, p.attributes, p.email_hash, p.phone_hash");
+    // Root plus every profile transitively merged into it (deduplicated by
+    // UNION). Descendants contribute events only; the active-profile join
+    // below keeps merged profiles from becoming members themselves.
+    q.push("), grp AS (SELECT c.user_id AS root_id, c.user_id AS member_id FROM candidates c UNION SELECT g.root_id, p.user_id FROM grp g JOIN identity.profiles p ON p.merged_into = g.member_id WHERE p.status = 'merged') SELECT c.user_id, p.attributes, p.email_hash, p.phone_hash");
     if !predicates.is_empty() {
         q.push(", counts.values");
     }
@@ -90,24 +197,31 @@ pub async fn evaluation_inputs(
         }
         q.push(", EXISTS (SELECT 1 FROM identity.devices d WHERE d.user_id=c.user_id AND d.status='active')");
     }
+    q.push(", COALESCE(ue.generation, 0)");
     q.push(" FROM candidates c LEFT JOIN identity.profiles p ON p.user_id=c.user_id AND p.status='active' AND p.erased_at IS NULL");
-    if let Some(max_window) = predicates.iter().map(|(_, w)| *w).max() {
+    q.push(" LEFT JOIN segments.segment_user_epochs ue ON ue.user_key=sha256(convert_to(c.user_id,'UTF8'))");
+    if let Some(max_window) = predicates.iter().map(|p| p.window_secs).max() {
         q.push(" CROSS JOIN LATERAL (SELECT ARRAY[");
-        for (i, (event, window)) in predicates.iter().enumerate() {
+        for (i, pred) in predicates.iter().enumerate() {
             if i > 0 {
                 q.push(",");
             }
-            q.push("count(*) FILTER (WHERE type=")
-                .push_bind(event)
-                .push(" AND occurred_at > statement_timestamp() - ")
-                .push_bind(*window)
-                .push("::bigint * interval '1 second')");
+            q.push("count(*) FILTER (WHERE e.type=")
+                .push_bind(pred.event.clone())
+                .push(" AND e.occurred_at > transaction_timestamp() - ")
+                .push_bind(pred.window_secs)
+                .push("::bigint * interval '1 second'");
+            for filter in &pred.filters {
+                q.push(" AND ");
+                push_property_filter(&mut q, filter);
+            }
+            q.push(")");
         }
-        q.push("] AS values FROM events.events WHERE user_id=c.user_id AND occurred_at <= statement_timestamp() AND occurred_at > statement_timestamp() - ")
+        q.push("] AS values FROM grp g JOIN events.events e ON e.user_id = g.member_id WHERE g.root_id = c.user_id AND e.occurred_at <= transaction_timestamp() AND e.occurred_at > transaction_timestamp() - ")
             .push_bind(max_window).push("::bigint * interval '1 second') counts");
     }
     q.push(" ORDER BY c.user_id");
-    let rows = q.build().fetch_all(pool).await?;
+    let rows = q.build().fetch_all(exec).await?;
     rows.into_iter()
         .map(|r| {
             let counts_col = 4usize;
@@ -126,6 +240,7 @@ pub async fn evaluation_inputs(
             } else {
                 [None, None, None, None]
             };
+            let epoch_idx = if preview { idx + 5 } else { idx };
             Ok(EvaluationInput {
                 user_id: r.try_get(0)?,
                 attributes: r.try_get(1)?,
@@ -139,6 +254,7 @@ pub async fn evaluation_inputs(
                 phone_hash: r.try_get(3)?,
                 marketing_consents,
                 has_active_device: if preview { r.try_get(idx + 4)? } else { false },
+                epoch: r.try_get(epoch_idx)?,
             })
         })
         .collect()
@@ -178,38 +294,69 @@ pub struct Evaluation<'a> {
     pub user_id: &'a str,
     pub rule_version: i32,
     pub matched: bool,
+    /// Input epoch captured with the evaluation; None is only for direct
+    /// test/legacy helpers, never the production dirty/reconcile workers.
+    pub expected_epoch: Option<i64>,
 }
 
-/// Publish one user's evaluations or one reconciliation page atomically.
-/// Consuming the claim first fences superseded workers. On error the deletion
-/// rolls back along with counters, journey signals and delivery jobs.
-pub async fn apply_evaluations(
-    pool: &PgPool,
+async fn apply_evaluations_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     rows: &[Evaluation<'_>],
     claim: Option<(&str, Uuid)>,
-) -> Result<(i32, i32)> {
-    let mut tx = pool.begin().await?;
+) -> Result<Option<(i32, i32)>> {
+    let mut users: Vec<String> = rows.iter().map(|r| r.user_id.to_string()).collect();
+    if let Some((user, _)) = claim {
+        users.push(user.to_string());
+    }
+    users.sort();
+    users.dedup();
+    lock_user_epochs(tx, &users).await?;
     if let Some((user, lease)) = claim {
-        if !complete_dirty(&mut *tx, user, lease).await? {
-            tx.rollback().await?;
-            return Ok((0, 0));
+        let Some(reason) = complete_dirty_reason(&mut **tx, user, lease).await? else {
+            return Ok(None);
+        };
+        if reason == "absence_sweep" {
+            // Time-window outcomes must invalidate reconcile pages read before
+            // the sweep evaluated. Advance the durable epoch in the same write
+            // transaction that consumes the sweep.
+            sqlx::query(
+                "UPDATE segments.segment_user_epochs \
+                 SET generation = generation + 1 \
+                 WHERE user_key = sha256(convert_to($1, 'UTF8'))",
+            )
+            .bind(user)
+            .execute(&mut **tx)
+            .await?;
         }
     }
     if rows.is_empty() {
-        tx.commit().await?;
-        return Ok((0, 0));
+        return Ok(Some((0, 0)));
     }
     // Lock definitions in a consistent order. Changes to an old rule cannot
     // overwrite the new version, whose backfill is already durable.
     let transitions:Vec<(Uuid,String,i32,bool,DateTime<Utc>)>=sqlx::query_as(
         "WITH input AS (
-           SELECT * FROM jsonb_to_recordset($1) AS i(segment_id uuid,user_id text,rule_version int,matched bool)
+           SELECT * FROM jsonb_to_recordset($1) AS i(
+             segment_id uuid,user_id text,rule_version int,matched bool,expected_epoch bigint)
          ), defs AS MATERIALIZED (
-           SELECT segment_id,rule_version FROM segments.segment_defs
+           SELECT segment_id,rule_version,kind,membership_origin FROM segments.segment_defs
            WHERE segment_id IN (SELECT segment_id FROM input) AND status='active'
            ORDER BY segment_id FOR UPDATE
          ), current_rows AS (
-           SELECT i.* FROM input i JOIN defs USING(segment_id,rule_version)
+           SELECT r.segment_id,r.user_id,r.rule_version,r.expected_epoch,
+                  (r.matched AND (r.expected_epoch IS NULL OR p.user_id IS NOT NULL)) AS matched
+           FROM (
+             SELECT i.*,d.kind,d.membership_origin
+             FROM input i JOIN defs d USING(segment_id,rule_version)
+             LEFT JOIN segments.segment_user_epochs ue
+               ON ue.user_key=sha256(convert_to(i.user_id,'UTF8'))
+             WHERE (i.expected_epoch IS NULL OR COALESCE(ue.generation,0)=i.expected_epoch)
+               AND ((d.kind='dynamic' AND d.membership_origin='dynamic')
+                    OR (i.expected_epoch IS NULL AND d.kind='static'
+                        AND d.membership_origin <> 'snapshot'))
+           ) r
+           LEFT JOIN identity.profiles p
+             ON p.user_id=r.user_id AND p.status='active' AND p.erased_at IS NULL
          ), upserts AS (
            INSERT INTO segments.segment_membership (segment_id,user_id,rule_version,source)
            SELECT segment_id,user_id,rule_version,'evaluator' FROM current_rows WHERE matched
@@ -235,7 +382,7 @@ pub async fn apply_evaluations(
              jsonb_build_object('segment_id',segment_id,'rule_version',rule_version) FROM changes
          )
          SELECT *,statement_timestamp() FROM changes"
-    ).bind(sqlx::types::Json(rows)).fetch_all(&mut *tx).await?;
+    ).bind(sqlx::types::Json(rows)).fetch_all(&mut **tx).await?;
     let (mut added, mut removed) = (0, 0);
     let mut events = Vec::with_capacity(transitions.len());
     for (segment_id, user_id, rule_version, entered, at) in transitions {
@@ -257,9 +404,62 @@ pub async fn apply_evaluations(
         events.push(serde_json::json!({"subject_id":user_id,"dedupe_key":format!("{kind}:{}",payload["event_id"].as_str().unwrap_or_default()),"payload":payload}));
     }
     if !events.is_empty() {
-        crate::delivery::enqueue_events(&mut tx, "segment.membership.changed", &events, None)
-            .await?;
+        crate::delivery::enqueue_events(tx, "segment.membership.changed", &events, None).await?;
     }
-    tx.commit().await?;
-    Ok((added, removed))
+    Ok(Some((added, removed)))
+}
+
+/// Publish one user's evaluations or one reconciliation page atomically.
+/// Locks durable per-user epochs first (consistent lock order with ingest and
+/// erasure), consumes the dirty claim, then applies only current rule-version
+/// and epoch-matched rows for active profiles. On error everything rolls back.
+pub async fn apply_evaluations(
+    pool: &PgPool,
+    rows: &[Evaluation<'_>],
+    claim: Option<(&str, Uuid)>,
+) -> Result<(i32, i32)> {
+    let mut tx = pool.begin().await?;
+    match apply_evaluations_in_tx(&mut tx, rows, claim).await? {
+        Some(result) => {
+            tx.commit().await?;
+            Ok(result)
+        }
+        None => {
+            tx.rollback().await?;
+            Ok((0, 0))
+        }
+    }
+}
+
+/// Reconciliation page write guarded by the owning job claim. Returns None
+/// without writes if the job was reclaimed or its lease expired.
+pub async fn apply_evaluations_for_job(
+    pool: &PgPool,
+    rows: &[Evaluation<'_>],
+    claim: JobClaim,
+) -> Result<Option<(i32, i32)>> {
+    let mut tx = pool.begin().await?;
+    let owned: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM delivery.jobs \
+         WHERE job_id=$1 AND lease_id=$2 AND status='processing' \
+           AND lease_until > clock_timestamp() FOR SHARE",
+    )
+    .bind(claim.job_id)
+    .bind(claim.lease_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if owned.is_none() {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    match apply_evaluations_in_tx(&mut tx, rows, None).await? {
+        Some(result) => {
+            tx.commit().await?;
+            Ok(Some(result))
+        }
+        None => {
+            tx.rollback().await?;
+            Ok(None)
+        }
+    }
 }

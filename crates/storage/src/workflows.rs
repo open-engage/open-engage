@@ -280,6 +280,7 @@ pub async fn list_identity_providers(pool: &PgPool) -> Result<Vec<Value>> {
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn upsert_identity_provider(
     pool: &PgPool,
     provider_id: Option<Uuid>,
@@ -549,6 +550,7 @@ pub async fn active_device_tokens(
 // In-app messages (X2)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_in_app_message(
     pool: &PgPool,
     message_id: &str,
@@ -635,6 +637,7 @@ pub async fn mark_in_app_status(
 // Engagement events (X3)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_engagement_event(
     pool: &PgPool,
     event_type: &str,

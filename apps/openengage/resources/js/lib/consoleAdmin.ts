@@ -138,12 +138,48 @@ export interface IdentityProviderRow {
 /** Editable matrix columns; `key` indexes the capabilities record, `capKey` is the wire field. */
 export const MATRIX_COLUMNS: Array<{ key: string; label: string; capKey: string }> = [
     { key: 'read', label: 'Read', capKey: 'can_read' },
-    { key: 'author', label: 'Author', capKey: 'can_author' },
+    { key: 'edit', label: 'Edit (admin ops)', capKey: 'can_admin' },
     { key: 'import_manage', label: 'Import', capKey: 'can_import' },
-    { key: 'dlq_retry', label: 'DLQ Retry', capKey: 'can_dlq_retry' },
-    { key: 'privacy_erase', label: 'Privacy Erase', capKey: 'can_privacy_erase' },
-    { key: 'admin', label: 'Admin', capKey: 'can_admin' },
+    { key: 'privacy_erase', label: 'Privacy erase', capKey: 'can_privacy_erase' },
+    { key: 'dlq_retry', label: 'DLQ retry', capKey: 'can_dlq_retry' },
 ];
+
+/** Capabilities each editable role's base ceiling can exercise. */
+export const ROLE_CAPABILITY_CEILINGS: Record<string, string[]> = {
+    admin: ['read', 'edit', 'import_manage', 'privacy_erase', 'dlq_retry'],
+    growth: ['read', 'edit', 'import_manage', 'dlq_retry'],
+    analyst: ['read'],
+    member: ['read'],
+};
+
+export function isCapabilityAllowedForRole(role: string, key: string): boolean {
+    return (ROLE_CAPABILITY_CEILINGS[role] ?? []).includes(key);
+}
+
+/** Toggle one role capability, keeping DLQ retry a refinement of Edit. */
+export function toggleRoleCapability(
+    draft: Record<string, Record<string, boolean>>,
+    role: string,
+    column: string,
+    checked: boolean,
+): Record<string, Record<string, boolean>> {
+    const next = { ...(draft[role] ?? {}), [column]: checked };
+    if (column === 'edit' && !checked) {
+        next.dlq_retry = false;
+    }
+    if (column === 'dlq_retry' && checked && !next.edit) {
+        next.dlq_retry = false;
+    }
+    return { ...draft, [role]: next };
+}
+
+/** True when saving this draft would remove console access for the role. */
+export function roleReadRemoval(
+    row: Pick<RoleMatrixRow, 'capabilities'>,
+    draft: Record<string, boolean> | undefined,
+): boolean {
+    return Boolean(row.capabilities.read) && draft?.read === false;
+}
 
 /** A matrix row can only be edited when the server marks it editable and returns a version. */
 export function isEditableRoleRow(row: Pick<RoleMatrixRow, 'editable' | 'version'>): boolean {
@@ -158,13 +194,15 @@ export function roleDraftDirty(row: RoleMatrixRow, draft: Record<string, boolean
 }
 
 export function rolePermissionPayload(draft: Record<string, boolean>): Record<string, boolean> {
+    const edit = Boolean(draft.edit);
     return {
         can_read: Boolean(draft.read),
-        can_author: Boolean(draft.author),
+        // Author is a compatibility mirror of the single Edit capability.
+        can_author: edit,
         can_import: Boolean(draft.import_manage),
-        can_dlq_retry: Boolean(draft.dlq_retry),
+        can_dlq_retry: edit && Boolean(draft.dlq_retry),
         can_privacy_erase: Boolean(draft.privacy_erase),
-        can_admin: Boolean(draft.admin),
+        can_admin: edit,
     };
 }
 
@@ -332,6 +370,7 @@ export function applyRoleSaveResult(
     }
     const flag = (key: string, fallback: boolean) =>
         typeof data[key] === 'boolean' ? (data[key] as boolean) : fallback;
+    const edit = flag('can_admin', Boolean(row.capabilities.edit ?? row.capabilities.admin));
     return {
         ...row,
         version,
@@ -339,11 +378,12 @@ export function applyRoleSaveResult(
         capabilities: {
             ...row.capabilities,
             read: flag('can_read', Boolean(row.capabilities.read)),
-            author: flag('can_author', Boolean(row.capabilities.author)),
+            edit,
+            author: edit,
+            admin: edit,
             import_manage: flag('can_import', Boolean(row.capabilities.import_manage)),
-            dlq_retry: flag('can_dlq_retry', Boolean(row.capabilities.dlq_retry)),
+            dlq_retry: edit && flag('can_dlq_retry', Boolean(row.capabilities.dlq_retry)),
             privacy_erase: flag('can_privacy_erase', Boolean(row.capabilities.privacy_erase)),
-            admin: flag('can_admin', Boolean(row.capabilities.admin)),
         },
     };
 }

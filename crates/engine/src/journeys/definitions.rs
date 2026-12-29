@@ -16,7 +16,7 @@ fn fe(field: &str, code: &str, message: &str) -> FieldError {
     }
 }
 
-const NODE_TYPES: [&str; 12] = [
+const NODE_TYPES: [&str; 13] = [
     "wait_duration",
     "wait_until_event",
     "condition",
@@ -26,6 +26,7 @@ const NODE_TYPES: [&str; 12] = [
     "send_push",
     "send_in_app",
     "webhook",
+    "partner_sync",
     "update_attribute",
     "goal",
     "end",
@@ -40,6 +41,7 @@ fn required_labels(node: &Value) -> Vec<String> {
         | Some("send_push")
         | Some("send_in_app")
         | Some("webhook")
+        | Some("partner_sync")
         | Some("update_attribute")
         | Some("goal") => vec!["next".to_string()],
         Some("wait_until_event") => vec!["matched".to_string(), "timeout".to_string()],
@@ -338,6 +340,48 @@ pub async fn validate_journey(
                     ));
                 }
             }
+            "partner_sync" => {
+                let fid_raw = node.get("flow_id").and_then(Value::as_str).unwrap_or("");
+                match fid_raw.parse::<Uuid>() {
+                    Ok(id) => {
+                        let exists = open_engage_storage::delivery::audience_flow_exists(pool, id)
+                            .await
+                            .unwrap_or(false);
+                        if !exists {
+                            errors.push(fe(
+                                &format!("{base}.flow_id"),
+                                "journey_invalid_node",
+                                "audience sync flow not found — select an existing audience_sync flow from Integrations",
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        errors.push(fe(
+                            &format!("{base}.flow_id"),
+                            "journey_invalid_node",
+                            "flow_id must be an active audience_sync flow ID (create an audience sync flow under Integrations first)",
+                        ));
+                    }
+                }
+                if let Some(op) = node.get("op") {
+                    if !matches!(op.as_str(), Some("add") | Some("remove")) {
+                        errors.push(fe(
+                            &format!("{base}.op"),
+                            "journey_invalid_node",
+                            "op must be add or remove",
+                        ));
+                    }
+                }
+                if let Some(on_error) = node.get("on_error") {
+                    if !matches!(on_error.as_str(), Some("continue") | Some("fail")) {
+                        errors.push(fe(
+                            &format!("{base}.on_error"),
+                            "journey_invalid_node",
+                            "on_error must be continue or fail",
+                        ));
+                    }
+                }
+            }
             "update_attribute" => {
                 let has_attrs = node
                     .get("attributes")
@@ -413,7 +457,28 @@ pub async fn validate_journey(
             .and_then(Value::as_str)
         {
             Some(sid) => match sid.parse::<Uuid>() {
-                Ok(id) => !store::segment_exists(pool, id).await.unwrap_or(false),
+                Ok(id) => {
+                    let kind: Option<String> = sqlx::query_scalar(
+                        "SELECT kind FROM segments.segment_defs \
+                         WHERE segment_id = $1 AND status <> 'deleted'",
+                    )
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await
+                    .unwrap_or(None);
+                    match kind.as_deref() {
+                        None => true,
+                        Some("static") => {
+                            errors.push(fe(
+                                "trigger.segment_id",
+                                "journey_trigger_invalid",
+                                "segment_enter requires a live audience; static lists can be used with a scheduled trigger",
+                            ));
+                            false
+                        }
+                        Some(_) => false,
+                    }
+                }
                 Err(_) => true,
             },
             None => true,

@@ -396,7 +396,7 @@ async fn apply_real_row(
                 continue;
             }
             open_engage_storage::identity::insert_consent(
-                &mut **tx,
+                tx,
                 uid,
                 &consent.channel,
                 &consent.purpose,

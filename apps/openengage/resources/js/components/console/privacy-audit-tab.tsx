@@ -17,7 +17,7 @@ export function PrivacyAuditTab({ auditRows, retentionDays }: PrivacyAuditTabPro
             <CardHeader>
                 <CardTitle>Immutable audit log</CardTitle>
                 <CardDescription>
-                    {`Event retention: ${retentionDays} days · Outbound egress allowlist enforced · Chain verification is available in the full audit log.`}
+                    {`Event retention: ${retentionDays} days · Outbound egress allowlist enforced · Full filtering and Owner-only chain verification are in the audit log.`}
                 </CardDescription>
             </CardHeader>
             <CardContent>

@@ -4,6 +4,19 @@ use open_engage_engine::segments as seng;
 use open_engage_storage::segments as sstore;
 use serde_json::{Value, json};
 
+async fn builder_catalog(svc: &Services, days: i64) -> Value {
+    open_engage_storage::dashboard::segment_catalog(
+        &svc.pool,
+        days,
+        &open_engage_engine::ingestion::PII_KEYS,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "segment field suggestions unavailable");
+        Value::Null
+    })
+}
+
 pub(super) async fn segments_index(request: Request) -> laravel::Result<Page> {
     let svc = svc_or_500().await?;
     let session = match gate(&request, svc).await {
@@ -84,9 +97,16 @@ pub(super) async fn segment_detail(
     let count = sstore::count_members(&svc.pool, params.segment_id)
         .await
         .map_err(|_| laravel::abort(500))?;
+    let retention_days = open_engage_engine::ingestion::event_retention_days();
+    let incomplete_history = seg.rule.as_ref().is_some_and(|rule| {
+        seng::collect_event_preds(rule)
+            .iter()
+            .any(|pred| pred.window_secs > retention_days * 86400)
+    });
     Ok(inertia::render(
         component,
         props! {
+            "history_warning_days" => incomplete_history.then_some(retention_days),
             "segment" => seng::segment_to_json(&seg),
             "members" => json!({
                 "data": members.iter().map(|m| json!({
@@ -127,9 +147,12 @@ pub(super) async fn segment_builder_new(request: Request) -> laravel::Result<Pag
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
+    let days = open_engage_engine::ingestion::event_retention_days();
     Ok(inertia::render(
         "Dashboard/SegmentBuilder",
         props! {
+            "catalog" => builder_catalog(svc, days).await,
+            "retention_days" => days,
             "segment" => Value::Null,
             "session" => session_json(&session),
         },
@@ -145,6 +168,7 @@ pub(super) async fn segment_builder_edit(
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
+    let days = open_engage_engine::ingestion::event_retention_days();
     match sstore::get_segment(&svc.pool, params.segment_id)
         .await
         .map_err(|_| laravel::abort(500))?
@@ -152,6 +176,8 @@ pub(super) async fn segment_builder_edit(
         Some(seg) => Ok(inertia::render(
             "Dashboard/SegmentBuilder",
             props! {
+                "catalog" => builder_catalog(svc, days).await,
+                "retention_days" => days,
                 "segment" => seng::segment_to_json(&seg),
                 "session" => session_json(&session),
             },

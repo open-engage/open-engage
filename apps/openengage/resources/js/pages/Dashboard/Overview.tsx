@@ -12,10 +12,13 @@ import { Diagnostics } from '../../components/overview/diagnostics';
 import { EngagementChart } from '../../components/overview/engagement-chart';
 import { activeJourneyKpi, deltaBadge, pickSeries, signed } from '../../components/overview/format';
 import { KpiCard } from '../../components/overview/kpi-card';
+import { SetupGuide } from '../../components/overview/setup-guide';
+import type { SetupProgress } from '../../components/overview/setup';
 import type { OverviewMetrics } from '../../components/overview/types';
 import { ErrorState, PageHeader } from '../../components/shared';
 
 interface Props {
+    setup?: SetupProgress | null;
     health: { status: string; checks: Record<string, string> };
     usage: Usage;
     counts: { segments: number; journeys: number; destinations: number };
@@ -31,6 +34,7 @@ interface Props {
 }
 
 export default function Overview({
+    setup = null,
     health,
     usage,
     counts,
@@ -44,8 +48,6 @@ export default function Overview({
     error,
 }: Props) {
     const { canManage, canImport } = usePermissions();
-    const empty =
-        usage.profiles_total === 0 && usage.events_total === 0 && counts.segments === 0 && counts.journeys === 0;
     const registryVersion = typeof limits?.version === 'string' ? limits.version : null;
     const range = metrics?.range ?? '24h';
     const conversionsUnavailable = !metrics || metrics.journeys_unavailable || metrics.conversion_rate == null;
@@ -94,7 +96,8 @@ export default function Overview({
                 ) : (
                     <span
                         className="inline-flex h-8 cursor-not-allowed items-center gap-2 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        title="Requires Author or Admin role to create journeys."
+                        title="Requires authoring access (Admin or Growth role to create journeys)."
+                        aria-describedby="new-journey-disabled-reason"
                         aria-disabled="true"
                         tabIndex={0}
                     >
@@ -103,18 +106,15 @@ export default function Overview({
                     </span>
                 )}
             </PageHeader>
+            {!canManage ? (
+                <p id="new-journey-disabled-reason" className="mb-4 text-xs text-muted-foreground">
+                    Creating journeys requires authoring access (Admin or Growth role); ask an owner if you need it.
+                </p>
+            ) : null}
 
             {error ? <ErrorState error={error} /> : null}
 
-            {empty ? (
-                <div
-                    className="mb-4 border border-border bg-card px-4 py-3 text-sm text-muted-foreground"
-                    role="status"
-                >
-                    This instance has no data yet. Ingest an event via the API (see the quickstart fixture) and
-                    profiles, segments, sends and journeys will appear here.
-                </div>
-            ) : null}
+            <SetupGuide progress={setup} ready={health.status === 'ready'} />
 
             {metrics ? (
                 <>

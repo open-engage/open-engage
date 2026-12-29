@@ -7,6 +7,7 @@ use super::mapping::validate::{valid_attr_name, valid_event_name, RESERVED_ATTRS
 use super::transform::is_canonical_uuid;
 use super::*;
 use crate::identity::{self, IdentKind, IdentityKeys};
+use crate::ingestion::{is_classified_key, strip_classified_value};
 
 // ---------------------------------------------------------------------------
 // Row mapping (03 §5.5/§5.6/§6.7 deterministic order)
@@ -356,16 +357,23 @@ pub fn map_row(
                     let v = coerce_value(&v, ty, max_len, &field)
                         .map_err(|e| e.with_on_error(profile_on_error.clone()))?;
                     if v.is_null() {
-                        if spec.write_null.unwrap_or(false) && !spec.pii.unwrap_or(false) {
+                        if spec.write_null.unwrap_or(false)
+                            && !spec.pii.unwrap_or(false)
+                            && !is_classified_key(name)
+                        {
                             attributes.insert(name.clone(), Value::Null);
                             write_null_keys.push(name.clone());
                         }
                         continue;
                     }
+                    // Data minimization: approved PII attributes keep the vault
+                    // path (nested classified keys inside their values are
+                    // stripped); unapproved classified attribute names are
+                    // dropped rather than written to ordinary profile JSON.
                     if spec.pii.unwrap_or(false) {
-                        pii_attributes.insert(name.clone(), v);
-                    } else {
-                        attributes.insert(name.clone(), v);
+                        pii_attributes.insert(name.clone(), strip_classified_value(&v));
+                    } else if !is_classified_key(name) {
+                        attributes.insert(name.clone(), strip_classified_value(&v));
                     }
                 }
             }
@@ -443,12 +451,12 @@ pub fn map_row(
                             }
                         }
                         if pii_keys.contains(src_key) {
-                            pii_attributes.insert(target_key, src_val.clone());
-                        } else {
+                            pii_attributes.insert(target_key, strip_classified_value(src_val));
+                        } else if !is_classified_key(&target_key) {
                             if !src_val.is_null() {
                                 write_null_keys.retain(|k| k != &target_key);
                             }
-                            attributes.insert(target_key, src_val.clone());
+                            attributes.insert(target_key, strip_classified_value(src_val));
                         }
                     }
                 }
@@ -746,7 +754,10 @@ fn map_one_event(
             "__import_id is reserved for import tagging",
         ));
     }
-    let props_value = Value::Object(properties);
+    // Data minimization: classified keys are dropped at any depth before the
+    // properties are sized, deduped or written (imports have no vault routing
+    // for event properties, and nested values are never promoted).
+    let props_value = strip_classified_value(&Value::Object(properties));
     // DB CHECK caps properties at 32768 bytes; count the injected tag too.
     let effective_max = (max_bytes as usize).min(32_768);
     let tag_bytes = format!("\"__import_id\":\"{import_id}\"").len() + 1;

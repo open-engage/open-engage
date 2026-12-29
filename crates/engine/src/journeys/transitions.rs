@@ -417,6 +417,89 @@ pub(super) async fn execute_run(
                     }
                 };
             }
+            "partner_sync" => {
+                let flow_id = node
+                    .get("flow_id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<Uuid>().ok());
+                let op = node.get("op").and_then(Value::as_str).unwrap_or("add");
+                let on_missing_flow =
+                    if node.get("on_error").and_then(Value::as_str) == Some("fail") {
+                        "fail"
+                    } else {
+                        "continue"
+                    };
+                let fail_reason = match flow_id {
+                    Some(id) => match open_engage_storage::delivery::enqueue_partner_sync_for_run(
+                        pool,
+                        run.run_id,
+                        lease,
+                        run.journey_id,
+                        &run.user_id,
+                        &current,
+                        id,
+                        op,
+                        on_missing_flow,
+                    )
+                    .await
+                    {
+                        Ok(Some(delivery_id)) => {
+                            context["last_partner_sync"] = serde_json::json!({
+                                "node_id": current,
+                                "flow_id": id.to_string(),
+                                "op": op,
+                                "outcome": "queued",
+                                "delivery_id": delivery_id.to_string()
+                            });
+                            None
+                        }
+                        Ok(None) => {
+                            context["last_partner_sync"] = serde_json::json!({
+                                "node_id": current,
+                                "flow_id": id.to_string(),
+                                "op": op,
+                                "outcome": "skipped",
+                                "reason": "flow_not_active_connected_or_tested"
+                            });
+                            None
+                        }
+                        Err(open_engage_storage::StorageError::NotFound(_)) => {
+                            Some("partner_sync_flow_inactive")
+                        }
+                        Err(e) => return Err(EngineError::Storage(e)),
+                    },
+                    None => Some("partner_sync_error"),
+                };
+                if let Some(reason) = fail_reason {
+                    store::set_run_state(
+                        pool,
+                        run.run_id,
+                        Some(lease),
+                        "failed",
+                        Some(&current),
+                        Some(context),
+                        Some(reason),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                current = match next_node(&def, &current, "next") {
+                    Some(n) => n,
+                    None => {
+                        let _ = store::set_run_state(
+                            pool,
+                            run.run_id,
+                            Some(lease),
+                            "failed",
+                            Some(&current),
+                            Some(context),
+                            Some("error"),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                };
+            }
             "update_attribute" => {
                 let attrs = if let Some(obj) = node.get("attributes").and_then(Value::as_object) {
                     Value::Object(obj.clone())

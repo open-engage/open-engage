@@ -285,6 +285,8 @@ export function requiredEdgeLabels(node: Record<string, unknown>): string[] {
         }
         case 'end':
             return [];
+        case 'partner_sync':
+            return ['next'];
         default:
             return ['next'];
     }
@@ -428,6 +430,8 @@ export function nodeSummary(raw: Record<string, unknown>): string {
             return str(raw.template_id) ? `Template ${str(raw.template_id)}` : 'No template assigned';
         case 'webhook':
             return `Destination ${str(raw.destination_id) ?? '—'}`;
+        case 'partner_sync':
+            return `${str(raw.op) === 'remove' ? 'Remove from' : 'Add to'} audience ${str(raw.flow_id) ?? '—'}`;
         case 'update_attribute': {
             const attrs = isRecord(raw.attributes) ? Object.keys(raw.attributes) : [];
             return attrs.length > 0 ? `Set ${attrs.join(', ')}` : 'Update attributes';
@@ -453,6 +457,7 @@ export function nodeTypeLabel(type: string): string {
         send_push: 'Action · Push',
         send_in_app: 'Action · In-App',
         webhook: 'Webhook',
+        partner_sync: 'Audience sync',
         update_attribute: 'Update attribute',
         goal: 'Goal',
         end: 'Exit',

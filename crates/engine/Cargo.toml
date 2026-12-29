@@ -29,6 +29,7 @@ futures-util = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["io-util"] }
 sha1 = { workspace = true }
+reqwest = { workspace = true }
 
 [lints]
 workspace = true

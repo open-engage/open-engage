@@ -73,11 +73,212 @@ async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() ->
         let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
             .fetch_one(&db.pool)
             .await?;
-        anyhow::ensure!(recorded == 6, "expected six recorded migrations, got {recorded}");
+        anyhow::ensure!(
+            recorded == 10,
+            "expected ten recorded migrations, got {recorded}"
+        );
         Ok(())
     }
     .await;
     finish(db, result).await
+}
+
+#[tokio::test]
+async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_overrides()
+-> anyhow::Result<()> {
+    let db = TestDb::empty().await?;
+    let result = async {
+        let origin = "http://127.0.0.1:1";
+        migrate_app(&db, origin).await?;
+        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
+            .fetch_one(&db.pool)
+            .await?;
+        anyhow::ensure!(
+            recorded == 10,
+            "expected ten recorded migrations, got {recorded}"
+        );
+
+        // Simulate an existing Laravel installation that already recorded the
+        // older migrations: remove only the current governance migration row.
+        let deleted = sqlx::query(
+            "DELETE FROM public.migrations \
+             WHERE migration = '2026_12_29_000006_governance_roles'",
+        )
+        .execute(&db.pool)
+        .await?;
+        anyhow::ensure!(deleted.rows_affected() == 1);
+
+        // Legacy untouched Growth seed plus existing owner-set restrictions on
+        // Admin and Member that the current migration must preserve.
+        sqlx::query(
+            "UPDATE app.role_permissions SET can_read=true, can_author=true, \
+             can_import=true, can_dlq_retry=false, can_privacy_erase=false, \
+             can_admin=false, version=1, updated_by=NULL WHERE role='growth'",
+        )
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "UPDATE app.role_permissions SET can_read=true, can_author=false, \
+             can_import=false, can_dlq_retry=false, can_privacy_erase=false, \
+             can_admin=false, version=4 WHERE role='admin'",
+        )
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "UPDATE app.role_permissions SET can_read=false, can_author=false, \
+             can_import=false, can_dlq_retry=false, can_privacy_erase=false, \
+             can_admin=false, version=4 WHERE role='member'",
+        )
+        .execute(&db.pool)
+        .await?;
+
+        migrate_app(&db, origin).await?;
+        anyhow::ensure!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.migrations")
+                .fetch_one(&db.pool)
+                .await?
+                == 10
+        );
+        let growth: (bool, bool, i32) = sqlx::query_as(
+            "SELECT can_admin, can_author, version FROM app.role_permissions WHERE role='growth'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            growth == (true, true, 2),
+            "legacy Growth seed must preserve Edit and bump version once: {growth:?}"
+        );
+        let admin: (bool, bool, bool, bool, bool, bool, i32) = sqlx::query_as(
+            "SELECT can_read, can_author, can_import, can_dlq_retry, can_privacy_erase, \
+             can_admin, version FROM app.role_permissions WHERE role='admin'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            admin == (true, false, false, false, false, false, 4),
+            "restricted Admin override must survive upgrade unchanged: {admin:?}"
+        );
+        let member: (bool, bool, bool, bool, bool, bool, i32) = sqlx::query_as(
+            "SELECT can_read, can_author, can_import, can_dlq_retry, can_privacy_erase, \
+             can_admin, version FROM app.role_permissions WHERE role='member'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            member == (false, false, false, false, false, false, 4),
+            "restricted Member override must survive upgrade unchanged: {member:?}"
+        );
+
+        // Customized Growth override keeps the new documented semantics:
+        // can_admin is the sole Edit flag even when author/DLQ remain true.
+        let deleted = sqlx::query(
+            "DELETE FROM public.migrations \
+             WHERE migration = '2026_12_29_000006_governance_roles'",
+        )
+        .execute(&db.pool)
+        .await?;
+        anyhow::ensure!(deleted.rows_affected() == 1);
+        sqlx::query(
+            "UPDATE app.role_permissions SET can_read=true, can_author=true, \
+             can_import=true, can_dlq_retry=true, can_privacy_erase=false, \
+             can_admin=false, version=7 WHERE role='growth'",
+        )
+        .execute(&db.pool)
+        .await?;
+        migrate_app(&db, origin).await?;
+        let custom: (bool, bool, bool, i32) = sqlx::query_as(
+            "SELECT can_admin, can_author, can_dlq_retry, version \
+             FROM app.role_permissions WHERE role='growth'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            custom == (false, true, true, 7),
+            "customized Growth override must not be rewritten as legacy seed: {custom:?}"
+        );
+        let admin_after: (bool, bool, bool, bool, bool, bool, i32) = sqlx::query_as(
+            "SELECT can_read, can_author, can_import, can_dlq_retry, can_privacy_erase, \
+             can_admin, version FROM app.role_permissions WHERE role='admin'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            admin_after == (true, false, false, false, false, false, 4),
+            "re-running governance migration must not restore restricted Admin: {admin_after:?}"
+        );
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+#[tokio::test]
+async fn embedded_migrator_upgrade_normalizes_existing_growth_seed_idempotently()
+-> anyhow::Result<()> {
+    let db = TestDb::fresh().await?;
+    let result = async {
+        sqlx::query(
+            "UPDATE app.role_permissions SET can_admin=false, can_author=true, \
+             can_read=true, can_import=true, can_dlq_retry=false, \
+             can_privacy_erase=false, version=1 WHERE role='growth'",
+        )
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "UPDATE app.role_permissions SET can_read=true, can_admin=false, \
+             version=4 WHERE role='admin'",
+        )
+        .execute(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            open_engage_migrators::up(&db.pool).await?
+                == open_engage_migrators::UpOutcome::AlreadyApplied
+        );
+        let growth: (bool, bool, i32) = sqlx::query_as(
+            "SELECT can_admin, can_author, version FROM app.role_permissions WHERE role='growth'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            growth == (true, true, 2),
+            "embedded migrator must preserve legacy Growth Edit: {growth:?}"
+        );
+        let admin: (bool, bool, i32) = sqlx::query_as(
+            "SELECT can_read, can_admin, version FROM app.role_permissions WHERE role='admin'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            admin == (true, false, 4),
+            "embedded migrator must preserve restricted Admin override: {admin:?}"
+        );
+        // Running the embedded upgrade again is a no-op.
+        anyhow::ensure!(
+            open_engage_migrators::up(&db.pool).await?
+                == open_engage_migrators::UpOutcome::AlreadyApplied
+        );
+        let again: (bool, i32) = sqlx::query_as(
+            "SELECT can_admin, version FROM app.role_permissions WHERE role='growth'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            again == (true, 2),
+            "embedded upgrade not idempotent: {again:?}"
+        );
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+async fn migrate_app(db: &TestDb, origin: &str) -> anyhow::Result<()> {
+    let status = command(db, origin)
+        .args(["migrate", "--force"])
+        .status()
+        .await?;
+    anyhow::ensure!(status.success(), "migrate failed");
+    Ok(())
 }
 
 fn command(db: &TestDb, origin: &str) -> Command {
@@ -88,6 +289,7 @@ fn command(db: &TestDb, origin: &str) -> Command {
         .env("DATABASE_URL", db.url())
         .env("OPENENGAGE_DATABASE_URL", db.url())
         .env("APP_ENV", "local")
+        .env("OPENENGAGE_RAW_RETENTION_DAYS", "30")
         .env("APP_URL", origin)
         .env(
             "APP_KEY",
@@ -188,6 +390,53 @@ async fn exercise(db: &TestDb) -> anyhow::Result<()> {
             == 401,
         "dashboard requires read scope"
     );
+    // Read the initial Inertia page, independent of the installed Vite asset version.
+    let page_data = |html: &str| -> anyhow::Result<Value> {
+        let data = html
+            .split_once(r#"<script data-page="app" type="application/json">"#)
+            .and_then(|(_, tail)| tail.split_once("</script>"))
+            .map(|(page, _)| page)
+            .ok_or_else(|| anyhow::anyhow!("missing Inertia page"))?;
+        Ok(serde_json::from_str(data)?)
+    };
+    let dashboard = |path: &str| {
+        client
+            .get(format!("{origin}{path}"))
+            .bearer_auth(&key.raw_key)
+            .send()
+    };
+    for path in ["/integrations", "/console/integrations"] {
+        ensure!(client.get(format!("{origin}{path}")).send().await?.status() == 401);
+        let page = page_data(&dashboard(path).await?.error_for_status()?.text().await?)?;
+        ensure!(page["component"] == "Dashboard/Integrations");
+        ensure!(
+            page["props"]["integrations"]["data"]
+                .as_array()
+                .is_some_and(|items| items.len() == 7)
+        );
+    }
+    let governance = page_data(
+        &dashboard("/usage?tab=keys")
+            .await?
+            .error_for_status()?
+            .text()
+            .await?,
+    )?;
+    let limits: Value = dashboard("/v1/limits")
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    ensure!(limits["rules"]["max_window_days"] == 30);
+    ensure!(limits["rules"]["max_filters_per_event"] == 5);
+    for field in ["team", "api_keys", "invitations", "identity_providers"] {
+        ensure!(
+            governance["props"][field] == json!([]),
+            "console metadata leaked through {field}"
+        );
+    }
+    ensure!(dashboard("/audit?from=incorrect").await?.status() == 422);
+    ensure!(dashboard("/audit?from=&to=").await?.status() == 200);
     let body = json!({"name":"test","kind":"static"});
     let create = |body: Value| {
         client
@@ -247,6 +496,12 @@ async fn exercise(db: &TestDb) -> anyhow::Result<()> {
             .send()
     };
     ensure!(preview(json!({})).await?.status() == 422);
+    let mut filtered = json!({"type":"event","event":"ordered","op":"eq","count":0,"window":"P31D",
+        "filters":[{"property":"total","op":"gte","value":100}]});
+    ensure!(preview(filtered.clone()).await?.status() == 422);
+    filtered["window"] = json!("P30D");
+    let zero: Value = preview(filtered).await?.error_for_status()?.json().await?;
+    ensure!(zero["count"] == 1);
     let data: Value =
         preview(json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"}))
             .await?

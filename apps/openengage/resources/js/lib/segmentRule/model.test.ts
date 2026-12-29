@@ -10,6 +10,7 @@ import {
     mapDraftNode,
     newAttribute,
     newEvent,
+    newEventFilter,
     newGroup,
     parseRule,
     removeNode,
@@ -209,10 +210,10 @@ describe('validateDraft', () => {
             'event:Use lowercase letters, digits, and underscores; start with a letter.',
         );
         expect(issues(newEvent({ event: 'page_viewed', count: '-1' }))).toContain(
-            'count:Enter a positive integer (1 or greater) for event occurrence count.',
+            'count:Enter a whole number from 0 to 1,000,000.',
         );
         expect(issues(newEvent({ event: 'page_viewed', count: '1.5' }))).toContain(
-            'count:Enter a positive integer (1 or greater) for event occurrence count.',
+            'count:Enter a whole number from 0 to 1,000,000.',
         );
         expect(issues(newEvent({ event: 'page_viewed', windowAmount: '0' }))).toContain(
             'window:Window must be between 1 second and 90 days.',
@@ -224,9 +225,15 @@ describe('validateDraft', () => {
             'window:Window must be between 1 second and 90 days.',
         );
         expect(issues(newEvent({ event: 'page_viewed', windowAmount: '90', windowUnit: 'days' }))).toEqual([]);
+        for (const op of ['gte', 'lte'] as const) {
+            expect(issues(newEvent({ event: 'page_viewed', op, count: '0', windowAmount: '1', windowUnit: 'seconds' }))).toEqual([]);
+        }
+        // Native exact zero ("has not done") is valid and distinct from a missing property.
         expect(
-            issues(newEvent({ event: 'page_viewed', count: '0', windowAmount: '1', windowUnit: 'seconds' })),
-        ).toContain('count:Enter a positive integer (1 or greater) for event occurrence count.');
+            issues(
+                newEvent({ event: 'page_viewed', op: 'eq', count: '0', windowAmount: '1', windowUnit: 'seconds' }),
+            ),
+        ).toEqual([]);
     });
 
     it('requires groups to have children', () => {
@@ -468,7 +475,7 @@ describe('draft tree helpers', () => {
 });
 
 describe('exact event counts and consent predicates', () => {
-    it('serialises a positive exact count as a paired gte/lte AND group', () => {
+    it('serialises a positive exact count as a native eq leaf', () => {
         const rule = ruleOf(
             newGroup({
                 children: [
@@ -481,18 +488,12 @@ describe('exact event counts and consent predicates', () => {
             type: 'and',
             children: [
                 { type: 'attribute', attribute: 'country', op: 'eq', value: 'TR' },
-                {
-                    type: 'and',
-                    children: [
-                        { type: 'event', event: 'order_completed', window: 'P7D', op: 'gte', count: 3 },
-                        { type: 'event', event: 'order_completed', window: 'P7D', op: 'lte', count: 3 },
-                    ],
-                },
+                { type: 'event', event: 'order_completed', window: 'P7D', op: 'eq', count: 3 },
             ],
         });
     });
 
-    it('keeps exact counts as nested AND inside OR groups and parses them back', () => {
+    it('keeps exact counts as native leaves inside OR groups and parses them back', () => {
         const root = newGroup({
             combinator: 'or',
             children: [
@@ -503,11 +504,11 @@ describe('exact event counts and consent predicates', () => {
         const rule = ruleOf(root) as { type: string; children: unknown[] };
         expect(rule.type).toBe('or');
         expect(rule.children[0]).toEqual({
-            type: 'and',
-            children: [
-                { type: 'event', event: 'page_viewed', window: 'P1D', op: 'gte', count: 2 },
-                { type: 'event', event: 'page_viewed', window: 'P1D', op: 'lte', count: 2 },
-            ],
+            type: 'event',
+            event: 'page_viewed',
+            window: 'P1D',
+            op: 'eq',
+            count: 2,
         });
         const parsed = parseRule(rule);
         const first = parsed?.children[0];
@@ -518,14 +519,42 @@ describe('exact event counts and consent predicates', () => {
         expect(ruleOf(parsed as GroupDraft)).toEqual(rule);
     });
 
-    it('rejects exact zero, negative and over-budget paired bounds', () => {
-        expect(issuesOf(newGroup({ children: [newEvent({ event: 'page_viewed', op: 'eq', count: '0' })] }))).toContain(
-            'count:Exact count must be between 1 and 1000000.',
+    it('parses a legacy paired gte/lte exact group into a native eq leaf', () => {
+        const legacy = {
+            type: 'and',
+            children: [
+                { type: 'event', event: 'order_completed', window: 'P7D', op: 'gte', count: 3 },
+                { type: 'event', event: 'order_completed', window: 'P7D', op: 'lte', count: 3 },
+            ],
+        };
+        const draft = parseRule(legacy);
+        const first = draft?.children[0];
+        expect(first?.kind).toBe('event');
+        if (first?.kind === 'event') {
+            expect([first.op, first.count]).toEqual(['eq', '3']);
+        }
+        expect(ruleOf(draft as GroupDraft)).toEqual({
+            type: 'and',
+            children: [{ type: 'event', event: 'order_completed', window: 'P7D', op: 'eq', count: 3 }],
+        });
+    });
+
+    it('keeps native exact zero valid and rejects negative or over-budget counts', () => {
+        const zero = newGroup({ children: [newEvent({ event: 'page_viewed', op: 'eq', count: '0' })] });
+        expect(validateDraft(zero)).toEqual([]);
+        expect(ruleOf(zero)).toEqual({
+            type: 'and',
+            children: [{ type: 'event', event: 'page_viewed', window: 'P7D', op: 'eq', count: 0 }],
+        });
+        const reparsed = parseRule(ruleOf(zero));
+        expect(ruleOf(reparsed as GroupDraft)).toEqual(ruleOf(zero));
+        expect(issuesOf(newGroup({ children: [newEvent({ event: 'page_viewed', op: 'eq', count: '1000001' })] }))).toContain(
+            'count:Enter a whole number from 0 to 1,000,000.',
         );
-        const events = Array.from({ length: 50 }, (_, i) =>
-            newEvent({ event: `event_${i}`, op: 'eq', count: '2', windowAmount: '7', windowUnit: 'days' }),
+        const events = Array.from({ length: 21 }, (_, i) =>
+            newEvent({ event: `event_${i}`, op: 'eq', count: '0', windowAmount: '7', windowUnit: 'days' }),
         );
-        expect(issuesOf(newGroup({ children: events })).some((issue) => issue.includes('maximum of 100 nodes'))).toBe(
+        expect(issuesOf(newGroup({ children: events })).some((issue) => issue.includes('maximum of 20 event predicates'))).toBe(
             true,
         );
     });
@@ -557,5 +586,128 @@ describe('exact event counts and consent predicates', () => {
         expect(describeRule(rule)).toBe(
             'email consent for "marketing" is granted AND NOT (sms consent for "marketing" is revoked)',
         );
+    });
+});
+
+describe('event property filters', () => {
+    const FILTERED = {
+        type: 'event',
+        event: 'order_completed',
+        window: 'P14D',
+        op: 'gte',
+        count: 2,
+        filters: [
+            { property: 'currency', op: 'eq', value: 'USD' },
+            { property: 'total', op: 'gte', value: 100 },
+        ],
+    };
+
+    it('round-trips the plan example with typed filter values', () => {
+        const draft = parseRule(FILTERED);
+        const event = draft?.children[0];
+        expect(event?.kind).toBe('event');
+        if (event?.kind === 'event') {
+            expect(event.filters.map((filter) => [filter.property, filter.op, filter.valueType, filter.value])).toEqual([
+                ['currency', 'eq', 'string', 'USD'],
+                ['total', 'gte', 'number', '100'],
+            ]);
+        }
+        expect(ruleOf(draft as GroupDraft)).toEqual({ type: 'and', children: [FILTERED] });
+        expect(describeRule(FILTERED)).toBe(
+            'order_completed at least 2 times in the last 14 days where currency is "USD" and total ≥ 100',
+        );
+    });
+
+    it('preserves typed eq/neq filter values (number and boolean)', () => {
+        const draft = parseRule({
+            type: 'event',
+            event: 'page_viewed',
+            window: 'P7D',
+            op: 'eq',
+            count: 0,
+            filters: [
+                { property: 'items', op: 'neq', value: 0 },
+                { property: 'paid', op: 'eq', value: true },
+                { property: 'coupon', op: 'exists', value: false },
+            ],
+        });
+        expect(ruleOf(draft as GroupDraft)).toEqual({
+            type: 'and',
+            children: [
+                {
+                    type: 'event',
+                    event: 'page_viewed',
+                    window: 'P7D',
+                    op: 'eq',
+                    count: 0,
+                    filters: [
+                        { property: 'items', op: 'neq', value: 0 },
+                        { property: 'paid', op: 'eq', value: true },
+                        { property: 'coupon', op: 'exists', value: false },
+                    ],
+                },
+            ],
+        });
+    });
+
+    it('returns null (raw mode) for malformed filters instead of dropping them', () => {
+        const base = { type: 'event', event: 'order_completed', window: 'P7D', op: 'gte', count: 1 };
+        expect(parseRule({ ...base, filters: [] })).toBeNull();
+        expect(
+            parseRule({
+                ...base,
+                filters: Array.from({ length: 6 }, (_, i) => ({ property: `p${i}`, op: 'eq', value: 'x' })),
+            }),
+        ).toBeNull();
+        expect(parseRule({ ...base, filters: [{ property: 'currency', op: 'eq', value: null }] })).toBeNull();
+        expect(parseRule({ ...base, filters: [{ property: 'total', op: 'gte', value: '100' }] })).toBeNull();
+        expect(parseRule({ ...base, filters: [{ property: 'coupon', op: 'exists', value: 'true' }] })).toBeNull();
+        expect(
+            parseRule({ ...base, filters: [{ property: 'currency', op: 'eq', value: 'USD', extra: 1 }] }),
+        ).toBeNull();
+        expect(parseRule({ ...base, filters: [{ property: 'a.b.c.d.e', op: 'eq', value: 'x' }] })).toBeNull();
+    });
+
+    it('validates draft filters per operator, including the 1024-byte string cap', () => {
+        const issues = (filters: ReturnType<typeof newEventFilter>[]) =>
+            issuesOf(newGroup({ children: [newEvent({ event: 'order_completed', filters })] }));
+        expect(issues([newEventFilter({ property: '', op: 'eq', value: 'USD' })])).toContain(
+            'filters:Filter 1: property is required.',
+        );
+        expect(issues([newEventFilter({ property: 'total', op: 'gte', valueType: 'string', value: '100' })])).toContain(
+            'filters:Filter 1: use a number for this operator.',
+        );
+        expect(issues([newEventFilter({ property: 'total', op: 'gte', valueType: 'number', value: 'abc' })])).toContain(
+            'filters:Filter 1: Enter a number.',
+        );
+        expect(issues([newEventFilter({ property: 'coupon', op: 'exists', valueType: 'boolean', value: 'yes' })])).toContain(
+            'filters:Filter 1: Choose true or false.',
+        );
+        // 513 two-byte characters = 1026 UTF-8 bytes, over the cap despite fitting in chars.
+        expect(
+            issues([newEventFilter({ property: 'note', op: 'eq', valueType: 'string', value: 'é'.repeat(513) })]),
+        ).toContain('filters:Filter 1: Keep values to 1024 characters or fewer.');
+        expect(
+            issues(
+                Array.from({ length: 6 }, (_, i) => newEventFilter({ property: `p${i}`, op: 'eq', value: 'x' })),
+            ),
+        ).toContain('filters:At most 5 property filters per event.');
+    });
+
+    it('rejects windows beyond the supplied retention', () => {
+        const root = newGroup({
+            children: [newEvent({ event: 'order_completed', windowAmount: '14', windowUnit: 'days' })],
+        });
+        expect(validateDraft(root)).toEqual([]);
+        expect(validateDraft(root, 7).map((issue) => `${issue.field}:${issue.message}`)).toContain(
+            'window:Window must be between 1 second and 7 days (event retention).',
+        );
+    });
+
+    it('omits the filters key when no filters are present', () => {
+        const rule = ruleOf(newGroup({ children: [newEvent({ event: 'login' })] })) as {
+            children: Array<Record<string, unknown>>;
+        };
+        expect(rule.children[0]).not.toHaveProperty('filters');
     });
 });

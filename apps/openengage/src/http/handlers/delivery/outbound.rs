@@ -54,15 +54,15 @@ async fn require_dlq_capability(
     } else {
         None
     };
-    if let Some(role) = role {
-        if crate::http::auth::role_capability_denied(&svc.pool, role, "can_dlq_retry").await {
-            return Err(prob(
-                403,
-                "insufficient_scope",
-                "Forbidden",
-                "DLQ retry is not granted to this role.",
-            ));
-        }
+    if let Some(role) = role
+        && crate::http::auth::role_capability_denied(&svc.pool, role, "can_dlq_retry").await
+    {
+        return Err(prob(
+            403,
+            "insufficient_scope",
+            "Forbidden",
+            "DLQ retry is not granted to this role.",
+        ));
     }
     Ok(())
 }

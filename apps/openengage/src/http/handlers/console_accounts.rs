@@ -812,7 +812,7 @@ async fn create_invitation(request: Request) -> Response {
             "invitation.created",
             "invitation",
             &created.invitation_id.to_string(),
-            json!({"email": email, "role": role.as_str()}),
+            json!({"role": role.as_str()}),
         )
         .await;
         Ok(json_resp(
@@ -844,7 +844,7 @@ async fn revoke_invitation(Params(path): Params<InvitationPath>, request: Reques
             "invitation_not_found",
             "Invitation not found.",
         )?;
-        let _ = parse_empty_object(&parse_json_body(body_bytes(&request))?)?;
+        parse_empty_object(&parse_json_body(body_bytes(&request))?)?;
         let revoked = wstore::revoke_invitation(&svc.pool, id)
             .await
             .map_err(|_| pd_internal())?;
@@ -992,10 +992,14 @@ async fn update_role_permissions(Params(path): Params<RolePath>, request: Reques
                     "expected_version must be a non-negative integer.",
                 )
             })?;
+        let normalized = crate::http::auth::normalize_role_permissions(
+            Role::parse(role).ok_or_else(|| invalid_field("role", "Unknown role."))?,
+            &body,
+        );
         match wstore::update_role_permissions(
             &svc.pool,
             role,
-            &body,
+            &normalized,
             expected_version,
             &owner.actor,
         )

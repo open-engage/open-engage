@@ -88,6 +88,9 @@ pub(super) async fn dash_session(request: &Request, svc: &Services) -> Option<Da
                 .collect(),
             None => Vec::new(),
         };
+        if !scopes.iter().any(|scope| scope == Scope::Read.as_str()) {
+            return None;
+        }
         let can_unmask = matches!(
             role,
             Some(open_engage_domain::Role::Owner | open_engage_domain::Role::Admin)
@@ -246,7 +249,13 @@ pub(super) async fn usage_value(svc: &Services) -> laravel::Result<Value> {
 }
 
 pub(super) fn limits_value() -> Value {
-    serde_json::from_str::<Value>(open_engage_contracts::LIMITS_JSON).unwrap_or(Value::Null)
+    let Ok(mut limits) = serde_json::from_str::<Value>(open_engage_contracts::LIMITS_JSON) else {
+        return Value::Null;
+    };
+    let days = open_engage_engine::ingestion::event_retention_days();
+    limits["retention"]["raw_events_days"] = json!(days);
+    limits["rules"]["max_window_days"] = json!(days);
+    limits
 }
 
 pub(super) fn ledger_json(l: &dstore::LedgerRecord) -> Value {
@@ -524,7 +533,9 @@ pub(super) fn audit_json(row: &secstore::AuditRow) -> Value {
 // Pages
 // ---------------------------------------------------------------------------
 
+mod connectors;
 mod governance;
+mod integrations;
 mod journeys;
 mod operations;
 mod overview;
@@ -532,6 +543,7 @@ mod profiles;
 mod segments;
 
 use governance::{audit_index, privacy_index, usage_index};
+use integrations::integrations_index;
 use journeys::{journey_detail, journeys_index};
 use operations::{
     delivery_logs_index, destinations_index, import_detail, imports_index, sends_index,
@@ -586,22 +598,10 @@ pub(super) async fn nav_json(request: Request) -> laravel::Result<Response> {
     let active_destinations = destinations
         .as_ref()
         .map(|rows| rows.iter().filter(|d| d["status"] == "active").count());
-    let env_set = |names: &[&str]| {
-        names.iter().all(|name| {
-            std::env::var(name)
-                .ok()
-                .is_some_and(|value| !value.trim().is_empty())
-        })
-    };
-    let ses = (env_set(&["OPENENGAGE_SES_ACCESS_KEY_ID"]) || env_set(&["AWS_ACCESS_KEY_ID"]))
-        && (env_set(&["OPENENGAGE_SES_SECRET_ACCESS_KEY"]) || env_set(&["AWS_SECRET_ACCESS_KEY"]));
-    let twilio = env_set(&[
-        "TWILIO_ACCOUNT_SID",
-        "TWILIO_AUTH_TOKEN",
-        "TWILIO_FROM_NUMBER",
-    ]);
-    let push = env_set(&["OPENENGAGE_FCM_SERVER_KEY"])
-        || env_set(&["OPENENGAGE_APNS_BEARER_TOKEN", "OPENENGAGE_APNS_ENDPOINT"]);
+    let env = provider_env_status();
+    let ses = env.ses;
+    let twilio = env.twilio;
+    let push = env.fcm || env.apns;
     let channel = |key: &str, label: &str, configured: bool, detail: &str| {
         json!({
             "key": key,
@@ -638,6 +638,39 @@ pub(super) async fn nav_json(request: Request) -> laravel::Result<Response> {
     }))))
 }
 
+/// Environment presence for provider channels. Presence only: values are
+/// never read into props and connectivity is never probed from a page.
+pub(super) struct ProviderEnv {
+    pub(super) ses: bool,
+    pub(super) twilio: bool,
+    pub(super) fcm: bool,
+    pub(super) apns: bool,
+}
+
+pub(super) fn env_present(names: &[&str]) -> bool {
+    names.iter().all(|name| {
+        std::env::var(name)
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+pub(super) fn provider_env_status() -> ProviderEnv {
+    ProviderEnv {
+        ses: (env_present(&["OPENENGAGE_SES_ACCESS_KEY_ID"])
+            || env_present(&["AWS_ACCESS_KEY_ID"]))
+            && (env_present(&["OPENENGAGE_SES_SECRET_ACCESS_KEY"])
+                || env_present(&["AWS_SECRET_ACCESS_KEY"])),
+        twilio: env_present(&[
+            "TWILIO_ACCOUNT_SID",
+            "TWILIO_AUTH_TOKEN",
+            "TWILIO_FROM_NUMBER",
+        ]),
+        fcm: env_present(&["OPENENGAGE_FCM_SERVER_KEY"]),
+        apns: env_present(&["OPENENGAGE_APNS_BEARER_TOKEN", "OPENENGAGE_APNS_ENDPOINT"]),
+    }
+}
+
 /// Display-only endpoint text: strips userinfo, query strings and fragments.
 pub(super) fn safe_endpoint(raw: &str) -> String {
     let without_scheme = raw.split_once("://").map(|(_, rest)| rest).unwrap_or(raw);
@@ -664,6 +697,9 @@ pub fn register(route: &mut Router) {
     route.get("/sends", sends_index);
     route.get("/delivery-logs", delivery_logs_index);
     route.get("/destinations", destinations_index);
+    route.get("/integrations", integrations_index);
+    route.get("/integrations/setup", connectors::connector_setup_index);
+    route.get("/integrations/sync-runs", connectors::connector_runs_index);
     route.get("/privacy", privacy_index);
     route.get("/imports", imports_index);
     route.get("/imports/{import_id}", import_detail);
@@ -684,6 +720,15 @@ pub fn register(route: &mut Router) {
     route.get("/console/sends", sends_index);
     route.get("/console/delivery-logs", delivery_logs_index);
     route.get("/console/destinations", destinations_index);
+    route.get("/console/integrations", integrations_index);
+    route.get(
+        "/console/integrations/setup",
+        connectors::connector_setup_index,
+    );
+    route.get(
+        "/console/integrations/sync-runs",
+        connectors::connector_runs_index,
+    );
     route.get("/console/privacy", privacy_index);
     route.get("/console/imports", imports_index);
     route.get("/console/imports/{import_id}", import_detail);

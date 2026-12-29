@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildJourneyGraph, insertNodeEdges, nodeSummary, requiredEdgeLabels } from './journeyGraph';
+import {
+    buildJourneyGraph,
+    insertNodeEdges,
+    nodeSummary,
+    nodeTypeLabel,
+    requiredEdgeLabels,
+} from './journeyGraph';
 
 describe('buildJourneyGraph', () => {
     it('returns an empty graph for missing or invalid nodes', () => {
@@ -193,6 +199,17 @@ describe('insertNodeEdges', () => {
         expect(fromEnd.edges).toEqual([]);
     });
 
+    it('treats partner_sync as a single-next immediate action node', () => {
+        expect(requiredEdgeLabels({ type: 'partner_sync', flow_id: 'flow_1', op: 'add' })).toEqual(['next']);
+        const result = insertNodeEdges(
+            [edge('a', 'b', 'next')],
+            { id: 'a', type: 'wait_duration' },
+            { id: 'sync', type: 'partner_sync', flow_id: 'flow_1', op: 'add', on_error: 'continue' },
+            'next',
+        );
+        expect(result.edges).toEqual([edge('a', 'sync', 'next'), edge('sync', 'b', 'next')]);
+    });
+
     it('reports required labels including ab_split variants', () => {
         expect(requiredEdgeLabels({ type: 'ab_split', variants: [{ key: 'control' }, { key: 'zeta' }] })).toEqual([
             'control',
@@ -219,6 +236,9 @@ describe('nodeSummary', () => {
             'control',
         );
         expect(nodeSummary({ id: 'g', type: 'goal', goal: 'purchase' })).toContain('purchase');
+        expect(nodeSummary({ id: 'p', type: 'partner_sync', flow_id: 'flow_9', op: 'add' })).toContain('flow_9');
+        expect(nodeSummary({ id: 'p', type: 'partner_sync', flow_id: 'flow_9', op: 'remove' })).toContain('Remove');
+        expect(nodeTypeLabel('partner_sync')).toBe('Audience sync');
         expect(nodeSummary({ id: 'x', type: 'unknown' })).toBe('unknown');
     });
 

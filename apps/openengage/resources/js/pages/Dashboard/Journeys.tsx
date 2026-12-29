@@ -182,17 +182,29 @@ export default function Journeys({ journeys, filters }: Props) {
                 <Button type="submit" variant="outline" size="sm">
                     Filter
                 </Button>
+                {filters?.status ? (
+                    <Button type="button" variant="ghost" size="sm" className="h-8" render={<Link href="/journeys" />}>
+                        Reset
+                    </Button>
+                ) : null}
             </form>
 
             {journeys.data.length === 0 ? (
-                <EmptyState
-                    title="No journeys yet"
-                    message={
-                        canManage
-                            ? 'Create a journey in draft, edit its definition, validate, then activate it.'
-                            : 'No journeys have been created yet.'
-                    }
-                />
+                filters?.status ? (
+                    <EmptyState
+                        title="No journeys match this filter"
+                        message="Adjust the status filter or reset it to see all journeys."
+                    />
+                ) : (
+                    <EmptyState
+                        title="No journeys yet"
+                        message={
+                            canManage
+                                ? 'Create a journey in draft, edit its definition, validate, then publish it.'
+                                : 'No journeys have been created yet.'
+                        }
+                    />
+                )
             ) : (
                 <>
                     <Table>
@@ -202,7 +214,7 @@ export default function Journeys({ journeys, filters }: Props) {
                                 <TableHead scope="col">Name</TableHead>
                                 <TableHead scope="col">Status</TableHead>
                                 <TableHead scope="col">Version</TableHead>
-                                <TableHead scope="col">Active version</TableHead>
+                                <TableHead scope="col">Published revision</TableHead>
                                 <TableHead scope="col">Re-entry</TableHead>
                                 <TableHead scope="col">Updated</TableHead>
                             </TableRow>
@@ -224,12 +236,22 @@ export default function Journeys({ journeys, filters }: Props) {
                                         ) : null}
                                     </TableCell>
                                     <TableCell>
-                                        <StatusBadge value={journey.status} />
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <StatusBadge
+                                                value={journey.status === 'active' ? 'published' : journey.status}
+                                            />
+                                            {journey.active_version != null &&
+                                            journey.version !== journey.active_version ? (
+                                                <Badge variant="secondary">
+                                                    Draft v{journey.version} unpublished
+                                                </Badge>
+                                            ) : null}
+                                        </div>
                                     </TableCell>
                                     <TableCell>{journey.version}</TableCell>
                                     <TableCell>
                                         {journey.active_version != null ? (
-                                            <Badge variant="outline">{journey.active_version}</Badge>
+                                            <Badge variant="outline">v{journey.active_version}</Badge>
                                         ) : (
                                             <span className="text-muted-foreground">—</span>
                                         )}

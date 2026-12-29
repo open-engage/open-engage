@@ -1037,6 +1037,10 @@ CREATE INDEX event_quarantine_expiry_idx ON events.event_quarantine (expires_at)
 --   reconcile   : last evaluation came from the scheduled reconcile
 --   static      : static CSV list or snapshot-to-static (rule IS NULL)
 -- status: active | archived | deleted
+-- membership_origin: dynamic | list | snapshot (runtime ownership semantics;
+--   defaults to dynamic for kind=dynamic, list for static without provenance)
+-- membership_status: pending | ready | failed (materialized membership state)
+-- captured_at: when a static snapshot/list membership was materialized.
 -- Freshness metadata: mode, rule_version, evaluated_at, reconciled_at, freshness_slo.
 -- ----------------------------------------------------------------------------
 CREATE TABLE segments.segment_defs (
@@ -1052,6 +1056,12 @@ CREATE TABLE segments.segment_defs (
                                 CHECK (freshness_slo >= interval '1 second' AND freshness_slo <= interval '1 hour'),
     status         text        NOT NULL DEFAULT 'active'
                                 CHECK (status IN ('active', 'archived', 'deleted')),
+    membership_origin text    NOT NULL DEFAULT 'dynamic'
+                                CHECK (membership_origin IN ('dynamic', 'list', 'snapshot')),
+    membership_status text    NOT NULL DEFAULT 'ready'
+                                CHECK (membership_status IN ('pending', 'ready', 'failed')),
+    captured_at    timestamptz,
+    capture_error  text,
     member_count   bigint      NOT NULL DEFAULT 0 CHECK (member_count >= 0),
     evaluated_at   timestamptz,
     reconciled_at  timestamptz,
@@ -1099,6 +1109,13 @@ CREATE INDEX segment_membership_segment_matched_idx
 CREATE TABLE IF NOT EXISTS segments.sweep_cursor (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     after_user_id text REFERENCES identity.profiles(user_id) ON DELETE SET NULL
+);
+
+-- Monotonic per-user input epoch keyed by a digest of user_id so it can
+-- fence stale reconciliations without retaining erased identifiers.
+CREATE TABLE IF NOT EXISTS segments.segment_user_epochs (
+    user_key   bytea  PRIMARY KEY,
+    generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0)
 );
 
 -- segments.segment_dirty_users
@@ -1172,29 +1189,141 @@ CREATE INDEX segment_runs_running_idx
 
 -- ----------------------------------------------------------------------------
 -- segments.segment_snapshots
--- Owner: apps/api (POST /v1/segments/{segment_id}/snapshot), apps/worker.
--- Copies a dynamic segment's current membership into a static target segment.
+-- Owner: apps/api (POST /v1/segments, POST /v1/segments/{id}/snapshot), apps/worker.
+-- Copies a dynamic segment's current membership or evaluates a rule into a
+-- frozen static target segment. Source id is historical provenance and has no
+-- FK (SOURCE DELETION MUST NOT ERASE TARGET PROVENANCE).
+-- capture_kind: membership | rule
 -- status: pending | running | completed | failed
 -- ----------------------------------------------------------------------------
 CREATE TABLE segments.segment_snapshots (
     snapshot_id      uuid        PRIMARY KEY DEFAULT uuidv7(),
-    segment_id       uuid        NOT NULL,
+    segment_id       uuid,
     target_segment_id uuid       NOT NULL,
-    rule_version     integer     NOT NULL CHECK (rule_version >= 1),
+    rule_version     integer     NOT NULL DEFAULT 1 CHECK (rule_version >= 1),
+    capture_kind     text        NOT NULL DEFAULT 'membership'
+                                  CHECK (capture_kind IN ('membership', 'rule')),
+    source_rule      jsonb       CHECK (source_rule IS NULL OR jsonb_typeof(source_rule) = 'object'),
     status           text        NOT NULL DEFAULT 'pending'
                                   CHECK (status IN ('pending', 'running', 'completed', 'failed')),
     member_count     bigint      NOT NULL DEFAULT 0 CHECK (member_count >= 0),
     started_at       timestamptz NOT NULL DEFAULT now(),
     completed_at     timestamptz,
     error            text,
-    FOREIGN KEY (segment_id)
-        REFERENCES segments.segment_defs (segment_id) ON DELETE CASCADE,
     FOREIGN KEY (target_segment_id)
         REFERENCES segments.segment_defs (segment_id) ON DELETE CASCADE
 );
 
 CREATE INDEX segment_snapshots_segment_time_idx
     ON segments.segment_snapshots (segment_id, started_at DESC);
+CREATE INDEX segment_snapshots_target_idx
+    ON segments.segment_snapshots (target_segment_id, started_at DESC);
+
+-- Canonical identity correction history for static memberships. A merge
+-- moves static membership to the canonical profile; an unmerge restores the
+-- original membership row when that identity becomes active again.
+CREATE TABLE IF NOT EXISTS segments.segment_identity_moves (
+    segment_id uuid NOT NULL REFERENCES segments.segment_defs(segment_id) ON DELETE CASCADE,
+    original_user_id text NOT NULL,
+    canonical_user_id text NOT NULL,
+    target_preexisting boolean NOT NULL DEFAULT false,
+    membership_rule_version integer NOT NULL DEFAULT 1,
+    membership_source text NOT NULL DEFAULT 'snapshot',
+    matched_at timestamptz NOT NULL DEFAULT now(),
+    evaluated_at timestamptz NOT NULL DEFAULT now(),
+    moved_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (segment_id, original_user_id, canonical_user_id)
+);
+
+CREATE OR REPLACE FUNCTION segments.sync_static_identity_move() RETURNS trigger AS $$
+DECLARE
+    moved RECORD;
+    prev_target text;
+    remaining integer;
+    changed_segment uuid;
+BEGIN
+    IF NEW.status = 'merged' AND NEW.merged_into IS NOT NULL AND OLD.status <> 'merged' THEN
+        FOR moved IN
+            SELECT m.segment_id, m.rule_version, m.source, m.matched_at, m.evaluated_at,
+                   EXISTS (SELECT 1 FROM segments.segment_membership t
+                           WHERE t.segment_id = m.segment_id
+                             AND t.user_id = NEW.merged_into) AS target_preexisting
+            FROM segments.segment_membership m
+            JOIN segments.segment_defs d ON d.segment_id = m.segment_id
+            WHERE m.user_id = OLD.user_id AND d.kind = 'static' AND d.status = 'active'
+        LOOP
+            INSERT INTO segments.segment_identity_moves
+                (segment_id, original_user_id, canonical_user_id, target_preexisting,
+                 membership_rule_version, membership_source, matched_at, evaluated_at)
+            VALUES (moved.segment_id, OLD.user_id, NEW.merged_into, moved.target_preexisting,
+                    moved.rule_version, moved.source, moved.matched_at, moved.evaluated_at)
+            ON CONFLICT (segment_id, original_user_id, canonical_user_id) DO UPDATE
+              SET target_preexisting = segments.segment_identity_moves.target_preexisting
+                                       OR EXCLUDED.target_preexisting,
+                  membership_rule_version = EXCLUDED.membership_rule_version,
+                  membership_source = EXCLUDED.membership_source,
+                  matched_at = EXCLUDED.matched_at,
+                  evaluated_at = EXCLUDED.evaluated_at,
+                  moved_at = clock_timestamp();
+            INSERT INTO segments.segment_membership
+                (segment_id, user_id, rule_version, source, matched_at, evaluated_at)
+            VALUES (moved.segment_id, NEW.merged_into, moved.rule_version, moved.source,
+                    moved.matched_at, moved.evaluated_at)
+            ON CONFLICT (segment_id, user_id) DO NOTHING;
+            DELETE FROM segments.segment_membership
+            WHERE segment_id = moved.segment_id AND user_id = OLD.user_id;
+            UPDATE segments.segment_defs d
+            SET member_count = (SELECT count(*) FROM segments.segment_membership m
+                                WHERE m.segment_id = d.segment_id),
+                updated_at = clock_timestamp()
+            WHERE d.segment_id = moved.segment_id;
+        END LOOP;
+        RETURN NEW;
+    END IF;
+    IF NEW.status = 'active' AND OLD.status = 'merged' THEN
+        prev_target := OLD.merged_into;
+        FOR moved IN
+            SELECT * FROM segments.segment_identity_moves
+            WHERE original_user_id = OLD.user_id
+              AND canonical_user_id = prev_target
+        LOOP
+            SELECT count(*) INTO remaining
+            FROM segments.segment_identity_moves im
+            WHERE im.segment_id = moved.segment_id
+              AND im.canonical_user_id = moved.canonical_user_id
+              AND NOT (im.original_user_id = moved.original_user_id
+                       AND im.canonical_user_id = moved.canonical_user_id);
+            IF NOT moved.target_preexisting AND remaining = 0 THEN
+                DELETE FROM segments.segment_membership
+                WHERE segment_id = moved.segment_id AND user_id = moved.canonical_user_id;
+            END IF;
+            INSERT INTO segments.segment_membership
+                (segment_id, user_id, rule_version, source, matched_at, evaluated_at)
+            VALUES (moved.segment_id, moved.original_user_id, moved.membership_rule_version,
+                    moved.membership_source, moved.matched_at, moved.evaluated_at)
+            ON CONFLICT (segment_id, user_id) DO NOTHING;
+            DELETE FROM segments.segment_identity_moves
+            WHERE segment_id = moved.segment_id
+              AND original_user_id = moved.original_user_id
+              AND canonical_user_id = moved.canonical_user_id;
+            UPDATE segments.segment_defs d
+            SET member_count = (SELECT count(*) FROM segments.segment_membership m
+                                WHERE m.segment_id = d.segment_id),
+                updated_at = clock_timestamp()
+            WHERE d.segment_id = moved.segment_id;
+        END LOOP;
+        RETURN NEW;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS profiles_sync_static_identity_move ON identity.profiles;
+CREATE TRIGGER profiles_sync_static_identity_move
+    AFTER UPDATE OF status, merged_into ON identity.profiles
+    FOR EACH ROW
+    WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.merged_into IS DISTINCT FROM NEW.merged_into)
+    EXECUTE FUNCTION segments.sync_static_identity_move();
 
 
 -- ============================================================================
@@ -1531,7 +1660,7 @@ CREATE INDEX journey_goals_journey_time_idx
 -- job_kind vocabulary:
 --   delivery.send | delivery.webhook | journey.advance | segment.reconcile |
 --   segment.snapshot | partition.maintenance | retention.purge | erasure.step |
---   export.csv | import.batch | maintenance.cleanup
+--   export.csv | import.batch | maintenance.cleanup | connector.deliver
 --
 -- status: pending | processing | completed | failed | dead
 --   pending    : queued, claimable when due_at <= clock_timestamp()
@@ -1552,7 +1681,7 @@ CREATE TABLE delivery.jobs (
                               CHECK (kind IN ('delivery.send', 'delivery.webhook', 'journey.advance',
                                                'segment.reconcile', 'segment.snapshot', 'partition.maintenance',
                                                'retention.purge', 'erasure.step', 'export.csv',
-                                               'import.batch', 'maintenance.cleanup')),
+                                               'import.batch', 'maintenance.cleanup', 'connector.deliver')),
     queue        text        NOT NULL DEFAULT 'default' CHECK (char_length(queue) BETWEEN 1 AND 64),
     status       text        NOT NULL DEFAULT 'pending'
                               CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'dead')),
@@ -1828,6 +1957,88 @@ COMMENT ON COLUMN delivery.destinations.signing_secret_ciphertext IS
   'SECURITY: webhook signing secret encrypted under the external/env master key. Never plaintext.';
 
 -- ----------------------------------------------------------------------------
+-- delivery.connector_connections / connector_flows / connector_deliveries
+-- Third-party marketplace: encrypted provider credentials, segment/event
+-- flows and the delivery ledger claimed via delivery.jobs ('connector.deliver').
+-- SECURITY: credentials_ciphertext is AES-GCM ciphertext (12-byte nonce);
+-- payloads store user_id references and non-PII scalars only, never PII.
+-- ----------------------------------------------------------------------------
+CREATE TABLE delivery.connector_connections (
+    connection_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    provider text NOT NULL CHECK (provider IN ('meta','google_ads','google_analytics','tiktok','hubspot','mailchimp','slack')),
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+    status text NOT NULL DEFAULT 'connected' CHECK (status IN ('connected','needs_attention','paused','disconnected')),
+    auth_type text NOT NULL DEFAULT 'token' CHECK (auth_type IN ('oauth','token','api_key','basic')),
+    credentials_ciphertext bytea NOT NULL,
+    credentials_nonce bytea NOT NULL CHECK (octet_length(credentials_nonce) = 12),
+    secret_version integer NOT NULL DEFAULT 1 CHECK (secret_version >= 1),
+    public_config jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(public_config) = 'object'),
+    last_tested_at timestamptz,
+    last_test_status text CHECK (last_test_status IS NULL OR last_test_status IN ('passed','failed')),
+    last_test_error text,
+    last_test_latency_ms integer,
+    health_detail text NOT NULL DEFAULT '',
+    created_by text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX connector_connections_provider_status_idx ON delivery.connector_connections (provider, status);
+
+CREATE TABLE delivery.connector_flows (
+    flow_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    connection_id uuid NOT NULL REFERENCES delivery.connector_connections (connection_id) ON DELETE CASCADE,
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+    kind text NOT NULL CHECK (kind IN ('audience_sync','event_forward','record_sync','notification')),
+    status text NOT NULL DEFAULT 'paused' CHECK (status IN ('active','paused','error')),
+    segment_id uuid REFERENCES segments.segment_defs (segment_id) ON DELETE CASCADE,
+    target jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(target) = 'object'),
+    tested_config_sha256 text,
+    last_run_at timestamptz,
+    last_error text,
+    last_success_at timestamptz,
+    last_success_status text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX connector_flows_connection_status_idx ON delivery.connector_flows (connection_id, status);
+CREATE INDEX connector_flows_segment_idx ON delivery.connector_flows (segment_id) WHERE segment_id IS NOT NULL;
+
+CREATE TABLE delivery.connector_deliveries (
+    delivery_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    flow_id uuid NOT NULL REFERENCES delivery.connector_flows (flow_id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('audience_batch','audience_snapshot','event','record','notification','journey_step')),
+    op text NOT NULL CHECK (op IN ('add','remove','replace','upsert','send')),
+    subject_id text,
+    dedupe_key text NOT NULL CHECK (char_length(dedupe_key) BETWEEN 1 AND 255),
+    payload jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(payload) = 'object'),
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','delivered','partial','failed','dead','cancelled')),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    max_attempts integer NOT NULL DEFAULT 6 CHECK (max_attempts BETWEEN 1 AND 50),
+    due_at timestamptz NOT NULL DEFAULT now(),
+    lease_id uuid,
+    lease_until timestamptz,
+    last_status_code integer,
+    last_error text,
+    provider_ref text,
+    item_count integer NOT NULL DEFAULT 0 CHECK (item_count >= 0),
+    success_count integer NOT NULL DEFAULT 0 CHECK (success_count >= 0),
+    failed_count integer NOT NULL DEFAULT 0 CHECK (failed_count >= 0),
+    failure_summary jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(failure_summary) = 'array'),
+    request_preview jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(request_preview) = 'object'),
+    response_preview jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(response_preview) = 'object'),
+    replay_of uuid,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    delivered_at timestamptz,
+    UNIQUE (flow_id, dedupe_key)
+);
+CREATE INDEX connector_deliveries_created_idx ON delivery.connector_deliveries (created_at DESC, delivery_id DESC);
+CREATE INDEX connector_deliveries_flow_created_idx ON delivery.connector_deliveries (flow_id, created_at DESC, delivery_id DESC);
+CREATE INDEX connector_deliveries_status_due_idx ON delivery.connector_deliveries (status, due_at);
+CREATE INDEX connector_deliveries_snapshot_parent_idx ON delivery.connector_deliveries (flow_id, (payload->>'snapshot_parent')) WHERE payload ? 'snapshot_parent';
+CREATE INDEX connector_jobs_delivery_idx ON delivery.jobs ((payload->>'delivery_id')) WHERE kind='connector.deliver';
+
+-- ----------------------------------------------------------------------------
 -- delivery.templates
 -- Owner: apps/api (/v1/templates, /preview), apps/worker (renderer).
 -- channel: email | sms
@@ -2009,6 +2220,96 @@ CREATE INDEX export_jobs_pending_idx
     ON analytics.export_jobs (status, created_at)
     WHERE status IN ('pending', 'running');
 
+-- Shared readiness contract for API metadata, snapshot guards and scheduled
+-- audience consumers. Pending/dead/failed work is derived from the latest
+-- authoritative terminal outcome rather than orphan run rows.
+CREATE OR REPLACE FUNCTION segments.segment_effective_status(p_segment_id uuid)
+RETURNS text AS $$
+DECLARE
+    v_kind text;
+    v_version integer;
+    v_origin text;
+    v_status text;
+    v_reconciled timestamptz;
+    v_live boolean;
+    v_success timestamptz;
+    v_failure timestamptz;
+    v_dead timestamptz;
+BEGIN
+    SELECT kind, rule_version, membership_origin, membership_status, reconciled_at
+      INTO v_kind, v_version, v_origin, v_status, v_reconciled
+      FROM segments.segment_defs
+     WHERE segment_id = p_segment_id AND status <> 'deleted';
+    IF NOT FOUND THEN
+        RETURN 'failed';
+    END IF;
+    IF v_kind = 'dynamic' THEN
+        SELECT EXISTS (
+            SELECT 1 FROM delivery.jobs
+            WHERE kind='segment.reconcile'
+              AND payload->>'segment_id' = p_segment_id::text
+              AND COALESCE((payload->>'rule_version')::int, v_version) = v_version
+              AND status IN ('pending','processing','failed')
+        ) INTO v_live;
+        IF v_live THEN
+            RETURN 'pending';
+        END IF;
+        SELECT max(COALESCE(completed_at, started_at))
+          INTO v_success
+          FROM segments.segment_runs
+         WHERE segment_id = p_segment_id AND run_type='reconcile'
+           AND rule_version = v_version AND status='completed';
+        IF v_reconciled IS NOT NULL THEN
+            v_success := GREATEST(v_success, v_reconciled);
+        END IF;
+        SELECT max(COALESCE(completed_at, started_at))
+          INTO v_failure
+          FROM segments.segment_runs
+         WHERE segment_id = p_segment_id AND run_type='reconcile'
+           AND rule_version = v_version AND status='failed';
+        SELECT max(COALESCE(dead_lettered_at, updated_at, created_at))
+          INTO v_dead
+          FROM delivery.jobs
+         WHERE kind='segment.reconcile'
+           AND payload->>'segment_id' = p_segment_id::text
+           AND COALESCE((payload->>'rule_version')::int, v_version) = v_version
+           AND status='dead';
+        v_failure := GREATEST(v_failure, v_dead);
+        IF v_failure IS NOT NULL AND (v_success IS NULL OR v_failure > v_success) THEN
+            RETURN 'failed';
+        END IF;
+        IF v_success IS NOT NULL THEN
+            RETURN 'ready';
+        END IF;
+        IF v_status = 'failed' THEN
+            RETURN 'failed';
+        END IF;
+        RETURN 'pending';
+    END IF;
+    SELECT EXISTS (
+        SELECT 1 FROM delivery.jobs
+        WHERE kind='segment.snapshot'
+          AND payload->>'segment_id' = p_segment_id::text
+          AND status IN ('pending','processing','failed')
+    ) INTO v_live;
+    IF v_live THEN
+        RETURN 'pending';
+    END IF;
+    IF v_status = 'ready' THEN
+        RETURN 'ready';
+    END IF;
+    IF v_status = 'failed' OR EXISTS (
+        SELECT 1 FROM delivery.jobs
+        WHERE kind='segment.snapshot'
+          AND payload->>'segment_id' = p_segment_id::text
+          AND status='dead'
+    ) THEN
+        RETURN 'failed';
+    END IF;
+    RETURN 'pending';
+END;
+$$ LANGUAGE plpgsql STABLE;
+
 
 -- ============================================================================
 -- 9. Enum / status vocabulary quick reference (kept in sync with CHECK constraints)
@@ -2062,7 +2363,7 @@ CREATE INDEX export_jobs_pending_idx
 -- delivery.jobs.kind                   : delivery.send, delivery.webhook, journey.advance,
 --                                          segment.reconcile, segment.snapshot, partition.maintenance,
 --                                          retention.purge, erasure.step, export.csv, import.batch,
---                                          maintenance.cleanup
+--                                          maintenance.cleanup, connector.deliver
 -- delivery.jobs.status                 : pending, processing, completed, failed, dead
 -- delivery.send_ledger.channel         : email, sms
 -- delivery.send_ledger.origin          : journey, api, test

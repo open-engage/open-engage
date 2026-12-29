@@ -11,6 +11,21 @@ use serde_json::{Value, json};
 
 const COMPONENT_PROFILES: &str = "Dashboard/Profiles";
 
+/// Parse one profile-timeline RFC 3339 filter. Absent/empty is None;
+/// malformed values are a 422 error rather than silently dropping the filter.
+fn timeline_ts_filter(
+    query: &HashMap<String, String>,
+    name: &str,
+) -> Result<Option<DateTime<Utc>>, String> {
+    match query.get(name) {
+        None => Ok(None),
+        Some(raw) if raw.trim().is_empty() => Ok(None),
+        Some(raw) => DateTime::parse_from_rfc3339(raw.trim())
+            .map(|d| Some(d.with_timezone(&Utc)))
+            .map_err(|_| format!("{name} must be an RFC 3339 date/time.")),
+    }
+}
+
 fn valid_purpose(raw: &str) -> bool {
     let mut chars = raw.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_lowercase())
@@ -319,6 +334,23 @@ pub(super) async fn profile_detail(
         ));
     }
     let query = query_map(&request);
+    let type_filter = query
+        .get("type")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let from = match timeline_ts_filter(&query, "from") {
+        Ok(value) => value,
+        Err(detail) => return Ok(fail(component, &session, 422, "invalid_filter", &detail)),
+    };
+    let to = match timeline_ts_filter(&query, "to") {
+        Ok(value) => value,
+        Err(detail) => return Ok(fail(component, &session, 422, "invalid_filter", &detail)),
+    };
+    let filters = json!({
+        "type": type_filter,
+        "from": query.get("from").map(|v| v.trim()).filter(|v| !v.is_empty()),
+        "to": query.get("to").map(|v| v.trim()).filter(|v| !v.is_empty()),
+    });
     let limit = parse_limit(&query);
     let offset = parse_offset(&query);
     let include_pii =
@@ -401,15 +433,6 @@ pub(super) async fn profile_detail(
     profile["event_count"] = json!(events_total);
 
     // Events (offset-sliced over the storage cursor API).
-    let type_filter = query.get("type").cloned();
-    let from = query
-        .get("from")
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc));
-    let to = query
-        .get("to")
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc));
     let fetch = offset + limit + 1;
     let event_rows = gdb::list_profile_events(
         &mut conn,
@@ -463,7 +486,8 @@ pub(super) async fn profile_detail(
         "history": history,
     });
 
-    // Sends for this profile (signed cursor, first page of the shared query).
+    // Sends for this profile (signed cursor over the shared ledger query).
+    let sends_after = signed_after(svc, &query);
     let send_rows = dstore::list_ledger(
         &svc.pool,
         Some(&params.user_id),
@@ -471,7 +495,7 @@ pub(super) async fn profile_detail(
         None,
         None,
         None,
-        None,
+        sends_after,
         limit + 1,
     )
     .await
@@ -502,6 +526,7 @@ pub(super) async fn profile_detail(
             "events" => events,
             "consents" => consents,
             "sends" => sends,
+            "filters" => filters,
             "active_devices" => active_devices,
             "include_pii" => include_pii,
             "session" => session_json(&session),

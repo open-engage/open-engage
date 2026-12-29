@@ -22,7 +22,7 @@ pub const TX_RETRY_MAX_ATTEMPTS: u32 = 8;
 /// Linear retry backoff step (attempt N waits N * this many milliseconds).
 pub const TX_RETRY_BASE_BACKOFF_MS: u64 = 10;
 
-pub(super) const PII_KEYS: [&str; 10] = [
+pub const PII_KEYS: [&str; 10] = [
     "email",
     "phone",
     "phone_number",

@@ -11,4 +11,5 @@ pub fn routes(route: &mut Router) {
     crate::http::handlers::admin::register_plain(route);
     crate::http::handlers::console_accounts::register(route);
     crate::http::handlers::delivery::register_plain(route);
+    crate::http::handlers::connectors::register_plain(route);
 }

@@ -18,5 +18,6 @@ pub fn routes(route: &mut Router) {
         handlers::imports::register(route);
         handlers::admin::register(route);
         handlers::workflows::register(route);
+        handlers::connectors::register(route);
     });
 }

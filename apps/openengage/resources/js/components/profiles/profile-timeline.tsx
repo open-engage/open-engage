@@ -16,11 +16,12 @@ interface Props {
     events?: PageList<ProfileEvent>;
     consents?: PageList<Consent> & { history?: boolean };
     sends?: PageList<SendRecord>;
+    filters?: { type?: string | null; from?: string | null; to?: string | null };
     canManage: boolean;
     onRecordConsent: () => void;
 }
 
-export function ProfileTimeline({ userId, events, consents, sends, canManage, onRecordConsent }: Props) {
+export function ProfileTimeline({ userId, events, consents, sends, filters, canManage, onRecordConsent }: Props) {
     return (
         <Card className="mt-6">
             <CardHeader>
@@ -42,20 +43,42 @@ export function ProfileTimeline({ userId, events, consents, sends, canManage, on
                             className="mb-4 flex flex-wrap items-end gap-3"
                         >
                             <div className="flex flex-col gap-1">
-                                <Label htmlFor="events-type">type</Label>
-                                <Input id="events-type" name="type" placeholder="event type" className="w-44" />
+                                <Label htmlFor="events-type">Event type</Label>
+                                <Input
+                                    id="events-type"
+                                    name="type"
+                                    defaultValue={filters?.type ?? ''}
+                                    placeholder="e.g. order_completed"
+                                    className="w-44"
+                                />
                             </div>
                             <div className="flex flex-col gap-1">
-                                <Label htmlFor="events-from">from</Label>
-                                <Input id="events-from" name="from" placeholder="RFC 3339" className="w-52" />
+                                <Label htmlFor="events-from">From (UTC)</Label>
+                                <Input
+                                    id="events-from"
+                                    name="from"
+                                    defaultValue={filters?.from ?? ''}
+                                    placeholder="2026-12-29T00:00:00Z"
+                                    className="w-52"
+                                />
                             </div>
                             <div className="flex flex-col gap-1">
-                                <Label htmlFor="events-to">to</Label>
-                                <Input id="events-to" name="to" placeholder="RFC 3339" className="w-52" />
+                                <Label htmlFor="events-to">To (UTC)</Label>
+                                <Input
+                                    id="events-to"
+                                    name="to"
+                                    defaultValue={filters?.to ?? ''}
+                                    placeholder="2026-12-29T23:59:59Z"
+                                    className="w-52"
+                                />
                             </div>
                             <Button type="submit" variant="outline" size="sm">
                                 Filter
                             </Button>
+                            <p className="w-full text-[11px] text-muted-foreground">
+                                Dates use ISO 8601 (RFC 3339), for example 2026-12-29T00:00:00Z. Invalid dates are
+                                rejected and never silently show unfiltered events.
+                            </p>
                         </form>
                         {events && events.data.length > 0 ? (
                             <>
@@ -173,6 +196,7 @@ export function ProfileTimeline({ userId, events, consents, sends, canManage, on
 
                     <TabsContent value="sends">
                         {sends && sends.data.length > 0 ? (
+                            <>
                             <Table>
                                 <TableHeader>
                                     <TableRow>
@@ -204,6 +228,8 @@ export function ProfileTimeline({ userId, events, consents, sends, canManage, on
                                     ))}
                                 </TableBody>
                             </Table>
+                            <NextPage nextCursor={sends.next_cursor} />
+                            </>
                         ) : (
                             <EmptyState title="No sends" message="No messages have been sent to this profile." />
                         )}

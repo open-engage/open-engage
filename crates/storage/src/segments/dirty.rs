@@ -15,14 +15,24 @@ pub async fn upsert_dirty<'e>(
     upsert_dirty_batch(exec, &[user_id], segment_ids, reason).await
 }
 
-pub(crate) async fn upsert_dirty_batch<'e>(
+pub async fn upsert_dirty_batch<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     users: &[&str],
     segment_ids: &[Uuid],
     reason: &str,
 ) -> Result<()> {
+    // Bump durable per-user input epochs in the same statement/transaction.
+    // Epoch rows live independently of dirty rows so consuming a dirty row
+    // can never reset the fence to a reusable value (no ABA).
     sqlx::query(
-        "INSERT INTO segments.segment_dirty_users (user_id, segment_ids, reason) \
+        "WITH bumped AS ( \
+           INSERT INTO segments.segment_user_epochs (user_key, generation) \
+           SELECT sha256(convert_to(u, 'UTF8')), 1 \
+           FROM (SELECT DISTINCT u FROM unnest($1::text[]) u ORDER BY u) s \
+           ON CONFLICT (user_key) DO UPDATE \
+             SET generation = segments.segment_user_epochs.generation + 1 \
+         ) \
+         INSERT INTO segments.segment_dirty_users (user_id, segment_ids, reason) \
          SELECT DISTINCT u, $2::uuid[], $3::text FROM unnest($1::text[]) u ORDER BY u \
          ON CONFLICT (user_id) DO UPDATE SET \
            lease_id = NULL, lease_until = NULL, reason = EXCLUDED.reason, \
@@ -40,6 +50,51 @@ pub(crate) async fn upsert_dirty_batch<'e>(
     .bind(reason)
     .execute(exec)
     .await?;
+    Ok(())
+}
+
+/// Ensure epoch rows exist and lock them in deterministic order. Used by
+/// membership writers and privacy erasure so a write/read contribution cannot
+/// interleave with deletion or a newer input.
+pub async fn lock_user_epochs(conn: &mut sqlx::PgConnection, users: &[String]) -> Result<()> {
+    if users.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO segments.segment_user_epochs (user_key, generation) \
+         SELECT sha256(convert_to(u, 'UTF8')), 0 \
+         FROM (SELECT DISTINCT u FROM unnest($1::text[]) u ORDER BY u) s \
+         ON CONFLICT (user_key) DO NOTHING",
+    )
+    .bind(users)
+    .execute(&mut *conn)
+    .await?;
+    let _: Vec<(Vec<u8>,)> = sqlx::query_as(
+        "SELECT user_key FROM segments.segment_user_epochs \
+         WHERE user_key IN (SELECT sha256(convert_to(u, 'UTF8')) FROM unnest($1::text[]) u) \
+         ORDER BY user_key FOR UPDATE",
+    )
+    .bind(users)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Shared advisory lock serializing static membership publication with the
+/// exclusive lock taken by privacy erasure.
+pub async fn lock_privacy_shared(conn: &mut sqlx::PgConnection) -> Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('segments:membership_privacy',0))",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn lock_privacy_exclusive(conn: &mut sqlx::PgConnection) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('segments:membership_privacy',0))")
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -76,19 +131,30 @@ pub async fn claim_dirty_batch(
         .collect())
 }
 
+pub async fn complete_dirty_reason<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    user_id: &str,
+    lease_id: Uuid,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "DELETE FROM segments.segment_dirty_users \
+         WHERE user_id = $1 AND lease_id = $2 AND lease_until>clock_timestamp() \
+         RETURNING reason",
+    )
+    .bind(user_id)
+    .bind(lease_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
 pub async fn complete_dirty<'e>(
     pool: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     user_id: &str,
     lease_id: Uuid,
 ) -> Result<bool> {
-    let res = sqlx::query(
-        "DELETE FROM segments.segment_dirty_users WHERE user_id = $1 AND lease_id = $2 AND lease_until>clock_timestamp()",
-    )
-    .bind(user_id)
-    .bind(lease_id)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected() > 0)
+    Ok(complete_dirty_reason(pool, user_id, lease_id)
+        .await?
+        .is_some())
 }
 
 pub async fn release_dirty(

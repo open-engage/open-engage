@@ -1051,10 +1051,10 @@ export function ImportCreateDialog({
                                 )}
                             </div>
                         </div>
-                        <details className="border border-border p-3">
-                            <summary className="cursor-pointer text-[13px] font-medium text-foreground">
+                        <section className="border border-border p-3" aria-labelledby="import-run-policy-heading">
+                            <h3 id="import-run-policy-heading" className="text-[13px] font-medium text-foreground">
                                 Run policy (dry-run &amp; real-run options)
-                            </summary>
+                            </h3>
                             <div className="mt-3 flex flex-col gap-4">
                                 <div className="grid grid-cols-1 gap-3 border border-border p-3 sm:grid-cols-2">
                                     <FieldRoot orientation="horizontal" className="items-center gap-2">
@@ -1080,7 +1080,7 @@ export function ImportCreateDialog({
                                                 setCreatedDryRun(null);
                                             }}
                                         />
-                                        <FieldLabel htmlFor="import-allow-errors">allow_errors</FieldLabel>
+                                        <FieldLabel htmlFor="import-allow-errors">allow_errors (continue with invalid rows)</FieldLabel>
                                     </FieldRoot>
                                     <FieldRoot orientation="horizontal" className="items-center gap-2">
                                         <Checkbox
@@ -1202,7 +1202,7 @@ export function ImportCreateDialog({
                                     </div>
                                 ) : null}
                             </div>
-                        </details>
+                        </section>
                     </div>
                 ) : null}
 

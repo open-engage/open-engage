@@ -1,10 +1,27 @@
 use super::types::is_retryable_message;
+
 use super::*;
 use crate::identity as idmod;
 use crate::identity::IdentityKeys;
 use chrono::{Duration, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
+
+#[test]
+fn classified_keys_do_not_bypass_scrubbing_in_deep_import_values() {
+    let mut value = serde_json::json!({"email":"secret","keep":1});
+    for _ in 0..70 {
+        value = serde_json::Value::Array(vec![value]);
+    }
+    for scrubbed in [
+        strip_classified_value(&value),
+        redact_classified_value(&value),
+    ] {
+        let text = scrubbed.to_string();
+        assert!(!text.contains("secret"));
+        assert!(text.contains("keep"));
+    }
+}
 
 fn test_keys(kdl: PgPool) -> IdentityKeys {
     IdentityKeys {
@@ -35,6 +52,43 @@ fn retryable_classification_matches_transient_conflicts() {
     };
     assert!(!fatal.is_retryable());
     assert!(!IngestError::Validation(RecordError::invalid("event", "bad")).is_retryable());
+}
+
+#[test]
+fn classified_walker_strips_and_redacts_at_any_depth() {
+    let value = serde_json::json!({
+        "sku": "SKU-1",
+        "buyer": {"email": "a@b.org", "tier": "gold", "contacts": [{"phone": "+90555", "kind": "mobile"}, {"kind": "work"}]},
+        "Email": "case@x.org",
+        "PHONE_NUMBER": "+1",
+        "tags": ["new", {"ip_address": "1.2.3.4", "label": "vip"}],
+        "count": 3,
+    });
+    assert_eq!(
+        strip_classified_value(&value),
+        serde_json::json!({
+            "sku": "SKU-1",
+            "buyer": {"tier": "gold", "contacts": [{"kind": "mobile"}, {"kind": "work"}]},
+            "tags": ["new", {"label": "vip"}],
+            "count": 3,
+        })
+    );
+    assert_eq!(
+        redact_classified_value(&value),
+        serde_json::json!({
+            "sku": "SKU-1",
+            "buyer": {"email": "[redacted]", "tier": "gold", "contacts": [{"phone": "[redacted]", "kind": "mobile"}, {"kind": "work"}]},
+            "Email": "[redacted]",
+            "PHONE_NUMBER": "[redacted]",
+            "tags": ["new", {"ip_address": "[redacted]", "label": "vip"}],
+            "count": 3,
+        })
+    );
+    // Scalars pass through untouched.
+    assert_eq!(
+        strip_classified_value(&Value::String("x@y.org".into())),
+        Value::String("x@y.org".into())
+    );
 }
 
 #[test]
@@ -555,6 +609,128 @@ async fn strict_schema_violation_quarantines() -> BoxErr {
         )
         .await;
     assert_eq!(leaked, 0);
+    db.teardown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn nested_classified_pii_never_persisted() -> BoxErr {
+    let db = fresh_db().await?;
+    let keys = test_keys(db.pool.clone());
+    let tracked = serde_json::json!({
+        "userId": "u_nested", "event": "order_completed", "messageId": "n-1",
+        "properties": {
+            "sku": "SKU-9",
+            "buyer": {"email": "nested-spy@example.org", "name": "Nested Name", "tier": "gold"},
+            "contacts": [{"phone": "+90 999 888 77 66", "kind": "mobile"}],
+            "note": {"ip": "203.0.113.7", "text": "keep-me"}
+        },
+        "context": {"device": {"ip_address": "198.51.100.9", "type": "web"}}
+    });
+    let ack = ingest_single(&db.pool, &keys, CallType::Track, &tracked).await?;
+    assert_eq!(ack.status, 200);
+    let leaked_event = count(
+        &db.pool,
+        "SELECT count(*) FROM events.events WHERE properties::text LIKE '%nested-spy%' \
+         OR properties::text LIKE '%Nested Name%' OR properties::text LIKE '%999 888%' \
+         OR properties::text LIKE '%203.0.113.7%' OR properties::text LIKE '%198.51.100.9%'",
+    )
+    .await;
+    assert_eq!(
+        leaked_event, 0,
+        "classified values leaked into events.events"
+    );
+    let leaked_signal = count(
+        &db.pool,
+        "SELECT count(*) FROM journeys.journey_signals WHERE payload::text LIKE '%nested-spy%' \
+         OR payload::text LIKE '%Nested Name%' OR payload::text LIKE '%999 888%' \
+         OR payload::text LIKE '%203.0.113.7%' OR payload::text LIKE '%198.51.100.9%'",
+    )
+    .await;
+    assert_eq!(
+        leaked_signal, 0,
+        "classified values leaked into journey signal payload"
+    );
+    // Non-classified nested fields survive; context ip never reaches the event.
+    let kept = count(
+        &db.pool,
+        "SELECT count(*) FROM events.events WHERE properties::text LIKE '%gold%' \
+         AND properties::text LIKE '%mobile%' AND properties::text LIKE '%keep-me%' \
+         AND properties::text LIKE '%SKU-9%'",
+    )
+    .await;
+    assert_eq!(kept, 1);
+    // Nested classified values are dropped, not promoted: no vault row for the
+    // track (no top-level classified keys, and nested email must not vault).
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM identity.pii_vault").await,
+        0
+    );
+
+    // Identify traits: nested classified keys stripped from profile attributes,
+    // while top-level trait routing (vault/identifier) is unchanged.
+    let identified = serde_json::json!({
+        "userId": "u_nested", "messageId": "n-2",
+        "traits": {
+            "country": "TR",
+            "profile": {"email": "trait-spy@example.org", "first_name": "Trait", "plan": "pro"}
+        }
+    });
+    let ack2 = ingest_single(&db.pool, &keys, CallType::Identify, &identified).await?;
+    let view = idmod::get_profile_view(&db.pool, &keys, &ack2.user_id, false, None).await?;
+    let attrs_text = view.attributes.to_string();
+    assert!(
+        !attrs_text.contains("trait-spy"),
+        "nested trait email persisted: {attrs_text}"
+    );
+    assert!(
+        attrs_text.contains("\"plan\":\"pro\""),
+        "non-classified trait lost: {attrs_text}"
+    );
+    assert!(attrs_text.contains("\"country\":\"TR\""));
+    db.teardown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn quarantine_redacts_nested_classified_values() -> BoxErr {
+    let db = fresh_db().await?;
+    let keys = test_keys(db.pool.clone());
+    sqlx::query(
+        "INSERT INTO events.event_schemas (event_type, version, json_schema, mode, status) \
+             VALUES ('order_completed', 1, $1, 'strict', 'active')",
+    )
+    .bind(serde_json::json!({
+        "type": "object",
+        "required": ["order_id"],
+        "properties": {"order_id": {"type": "string"}}
+    }))
+    .execute(&db.pool)
+    .await?;
+    let invalid = serde_json::json!({
+        "userId": "u_q", "event": "order_completed", "messageId": "q-1",
+        "properties": {
+            "order_id": 42,
+            "buyer": {"email": "quarantine-spy@example.org", "tier": "gold"},
+            "contacts": [{"phone": "+90 111 222 33 44"}]
+        }
+    });
+    let bad = ingest_single(&db.pool, &keys, CallType::Track, &invalid).await?;
+    assert_eq!(bad.status, 202);
+    let leaked = count(
+        &db.pool,
+        "SELECT count(*) FROM events.event_quarantine WHERE payload_redacted::text LIKE '%quarantine-spy%' \
+         OR payload_redacted::text LIKE '%111 222%'",
+    )
+    .await;
+    assert_eq!(leaked, 0);
+    let redacted = count(
+        &db.pool,
+        "SELECT count(*) FROM events.event_quarantine WHERE payload_redacted::text LIKE '%[redacted]%' \
+         AND payload_redacted::text LIKE '%gold%' AND payload_redacted::text LIKE '%42%'",
+    )
+    .await;
+    assert_eq!(redacted, 1);
     db.teardown().await?;
     Ok(())
 }

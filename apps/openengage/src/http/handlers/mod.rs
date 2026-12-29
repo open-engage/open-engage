@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod common;
+pub mod connectors;
 pub mod console_accounts;
 pub mod dashboard;
 pub mod delivery;

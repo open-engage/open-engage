@@ -21,13 +21,14 @@ async fn process_dirty_user(
     let affected: Vec<_> = segments
         .iter()
         .filter(|s| dirty.segment_ids.is_empty() || dirty.segment_ids.contains(&s.segment_id))
+        .filter(|s| s.membership_origin == "dynamic")
         .filter_map(|s| s.rule.as_ref().map(|r| (s, r)))
         .collect();
     let mut evaluations = Vec::with_capacity(affected.len());
     if !affected.is_empty() {
         let preds: Vec<_> = affected
             .iter()
-            .flat_map(|(_, r)| collect_event_preds(r))
+            .flat_map(|(_, rule)| collect_event_preds(rule))
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
@@ -49,6 +50,7 @@ async fn process_dirty_user(
                     .attributes
                     .as_ref()
                     .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents)),
+                expected_epoch: (dirty.reason != "absence_sweep").then_some(row.epoch),
             });
         }
     }
@@ -56,26 +58,32 @@ async fn process_dirty_user(
     Ok(())
 }
 
-/// Full-set recompute for one segment in keyset batches. Returns
-/// (users_evaluated, added, removed, final_count).
-pub async fn reconcile_segment(
+struct ReconcileRunOutcome {
+    evaluated: i32,
+    added: i32,
+    removed: i32,
+    member_count: i64,
+    finish: store::ReconcileFinish,
+}
+
+async fn reconcile_with_claim(
     pool: &PgPool,
     segment_id: Uuid,
     run_id: Option<Uuid>,
-) -> Result<(i32, i32, i32, i64)> {
+    claim: Option<store::JobClaim>,
+) -> Result<ReconcileRunOutcome> {
     let seg = store::get_segment(pool, segment_id)
         .await?
         .ok_or_else(|| EngineError::NotFound("segment not found".into()))?;
+    if seg.kind != "dynamic" || seg.membership_origin != "dynamic" {
+        return Err(EngineError::Conflict(
+            "segment_not_dynamic: only dynamic segments can be reconciled".into(),
+        ));
+    }
     let run = match run_id {
         Some(id) => id,
         None => store::create_run(pool, segment_id, "reconcile", seg.rule_version).await?,
     };
-    if seg.kind != "dynamic" {
-        let count = store::count_members(pool, segment_id).await?;
-        store::complete_run(pool, run, 0, 0, 0, count).await?;
-        store::mark_reconciled(pool, segment_id, count).await?;
-        return Ok((0, 0, 0, count));
-    }
     let rule = seg
         .rule
         .as_ref()
@@ -85,6 +93,17 @@ pub async fn reconcile_segment(
     let (mut evaluated, mut added, mut removed) = (0i32, 0i32, 0i32);
     let mut after: Option<String> = None;
     loop {
+        if let Some(claim) = claim {
+            if !store::renew_job_lease(pool, claim).await? {
+                return Ok(ReconcileRunOutcome {
+                    evaluated,
+                    added,
+                    removed,
+                    member_count: 0,
+                    finish: store::ReconcileFinish::ClaimLost,
+                });
+            }
+        }
         let batch = store::evaluation_inputs(
             pool,
             store::Candidates::Reconcile {
@@ -110,53 +129,175 @@ pub async fn reconcile_segment(
                     .attributes
                     .as_ref()
                     .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents)),
+                expected_epoch: Some(row.epoch),
             });
         }
-        let (entered, exited) = store::apply_evaluations(pool, &evaluations, None).await?;
+        let applied = if let Some(claim) = claim {
+            match store::apply_evaluations_for_job(pool, &evaluations, claim).await? {
+                Some(result) => result,
+                None => {
+                    return Ok(ReconcileRunOutcome {
+                        evaluated,
+                        added,
+                        removed,
+                        member_count: 0,
+                        finish: store::ReconcileFinish::ClaimLost,
+                    });
+                }
+            }
+        } else {
+            store::apply_evaluations(pool, &evaluations, None).await?
+        };
         evaluated += batch.len() as i32;
-        added += entered;
-        removed += exited;
+        added += applied.0;
+        removed += applied.1;
         if last {
             break;
         }
     }
-    let count = store::count_members(pool, segment_id).await?;
-    store::complete_run(pool, run, evaluated, added, removed, count).await?;
-    store::mark_reconciled(pool, segment_id, count).await?;
-    Ok((evaluated, added, removed, count))
+    let finish = store::finalize_reconcile_success(
+        pool,
+        segment_id,
+        seg.rule_version,
+        run,
+        evaluated,
+        added,
+        removed,
+        claim,
+    )
+    .await?;
+    let member_count = match finish {
+        store::ReconcileFinish::Completed { member_count } => member_count,
+        _ => 0,
+    };
+    Ok(ReconcileRunOutcome {
+        evaluated,
+        added,
+        removed,
+        member_count,
+        finish,
+    })
+}
+
+/// Full-set recompute for one segment in keyset batches. Returns
+/// (users_evaluated, added, removed, final_count). Direct callers have no job
+/// claim; the worker uses the claimed path with renewal/fencing.
+pub async fn reconcile_segment(
+    pool: &PgPool,
+    segment_id: Uuid,
+    run_id: Option<Uuid>,
+) -> Result<(i32, i32, i32, i64)> {
+    let outcome = reconcile_with_claim(pool, segment_id, run_id, None).await?;
+    Ok((
+        outcome.evaluated,
+        outcome.added,
+        outcome.removed,
+        outcome.member_count,
+    ))
 }
 
 async fn process_reconcile_jobs(pool: &PgPool) -> Result<()> {
     let lease = Uuid::now_v7();
     let jobs = store::claim_jobs(pool, "segment.reconcile", lease, 5).await?;
     for job in jobs {
+        let claim = store::JobClaim {
+            job_id: job.job_id,
+            lease_id: lease,
+        };
         let segment_id = job
             .payload
             .get("segment_id")
             .and_then(Value::as_str)
             .and_then(|s| s.parse::<Uuid>().ok());
-        let run_id = job
+        let mut run_id = job
             .payload
             .get("run_id")
             .and_then(Value::as_str)
             .and_then(|s| s.parse::<Uuid>().ok());
-        let outcome = match segment_id {
-            Some(id) => reconcile_segment(pool, id, run_id).await,
-            None => Err(EngineError::InvalidInput(
-                "reconcile job missing segment_id".into(),
-            )),
+        let payload_version = job
+            .payload
+            .get("rule_version")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok());
+        let Some(segment_id) = segment_id else {
+            let _ =
+                store::fail_job(pool, job.job_id, lease, "reconcile job missing segment_id").await;
+            continue;
         };
-        match outcome {
-            Ok(_) => {
-                if !store::complete_job(pool, job.job_id, lease, None).await? {
-                    tracing::warn!(job_id=%job.job_id,"segment job lost its lease");
+        let seg = match store::get_segment(pool, segment_id).await {
+            Ok(seg) => seg,
+            Err(error) => {
+                let _ = store::fail_job(pool, job.job_id, lease, &error.to_string()).await;
+                continue;
+            }
+        };
+        let Some(seg) = seg else {
+            let version = payload_version.unwrap_or(1);
+            let _ = store::finalize_reconcile_success(
+                pool,
+                segment_id,
+                version,
+                run_id.unwrap_or_else(Uuid::now_v7),
+                0,
+                0,
+                0,
+                Some(claim),
+            )
+            .await?;
+            continue;
+        };
+        let version = payload_version.unwrap_or(seg.rule_version);
+        if run_id.is_none() {
+            match store::bind_job_run(pool, claim, segment_id, version).await? {
+                Some(bound) => run_id = Some(bound),
+                None => {
+                    tracing::warn!(job_id=%job.job_id, "reconcile claim lost before binding run");
+                    continue;
                 }
             }
-            Err(e) => {
-                if let Some(rid) = run_id {
-                    store::fail_run(pool, rid, &e.to_string()).await?;
+        }
+        if seg.kind != "dynamic"
+            || seg.membership_origin != "dynamic"
+            || version != seg.rule_version
+        {
+            let Some(bound_run) = run_id else {
+                continue;
+            };
+            let _ = store::finalize_reconcile_success(
+                pool,
+                segment_id,
+                version,
+                bound_run,
+                0,
+                0,
+                0,
+                Some(claim),
+            )
+            .await?;
+            continue;
+        }
+        let _ = store::settle_orphan_reconcile_runs(pool, segment_id, version, run_id).await?;
+        match reconcile_with_claim(pool, segment_id, run_id, Some(claim)).await {
+            Ok(outcome) => match outcome.finish {
+                store::ReconcileFinish::Completed { .. } => {}
+                store::ReconcileFinish::Superseded => {}
+                store::ReconcileFinish::ClaimLost => {
+                    tracing::warn!(job_id=%job.job_id, "reconcile job lost its lease");
                 }
-                store::fail_job(pool, job.job_id, lease, &e.to_string()).await?;
+            },
+            Err(error) => {
+                let owned = store::fail_reconcile_attempt(
+                    pool,
+                    claim,
+                    segment_id,
+                    version,
+                    run_id,
+                    &error.to_string(),
+                )
+                .await?;
+                if !owned {
+                    tracing::warn!(job_id=%job.job_id, "reconcile error ignored after lease loss");
+                }
             }
         }
     }
@@ -183,6 +324,7 @@ pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
         }
     }
     process_reconcile_jobs(pool).await?;
+    super::capture::process_snapshot_jobs(pool).await?;
     process_export_jobs(pool, cfg).await?;
     Ok(())
 }

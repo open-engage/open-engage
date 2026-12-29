@@ -1,6 +1,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Map, Value};
 
+use super::types::PII_KEYS;
 use super::*;
 
 pub struct ParsedCall {
@@ -420,4 +421,44 @@ fn json_kind(v: &Value) -> &'static str {
         Value::Array(_) => "array",
         Value::Object(_) => "object",
     }
+}
+
+pub fn is_classified_key(key: &str) -> bool {
+    PII_KEYS
+        .iter()
+        .any(|classified| key.eq_ignore_ascii_case(classified))
+}
+
+/// Import values may be deeper than the HTTP envelope limit. Visit every
+/// object and array without promoting a nested identity to the profile vault.
+fn sanitize_classified(value: &Value, redact: bool) -> Value {
+    let mut result = value.clone();
+    let mut pending = vec![&mut result];
+    while let Some(node) = pending.pop() {
+        match node {
+            Value::Object(map) => {
+                map.retain(|key, value| {
+                    if !is_classified_key(key) {
+                        return true;
+                    }
+                    if redact {
+                        *value = Value::String("[redacted]".into());
+                    }
+                    redact
+                });
+                pending.extend(map.values_mut());
+            }
+            Value::Array(items) => pending.extend(items.iter_mut()),
+            _ => {}
+        }
+    }
+    result
+}
+
+pub fn strip_classified_value(value: &Value) -> Value {
+    sanitize_classified(value, false)
+}
+
+pub fn redact_classified_value(value: &Value) -> Value {
+    sanitize_classified(value, true)
 }

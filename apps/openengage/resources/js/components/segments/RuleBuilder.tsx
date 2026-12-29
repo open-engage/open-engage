@@ -15,6 +15,8 @@ import {
     COMMON_EVENTS,
     CONSENT_CHANNELS,
     CONSENT_STATUSES,
+    EVENT_FILTER_OPERATORS,
+    EVENT_FILTER_VALUE_TYPES,
     EVENT_OPERATORS,
     RULE_LIMITS,
     WINDOW_UNITS,
@@ -24,6 +26,7 @@ import {
     newAttribute,
     newConsent,
     newEvent,
+    newEventFilter,
     newGroup,
     removeNode,
 } from '../../lib/segmentRule/model';
@@ -36,9 +39,13 @@ import type {
     ConsentStatus,
     DraftNode,
     EventDraft,
+    EventFilterDraft,
+    EventFilterOp,
+    EventFilterValueType,
     GroupDraft,
     RuleIssue,
     RuleIssueField,
+    SegmentCatalog,
 } from '../../lib/segmentRule/model';
 import {
     appendToSection,
@@ -58,6 +65,8 @@ interface BuilderContext {
     stats: { nodes: number; attributes: number; events: number };
     attributeListId: string;
     eventListId: string;
+    catalog: SegmentCatalog | null;
+    retentionDays?: number;
     onChange: (next: GroupDraft) => void;
 }
 
@@ -66,6 +75,8 @@ export interface RuleBuilderProps {
     onChange: (next: GroupDraft) => void;
     issues?: RuleIssue[];
     disabled?: boolean;
+    catalog?: SegmentCatalog | null;
+    retentionDays?: number;
 }
 
 function SegmentedToggle<T extends string>({
@@ -474,6 +485,183 @@ function AttributeRow({ node, ctx }: { node: AttributeDraft; ctx: BuilderContext
     );
 }
 
+function EventFilterRow({
+    filter,
+    index,
+    propertyListId,
+    describedBy,
+    filterInvalid,
+    disabled,
+    onUpdate,
+    onRemove,
+}: {
+    filter: EventFilterDraft;
+    index: number;
+    propertyListId: string;
+    describedBy?: string;
+    filterInvalid?: boolean;
+    disabled: boolean;
+    onUpdate: (patch: Partial<EventFilterDraft>) => void;
+    onRemove: () => void;
+}) {
+    const operator = EVENT_FILTER_OPERATORS.find((entry) => entry.value === filter.op);
+    const operatorKind = operator?.valueKind ?? 'typed';
+    const changeOperator = (nextOp: EventFilterOp) => {
+        const nextKind = EVENT_FILTER_OPERATORS.find((entry) => entry.value === nextOp)?.valueKind ?? 'typed';
+        if (nextKind === 'boolean') {
+            onUpdate({ op: nextOp, valueType: 'boolean', value: filter.value === 'false' ? 'false' : 'true' });
+            return;
+        }
+        if (nextKind === 'number') {
+            onUpdate({ op: nextOp, valueType: 'number', value: filter.valueType === 'number' ? filter.value : '' });
+            return;
+        }
+        onUpdate({ op: nextOp });
+    };
+    const valueControl = () => {
+        if (operatorKind === 'boolean' || (operatorKind === 'typed' && filter.valueType === 'boolean')) {
+            return (
+                <MiniField label="Value" htmlFor={`${filter.id}-value`} className="w-36">
+                    <Select
+                        id={`${filter.id}-value`}
+                        value={filter.value === 'false' ? 'false' : 'true'}
+                        onValueChange={(value) => onUpdate({ value: value ?? '' })}
+                        disabled={disabled}
+                        items={
+                            operatorKind === 'boolean'
+                                ? { true: 'exists (present)', false: 'does not exist (missing)' }
+                                : { true: 'true', false: 'false' }
+                        }
+                    >
+                        <SelectTrigger className="w-full" aria-label={`Filter ${index + 1} value`}>
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            {operatorKind === 'boolean' ? (
+                                <>
+                                    <SelectItem value="true">exists (present)</SelectItem>
+                                    <SelectItem value="false">does not exist (missing)</SelectItem>
+                                </>
+                            ) : (
+                                <>
+                                    <SelectItem value="true">true</SelectItem>
+                                    <SelectItem value="false">false</SelectItem>
+                                </>
+                            )}
+                        </SelectContent>
+                    </Select>
+                </MiniField>
+            );
+        }
+        if (operatorKind === 'number' || (operatorKind === 'typed' && filter.valueType === 'number')) {
+            return (
+                <MiniField label="Value" htmlFor={`${filter.id}-value`} className="min-w-28 flex-1">
+                    <Input
+                        id={`${filter.id}-value`}
+                        type="number"
+                        step="any"
+                        value={filter.value}
+                        onChange={(event) => onUpdate({ value: event.target.value })}
+                        placeholder="e.g. 100"
+                        disabled={disabled}
+                        aria-label={`Filter ${index + 1} value`}
+                        aria-invalid={filterInvalid}
+                        aria-describedby={describedBy}
+                    />
+                </MiniField>
+            );
+        }
+        return (
+            <MiniField label="Value" htmlFor={`${filter.id}-value`} className="min-w-28 flex-1">
+                <Input
+                    id={`${filter.id}-value`}
+                    value={filter.value}
+                    onChange={(event) => onUpdate({ value: event.target.value })}
+                    placeholder="e.g. USD"
+                    maxLength={1024}
+                    disabled={disabled}
+                    aria-label={`Filter ${index + 1} value`}
+                    aria-invalid={filterInvalid}
+                    aria-describedby={describedBy}
+                />
+            </MiniField>
+        );
+    };
+    return (
+        <li className="flex flex-wrap items-end gap-2">
+            <MiniField label="Property" htmlFor={`${filter.id}-property`} className="min-w-32 flex-1">
+                <Input
+                    id={`${filter.id}-property`}
+                    list={propertyListId}
+                    value={filter.property}
+                    onChange={(event) => onUpdate({ property: event.target.value })}
+                    placeholder="Property: currency"
+                    maxLength={128}
+                    disabled={disabled}
+                    aria-label={`Filter ${index + 1} property`}
+                    aria-invalid={filterInvalid}
+                    aria-describedby={describedBy}
+                    className="font-mono text-xs"
+                />
+            </MiniField>
+            <MiniField label="Operator" htmlFor={`${filter.id}-op`} className="w-36">
+                <Select
+                    id={`${filter.id}-op`}
+                    value={filter.op}
+                    onValueChange={(value) => changeOperator(value as EventFilterOp)}
+                    disabled={disabled}
+                    items={Object.fromEntries(EVENT_FILTER_OPERATORS.map((entry) => [entry.value, entry.label]))}
+                >
+                    <SelectTrigger className="w-full" aria-label={`Filter ${index + 1} operator`}>
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        {EVENT_FILTER_OPERATORS.map((entry) => (
+                            <SelectItem key={entry.value} value={entry.value}>
+                                {entry.label}
+                            </SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+            </MiniField>
+            {operatorKind === 'typed' ? (
+                <MiniField label="Type" htmlFor={`${filter.id}-type`} className="w-24">
+                    <Select
+                        id={`${filter.id}-type`}
+                        value={filter.valueType}
+                        onValueChange={(value) => onUpdate({ valueType: value as EventFilterValueType })}
+                        disabled={disabled}
+                        items={Object.fromEntries(EVENT_FILTER_VALUE_TYPES.map((option) => [option.value, option.label]))}
+                    >
+                        <SelectTrigger className="w-full" aria-label={`Filter ${index + 1} value type`}>
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            {EVENT_FILTER_VALUE_TYPES.map((option) => (
+                                <SelectItem key={option.value} value={option.value}>
+                                    {option.label}
+                                </SelectItem>
+                            ))}
+                        </SelectContent>
+                    </Select>
+                </MiniField>
+            ) : null}
+            {valueControl()}
+            <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="shrink-0 text-muted-foreground hover:text-destructive"
+                aria-label={`Remove filter ${index + 1}`}
+                disabled={disabled}
+                onClick={onRemove}
+            >
+                <TrashIcon aria-hidden="true" />
+            </Button>
+        </li>
+    );
+}
+
 function EventRow({ node, ctx }: { node: EventDraft; ctx: BuilderContext }) {
     const issues = issuesFor(ctx.issues, node.id);
     const update = (patch: Partial<EventDraft>) => {
@@ -485,8 +673,17 @@ function EventRow({ node, ctx }: { node: EventDraft; ctx: BuilderContext }) {
     };
     const describedBy = issues.length > 0 ? `${node.id}-issues` : undefined;
     const invalid = (field: RuleIssueField) => hasIssue(ctx.issues, node.id, field) || undefined;
+    const propertyListId = `${node.id}-filter-properties`;
+    const observed = ctx.catalog?.properties[node.event.trim()];
+    const eventProperties = Array.isArray(observed) ? observed : [];
+    const atFilterLimit = node.filters.length >= RULE_LIMITS.maxEventFilters;
+    const updateFilter = (filterId: string, patch: Partial<EventFilterDraft>) =>
+        update({
+            filters: node.filters.map((filter) => (filter.id === filterId ? { ...filter, ...patch } : filter)),
+        });
 
     return (
+      <div className="flex min-w-0 flex-col gap-2">
         <RowShell
             kind="event"
             nodeId={node.id}
@@ -582,6 +779,59 @@ function EventRow({ node, ctx }: { node: EventDraft; ctx: BuilderContext }) {
                 </div>
             </MiniField>
         </RowShell>
+        <div className="border bg-surface/60 p-2" aria-label={`Property filters for ${node.event.trim() || 'event'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+                    Filter properties
+                </p>
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={ctx.disabled || atFilterLimit}
+                    title={atFilterLimit ? `At most ${RULE_LIMITS.maxEventFilters} filters per event.` : undefined}
+                    onClick={() => update({ filters: [...node.filters, newEventFilter()] })}
+                >
+                    <PlusIcon data-icon="inline-start" aria-hidden="true" /> Add filter
+                </Button>
+            </div>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+                Every filter must match on the same occurrence. Only occurrences passing all filters are counted.
+            </p>
+            {ctx.catalog ? (
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Property suggestions are sampled from retained events and may not be exhaustive; type any
+                    property name.
+                </p>
+            ) : null}
+            <datalist id={propertyListId}>
+                {eventProperties.map((property) => (
+                    <option key={property} value={property} />
+                ))}
+            </datalist>
+            {node.filters.length === 0 ? (
+                <p className="mt-2 text-[11px] text-muted-foreground">No property filters — every occurrence counts.</p>
+            ) : (
+                <ul className="mt-2 flex flex-col gap-2">
+                    {node.filters.map((filter, index) => (
+                        <EventFilterRow
+                            key={filter.id}
+                            filter={filter}
+                            index={index}
+                            propertyListId={propertyListId}
+                            describedBy={describedBy}
+                            filterInvalid={invalid('filters')}
+                            disabled={ctx.disabled}
+                            onUpdate={(patch) => updateFilter(filter.id, patch)}
+                            onRemove={() =>
+                                update({ filters: node.filters.filter((entry) => entry.id !== filter.id) })
+                            }
+                        />
+                    ))}
+                </ul>
+            )}
+        </div>
+      </div>
     );
 }
 
@@ -1097,7 +1347,14 @@ function RootUnified({ root, ctx }: { root: GroupDraft; ctx: BuilderContext }) {
 }
 
 /** Visual query builder for Segment Rule IR v1. */
-export function RuleBuilder({ root, onChange, issues = [], disabled = false }: RuleBuilderProps) {
+export function RuleBuilder({
+    root,
+    onChange,
+    issues = [],
+    disabled = false,
+    catalog = null,
+    retentionDays,
+}: RuleBuilderProps) {
     const listId = React.useId();
     const attributeListId = `${listId}-attributes`;
     const eventListId = `${listId}-events`;
@@ -1109,23 +1366,39 @@ export function RuleBuilder({ root, onChange, issues = [], disabled = false }: R
         stats,
         attributeListId,
         eventListId,
+        catalog,
+        retentionDays,
         onChange,
     };
     const sectioned = detectSections(root) !== null;
+    const attributeSuggestions = catalog && catalog.attributes.length > 0 ? catalog.attributes : COMMON_ATTRIBUTES;
+    const eventSuggestions = catalog && catalog.events.length > 0 ? catalog.events : COMMON_EVENTS;
 
     return (
         <div className="flex flex-col gap-2">
             <datalist id={attributeListId}>
-                {COMMON_ATTRIBUTES.map((attribute) => (
+                {attributeSuggestions.map((attribute) => (
                     <option key={attribute} value={attribute} />
                 ))}
             </datalist>
             <datalist id={eventListId}>
-                {COMMON_EVENTS.map((event) => (
+                {eventSuggestions.map((event) => (
                     <option key={event} value={event} />
                 ))}
             </datalist>
             {sectioned ? <RootSections root={root} ctx={ctx} /> : <RootUnified root={root} ctx={ctx} />}
+            <p className="text-xs text-muted-foreground">
+                {catalog?.attributes.length && catalog.events.length
+                    ? 'Suggestions come from a sample of active profiles and recent events.'
+                    : 'When no fields are available, suggestions show examples.'}
+                {' '}You can also type a custom name.
+            </p>
+            {retentionDays !== undefined ? (
+                <p className="text-[11px] text-muted-foreground">
+                    Event windows are limited to the {retentionDays}-day event retention. Expiry is checked
+                    periodically; event-driven updates apply as data changes.
+                </p>
+            ) : null}
             <p className="text-[11px] text-muted-foreground">
                 {stats.nodes} of {RULE_LIMITS.maxNodes} nodes · {stats.attributes} of{' '}
                 {RULE_LIMITS.maxAttributePredicates} attribute conditions · {stats.events} of{' '}

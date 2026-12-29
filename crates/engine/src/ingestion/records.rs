@@ -14,8 +14,9 @@ use super::*;
 // ---------------------------------------------------------------- record pipeline
 
 fn extract_pii(map: &Map<String, Value>, into: &mut Map<String, Value>) -> Map<String, Value> {
-    // Returns the map with PII-classified top-level keys removed (values
-    // routed to `into` by their canonical lower-case key).
+    // Top-level classified keys keep the existing vault routing (values moved
+    // to `into` by canonical lower-case key). Classified keys nested inside
+    // the remaining values are stripped recursively and never promoted.
     let mut kept = Map::new();
     for (k, v) in map {
         let lower = k.to_lowercase();
@@ -27,25 +28,16 @@ fn extract_pii(map: &Map<String, Value>, into: &mut Map<String, Value>) -> Map<S
             };
             into.insert(canonical.to_string(), v.clone());
         } else {
-            kept.insert(k.clone(), v.clone());
+            kept.insert(k.clone(), strip_classified_value(v));
         }
     }
     kept
 }
 
 fn redact(map: &Map<String, Value>) -> Value {
-    let mut out = Map::new();
-    for (k, v) in map {
-        match PII_KEYS.contains(&k.to_lowercase().as_str()) {
-            true => {
-                out.insert(k.clone(), Value::String("[redacted]".to_string()));
-            }
-            false => {
-                out.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    Value::Object(out)
+    // Quarantine payloads keep their shape: classified values are replaced
+    // with "[redacted]" at any depth, non-classified fields preserved.
+    redact_classified_value(&Value::Object(map.clone()))
 }
 
 fn event_type_of(parsed: &ParsedCall) -> Option<String> {

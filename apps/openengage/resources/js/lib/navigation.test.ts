@@ -33,6 +33,9 @@ describe('navigation helpers', () => {
     });
 
     it('filters quick actions and pages by label or keywords', () => {
+        expect(activeNavItem('/console/integrations')?.href).toBe('/integrations');
+        expect(filterCommands('marketplace').pages.map((item) => item.href)).toEqual(['/integrations']);
+        expect(filterCommands('').pages.filter((item) => item.tab === 'limits')).toHaveLength(1);
         const result = filterCommands('segment');
         expect(result.actions.map((item) => item.label)).toContain('New segment');
         expect(result.pages.map((item) => item.href)).toContain('/segments');

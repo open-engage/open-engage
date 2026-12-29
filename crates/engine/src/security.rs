@@ -8,6 +8,7 @@ mod audit;
 mod crypto;
 mod dsar;
 mod erasure;
+mod erasure_connectors;
 mod model;
 mod retention;
 mod runtime;

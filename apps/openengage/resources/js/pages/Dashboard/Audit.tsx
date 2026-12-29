@@ -7,19 +7,20 @@ import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
 import type { ApiErrorInfo } from '../../lib/api';
 import { usePermissions } from '../../lib/session';
-import type { AuditRow, AuditVerifyResult, PageList, SessionInfo } from '../../lib/types';
+import type { AuditRow, AuditVerifyResult, ErrorInfo, PageList, SessionInfo } from '../../lib/types';
 import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
-import { EmptyState, FilterPanel, JsonView, NextPage, PageHeader, ShortId, Ts } from '../../components/shared';
+import { EmptyState, ErrorState, FilterPanel, JsonView, NextPage, PageHeader, ShortId, Ts } from '../../components/shared';
 
 interface Props {
     audit: PageList<AuditRow>;
     filters?: Record<string, string | null>;
     session?: SessionInfo;
+    error?: ErrorInfo;
 }
 
 function subjectHref(row: AuditRow): string | undefined {
@@ -42,7 +43,7 @@ function subjectHref(row: AuditRow): string | undefined {
     }
 }
 
-export default function Audit({ audit, filters }: Props) {
+export default function Audit({ audit, filters, error }: Props) {
     const { csrf, role } = usePermissions();
     const isOwner = role === 'owner';
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set());
@@ -81,7 +82,7 @@ export default function Audit({ audit, filters }: Props) {
             <Head title="Audit" />
             <PageHeader
                 title="Audit Log"
-                description="Hash-chained audit entries. Payloads are contractually non-PII, and filters map directly to the audit query params."
+                description="Review account activity by actor, resource or date. Owners can verify the audit chain."
             >
                 {isOwner ? (
                     <Button
@@ -94,8 +95,12 @@ export default function Audit({ audit, filters }: Props) {
                         <ShieldCheckIcon data-icon="inline-start" aria-hidden="true" />
                         {verifyBusy ? 'Verifying…' : verifyResult ? 'Verify again' : 'Verify chain'}
                     </Button>
-                ) : null}
+                ) : (
+                    <span className="text-xs text-muted-foreground">Chain verification requires the Owner role.</span>
+                )}
             </PageHeader>
+
+            {error ? <ErrorState error={error} /> : null}
 
             {verifyError ? (
                 <Alert variant="destructive" className="mb-4">
@@ -128,12 +133,12 @@ export default function Audit({ audit, filters }: Props) {
                 <form method="get" action="/audit" className="flex w-full flex-wrap items-end gap-3">
                     {(
                         [
-                            ['event_type', 'event_type'],
-                            ['actor_type', 'actor_type'],
-                            ['subject_type', 'subject_type'],
-                            ['subject_id', 'subject_id'],
-                            ['from', 'from'],
-                            ['to', 'to'],
+                            ['event_type', 'Event type'],
+                            ['actor_type', 'Actor type'],
+                            ['subject_type', 'Subject type'],
+                            ['subject_id', 'Subject ID'],
+                            ['from', 'From'],
+                            ['to', 'To'],
                         ] as const
                     ).map(([name, label]) => (
                         <div key={name} className="flex flex-col gap-1">
@@ -143,12 +148,19 @@ export default function Audit({ audit, filters }: Props) {
                                 name={name}
                                 defaultValue={filters?.[name] ?? ''}
                                 placeholder={
-                                    name.endsWith('_at') || name === 'from' || name === 'to' ? 'RFC 3339' : name
+                                    name === 'from' || name === 'to' ? '2026-12-29T00:00:00Z' : name
+                                }
+                                aria-describedby={
+                                    name === 'from' || name === 'to' ? 'audit-date-format-hint' : undefined
                                 }
                                 className="w-40"
                             />
                         </div>
                     ))}
+                    <p id="audit-date-format-hint" className="w-full text-xs text-muted-foreground">
+                        Dates must be ISO 8601 date-times (for example 2026-12-29T00:00:00Z). Invalid dates are
+                        rejected instead of ignored.
+                    </p>
                     <Button type="submit" variant="outline" size="sm">
                         Filter
                     </Button>
@@ -160,7 +172,7 @@ export default function Audit({ audit, filters }: Props) {
                 </form>
             </FilterPanel>
 
-            {audit.data.length === 0 ? (
+            {error ? null : audit.data.length === 0 ? (
                 <EmptyState title="No audit entries" message="No entries match this filter." />
             ) : (
                 <Card>

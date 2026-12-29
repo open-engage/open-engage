@@ -399,10 +399,10 @@ export function TeamTab({ team, invitations = [], session, csrf, isOwner, onChan
         <>
             <Card>
                 <CardHeader className="max-lg:flex max-lg:flex-col">
-                    <CardTitle>Team Members ({team.length})</CardTitle>
+                    <CardTitle>{isOwner ? `Team members (${team.length})` : 'Your account'}</CardTitle>
                     <CardDescription>
-                        SSO / OIDC provisioned operators with enforced hardware-key or TOTP MFA. The last active owner
-                        cannot be demoted or disabled; all changes are audit-logged.
+                        {isOwner ? 'Manage access and review sign-in methods. Keep at least one active owner.'
+                            : 'Review your sign-in methods and account status.'}
                     </CardDescription>
                     <CardAction className="max-lg:mt-2">
                         {isOwner ? (

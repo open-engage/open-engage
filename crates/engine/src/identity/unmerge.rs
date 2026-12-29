@@ -15,6 +15,8 @@ pub async fn unmerge_api(
     reason: Option<&str>,
 ) -> Result<UnmergeOutcome> {
     let mut tx = pool.begin().await?;
+    // Same exclusive privacy gate as merge/erasure before touching profiles.
+    open_engage_storage::segments::lock_privacy_exclusive(&mut tx).await?;
     let original = idb::get_merge_log(&mut tx, merge_id)
         .await?
         .ok_or(IdentityError::MergeNotFound)?;
@@ -191,10 +193,13 @@ pub async fn unmerge_api(
         )
         .await?;
     }
-    open_engage_storage::segments::upsert_dirty(&mut *tx, &original.source_user_id, &[], "profile")
-        .await?;
-    open_engage_storage::segments::upsert_dirty(&mut *tx, &original.target_user_id, &[], "profile")
-        .await?;
+    open_engage_storage::segments::upsert_dirty_batch(
+        &mut *tx,
+        &[&original.source_user_id, &original.target_user_id],
+        &[],
+        "profile",
+    )
+    .await?;
     let unmerged_at = open_engage_storage::ingestion::now(&mut tx).await?;
     tx.commit().await?;
     Ok(UnmergeOutcome {

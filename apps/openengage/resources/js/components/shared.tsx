@@ -97,6 +97,7 @@ export function Ts({ value }: { value?: string | null }) {
 
 const STATUS_VARIANTS: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
     active: 'default',
+    published: 'default',
     ready: 'default',
     completed: 'default',
     delivered: 'default',

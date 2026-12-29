@@ -23,7 +23,7 @@ pub async fn tick(pool: &PgPool, _cfg: &Config) -> Result<()> {
             "event" => process_event_signal(pool, signal, lease).await,
             "segment_enter" => process_segment_signal(pool, signal, true).await,
             "segment_exit" | "api_trigger" => Ok("processed".to_string()),
-            "scheduled" => process_scheduled_signal(pool, signal).await,
+            "scheduled" => process_scheduled_signal(pool, signal, lease).await,
             _ => Ok("processed".to_string()),
         };
         match outcome {
@@ -163,7 +163,11 @@ pub async fn tick(pool: &PgPool, _cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-async fn process_scheduled_signal(pool: &PgPool, signal: &store::Signal) -> Result<String> {
+async fn process_scheduled_signal(
+    pool: &PgPool,
+    signal: &store::Signal,
+    lease: Uuid,
+) -> Result<String> {
     // Scheduled signals carry {journey_id, segment_id} in payload.
     let journey_id = signal
         .payload
@@ -188,7 +192,26 @@ async fn process_scheduled_signal(pool: &PgPool, signal: &store::Signal) -> Resu
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    store::ensure_scheduled_snapshot(pool, signal.signal_id, sid).await?;
+    match store::ensure_scheduled_snapshot(pool, signal.signal_id, sid).await {
+        Ok(()) => {}
+        Err(open_engage_storage::StorageError::Conflict(message))
+            if message.starts_with("segment_pending") =>
+        {
+            // Leave the occurrence pending with visible reason; the next
+            // worker tick retries once the audience becomes ready. No empty
+            // or partial fanout snapshot was committed.
+            let _ =
+                store::defer_scheduled_signal(pool, signal.signal_id, lease, "audience_pending")
+                    .await?;
+            return Ok("processed".into());
+        }
+        Err(open_engage_storage::StorageError::Conflict(message))
+            if message.starts_with("segment_failed") || message.starts_with("segment_missing") =>
+        {
+            return Err(crate::EngineError::Conflict(message));
+        }
+        Err(error) => return Err(error.into()),
+    }
     loop {
         let page = store::scheduled_fanout_page(pool, signal.signal_id, 50).await?;
         if page.is_empty() {

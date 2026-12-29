@@ -546,10 +546,14 @@ Response headers on that example: `X-RateLimit-Limit: 600`, `X-RateLimit-Remaini
 | `segment_in_use` | 409 | Segment referenced by an active journey trigger | No |
 | `erasure_in_progress` | 409 | An erasure request for this user is pending/running | Yes, poll request |
 | `erasure_not_pending` | 409 | Requested action invalid for the request's current state | No |
+| `profile_merged` | Per-row CSV error | CSV/capture write referenced a merged-away identity | No |
+| `profile_not_active` | Per-row CSV error | CSV/capture write referenced a non-active profile | No |
 | `consent_required` | 422 / `send_ledger.status_reason` | No consent for channel × purpose | No |
 | `recipient_suppressed` | 422 / `send_ledger.status_reason` | Recipient suppressed (API send) | No |
 | `segment_not_static` | 422 | CSV members upload on a dynamic segment | No |
-| `segment_not_dynamic` | 422 | Snapshot requested on a static segment | No |
+| `segment_not_dynamic` | 422 / 409 | Snapshot requested on a static segment (422); reconcile requested on a static segment (409) | No |
+| `segment_frozen` | 409 | CSV/member mutation on an immutable snapshot target | No |
+| `segment_not_ready` | 409 | Source segment's current rule version has no completed ready membership | No |
 | `invalid_rule` | 422 | Segment rule IR failed validation | No |
 | `invalid_journey` | 422 | Journey definition failed validation | No |
 | `invalid_template` | 422 | Template syntax failed validation | No |
@@ -734,6 +738,10 @@ The ingest `context` object is accepted but not persisted on the event row (only
   "mode": "incremental",
   "freshness_slo": "5s",
   "status": "active",
+  "membership_origin": "dynamic",
+  "membership_status": "ready",
+  "captured_at": null,
+  "membership_error": null,
   "member_count": 1240,
   "evaluated_at": "2026-12-28T10:00:00Z",
   "reconciled_at": "2026-12-28T09:00:00Z",
@@ -768,13 +776,17 @@ The ingest `context` object is accepted but not persisted on the event row (only
 | `mode` | enum | `segment_defs.mode` | `incremental` \| `reconcile` \| `static` |
 | `freshness_slo` | string (duration) | `segment_defs.freshness_slo` | Postgres interval rendered as a duration string, default `"5s"`, allowed 1s–1h. Aggregate/absence worst case is `60s` per `00-SPEC-INDEX.md` §7 |
 | `status` | enum | `segment_defs.status` | `active` \| `archived` (deleted segments are not returned) |
-| `member_count` | integer | `segment_defs.member_count` | Current membership count |
-| `evaluated_at` | string \| null | `segment_defs.evaluated_at` | Last incremental evaluation |
+| `membership_origin` | enum | `segment_defs.membership_origin` | `dynamic` \| `list` \| `snapshot` — who owns membership |
+| `membership_status` | enum | **derived** effective state | `pending` \| `ready` \| `failed`; computed from live/dead jobs and the latest authoritative terminal run, not orphan `running` rows. The API, snapshot guard and scheduled consumers share `segments.segment_effective_status(uuid)` |
+| `captured_at` | string \| null | `segment_defs.captured_at` | RFC 3339 UTC completion time of a static snapshot/list capture; null while pending, failed, or unknown for migrated orphans |
+| `membership_error` | string \| null | `segment_defs.capture_error` | Terminal capture/reconcile failure detail |
+| `member_count` | integer | `segment_defs.member_count` | Materialized membership count (authoritative recount in the owning write transaction) |
+| `evaluated_at` | string \| null | `segment_defs.evaluated_at` | Last incremental evaluation or capture |
 | `reconciled_at` | string \| null | `segment_defs.reconciled_at` | Last completed reconcile |
 | `created_by` | string \| null | `segment_defs.created_by` | Principal label |
 | `created_at`, `updated_at` | string | columns | RFC 3339 UTC |
-| `member_count_exact` | boolean | **derived** | True when `member_count` reflects the current `rule_version` and no reconcile is pending |
-| `member_count_computed_at` | string | **derived** | Timestamp of the count source |
+| `member_count_exact` | boolean | **derived** | True when `membership_status = ready`: materialized membership for the current rule version or capture is complete. It is not a promise of live freshness |
+| `member_count_computed_at` | string | **derived** | Timestamp of the materialized count source |
 | `snapshot_of` | string \| null | **derived** from `segment_snapshots.target_segment_id` | Source segment |
 | `snapshot_rule_version` | integer \| null | **derived** from `segment_snapshots.rule_version` | Source rule version |
 | `last_run` | object \| null | **derived** from `segments.segment_runs` | Columns: `run_id`, `run_type`, `status`, `rule_version`, `users_evaluated`, `members_added`, `members_removed`, `member_count`, `started_at`, `completed_at`, `error` |
@@ -2601,7 +2613,7 @@ curl -sS "http://localhost:8080/v1/profiles/usr_0194b2c3d4e5f6a7b8c9d0e1f2a3b4c5
 
 ### 7.1 Rule IR v1 JSON Schema (JSON Schema 2020-12)
 
-Every dynamic segment `rule` is a single node. Attribute predicates read profile `attributes`; event predicates count events in a rolling window ending at evaluation time (`clock_timestamp()`).
+Every dynamic segment `rule` is a single node. Attribute predicates read profile `attributes`. Event predicates count qualifying occurrences in a rolling window ending at `statement_timestamp()`.
 
 ```json
 {
@@ -2634,8 +2646,24 @@ Every dynamic segment `rule` is a single node. Attribute predicates read profile
         "type": { "const": "event" },
         "event": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,99}$" },
         "window": { "type": "string", "pattern": "^P([1-9][0-9]*D|T([1-9][0-9]*H|[1-9][0-9]*M|[1-9][0-9]*S))$" },
-        "op": { "enum": ["gte", "lte"] },
-        "count": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+        "op": { "enum": ["gte", "lte", "eq"] },
+        "count": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "filters": {
+          "type": "array", "minItems": 1, "maxItems": 5,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["property", "op", "value"],
+            "properties": {
+              "property": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*){0,3}$", "maxLength": 128 },
+              "op": { "enum": ["eq", "neq", "gt", "gte", "lt", "lte", "exists"] },
+              "value": { "type": ["string", "number", "boolean"], "maxLength": 1024 }
+            },
+            "allOf": [
+              { "if": { "properties": { "op": { "const": "exists" } } }, "then": { "properties": { "value": { "type": "boolean" } } } },
+              { "if": { "properties": { "op": { "enum": ["gt", "gte", "lt", "lte"] } } }, "then": { "properties": { "value": { "type": "number" } } } }
+            ]
+          }
+        }
       }
     },
     "group": {
@@ -2665,7 +2693,7 @@ Every dynamic segment `rule` is a single node. Attribute predicates read profile
 | Node | Semantics |
 |---|---|
 | `attribute` | Resolve dotted path `attributes.<path>` (missing ⇒ `null`). `eq`: JSON equality (`null` equals `null`); `neq`: attribute exists and is not equal; `in`: value is an array of 1–100 scalars and attribute equals one; `gt`/`gte`/`lt`/`lte`: attribute and `value` must both be JSON numbers (non-numbers or missing ⇒ `false`); `exists`: `value` is boolean (`true` = attribute present and not `null`); `contains`: string substring (case-sensitive) for string attributes, or array element equality for array attributes. Missing attribute ⇒ `false` for all ops except `exists: false` (which is `true`). |
-| `event` | Count events of this user in `events.events` with `type = event`, `occurred_at > now − window`, `occurred_at <= now`; `gte`: `count >= count`; `lte`: `count <= count`. `count` is a non-negative integer. `gte` with `count: 1` is "event occurred". |
+| `event` | Count the active user's events and events of profiles transitively merged into it with matching type and time in (now − window, now]. Apply all optional filters to the same event before counting. Compare the result with the threshold using `gte`, `lte` or `eq`. Exact zero also matches newly created profiles with no qualifying history. |
 | `and` | All children true (empty not allowed). |
 | `or` | Any child true. |
 | `not` | Logical negation of the child (missing data inside the child is evaluated first per the rules above). |
@@ -2681,9 +2709,17 @@ Every dynamic segment `rule` is a single node. Attribute predicates read profile
 | Max attribute predicates | 50 |
 | Max distinct event names referenced | 20 |
 | Max `in` values | 100 |
-| Max event window | 90 days (`P90D`); `window` must be between `P1D` and `P90D` or a sub-day duration (`PT…`) ≥ `PT1S` |
+| Max event window | Configured raw retention (default 30 days, maximum 90). The shortest window is `PT1S`. |
+| Event property filters | Omit for all occurrences, otherwise 1–5. A property path has 1–4 parts and up to 128 bytes. A string literal may contain up to 1024 UTF-8 bytes. |
 | Max attribute path segments | 4 |
 | Max string literal length | 1,024 chars |
+
+Event property filters use dotted object paths. Missing and JSON null values only satisfy `exists: false`. Equality and inequality compare JSON values without string conversion. Ordered comparisons require JSON numbers on both sides. The following leaf counts only high-value USD orders. A small USD order and a large EUR order cannot satisfy the criteria together.
+
+```json
+{"type":"event","event":"order_completed","op":"gte","count":2,"window":"P7D",
+ "filters":[{"property":"currency","op":"eq","value":"USD"},{"property":"total","op":"gte","value":100}]}
+```
 
 **Example (required golden-path rule):**
 
@@ -2780,7 +2816,7 @@ Invalid rules return `422 invalid_rule` with `errors[]` entries; each entry has 
 | Auth scope | `admin` |
 | Idempotency | `Idempotency-Key` supported |
 | Rate limit | 60 requests/min |
-| Side effects | Insert `segments.segment_defs` (`rule_version = 1`), audit `segment.created`; for dynamic segments enqueue an initial reconcile/backfill job |
+| Side effects | Insert `segments.segment_defs` (`rule_version = 1`), audit `segment.created`. Dynamic segments enqueue a durable reconcile job and start `membership_status=pending`. `kind=static` with no rule creates a legacy CSV list (`membership_origin=list`, `membership_status=ready`). `kind=static` with a valid rule creates a frozen snapshot target (`membership_origin=snapshot`, `membership_status=pending`, stored `rule=null`), persists the captured criteria in `segments.segment_snapshots.source_rule`, and enqueues a durable `segment.snapshot` job evaluated over all active profiles in bounded pages at one fixed snapshot; completion publishes membership/`ready`/`captured_at` atomically and emits no journey transitions |
 
 **Request body**
 
@@ -2789,10 +2825,10 @@ Invalid rules return `422 invalid_rule` with `errors[]` entries; each entry has 
 | `name` | string | **Yes** | — | 1–200 chars |
 | `description` | string | No | `null` | ≤ 1,000 chars |
 | `kind` | string | No | `dynamic` | `dynamic` \| `static` |
-| `rule` | object | Required if `kind = "dynamic"` | — | Rule IR v1 (§7.1); must be `null`/absent for `static` |
+| `rule` | object | Required if `kind = "dynamic"`; optional capture criteria if `kind = "static"` | — | Rule IR v1 (§7.1); stored `rule` remains `null` for static targets, including rule-based captures |
 | `idempotency_key` | string | No | `null` | Optional natural key; see Idempotency-Key header |
 
-**Responses:** `201` Segment (§3.3) with `rule_version: 1`, `mode: "incremental"` (dynamic) or `"static"`, `freshness_slo` set; `422 invalid_rule`; `422 invalid_payload`; `401/403/429/5xx` per §2.3.
+**Responses:** `201` Segment (§3.3) with `rule_version: 1`, `membership_origin`, `membership_status`, `captured_at`, `mode: "incremental"` (dynamic) or `"static"`, `freshness_slo` set. Static rule captures return pending/failed/ready in the additive metadata and never expose the capture rule as an active `rule`; `404`/`422 invalid_rule`; `422 invalid_payload`; `401/403/429/5xx` per §2.3.
 
 ```bash
 curl -sS -X POST http://localhost:8080/v1/segments \
@@ -2972,6 +3008,10 @@ curl -sS http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c7 
   "mode": "incremental",
   "freshness_slo": "5s",
   "status": "active",
+  "membership_origin": "dynamic",
+  "membership_status": "ready",
+  "captured_at": null,
+  "membership_error": null,
   "member_count": 1240,
   "evaluated_at": "2026-12-28T10:00:00Z",
   "reconciled_at": "2026-12-28T09:00:00Z",
@@ -3127,19 +3167,19 @@ X-RateLimit-Reset: 1798452060
 
 | Property | Value |
 |---|---|
-| Purpose | Return a bounded sample of matching profiles and a count; exact count can be deferred asynchronously with `estimate: true` |
+| Purpose | Return a bounded, strictly read-only sample of matching profiles and materialized membership count |
 | Auth scope | `read` |
-| Idempotency | Read-only |
+| Idempotency | Read-only for every role and every `estimate` value; never creates runs, jobs, membership, signals or outbound events |
 | Rate limit | 60 requests/min |
-| Latency target | p95 ≤ 3 s (sample via indexed `LIMIT`, count from `segment_membership`/rollup) |
+| Latency target | p95 ≤ 3 s (sample via indexed `LIMIT`, count from materialized `segment_membership`) |
 
 **Request body**
 
 | Field | Type | Required | Default | Constraints |
 |---|---|---|---|---|
 | `limit` | integer | No | `10` | 1–50 |
-| `estimate` | boolean | No | `false` | `false`: count from current membership + live sample; `true`: fast rollup count + async exact-count job |
-| `rule` | object | No | `null` | Optional rule override for unsaved edits; must be valid Rule IR v1 |
+| `estimate` | boolean | No | `false` | `false`: count from current materialized membership + sample; `true`: read-only materialized counter `segment_defs.member_count`; both return `job_id: null` |
+| `rule` | object | No | `null` | Optional rule override for unsaved edits; must be valid Rule IR v1; combining rule + `estimate:true` is 422 |
 
 **Responses:** `200`:
 
@@ -3148,11 +3188,15 @@ X-RateLimit-Reset: 1798452060
   "segment_id": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c7",
   "rule_version": 3,
   "mode": "incremental",
+  "membership_origin": "dynamic",
+  "membership_status": "ready",
+  "captured_at": null,
   "evaluated_at": "2026-12-28T10:00:00Z",
   "reconciled_at": "2026-12-28T09:00:00Z",
   "freshness_slo": "5s",
   "count": 1240,
   "count_exact": true,
+  "count_basis": "materialized_membership",
   "estimate": false,
   "job_id": null,
   "sample": [
@@ -3169,9 +3213,9 @@ X-RateLimit-Reset: 1798452060
 }
 ```
 
-**`estimate: true` behaviour:** the response is returned immediately with `count` from the membership/rollup estimate (`count_exact: false`, `estimate: true`) and `job_id` of an async exact-count job. When the job completes, `GET /v1/segments/{segment_id}` shows `member_count_exact: true` and the updated `member_count_computed_at`. `sample` is still drawn from current membership (bounded `LIMIT`).
+**`estimate: true` behaviour:** the response is returned immediately with `count` from the materialized `segment_defs.member_count`, `count_exact = membership_status == "ready"`, `count_basis: "materialized_membership"`, `job_id: null` and `estimate: true`. It never queues work; rebuilding membership is the explicit admin reconcile endpoint. `sample` is still drawn from current materialized membership (bounded `LIMIT`). A count describes materialized membership at the displayed time, not live pipeline freshness.
 
-**Errors:** `404 segment_not_found`; `422 invalid_rule`; `422 invalid_payload` (`limit` out of range).
+**Errors:** `404 segment_not_found`; `422 invalid_rule`; `422 invalid_payload` (`limit` out of range or rule + estimate).
 
 ```bash
 curl -sS -X POST http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c7/preview \
@@ -3221,9 +3265,9 @@ curl -sS "http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c7
 | Content-Type | `text/csv` only (else `415`) |
 | Request size | ≤ 5,242,880 bytes; ≤ 100,000 data rows |
 | Rate limit | 20 requests/min |
-| Side effects | Insert `segment_membership` (`source = "static_import"`) for accepted rows; update `member_count`, `evaluated_at`; insert a `segment_runs` row (`run_type = "static_import"`); audit `segment.members.uploaded` |
+| Side effects | Classify profiles, insert accepted active identities (`source = "static_import"`), recount `member_count` from rows, and insert a `segment_runs` row (`run_type = "static_import"`) in one locked transaction; concurrent uploads serialize on the segment definition. Frozen `membership_origin=snapshot` targets are rejected |
 
-**CSV format:** first line is a header row containing a `user_id` column. Extra columns are ignored. Each data row's `user_id` is trimmed of surrounding whitespace and must be a known, non-erased profile.
+**CSV format:** first line is a header row containing a `user_id` column. Extra columns are ignored. Each data row's `user_id` is trimmed of surrounding whitespace and must be a known, active (unmerged, non-erased) profile.
 
 ```
 user_id
@@ -3252,7 +3296,7 @@ usr_0194b2c3d4e5f6a7b8c9d0e1f2a3b4c6
 }
 ```
 
-**Errors:** `404 segment_not_found`; `422 segment_not_static`; `422 invalid_payload` (missing `user_id` header, > 100,000 rows); `413 payload_too_large`; `415 unsupported_media_type`. Per-row errors use `errors[]` with `index` (0-based data row), `field`, `code` (`profile_not_found`, `user_erased`, `duplicate_in_file`, `invalid_payload`), `message`.
+**Errors:** `404 segment_not_found`; `422 segment_not_static`; `409 segment_frozen` (snapshot target is immutable); `422 invalid_payload` (missing `user_id` header, > 100,000 rows); `413 payload_too_large`; `415 unsupported_media_type`. Per-row errors use `errors[]` with `index` (0-based data row), `field`, `code` (`profile_not_found`, `user_erased`, `profile_merged`, `profile_not_active`, `duplicate_in_file`, `invalid_payload`), `message`.
 
 ```bash
 curl -sS -X POST http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c7/members \
@@ -3269,7 +3313,7 @@ curl -sS -X POST http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f
 | Auth scope | `admin` |
 | Idempotency | `Idempotency-Key` supported |
 | Rate limit | 20 requests/min |
-| Side effects | Insert a `segments.segment_snapshots` row (`segment_id`, `target_segment_id`, `rule_version`); create the target static segment; copy membership rows with `source = "snapshot"`; audit `segment.snapshot.created` |
+| Side effects | Insert a `segments.segment_snapshots` row (`segment_id`, `target_segment_id`, `rule_version`, `capture_kind='membership'`, status completed); create a separate frozen target static segment (`membership_origin="snapshot"`, `membership_status="ready"`, `captured_at` set); copy active, non-erased membership rows with `source = "snapshot"` and recount; transaction is serialized against erasure and canonical merge/unmerge, and source deletion preserves provenance. Never emits audience transitions |
 
 **Request body**
 
@@ -3277,7 +3321,7 @@ curl -sS -X POST http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f
 |---|---|---|---|---|
 | `name` | string | No | `"<source name> snapshot <UTC timestamp>"` | 1–200 chars |
 
-**Responses:** `201` new Segment object with `kind: "static"`, `mode: "static"`, `rule: null`, `snapshot_of`, `snapshot_rule_version`; `404 segment_not_found`; `422 segment_not_dynamic`.
+**Responses:** `201` new Segment object with `kind: "static"`, `mode: "static"`, `rule: null`, `membership_origin: "snapshot"`, `membership_status: "ready"`, `captured_at`, `snapshot_of`, `snapshot_rule_version`; `404 segment_not_found`; `409 segment_not_ready` when the dynamic source's current rule version has no completed evaluation/queued reconcile; `422 segment_not_dynamic` when the source is not dynamic. Source deletion after upgrade retains target provenance.
 
 ```bash
 curl -sS -X POST http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c7/snapshot \
@@ -3297,6 +3341,10 @@ curl -sS -X POST http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f
   "mode": "static",
   "freshness_slo": "5s",
   "status": "active",
+  "membership_origin": "snapshot",
+  "membership_status": "ready",
+  "captured_at": "2026-12-28T10:30:00Z",
+  "membership_error": null,
   "member_count": 1240,
   "evaluated_at": "2026-12-28T10:30:00Z",
   "reconciled_at": null,
@@ -3315,9 +3363,9 @@ curl -sS -X POST http://localhost:8080/v1/segments/0194b2c3-d4e5-7f6a-8b9c-d0e1f
 
 | Property | Value |
 |---|---|
-| Purpose | Re-evaluate the full segment membership against current data and set `reconciled_at` |
+| Purpose | Re-evaluate a dynamic segment's full membership against current data and set `reconciled_at`; static lists/snapshots are rejected with `409 segment_not_dynamic` |
 | Auth scope | `admin` |
-| Idempotency | `Idempotency-Key` supported; multiple requests enqueue multiple runs |
+| Idempotency | `Idempotency-Key` supported; multiple requests enqueue multiple runs, each fenced by rule version, monotonic input epoch and job lease |
 | Rate limit | 20 requests/min |
 | Side effects | Insert `segments.segment_runs` row (`kind: "reconcile"`), enqueue job, audit `segment.reconciled` |
 

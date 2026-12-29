@@ -6,6 +6,7 @@ import {
     applyRoleSaveResult,
     channelLimitError,
     generatePassword,
+    isCapabilityAllowedForRole,
     isChannelLimitDirty,
     isEditableRoleRow,
     isVersionConflict,
@@ -17,6 +18,8 @@ import {
     resolveHistoryTab,
     roleDraftDirty,
     rolePermissionPayload,
+    roleReadRemoval,
+    toggleRoleCapability,
     summarizeSaveResults,
     USAGE_TAB_STATE_KEY,
     withUsageTabState,
@@ -47,7 +50,7 @@ describe('governance drafts', () => {
         role: 'growth',
         label: 'Growth / CRM',
         scopes: [],
-        capabilities: { read: true, author: true, import_manage: true },
+        capabilities: { read: true, edit: true, import_manage: true },
         editable: true,
         version: 3,
     };
@@ -61,8 +64,16 @@ describe('governance drafts', () => {
 
     it('detects matrix changes and maps the wire payload', () => {
         expect(roleDraftDirty(growth, { ...growth.capabilities })).toBe(false);
-        expect(roleDraftDirty(growth, { ...growth.capabilities, author: false })).toBe(true);
-        expect(rolePermissionPayload({ read: true, author: false, import_manage: true, dlq_retry: false })).toEqual({
+        expect(roleDraftDirty(growth, { ...growth.capabilities, edit: false })).toBe(true);
+        expect(
+            rolePermissionPayload({
+                read: true,
+                edit: false,
+                import_manage: true,
+                dlq_retry: true,
+                privacy_erase: false,
+            }),
+        ).toEqual({
             can_read: true,
             can_author: false,
             can_import: true,
@@ -70,6 +81,40 @@ describe('governance drafts', () => {
             can_privacy_erase: false,
             can_admin: false,
         });
+        expect(
+            rolePermissionPayload({
+                read: true,
+                edit: true,
+                import_manage: true,
+                dlq_retry: true,
+                privacy_erase: false,
+            }),
+        ).toEqual({
+            can_read: true,
+            can_author: true,
+            can_import: true,
+            can_dlq_retry: true,
+            can_privacy_erase: false,
+            can_admin: true,
+        });
+    });
+
+    it('keeps DLQ retry as a refinement of Edit and marks read removal', () => {
+        expect(isCapabilityAllowedForRole('admin', 'edit')).toBe(true);
+        expect(isCapabilityAllowedForRole('admin', 'privacy_erase')).toBe(true);
+        expect(isCapabilityAllowedForRole('growth', 'edit')).toBe(true);
+        expect(isCapabilityAllowedForRole('growth', 'privacy_erase')).toBe(false);
+        expect(isCapabilityAllowedForRole('analyst', 'edit')).toBe(false);
+        expect(isCapabilityAllowedForRole('analyst', 'read')).toBe(true);
+        expect(isCapabilityAllowedForRole('member', 'read')).toBe(true);
+        expect(isCapabilityAllowedForRole('member', 'edit')).toBe(false);
+        const draft = { growth: { read: true, edit: true, dlq_retry: true } };
+        const cleared = toggleRoleCapability(draft, 'growth', 'edit', false);
+        expect(cleared.growth.edit).toBe(false);
+        expect(cleared.growth.dlq_retry).toBe(false);
+        expect(toggleRoleCapability(cleared, 'growth', 'dlq_retry', true).growth.dlq_retry).toBe(false);
+        expect(roleReadRemoval({ capabilities: { read: true } }, { read: false })).toBe(true);
+        expect(roleReadRemoval({ capabilities: { read: true } }, { read: true })).toBe(false);
     });
 
     it('validates channel limits against the server bounds', () => {
@@ -101,7 +146,7 @@ describe('draft preservation across prop refreshes', () => {
         role: 'analyst',
         label: 'Analyst',
         scopes: [],
-        capabilities: { read: true, author: false },
+        capabilities: { read: true, edit: false },
         editable: true,
         version: 1,
     };
@@ -109,39 +154,39 @@ describe('draft preservation across prop refreshes', () => {
         role: 'growth',
         label: 'Growth / CRM',
         scopes: [],
-        capabilities: { read: true, author: true },
+        capabilities: { read: true, edit: true },
         editable: true,
         version: 3,
     };
 
     it('keeps dirty role drafts and follows server values for clean rows', () => {
-        const nextAnalyst = { ...analyst, version: 2, capabilities: { read: true, author: true } };
-        const nextGrowth = { ...growth, version: 4, capabilities: { read: true, author: false } };
+        const nextAnalyst = { ...analyst, version: 2, capabilities: { read: true, edit: true } };
+        const nextGrowth = { ...growth, version: 4, capabilities: { read: true, edit: false } };
         const merged = mergeRoleDrafts([analyst, growth], [nextAnalyst, nextGrowth], {
             analyst: { ...analyst.capabilities },
-            growth: { read: true, author: false },
+            growth: { read: true, edit: false },
         });
-        expect(merged.analyst).toEqual({ read: true, author: true });
+        expect(merged.analyst).toEqual({ read: true, edit: true });
         // Growth draft coincided with the new server value; either way it is not overwritten silently.
-        expect(merged.growth).toEqual({ read: true, author: false });
+        expect(merged.growth).toEqual({ read: true, edit: false });
     });
 
     it('preserves a dirty role draft even when the server row changed underneath', () => {
-        const nextGrowth = { ...growth, version: 4, capabilities: { read: false, author: false } };
+        const nextGrowth = { ...growth, version: 4, capabilities: { read: false, edit: false } };
         const merged = mergeRoleDrafts([growth], [nextGrowth], {
-            growth: { read: true, author: false },
+            growth: { read: true, edit: false },
         });
-        expect(merged.growth).toEqual({ read: true, author: false });
+        expect(merged.growth).toEqual({ read: true, edit: false });
     });
 
     it('force-syncs only the named rows and drops removed rows', () => {
         const merged = mergeRoleDrafts(
             [analyst, growth],
-            [{ ...growth, version: 9, capabilities: { read: false, author: false } }],
-            { growth: { read: true, author: false }, analyst: { read: true, author: false } },
+            [{ ...growth, version: 9, capabilities: { read: false, edit: false } }],
+            { growth: { read: true, edit: false }, analyst: { read: true, edit: false } },
             new Set(['role:growth']),
         );
-        expect(merged.growth).toEqual({ read: false, author: false });
+        expect(merged.growth).toEqual({ read: false, edit: false });
         expect(merged.analyst).toBeUndefined();
     });
 
@@ -212,7 +257,7 @@ describe('save outcome classification', () => {
             role: 'growth',
             label: 'Growth / CRM',
             scopes: [],
-            capabilities: { read: true, author: true, import_manage: true, manage_team: false },
+            capabilities: { read: true, edit: true, import_manage: true, manage_team: false },
             editable: true,
             version: 3,
         };
@@ -226,7 +271,8 @@ describe('save outcome classification', () => {
             can_admin: false,
         });
         expect(updated?.version).toBe(4);
-        expect(updated?.capabilities.author).toBe(false);
+        expect(updated?.capabilities.edit).toBe(false);
+        expect(updated?.capabilities.admin).toBe(false);
         expect(updated?.capabilities.manage_team).toBe(false);
         expect(applyRoleSaveResult(row, null)).toBeNull();
         expect(applyRoleSaveResult(row, { can_read: true })).toBeNull();

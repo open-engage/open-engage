@@ -58,6 +58,7 @@ pub fn configure() -> ApplicationBuilder {
             register_worker!(delivery, DELIVERY);
             register_worker!(security, PRIVACY);
             register_worker!(import_engine, IMPORT);
+            register_worker!(connectors, CONNECTORS);
             ticks
                 .every(60.seconds(), || async {
                     maintain_partitions(services().await?).await;
@@ -73,12 +74,20 @@ static JOURNEYS: AtomicI64 = AtomicI64::new(0);
 static DELIVERY: AtomicI64 = AtomicI64::new(0);
 static PRIVACY: AtomicI64 = AtomicI64::new(0);
 static IMPORT: AtomicI64 = AtomicI64::new(0);
+static CONNECTORS: AtomicI64 = AtomicI64::new(0);
 
 pub(crate) fn workers_ready() -> bool {
     let now = chrono::Utc::now().timestamp();
-    [&SEGMENTS, &JOURNEYS, &DELIVERY, &PRIVACY, &IMPORT]
-        .iter()
-        .all(|beat| fresh(now, beat.load(Ordering::Relaxed)))
+    [
+        &SEGMENTS,
+        &JOURNEYS,
+        &DELIVERY,
+        &PRIVACY,
+        &IMPORT,
+        &CONNECTORS,
+    ]
+    .iter()
+    .all(|beat| fresh(now, beat.load(Ordering::Relaxed)))
 }
 
 fn fresh(now: i64, beat: i64) -> bool {

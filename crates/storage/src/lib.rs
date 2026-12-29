@@ -60,6 +60,13 @@ pub async fn schema_ready(pool: &PgPool) -> Result<bool> {
               SELECT 1 FROM information_schema.columns
               WHERE table_schema='app' AND table_name='limits' AND column_name='version') \
             AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema='segments' AND table_name='segment_defs' AND column_name='membership_origin') \
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema='segments' AND table_name='segment_defs' AND column_name='membership_status') \
+            AND to_regclass('segments.segment_user_epochs') IS NOT NULL \
+            AND EXISTS (
             SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('delivery.outbound_webhook_events')
             AND conname='outbound_webhook_events_event_type_check'
             AND position('journey.webhook' in pg_get_constraintdef(oid))>0)"

@@ -80,6 +80,9 @@ async fn deterministic_anonymous_merge_keeps_identified_profile() -> BoxErr {
     // Separate anonymous-only profile.
     let pa = resolve_new(pool, &keys, &[anon("anon-a")]).await?.user_id;
     assert_ne!(p1, pa);
+    sqlx::query("DELETE FROM segments.segment_dirty_users")
+        .execute(pool)
+        .await?;
     // An event carrying both merges the anonymous shell into the
     // identified profile deterministically (no quarantine).
     let res = resolve_new(pool, &keys, &[ext("user-1"), anon("anon-a")]).await?;
@@ -93,6 +96,10 @@ async fn deterministic_anonymous_merge_keeps_identified_profile() -> BoxErr {
         .await?
         .unwrap();
     assert_eq!(anon_owner.user_id, p1);
+    let dirty: Vec<String> = sqlx::query_scalar("SELECT user_id FROM segments.segment_dirty_users WHERE cardinality(segment_ids)=0 AND lease_id IS NULL")
+        .fetch_all(conn.as_mut()).await?;
+    assert!(dirty.contains(&pa) && dirty.contains(&p1));
+    drop(conn);
     db.teardown().await?;
     Ok(())
 }

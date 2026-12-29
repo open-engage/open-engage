@@ -31,9 +31,11 @@ export function ChannelPerformance({ channels, range }: { channels: OverviewChan
                         const tone =
                             channel.failed > 0
                                 ? 'bg-warning-tint text-on-warning-tint'
-                                : rate != null && rate < 99
-                                  ? 'bg-info-tint text-on-info-tint'
-                                  : 'bg-success-tint text-on-success-tint';
+                                : rate == null
+                                  ? 'bg-muted text-muted-foreground'
+                                  : rate < 99
+                                    ? 'bg-info-tint text-on-info-tint'
+                                    : 'bg-success-tint text-on-success-tint';
                         const badgeClass = cn(
                             'shrink-0 rounded-sm px-2 py-1 text-[12px] leading-none tabular-nums',
                             tone,

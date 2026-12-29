@@ -4,6 +4,7 @@
 //! import_engine (CARD-009).
 
 pub mod accounts;
+pub mod connectors;
 pub mod crypto;
 pub mod delivery;
 pub mod identity;

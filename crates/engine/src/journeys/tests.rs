@@ -429,3 +429,80 @@ async fn validate_reports_codes() {
     assert!(warnings.iter().any(|w| w.code == "journey_no_goal"));
     db.teardown().await.expect("teardown test database");
 }
+
+#[tokio::test]
+async fn static_segment_enter_rejected_but_scheduled_static_allowed() {
+    let db = TestDb::fresh()
+        .await
+        .expect("create migrated test database");
+    let pool = &db.pool;
+    let static_seg = must(
+        open_engage_storage::segments::create_segment(pool, "frozen", None, "static", None, None)
+            .await,
+    );
+    let dynamic_seg = must(
+        open_engage_storage::segments::create_segment(
+            pool,
+            "live",
+            None,
+            "dynamic",
+            Some(serde_json::json!({"type":"attribute","attribute":"x","op":"eq","value":1})),
+            None,
+        )
+        .await,
+    );
+    let def = |trigger: Value| {
+        serde_json::json!({
+            "name":"trigger-check",
+            "trigger": trigger,
+            "entry_node_id":"end",
+            "nodes":[{"id":"end","type":"end","outcome":"completed"}],
+            "edges":[]
+        })
+    };
+
+    let (errors, _) = validate_journey(
+        pool,
+        &def(serde_json::json!({
+            "type":"segment_enter",
+            "segment_id": static_seg.segment_id.to_string()
+        })),
+        "never",
+    )
+    .await;
+    assert!(
+        errors.iter().any(|e| e.field == "trigger.segment_id"
+            && e.code == "journey_trigger_invalid"
+            && e.message
+                .contains("static lists can be used with a scheduled trigger")),
+        "{errors:?}"
+    );
+
+    let (errors, _) = validate_journey(
+        pool,
+        &def(serde_json::json!({
+            "type":"segment_enter",
+            "segment_id": dynamic_seg.segment_id.to_string()
+        })),
+        "never",
+    )
+    .await;
+    assert!(
+        errors.is_empty(),
+        "dynamic segment_enter should validate: {errors:?}"
+    );
+
+    let scheduled_static = def(serde_json::json!({
+        "type":"scheduled",
+        "cron":"0 9 * * *",
+        "timezone":"UTC",
+        "segment_id": static_seg.segment_id.to_string()
+    }));
+    let (errors, _) = validate_journey(pool, &scheduled_static, "never").await;
+    assert!(
+        errors.is_empty(),
+        "ready static segment must remain valid for scheduled drafts: {errors:?}"
+    );
+
+    db.teardown().await.expect("teardown test database");
+}

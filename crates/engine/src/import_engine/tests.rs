@@ -9,7 +9,7 @@ use uuid::Uuid;
 use open_engage_storage::imports as db;
 use open_engage_storage::imports::ImportJob;
 
-use crate::identity::IdentityKeys;
+use crate::identity::{IdentKind, IdentityKeys};
 
 use super::*;
 
@@ -721,7 +721,10 @@ fn preset_catalog_exposes_generic_presets_with_required_ids() {
         .iter()
         .filter_map(|entry| entry["provider_label"].as_str())
         .collect();
-    assert_eq!(providers, std::collections::HashSet::from(["Generic formats"]));
+    assert_eq!(
+        providers,
+        std::collections::HashSet::from(["Generic formats"])
+    );
     let csv = catalog
         .iter()
         .find(|entry| entry["key"] == "generic.csv_profiles_events")
@@ -734,4 +737,115 @@ fn preset_catalog_exposes_generic_presets_with_required_ids() {
     assert!(csv["yaml"]
         .as_str()
         .is_some_and(|yaml| yaml.contains("dsl_version")));
+}
+
+#[tokio::test]
+async fn map_row_strips_classified_keys_at_any_depth() {
+    let yaml = r#"
+dsl_version: 1
+name: nested-pii-check
+provider: generic
+source:
+  format: ndjson
+  ndjson:
+    max_line_bytes: 1048576
+profile:
+  enabled: true
+  identifiers:
+    - type: external_id
+      from: "$.userId"
+      required: true
+      transforms: [trim]
+    - type: email
+      from: "$.traits.email"
+      transforms: [trim, lowercase]
+  attributes_from:
+    - from: "$.traits"
+      pii: []
+  on_error: quarantine
+events:
+  enabled: true
+  mode: row
+  name:
+    from: "$.event"
+    map:
+      order_completed: order_completed
+    on_unmapped: error
+  occurred_at:
+    from: "$.timestamp"
+    formats: ["auto"]
+  properties:
+    from: "$.properties"
+    include: ["*"]
+    exclude: []
+    rename: {}
+  on_error: quarantine
+error_handling:
+  on_error: quarantine
+  max_errors: 10000
+  max_error_rate: 0.5
+  quarantine_raw_truncate_bytes: 512
+"#;
+    let (_json, mapping) =
+        parse_and_validate_mapping(yaml.as_bytes()).expect("mapping should validate");
+    let row = serde_json::json!({
+        "userId": "imp_1",
+        "event": "order_completed",
+        "timestamp": "2026-12-28T10:00:00Z",
+        "traits": {
+            "country": "TR",
+            "email": "imp-top@example.org",
+            "buyer": {"email": "imp-nested@example.org", "tier": "gold"}
+        },
+        "properties": {
+            "sku": "S1",
+            "email": "prop-top@example.org",
+            "buyer": {"phone": "+90 555 000 11 22", "tier": "gold"}
+        }
+    });
+    let lazy = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").expect("lazy pool");
+    let keys = IdentityKeys {
+        pii_hash_key: Vec::new(),
+        master_key: Vec::new(),
+        kdl: lazy,
+    };
+    let ctx = IdentityCtx {
+        keys: &keys,
+        blocked: &[],
+    };
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-28T12:00:00Z")
+        .expect("now")
+        .with_timezone(&Utc);
+    let outcome = map_row(
+        &mapping,
+        &row,
+        &RowVars::default(),
+        &ctx,
+        Uuid::nil(),
+        now,
+        30,
+    )
+    .expect("row should map");
+    // Profile attributes: top-level classified trait (email) dropped, nested
+    // classified keys inside the buyer object stripped, the rest preserved.
+    // (The email identifier itself is retained via identifiers, unchanged.)
+    assert!(outcome
+        .identifiers
+        .iter()
+        .any(|i| i.kind == IdentKind::Email));
+    assert_eq!(
+        outcome.attributes.get("country"),
+        Some(&Value::String("TR".into()))
+    );
+    assert!(!outcome.attributes.contains_key("email"));
+    assert_eq!(
+        outcome.attributes.get("buyer"),
+        Some(&serde_json::json!({"tier": "gold"}))
+    );
+    // Event properties: classified keys dropped at top level and nested.
+    assert_eq!(outcome.events.len(), 1);
+    assert_eq!(
+        outcome.events[0].properties,
+        serde_json::json!({"sku": "S1", "buyer": {"tier": "gold"}})
+    );
 }

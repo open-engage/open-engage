@@ -20,34 +20,89 @@ pub async fn ensure_scheduled_snapshot(
     .bind(signal_id)
     .fetch_optional(&mut *tx)
     .await?;
-    if inserted.is_some() {
-        sqlx::query(
-            "INSERT INTO journeys.schedule_fanout_members (signal_id, ordinal, user_id) \
-             SELECT $1, row_number() OVER (ORDER BY matched_at, user_id), user_id \
-             FROM segments.segment_membership WHERE segment_id = $2 \
-             ON CONFLICT (signal_id, user_id) DO NOTHING",
-        )
-        .bind(signal_id)
+    if inserted.is_none() {
+        // Resumed occurrence: keep the already materialized snapshot even if
+        // the audience has since changed or become pending again.
+        tx.commit().await?;
+        return Ok(());
+    }
+    let exists: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM segments.segment_defs \
+         WHERE segment_id = $1 AND status <> 'deleted' FOR SHARE",
+    )
+    .bind(segment_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if exists.is_none() {
+        tx.rollback().await?;
+        return Err(crate::StorageError::Conflict(
+            "segment_missing: scheduled audience no longer exists".into(),
+        ));
+    }
+    // Separate statement after the definition lock: fresh statement view and
+    // shared readiness predicate with API/activation/snapshot guards.
+    let status: String = sqlx::query_scalar("SELECT segments.segment_effective_status($1)")
         .bind(segment_id)
-        .execute(&mut *tx)
-        .await?;
-        let total: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM journeys.schedule_fanout_members WHERE signal_id = $1",
-        )
-        .bind(signal_id)
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE journeys.schedule_fanout_progress SET total = $2, updated_at = clock_timestamp() \
-             WHERE signal_id = $1",
-        )
-        .bind(signal_id)
-        .bind(total as i32)
-        .execute(&mut *tx)
-        .await?;
+    if status != "ready" {
+        tx.rollback().await?;
+        return Err(crate::StorageError::Conflict(format!(
+            "segment_{status}: scheduled audience membership is {status}"
+        )));
     }
+    sqlx::query(
+        "INSERT INTO journeys.schedule_fanout_members (signal_id, ordinal, user_id) \
+         SELECT $1, row_number() OVER (ORDER BY m.matched_at, m.user_id), m.user_id \
+         FROM segments.segment_membership m \
+         JOIN identity.profiles p ON p.user_id = m.user_id \
+           AND p.status='active' AND p.erased_at IS NULL \
+         WHERE m.segment_id = $2 \
+         ON CONFLICT (signal_id, user_id) DO NOTHING",
+    )
+    .bind(signal_id)
+    .bind(segment_id)
+    .execute(&mut *tx)
+    .await?;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM journeys.schedule_fanout_members WHERE signal_id = $1",
+    )
+    .bind(signal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE journeys.schedule_fanout_progress SET total = $2, updated_at = clock_timestamp() \
+         WHERE signal_id = $1",
+    )
+    .bind(signal_id)
+    .bind(total as i32)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Release a claimed scheduled signal back to pending without consuming the
+/// occurrence when its audience is not ready yet. `attempts` is not inflated
+/// by a deferral.
+pub async fn defer_scheduled_signal(
+    pool: &PgPool,
+    signal_id: Uuid,
+    lease_id: Uuid,
+    reason: &str,
+) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE journeys.journey_signals SET status='pending', lease_id=NULL, \
+           lease_until=NULL, processed_at=NULL, error=$3, \
+           attempts=GREATEST(attempts - 1, 0) \
+         WHERE signal_id=$1 AND lease_id=$2 AND status='processing'",
+    )
+    .bind(signal_id)
+    .bind(lease_id)
+    .bind(reason)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
 }
 
 pub async fn scheduled_fanout_page(

@@ -39,6 +39,7 @@ interface Props {
     events?: PageList<ProfileEvent>;
     consents?: PageList<Consent> & { history?: boolean };
     sends?: PageList<SendRecord>;
+    filters?: { type?: string | null; from?: string | null; to?: string | null };
     include_pii?: boolean;
     error?: ErrorInfo;
     session?: SessionInfo;
@@ -150,14 +151,18 @@ export default function ProfileDetail(props: Props) {
                             hint="Linked identifiers"
                         />
                         <StatCard
-                            label="Consents"
+                            label="Consents (this page)"
                             value={(props.consents?.data.length ?? 0).toLocaleString()}
-                            hint={`${(props.consents?.data ?? []).filter((consent) => consent.status === 'granted').length} granted`}
+                            hint={`${(props.consents?.data ?? []).filter((consent) => consent.status === 'granted').length} granted on this page`}
                         />
                         <StatCard
-                            label="Sends"
+                            label="Sends (this page)"
                             value={(props.sends?.data.length ?? 0).toLocaleString()}
-                            hint="Most recent page"
+                            hint={
+                                props.sends?.next_cursor
+                                    ? 'Older sends are available with Next page'
+                                    : 'No older sends on this profile'
+                            }
                         />
                     </section>
 
@@ -310,6 +315,7 @@ export default function ProfileDetail(props: Props) {
                         events={props.events}
                         consents={props.consents}
                         sends={props.sends}
+                        filters={props.filters}
                         canManage={canManage}
                         onRecordConsent={() => setConsentOpen(true)}
                     />

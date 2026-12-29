@@ -145,10 +145,20 @@ pub(super) async fn overview(request: Request) -> laravel::Result<Page> {
             })
         })
         .collect();
+    let setup = dashstore::setup_progress(
+        &svc.pool,
+        open_engage_engine::ingestion::event_retention_days(),
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "workspace setup progress unavailable");
+        Value::Null
+    });
     Ok(inertia::render(
         "Dashboard/Overview",
         props! {
             "health" => health,
+            "setup" => setup,
             "usage" => usage,
             "counts" => json!({
                 "segments": counts.segments,

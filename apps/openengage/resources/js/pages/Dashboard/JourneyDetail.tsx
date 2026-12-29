@@ -21,6 +21,7 @@ import { buildJourneyGraph, insertNodeEdges, nodeTypeLabel, requiredEdgeLabels }
 import { cn } from '../../lib/utils';
 import type { ErrorInfo, Journey, JourneyRun, PageList, SessionInfo } from '../../lib/types';
 import { JourneyCanvas } from '../../components/journeys/JourneyCanvas';
+import { ConfirmDialog } from '../../components/confirm-dialog';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
@@ -154,6 +155,14 @@ interface JourneyTemplateOption {
     status: string;
     default_locale: string;
     locales: string[];
+}
+
+interface ConnectorFlowOption {
+    flow_id: string;
+    name?: string;
+    provider?: string;
+    status?: string;
+    kind?: string;
 }
 
 const CONDITION_OPS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'exists', 'contains'] as const;
@@ -319,6 +328,38 @@ function NodeDraftFields({
         lastKvRef.current = kvTextFrom(parsed.value);
         onPatch({ [kvKey]: parsed.value });
     };
+
+    const [audienceFlows, setAudienceFlows] = React.useState<ConnectorFlowOption[]>([]);
+    const [audienceFlowsLoading, setAudienceFlowsLoading] = React.useState(false);
+    React.useEffect(() => {
+        if (type !== 'partner_sync') return;
+        let ignore = false;
+        setAudienceFlowsLoading(true);
+        void apiGet<{ data?: ConnectorFlowOption[] }>('/v1/connectors/flows', { quiet: true })
+            .then((res) => {
+                if (ignore) return;
+                const flows = (res.data?.data ?? [])
+                    .filter((flow) => flow.kind === 'audience_sync' && typeof flow.flow_id === 'string')
+                    .map((flow) => ({
+                        flow_id: String(flow.flow_id),
+                        name: typeof flow.name === 'string' ? flow.name : undefined,
+                        provider: typeof flow.provider === 'string' ? flow.provider : undefined,
+                        status: typeof flow.status === 'string' ? flow.status : undefined,
+                        kind: flow.kind,
+                    }));
+                setAudienceFlows(flows);
+                setAudienceFlowsLoading(false);
+            })
+            .catch(() => {
+                if (!ignore) {
+                    setAudienceFlows([]);
+                    setAudienceFlowsLoading(false);
+                }
+            });
+        return () => {
+            ignore = true;
+        };
+    }, [type]);
 
     const [rawJsonText, setRawJsonText] = React.useState(() => JSON.stringify(node.rule ?? {}, null, 2));
     const [rawJsonError, setRawJsonError] = React.useState<string | null>(null);
@@ -643,6 +684,100 @@ function NodeDraftFields({
                 </div>
             ) : null}
             {type === 'webhook' ? textField('destination_id', 'Destination id', 'UUID') : null}
+            {type === 'partner_sync' ? (
+                <>
+                    <Field label="Audience sync flow" htmlFor={`node-${String(node.id)}-flow_id`}>
+                        <Select
+                            id={`node-${String(node.id)}-flow_id`}
+                            value={str(node.flow_id) ?? ''}
+                            onValueChange={(value) => onPatch({ flow_id: value ?? '' })}
+                            disabled={disabled}
+                            items={{
+                                '': 'Select audience sync flow…',
+                                ...Object.fromEntries(
+                                    audienceFlows.map((flow) => [
+                                        flow.flow_id,
+                                        `${flow.name ?? flow.flow_id} (${flow.provider ?? '—'}) — ${flow.status ?? '—'}`,
+                                    ]),
+                                ),
+                                ...(str(node.flow_id) && !audienceFlows.some((flow) => flow.flow_id === str(node.flow_id))
+                                    ? { [str(node.flow_id) as string]: `Current flow ${str(node.flow_id)}` }
+                                    : {}),
+                            }}
+                        >
+                            <SelectTrigger className="w-full">
+                                <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                                <SelectItem value="">Select audience sync flow…</SelectItem>
+                                {audienceFlows.map((flow) => (
+                                    <SelectItem key={flow.flow_id} value={flow.flow_id}>
+                                        {flow.name ?? flow.flow_id} ({flow.provider ?? '—'}) — {flow.status ?? '—'}
+                                    </SelectItem>
+                                ))}
+                                {str(node.flow_id) && !audienceFlows.some((flow) => flow.flow_id === str(node.flow_id)) ? (
+                                    <SelectItem value={str(node.flow_id) ?? undefined}>
+                                        Current flow {str(node.flow_id)}
+                                    </SelectItem>
+                                ) : null}
+                            </SelectContent>
+                        </Select>
+                    </Field>
+                    {audienceFlowsLoading ? (
+                        <p className="text-[11px] text-muted-foreground">Loading audience sync flows…</p>
+                    ) : audienceFlows.length === 0 ? (
+                        <p className="text-[11px] text-muted-foreground">
+                            No audience sync flows loaded.{' '}
+                            <Link href="/integrations?tab=flows">Create an audience sync flow in Integrations</Link>
+                        </p>
+                    ) : null}
+                    <div className="grid grid-cols-2 gap-2">
+                        <Field label="Membership action" htmlFor={`node-${String(node.id)}-op`}>
+                            <Select
+                                id={`node-${String(node.id)}-op`}
+                                value={str(node.op) === 'remove' ? 'remove' : 'add'}
+                                onValueChange={(value) => onPatch({ op: value ?? 'add' })}
+                                disabled={disabled}
+                                items={{ add: 'Add user to audience', remove: 'Remove user from audience' }}
+                            >
+                                <SelectTrigger className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="add">Add user to audience</SelectItem>
+                                    <SelectItem value="remove">Remove user from audience</SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </Field>
+                        <Field label="If flow is inactive or missing" htmlFor={`node-${String(node.id)}-on_error`}>
+                            <Select
+                                id={`node-${String(node.id)}-on_error`}
+                                value={str(node.on_error) === 'fail' ? 'fail' : 'continue'}
+                                onValueChange={(value) => onPatch({ on_error: value ?? 'continue' })}
+                                disabled={disabled}
+                                items={{
+                                    continue: 'Skip sync and continue journey',
+                                    fail: 'Fail journey run at this step',
+                                }}
+                            >
+                                <SelectTrigger className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="continue">Skip sync and continue journey</SelectItem>
+                                    <SelectItem value="fail">Fail journey run at this step</SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </Field>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                        Adds or removes the user in the selected third-party audience flow using its tested target
+                        mapping. Dispatch is queued asynchronously via a PostgreSQL job; inactive or untested flows
+                        are recorded as skipped (or fail the run when selected). Check Sync Runs for provider
+                        confirmation.
+                    </p>
+                </>
+            ) : null}
             {kvKey ? (
                 <div className="flex flex-col gap-1">
                     <Label htmlFor={`node-${String(node.id)}-${kvKey}-kv`}>
@@ -720,6 +855,9 @@ export default function JourneyDetail({
             : journeyProp;
     const [draft, setDraft] = React.useState<JourneyDraft>(() => draftFromJourney(journey));
     const [editOpen, setEditOpen] = React.useState(false);
+    const [discardOpen, setDiscardOpen] = React.useState(false);
+    const allowLeaveRef = React.useRef(false);
+    const pendingUrlRef = React.useRef<string | null>(null);
     const [editName, setEditName] = React.useState('');
     const [editDescription, setEditDescription] = React.useState('');
     const [editReentry, setEditReentry] = React.useState('never');
@@ -783,6 +921,42 @@ export default function JourneyDetail({
         validationVersion === journey?.version &&
         validationSnapshot === draftSerialized &&
         !dirty;
+
+    React.useEffect(() => {
+        if (!dirty) {
+            return;
+        }
+        const handler = (event: BeforeUnloadEvent) => {
+            if (allowLeaveRef.current) return;
+            event.preventDefault();
+            event.returnValue = '';
+        };
+        window.addEventListener('beforeunload', handler);
+        const removeBefore = router.on('before', (event) => {
+            if (allowLeaveRef.current) {
+                return true;
+            }
+            const visit = (event as CustomEvent<{ visit?: { url?: URL } }>).detail?.visit;
+            pendingUrlRef.current = visit?.url?.toString() ?? null;
+            setDiscardOpen(true);
+            return false;
+        });
+        return () => {
+            window.removeEventListener('beforeunload', handler);
+            removeBefore();
+        };
+    }, [dirty]);
+
+    const reloadWithGuard = React.useCallback((options: { only?: string[] } = {}) => {
+        allowLeaveRef.current = true;
+        router.reload({
+            ...options,
+            onFinish: () => {
+                allowLeaveRef.current = false;
+            },
+        });
+    }, []);
+
     React.useEffect(() => {
         setDraft(draftFromJourney(journeyProp));
         setSavedJourney(null);
@@ -935,6 +1109,10 @@ export default function JourneyDetail({
         } else if (newNodeType === 'wait_until_event') {
             base.event = 'order_completed';
             base.timeout = 'P3D';
+        } else if (newNodeType === 'partner_sync') {
+            base.flow_id = '';
+            base.op = 'add';
+            base.on_error = 'continue';
         } else if (newNodeType === 'webhook') {
             base.destination_id = '';
             base.payload = {};
@@ -1050,7 +1228,7 @@ export default function JourneyDetail({
             setValidationVersion(null);
             setValidationSnapshot('');
             toast.success(`Draft saved as revision v${result.data.version}.`);
-            router.reload({ only: ['runs', 'metrics'] });
+            reloadWithGuard({ only: ['runs', 'metrics'] });
             return result.data;
         }
         setEditError(result.error ?? { detail: 'Could not save the draft.' });
@@ -1143,12 +1321,12 @@ export default function JourneyDetail({
         );
         setBusyAction(null);
         if (result.ok && result.data) {
-            toast.success('Journey activated.');
+            toast.success(`Published revision v${result.data.version}.`);
             setSavedJourney(result.data);
             setValidation(null);
             setValidationVersion(null);
             setValidationSnapshot('');
-            router.reload();
+            reloadWithGuard();
         }
     };
 
@@ -1164,7 +1342,7 @@ export default function JourneyDetail({
         if (result.ok) {
             toast.success(pauseCancelRuns ? 'Journey paused and open runs cancelled.' : 'Journey paused.');
             setPauseOpen(false);
-            router.reload();
+            reloadWithGuard();
         } else {
             setPauseError(result.error);
         }
@@ -1198,7 +1376,7 @@ export default function JourneyDetail({
             toast.success('Journey triggered for user.');
             setTriggerOpen(false);
             setTriggerUserId('');
-            router.reload();
+            reloadWithGuard();
         } else {
             setTriggerError(result.error);
         }
@@ -1210,7 +1388,7 @@ export default function JourneyDetail({
         setBusyAction(null);
         if (result.ok) {
             toast.success('Run cancelled.');
-            router.reload();
+            reloadWithGuard();
         }
     };
 
@@ -1270,6 +1448,7 @@ export default function JourneyDetail({
         .filter((node) => {
             const ty = str(node.type) ?? '';
             if (ty.startsWith('send_')) return !str(node.template_id);
+            if (ty === 'partner_sync') return !str(node.flow_id);
             if (ty === 'condition') return Object.keys(asObject(node.rule)).length === 0;
             return false;
         })
@@ -1283,10 +1462,9 @@ export default function JourneyDetail({
             ...(validation ? [] : localWarningNodeIds),
         ]),
     );
-    // Statistics come from the current/active revision, never the oldest.
-    const entryMetrics =
-        metrics.find((metric) => metric.version === journey.version) ??
-        [...metrics].sort((a, b) => b.version - a.version)[0];
+    // Canvas statistics belong only to the displayed revision; never borrow
+    // another revision's numbers for a new draft.
+    const entryMetrics = metrics.find((metric) => metric.version === journey.version);
     const nodeStats: Record<string, string> = {};
     if (entryMetrics) {
         nodeStats[TRIGGER_NODE_ID] = `${entryMetrics.cumulative.entered.toLocaleString()} entered`;
@@ -1330,6 +1508,7 @@ export default function JourneyDetail({
     const localWarningCount = asArray<Record<string, unknown>>(draft.nodes).filter((node) => {
         const ty = str(node.type) ?? '';
         if (ty.startsWith('send_')) return !str(node.template_id);
+        if (ty === 'partner_sync') return !str(node.flow_id);
         if (ty === 'condition') return Object.keys(asObject(node.rule)).length === 0;
         return false;
     }).length;
@@ -1713,6 +1892,7 @@ export default function JourneyDetail({
                             "condition": "Branch condition",
                             "ab_split": "A/B split",
                             "webhook": "Webhook",
+                            "partner_sync": "Audience sync (partner)",
                             "update_attribute": "Update attribute",
                             "goal": "Goal",
                             "end": "Exit",
@@ -1730,6 +1910,7 @@ export default function JourneyDetail({
                             <SelectItem value="condition">Branch condition</SelectItem>
                             <SelectItem value="ab_split">A/B split</SelectItem>
                             <SelectItem value="webhook">Webhook</SelectItem>
+                            <SelectItem value="partner_sync">Audience sync (partner)</SelectItem>
                             <SelectItem value="update_attribute">Update attribute</SelectItem>
                             <SelectItem value="goal">Goal</SelectItem>
                             <SelectItem value="end">Exit</SelectItem>
@@ -1749,6 +1930,18 @@ export default function JourneyDetail({
         </div>
     );
 
+    const liveVersion = journey.active_version;
+    const hasUnpublishedDraft = liveVersion != null && liveVersion !== journey.version;
+    const canPublish =
+        journey.status === 'draft' ||
+        journey.status === 'paused' ||
+        (journey.status === 'active' && hasUnpublishedDraft);
+    const publishBlockedReason = dirty
+        ? 'Save the draft and validate this revision before publishing.'
+        : validation != null && validation.valid !== true
+          ? 'Fix validation errors before publishing.'
+          : 'Run Validate to enable publishing.';
+
     return (
         <DashboardLayout>
             <Head title={journey ? `Journey ${journey.name}` : 'Journey'} />
@@ -1758,7 +1951,7 @@ export default function JourneyDetail({
             <div className="mb-4 flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className="truncate font-heading text-[15px] leading-5 font-semibold text-foreground">
-                        {draft.name || journey.name} (v{journey.active_version ?? journey.version})
+                        {draft.name || journey.name} (v{journey.version})
                     </span>
                     <span
                         className={cn(
@@ -1771,9 +1964,11 @@ export default function JourneyDetail({
                         )}
                     >
                         {journey.status === 'active'
-                            ? 'Published'
+                            ? hasUnpublishedDraft
+                                ? `Live v${liveVersion}`
+                                : `Published v${journey.version}`
                             : journey.status === 'draft'
-                              ? 'Draft'
+                              ? `Draft v${journey.version}`
                               : journey.status}
                         {toolbarErrors > 0 && journey.status !== 'active'
                             ? ` · ${toolbarErrors} error${toolbarErrors === 1 ? '' : 's'}`
@@ -1782,14 +1977,15 @@ export default function JourneyDetail({
                             ? ` · ${toolbarWarnings} warning${toolbarWarnings === 1 ? '' : 's'}`
                             : ''}
                     </span>
+                    {hasUnpublishedDraft ? (
+                        <span className="rounded-sm bg-warning-tint px-2 py-1 text-[12px] leading-none text-on-warning-tint">
+                            Draft v{journey.version} unpublished
+                        </span>
+                    ) : null}
                     {dirty ? (
                         <span className="rounded-sm bg-warning-tint px-2 py-1 text-[12px] leading-none text-on-warning-tint">
                             Unsaved changes
                         </span>
-                    ) : null}
-                    <Badge variant="secondary">version {journey.version}</Badge>
-                    {journey.active_version != null ? (
-                        <Badge variant="outline">active {journey.active_version}</Badge>
                     ) : null}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1817,22 +2013,31 @@ export default function JourneyDetail({
                                 <ShieldCheckIcon data-icon="inline-start" aria-hidden="true" />
                                 {validateBusy ? 'Validating…' : 'Validate'}
                             </Button>
-                            {journey.status === 'draft' || journey.status === 'paused' ? (
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    className="h-8"
-                                    disabled={busyAction === 'activate' || saveBusy || !validationFresh}
-                                    title={
-                                        validationFresh
-                                            ? 'Publish the validated current revision'
-                                            : 'Save the draft and validate the current version before publishing'
-                                    }
-                                    onClick={() => void activate()}
-                                >
-                                    <PlayIcon data-icon="inline-start" aria-hidden="true" />
-                                    {busyAction === 'activate' ? 'Publishing…' : 'Publish'}
-                                </Button>
+                            {canPublish ? (
+                                <>
+                                    {!validationFresh ? (
+                                        <span role="status" className="text-[11px] text-muted-foreground">
+                                            {publishBlockedReason}
+                                        </span>
+                                    ) : null}
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        className="h-8"
+                                        disabled={busyAction === 'activate' || saveBusy || !validationFresh}
+                                        title={
+                                            validationFresh
+                                                ? 'Publish the validated current revision'
+                                                : publishBlockedReason
+                                        }
+                                        onClick={() => void activate()}
+                                    >
+                                        <PlayIcon data-icon="inline-start" aria-hidden="true" />
+                                        {busyAction === 'activate'
+                                            ? 'Publishing…'
+                                            : `Publish v${journey.version}`}
+                                    </Button>
+                                </>
                             ) : null}
                             <details className="relative">
                                 <summary className="inline-flex h-8 cursor-pointer items-center rounded-md border border-border bg-card px-2 text-[12px] font-medium text-foreground hover:bg-muted">
@@ -2017,7 +2222,10 @@ export default function JourneyDetail({
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
                         <p className="text-[12px] text-muted-foreground">
                             Revision {journey.version} · {nodes.length} node{nodes.length === 1 ? '' : 's'} ·{' '}
-                            {edges.length} edge{edges.length === 1 ? '' : 's'} · {draft.reentry_policy} re-entry
+                            {edges.length} edge{edges.length === 1 ? '' : 's'} · {draft.reentry_policy} re-entry ·{' '}
+                            {entryMetrics
+                                ? `canvas stats v${entryMetrics.version}`
+                                : `no run stats for v${journey.version}`}
                         </p>
                         <Button
                             type="button"
@@ -2629,6 +2837,26 @@ export default function JourneyDetail({
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+
+            <ConfirmDialog
+                open={discardOpen}
+                onOpenChange={setDiscardOpen}
+                title="Discard unsaved journey changes?"
+                description="You have unsaved edits to this journey revision. Leaving now discards those edits; the last saved revision stays intact."
+                confirmLabel="Discard Changes"
+                cancelLabel="Keep Editing"
+                onConfirm={() => {
+                    setDiscardOpen(false);
+                    allowLeaveRef.current = true;
+                    const target = pendingUrlRef.current;
+                    pendingUrlRef.current = null;
+                    router.visit(target ?? '/journeys', {
+                        onFinish: () => {
+                            allowLeaveRef.current = false;
+                        },
+                    });
+                }}
+            />
         </DashboardLayout>
     );
 }

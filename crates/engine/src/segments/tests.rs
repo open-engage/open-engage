@@ -777,3 +777,511 @@ async fn preview_reports_zero_bounded_500_and_501_with_reachability() {
     assert_eq!(partial["reachable_counts"]["email"], 8);
     db.teardown().await.expect("teardown test database");
 }
+
+async fn seed_event_props(
+    pool: &PgPool,
+    user: &str,
+    ty: &str,
+    occurred_at: DateTime<Utc>,
+    props: Value,
+) {
+    let _ = sqlx::query(
+        "INSERT INTO events.events (occurred_at, event_id, user_id, type, properties) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(occurred_at)
+    .bind(Uuid::now_v7())
+    .bind(user)
+    .bind(ty)
+    .bind(props)
+    .execute(pool)
+    .await;
+}
+
+#[test]
+fn event_filter_validation_and_native_eq() {
+    let ev = |extra: Value| {
+        let mut base = serde_json::json!({"type":"event","event":"order_completed","window":"P14D","op":"gte","count":2});
+        base.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        base
+    };
+    let ok = ev(serde_json::json!({"filters":[
+        {"property":"currency","op":"eq","value":"USD"},
+        {"property":"total","op":"gte","value":100},
+        {"property":"details.sku","op":"neq","value":"X"},
+        {"property":"coupon","op":"exists","value":false},
+        {"property":"qty","op":"lt","value":3}
+    ]}));
+    assert!(
+        validate_rule_with_retention(&ok, 90).is_empty(),
+        "{:?}",
+        validate_rule_with_retention(&ok, 90)
+    );
+    let field_has = |rule: &Value, needle: &str| {
+        validate_rule_with_retention(rule, 90)
+            .iter()
+            .any(|e| e.field.contains(needle))
+    };
+    assert!(field_has(&ev(serde_json::json!({"filters":[]})), "filters"));
+    assert!(field_has(
+        &ev(serde_json::json!({"filters":[{"property":"a","op":"eq","value":1,"bogus":1}]})),
+        "filters[0].bogus"
+    ));
+    assert!(field_has(
+        &ev(serde_json::json!({"filters":[{"property":"a.b.c.d.e","op":"eq","value":1}]})),
+        "filters[0].property"
+    ));
+    assert!(
+        field_has(
+            &ev(serde_json::json!({"filters":[{"property":"a","op":"in","value":1}]})),
+            "unknown_filter_operator"
+        ) || field_has(
+            &ev(serde_json::json!({"filters":[{"property":"a","op":"in","value":1}]})),
+            "filters[0].op"
+        )
+    );
+    assert!(field_has(
+        &ev(serde_json::json!({"filters":[{"property":"a","op":"eq","value":null}]})),
+        "filters[0].value"
+    ));
+    assert!(field_has(
+        &ev(serde_json::json!({"filters":[{"property":"a","op":"eq","value":[1]}]})),
+        "filters[0].value"
+    ));
+    assert!(field_has(
+        &ev(serde_json::json!({"filters":[{"property":"total","op":"gte","value":"100"}]})),
+        "filters[0].value"
+    ));
+    assert!(field_has(
+        &ev(serde_json::json!({"filters":[{"property":"a","op":"exists","value":"true"}]})),
+        "filters[0].value"
+    ));
+    let long = "x".repeat(1025);
+    assert!(field_has(
+        &ev(serde_json::json!({"filters":[{"property":"a","op":"eq","value":long}]})),
+        "filters[0].value"
+    ));
+    let six: Vec<Value> = (0..6)
+        .map(|_| serde_json::json!({"property":"a","op":"eq","value":1}))
+        .collect();
+    assert!(field_has(
+        &ev(serde_json::json!({"filters": six})),
+        "filters"
+    ));
+    // Native eq counts, with overflow-safe integer validation.
+    for (count, valid) in [
+        (serde_json::json!(0), true),
+        (serde_json::json!(2), true),
+        (serde_json::json!(1_000_000), true),
+        (serde_json::json!(1_000_001), false),
+        (serde_json::json!(-1), false),
+        (serde_json::json!(1.5), false),
+        (serde_json::json!("2"), false),
+        (serde_json::json!(u64::MAX), false),
+    ] {
+        let rule = serde_json::json!({"type":"event","event":"order_completed","window":"P14D","op":"eq","count":count});
+        let errs = validate_rule_with_retention(&rule, 90);
+        assert_eq!(errs.is_empty(), valid, "count={count} errs={errs:?}");
+    }
+}
+
+#[test]
+fn retention_window_validation_explicit_days() {
+    let rule30 = serde_json::json!({"type":"event","event":"order_completed","window":"P30D","op":"gte","count":1});
+    let errs = validate_rule_with_retention(&rule30, 14);
+    assert!(
+        errs.iter()
+            .any(|e| e.code == "invalid_window" && e.message.contains("P14D")),
+        "{errs:?}"
+    );
+    assert!(validate_rule_with_retention(&rule30, 30).is_empty());
+    let rule7 = serde_json::json!({"type":"event","event":"order_completed","window":"P7D","op":"eq","count":0});
+    assert!(validate_rule_with_retention(&rule7, 7).is_empty());
+    assert!(!validate_rule_with_retention(&rule7, 6).is_empty());
+}
+
+#[test]
+fn eval_rule_native_eq_counts() {
+    use std::collections::HashMap;
+    let key = open_engage_storage::segments::EventPredicate {
+        event: "order_completed".into(),
+        window_secs: 14 * 86_400,
+        filters: vec![],
+    };
+    let mut counts = HashMap::new();
+    counts.insert(key, 2i64);
+    let consents = HashMap::new();
+    for (op, want) in [("gte", true), ("lte", true), ("eq", true)] {
+        let rule = serde_json::json!({"type":"event","event":"order_completed","window":"P14D","op":op,"count":2});
+        assert_eq!(
+            eval_rule(&rule, &serde_json::json!({}), &counts, &consents),
+            want,
+            "op={op}"
+        );
+    }
+    let rule = serde_json::json!({"type":"event","event":"order_completed","window":"P14D","op":"eq","count":3});
+    assert!(!eval_rule(
+        &rule,
+        &serde_json::json!({}),
+        &counts,
+        &consents
+    ));
+    let zero = serde_json::json!({"type":"event","event":"order_completed","window":"P14D","op":"eq","count":0});
+    assert!(!eval_rule(
+        &zero,
+        &serde_json::json!({}),
+        &counts,
+        &consents
+    ));
+}
+
+#[tokio::test]
+async fn event_filters_same_occurrence_distinct_aggregates_preview_reconcile() {
+    let db = TestDb::fresh()
+        .await
+        .expect("create migrated test database");
+    let pool = &db.pool;
+    let now = Utc::now();
+    let (a, b, c) = (
+        "usr_f00000000000000000000000000000a1",
+        "usr_f00000000000000000000000000000b2",
+        "usr_f00000000000000000000000000000c3",
+    );
+    for u in [a, b, c] {
+        seed_profile(pool, u, serde_json::json!({})).await;
+    }
+    // A: high USD once, plus high EUR and low USD — no two qualify together.
+    seed_event_props(
+        pool,
+        a,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":150}),
+    )
+    .await;
+    seed_event_props(
+        pool,
+        a,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"EUR","total":200}),
+    )
+    .await;
+    seed_event_props(
+        pool,
+        a,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":10}),
+    )
+    .await;
+    // B: two qualifying orders.
+    seed_event_props(
+        pool,
+        b,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":150}),
+    )
+    .await;
+    seed_event_props(
+        pool,
+        b,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":120}),
+    )
+    .await;
+    // C: one high EUR order.
+    seed_event_props(
+        pool,
+        c,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"EUR","total":200}),
+    )
+    .await;
+
+    let rule_usd = serde_json::json!({"type":"event","event":"order_completed","window":"P30D","op":"gte","count":2,"filters":[
+        {"property":"currency","op":"eq","value":"USD"},
+        {"property":"total","op":"gte","value":100}]});
+    let seg = store::create_segment(
+        pool,
+        "high_usd_orders",
+        None,
+        "dynamic",
+        Some(rule_usd.clone()),
+        None,
+    )
+    .await
+    .expect("segment");
+    let rule_eur = serde_json::json!({"type":"event","event":"order_completed","window":"P30D","op":"gte","count":1,"filters":[
+        {"property":"currency","op":"eq","value":"EUR"},
+        {"property":"total","op":"gte","value":50}]});
+    let seg_eur = store::create_segment(
+        pool,
+        "high_eur_orders",
+        None,
+        "dynamic",
+        Some(rule_eur),
+        None,
+    )
+    .await
+    .expect("eur segment");
+    for u in [a, b, c] {
+        let _ = store::upsert_dirty(pool, u, &[], "event").await;
+    }
+    assert!(tick(pool, &cfg()).await.is_ok());
+    assert_eq!(members(pool, seg.segment_id).await, vec![b.to_string()]);
+    let mut eur_members = members(pool, seg_eur.segment_id).await;
+    eur_members.sort();
+    assert_eq!(eur_members, vec![a.to_string(), c.to_string()]);
+
+    let keys = crate::identity::IdentityKeys {
+        pii_hash_key: vec![7u8; 32],
+        master_key: vec![9u8; 32],
+        kdl: pool.clone(),
+    };
+    let preview = preview_rule(pool, &keys, &rule_usd, 5)
+        .await
+        .expect("preview");
+    assert_eq!(preview["count"], 1);
+    assert_eq!(preview["count_exact"], true);
+    assert!(evaluate_profile(pool, b, &rule_usd).await.expect("eval b"));
+    assert!(!evaluate_profile(pool, a, &rule_usd).await.expect("eval a"));
+
+    reconcile_segment(pool, seg.segment_id, None)
+        .await
+        .expect("reconcile");
+    assert_eq!(members(pool, seg.segment_id).await, vec![b.to_string()]);
+    db.teardown().await.expect("teardown test database");
+}
+
+#[tokio::test]
+async fn event_filters_missing_null_types_nested_and_exists_false() {
+    let db = TestDb::fresh()
+        .await
+        .expect("create migrated test database");
+    let pool = &db.pool;
+    let now = Utc::now();
+    let (d, e, f, g) = (
+        "usr_f00000000000000000000000000000d4",
+        "usr_f00000000000000000000000000000e5",
+        "usr_f00000000000000000000000000000f6",
+        "usr_f000000000000000000000000000007",
+    );
+    for u in [d, e, f, g] {
+        seed_profile(pool, u, serde_json::json!({})).await;
+    }
+    // D qualifies once via the fully matching occurrence; junk must not error or count.
+    seed_event_props(
+        pool,
+        d,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":"100","details":{"sku":"A1"}}),
+    )
+    .await;
+    seed_event_props(
+        pool,
+        d,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":null,"total":999,"details":{"sku":"A1"}}),
+    )
+    .await;
+    seed_event_props(pool, d, "order_completed", now, serde_json::json!({})).await;
+    seed_event_props(
+        pool,
+        d,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":100,"details":{"sku":"A1"}}),
+    )
+    .await;
+    // E: numeric string total never coerces. F: wrong nested sku. G: missing details.
+    seed_event_props(
+        pool,
+        e,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":"100","details":{"sku":"A1"}}),
+    )
+    .await;
+    seed_event_props(
+        pool,
+        f,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":150,"details":{"sku":"B2"}}),
+    )
+    .await;
+    seed_event_props(
+        pool,
+        g,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":150}),
+    )
+    .await;
+    let rule = serde_json::json!({"type":"event","event":"order_completed","window":"P30D","op":"gte","count":1,"filters":[
+        {"property":"currency","op":"eq","value":"USD"},
+        {"property":"total","op":"gte","value":100},
+        {"property":"details.sku","op":"eq","value":"A1"}]});
+    let seg = store::create_segment(pool, "usd_a1_orders", None, "dynamic", Some(rule), None)
+        .await
+        .expect("segment");
+    // exists false: missing and null coupon both qualify, a value does not.
+    let (h, i, j) = (
+        "usr_f00000000000000000000000000000h8",
+        "usr_f00000000000000000000000000000i9",
+        "usr_f00000000000000000000000000000j0",
+    );
+    for u in [h, i, j] {
+        seed_profile(pool, u, serde_json::json!({})).await;
+    }
+    seed_event_props(pool, h, "page_viewed", now, serde_json::json!({})).await;
+    seed_event_props(
+        pool,
+        i,
+        "page_viewed",
+        now,
+        serde_json::json!({"coupon":null}),
+    )
+    .await;
+    seed_event_props(
+        pool,
+        j,
+        "page_viewed",
+        now,
+        serde_json::json!({"coupon":"X"}),
+    )
+    .await;
+    let rule2 = serde_json::json!({"type":"event","event":"page_viewed","window":"P30D","op":"gte","count":1,"filters":[
+        {"property":"coupon","op":"exists","value":false}]});
+    let seg2 = store::create_segment(pool, "no_coupon_views", None, "dynamic", Some(rule2), None)
+        .await
+        .expect("segment2");
+    for u in [d, e, f, g, h, i, j] {
+        let _ = store::upsert_dirty(pool, u, &[], "event").await;
+    }
+    assert!(tick(pool, &cfg()).await.is_ok());
+    assert_eq!(members(pool, seg.segment_id).await, vec![d.to_string()]);
+    let mut m2 = members(pool, seg2.segment_id).await;
+    m2.sort();
+    assert_eq!(m2, vec![h.to_string(), i.to_string()]);
+    db.teardown().await.expect("teardown test database");
+}
+
+#[tokio::test]
+async fn merged_descendant_events_count_for_root_and_unmerge_removes() {
+    let db = TestDb::fresh()
+        .await
+        .expect("create migrated test database");
+    let pool = &db.pool;
+    let now = Utc::now();
+    let (root, mid, leaf) = (
+        "usr_f00000000000000000000000000000r0",
+        "usr_f00000000000000000000000000000m1",
+        "usr_f00000000000000000000000000000l2",
+    );
+    seed_profile(pool, root, serde_json::json!({})).await;
+    for (u, into) in [(mid, root), (leaf, mid)] {
+        let _ = sqlx::query(
+            "INSERT INTO identity.profiles (user_id, status, merged_into) VALUES ($1, 'merged', $2)",
+        )
+        .bind(u)
+        .bind(into)
+        .execute(pool)
+        .await;
+    }
+    seed_event_props(
+        pool,
+        leaf,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":150}),
+    )
+    .await;
+    seed_event_props(
+        pool,
+        mid,
+        "order_completed",
+        now,
+        serde_json::json!({"currency":"USD","total":120}),
+    )
+    .await;
+    let rule = serde_json::json!({"type":"event","event":"order_completed","window":"P30D","op":"gte","count":2,"filters":[
+        {"property":"currency","op":"eq","value":"USD"},
+        {"property":"total","op":"gte","value":100}]});
+    let seg = store::create_segment(
+        pool,
+        "merged_high_orders",
+        None,
+        "dynamic",
+        Some(rule.clone()),
+        None,
+    )
+    .await
+    .expect("segment");
+    // Native eq-zero segment: root qualifies via its expanded history, a
+    // brand-new profile with no orders also qualifies.
+    let rule_zero = serde_json::json!({"type":"event","event":"order_completed","window":"P30D","op":"eq","count":0});
+    let seg_zero = store::create_segment(
+        pool,
+        "no_orders",
+        None,
+        "dynamic",
+        Some(rule_zero.clone()),
+        None,
+    )
+    .await
+    .expect("zero segment");
+    let newbie = "usr_f00000000000000000000000000000n3";
+    seed_profile(pool, newbie, serde_json::json!({})).await;
+    for u in [root, newbie] {
+        let _ = store::upsert_dirty(pool, u, &[], "event").await;
+    }
+    assert!(tick(pool, &cfg()).await.is_ok());
+    assert_eq!(members(pool, seg.segment_id).await, vec![root.to_string()]);
+    assert_eq!(
+        members(pool, seg_zero.segment_id).await,
+        vec![newbie.to_string()]
+    );
+    assert!(evaluate_profile(pool, root, &rule)
+        .await
+        .expect("eval root"));
+    assert!(
+        !evaluate_profile(pool, leaf, &rule)
+            .await
+            .expect("eval leaf"),
+        "merged descendants never become members"
+    );
+    reconcile_segment(pool, seg.segment_id, None)
+        .await
+        .expect("reconcile");
+    assert_eq!(members(pool, seg.segment_id).await, vec![root.to_string()]);
+
+    // Unmerge leaf back to active: its event no longer counts toward root.
+    let _ = sqlx::query(
+        "UPDATE identity.profiles SET status='active', merged_into=NULL WHERE user_id=$1",
+    )
+    .bind(leaf)
+    .execute(pool)
+    .await;
+    let _ = store::upsert_dirty(pool, root, &[], "profile").await;
+    assert!(tick(pool, &cfg()).await.is_ok());
+    assert!(
+        members(pool, seg.segment_id).await.is_empty(),
+        "unmerged contribution removed on reevaluation"
+    );
+    assert!(
+        !evaluate_profile(pool, leaf, &rule)
+            .await
+            .expect("eval leaf after unmerge"),
+        "leaf alone has one qualifying order"
+    );
+    db.teardown().await.expect("teardown test database");
+}

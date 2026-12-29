@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -11,8 +11,9 @@ use super::*;
 
 const SEGMENT_SELECT: &str = "SELECT s.segment_id, s.name, s.description, s.kind, s.rule, \
     s.rule_version, s.mode, EXTRACT(EPOCH FROM s.freshness_slo)::bigint AS slo_secs, \
-    s.status, s.member_count, s.evaluated_at, s.reconciled_at, s.created_by, \
-    s.created_at, s.updated_at \
+    s.status, s.membership_origin, s.membership_status, s.captured_at, \
+    s.capture_error AS membership_error, s.member_count, s.evaluated_at, s.reconciled_at, \
+    s.created_by, s.created_at, s.updated_at \
     FROM segments.segment_defs s";
 
 fn run_from_row(row: &sqlx::postgres::PgRow) -> SegmentRun {
@@ -43,6 +44,10 @@ fn segment_from_row(row: &sqlx::postgres::PgRow) -> Segment {
         mode: row.get("mode"),
         freshness_slo_secs: row.get("slo_secs"),
         status: row.get("status"),
+        membership_origin: row.get("membership_origin"),
+        membership_status: row.get("membership_status"),
+        captured_at: row.get("captured_at"),
+        membership_error: row.get("membership_error"),
         member_count: row.get("member_count"),
         evaluated_at: row.get("evaluated_at"),
         reconciled_at: row.get("reconciled_at"),
@@ -69,15 +74,13 @@ pub async fn get_segment(pool: &PgPool, segment_id: Uuid) -> Result<Option<Segme
     }
 }
 
-/// Batched enrichment for a page of segments: one query each for last
-/// runs, pending reconcile jobs/runs and snapshot provenance (instead of
-/// three queries per segment).
+/// Batched enrichment for a page of segments: last runs, current-version
+/// segment jobs, completed reconcile versions and snapshot provenance.
 async fn enrich_many(pool: &PgPool, mut segments: Vec<Segment>) -> Result<Vec<Segment>> {
     if segments.is_empty() {
         return Ok(segments);
     }
     let ids: Vec<Uuid> = segments.iter().map(|s| s.segment_id).collect();
-    let id_texts: Vec<String> = ids.iter().map(Uuid::to_string).collect();
 
     let run_rows = sqlx::query(
         "SELECT DISTINCT ON (segment_id) run_id, segment_id, run_type, status, rule_version, \
@@ -94,34 +97,25 @@ async fn enrich_many(pool: &PgPool, mut segments: Vec<Segment>) -> Result<Vec<Se
         runs.insert(run.segment_id, run);
     }
 
-    let pending_rows: Vec<Option<String>> = sqlx::query_scalar(
-        "SELECT DISTINCT payload->>'segment_id' FROM delivery.jobs \
-         WHERE kind = 'segment.reconcile' AND status IN ('pending', 'processing', 'failed') \
-           AND payload->>'segment_id' = ANY($1)",
-    )
-    .bind(&id_texts)
-    .fetch_all(pool)
-    .await?;
-    let pending_jobs: HashSet<String> = pending_rows.into_iter().flatten().collect();
-
-    let running_rows: Vec<(Uuid, i32)> = sqlx::query_as(
-        "SELECT segment_id, rule_version FROM segments.segment_runs \
-         WHERE segment_id = ANY($1) AND run_type = 'reconcile' AND status = 'running'",
+    let status_rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, segments.segment_effective_status(id) \
+         FROM unnest($1::uuid[]) AS t(id)",
     )
     .bind(&ids)
     .fetch_all(pool)
     .await?;
-    let running: HashSet<(Uuid, i32)> = running_rows.into_iter().collect();
+    let effective: HashMap<Uuid, String> = status_rows.into_iter().collect();
 
     let snap_rows = sqlx::query(
         "SELECT DISTINCT ON (target_segment_id) segment_id, target_segment_id, rule_version \
          FROM segments.segment_snapshots WHERE target_segment_id = ANY($1) \
-         ORDER BY target_segment_id, started_at DESC",
+           AND capture_kind = 'membership' AND status = 'completed' \
+         ORDER BY target_segment_id, COALESCE(completed_at, started_at) DESC, snapshot_id DESC",
     )
     .bind(&ids)
     .fetch_all(pool)
     .await?;
-    let mut snapshots: HashMap<Uuid, (Uuid, i32)> = HashMap::new();
+    let mut snapshots: HashMap<Uuid, (Option<Uuid>, i32)> = HashMap::new();
     for r in &snap_rows {
         snapshots.insert(
             r.get("target_segment_id"),
@@ -131,14 +125,12 @@ async fn enrich_many(pool: &PgPool, mut segments: Vec<Segment>) -> Result<Vec<Se
 
     for seg in &mut segments {
         seg.last_run = runs.remove(&seg.segment_id);
-        seg.member_count_exact = if seg.kind == "dynamic" {
-            let pending = pending_jobs.contains(&seg.segment_id.to_string())
-                || running.contains(&(seg.segment_id, seg.rule_version));
-            !pending
-        } else {
-            true
-        };
-        if let Some((source, rule_version)) = snapshots.get(&seg.segment_id) {
+        seg.membership_status = effective
+            .get(&seg.segment_id)
+            .cloned()
+            .unwrap_or_else(|| "failed".into());
+        seg.member_count_exact = seg.membership_status == "ready";
+        if let Some((Some(source), rule_version)) = snapshots.get(&seg.segment_id) {
             seg.snapshot_of = Some(*source);
             seg.snapshot_rule_version = Some(*rule_version);
         }
@@ -201,11 +193,19 @@ async fn record_change(
     backfill: bool,
 ) -> Result<()> {
     if backfill {
+        let run: Uuid = sqlx::query_scalar(
+            "INSERT INTO segments.segment_runs (segment_id, run_type, rule_version) \
+             VALUES ($1, 'reconcile', $2) RETURNING run_id",
+        )
+        .bind(id)
+        .bind(version)
+        .fetch_one(&mut *conn)
+        .await?;
         enqueue_reconcile(
             conn,
             id,
             version,
-            None,
+            Some(run),
             Some(&format!("segment-reconcile:{id}:{version}")),
         )
         .await?;
@@ -239,23 +239,55 @@ pub async fn create_segment(
     created_by: Option<&str>,
 ) -> Result<Segment> {
     let mut tx = pool.begin().await?;
+    let is_rule_capture = kind == "static" && rule.is_some();
     let mode = if kind == "static" {
         "static"
     } else {
         "incremental"
     };
+    let origin = match (kind, rule.is_some()) {
+        ("static", true) => "snapshot",
+        ("static", false) => "list",
+        _ => "dynamic",
+    };
+    let status = if kind == "static" && rule.is_none() {
+        "ready"
+    } else {
+        "pending"
+    };
+    // Static definitions never store the captured rule as an active rule.
+    let stored_rule = if kind == "dynamic" {
+        rule.clone()
+    } else {
+        None
+    };
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO segments.segment_defs (name, description, kind, rule, mode, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING segment_id",
+        "INSERT INTO segments.segment_defs \
+           (name, description, kind, rule, mode, membership_origin, membership_status, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING segment_id",
     )
     .bind(name)
     .bind(description)
     .bind(kind)
-    .bind(rule)
+    .bind(stored_rule)
     .bind(mode)
+    .bind(origin)
+    .bind(status)
     .bind(created_by)
     .fetch_one(&mut *tx)
     .await?;
+    if is_rule_capture {
+        sqlx::query(
+            "INSERT INTO segments.segment_snapshots \
+               (segment_id, target_segment_id, rule_version, capture_kind, source_rule, status) \
+             VALUES (NULL, $1, 1, 'rule', $2, 'pending')",
+        )
+        .bind(id)
+        .bind(rule)
+        .execute(&mut *tx)
+        .await?;
+        jobs::enqueue_snapshot_job(&mut tx, id).await?;
+    }
     record_change(
         &mut tx,
         id,
@@ -288,8 +320,15 @@ pub async fn update_segment(
            name=COALESCE($2,name),description=CASE WHEN $3 THEN $4 ELSE description END,
            rule=COALESCE($5::jsonb,rule),
            rule_version=rule_version + (rule IS DISTINCT FROM COALESCE($5::jsonb,rule))::int,
+           membership_status=CASE
+             WHEN kind='dynamic' AND rule IS DISTINCT FROM COALESCE($5::jsonb,rule)
+             THEN 'pending' ELSE membership_status END,
+           capture_error=CASE
+             WHEN kind='dynamic' AND rule IS DISTINCT FROM COALESCE($5::jsonb,rule)
+             THEN NULL ELSE capture_error END,
            updated_at=clock_timestamp()
          WHERE segment_id=$1 AND status <> 'deleted'
+           AND (kind='dynamic' OR $5::jsonb IS NULL)
          RETURNING new.rule_version, old.rule_version <> new.rule_version",
     )
     .bind(segment_id)

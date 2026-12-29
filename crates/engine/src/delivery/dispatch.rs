@@ -447,7 +447,7 @@ async fn process_claimed_send(
                 .get("data")
                 .cloned()
                 .unwrap_or_else(|| json!({})),
-            &ledger
+            ledger
                 .metadata
                 .get("locale")
                 .and_then(Value::as_str)

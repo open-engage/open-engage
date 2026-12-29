@@ -22,12 +22,13 @@ fn json_num(v: &Value) -> Option<f64> {
     v.as_f64()
 }
 
-/// Pure rule evaluation. `counts` maps (event, window-secs) -> count; `consents`
-/// maps (channel, purpose) -> latest effective consent status.
+/// Pure rule evaluation. `counts` maps (event, window-secs, canonical
+/// filters) -> qualified occurrence count; `consents` maps (channel, purpose)
+/// -> latest effective consent status.
 pub fn eval_rule(
     rule: &Value,
     attrs: &Value,
-    counts: &HashMap<(String, i64), i64>,
+    counts: &HashMap<store::EventPredicate, i64>,
     consents: &HashMap<(String, String), Option<String>>,
 ) -> bool {
     let obj = match rule.as_object() {
@@ -37,17 +38,13 @@ pub fn eval_rule(
     match obj.get("type").and_then(Value::as_str) {
         Some("attribute") => eval_attribute(obj, attrs),
         Some("event") => {
-            let ev = obj.get("event").and_then(Value::as_str).unwrap_or("");
-            let win = obj
-                .get("window")
-                .and_then(Value::as_str)
-                .and_then(parse_duration_secs)
-                .unwrap_or(0);
-            let c = counts.get(&(ev.to_string(), win)).copied().unwrap_or(0);
+            let key = event_predicate(obj);
+            let c = counts.get(&key).copied().unwrap_or(0);
             let n = obj.get("count").and_then(Value::as_i64).unwrap_or(0);
             match obj.get("op").and_then(Value::as_str) {
                 Some("gte") => c >= n,
                 Some("lte") => c <= n,
+                Some("eq") => c == n,
                 _ => false,
             }
         }
@@ -118,7 +115,10 @@ fn eval_attribute(obj: &serde_json::Map<String, Value>, attrs: &Value) -> bool {
     }
 }
 
-pub(super) fn counts_for(preds: &[(String, i64)], counts: Vec<i64>) -> HashMap<(String, i64), i64> {
+pub(super) fn counts_for(
+    preds: &[store::EventPredicate],
+    counts: Vec<i64>,
+) -> HashMap<store::EventPredicate, i64> {
     preds.iter().cloned().zip(counts).collect()
 }
 
@@ -149,7 +149,7 @@ pub async fn evaluate_profile(pool: &PgPool, user: &str, rule: &Value) -> Result
 pub(super) async fn load_input(
     pool: &PgPool,
     user: &str,
-    preds: &[(String, i64)],
+    preds: &[store::EventPredicate],
     consent_preds: &[(String, String, String)],
 ) -> Result<store::EvaluationInput> {
     store::evaluation_inputs(pool, store::Candidates::User(user), preds, consent_preds)

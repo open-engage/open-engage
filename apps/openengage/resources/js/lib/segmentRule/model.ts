@@ -11,6 +11,15 @@
 export type AttributeOp = 'eq' | 'neq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists' | 'contains';
 export type AttributeValueType = 'string' | 'number' | 'boolean' | 'null';
 export type EventOp = 'gte' | 'lte' | 'eq';
+export type EventFilterOp = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists';
+export type EventFilterValueType = 'string' | 'number' | 'boolean';
+
+/** Sampled field discovery supplied by the server; null when unavailable. */
+export interface SegmentCatalog {
+    attributes: string[];
+    events: string[];
+    properties: Record<string, string[]>;
+}
 export type ConsentChannel = 'email' | 'sms' | 'webhook' | 'push' | 'in_app';
 export type ConsentStatus = 'granted' | 'denied' | 'revoked';
 export type WindowUnit = 'seconds' | 'minutes' | 'hours' | 'days';
@@ -26,6 +35,14 @@ export interface AttributeDraft {
     value: string;
 }
 
+export interface EventFilterDraft {
+    id: string;
+    property: string;
+    op: EventFilterOp;
+    valueType: EventFilterValueType;
+    value: string;
+}
+
 export interface EventDraft {
     id: string;
     kind: 'event';
@@ -35,6 +52,8 @@ export interface EventDraft {
     count: string;
     windowAmount: string;
     windowUnit: WindowUnit;
+    /** Occurrence filters: every filter must match on the same event occurrence. */
+    filters: EventFilterDraft[];
 }
 
 export interface ConsentDraft {
@@ -64,6 +83,7 @@ export type RuleIssueField =
     | 'event'
     | 'count'
     | 'window'
+    | 'filters'
     | 'children'
     | 'depth'
     | 'channel'
@@ -85,6 +105,7 @@ export const RULE_LIMITS = {
     maxNodes: 100,
     maxChildren: 20,
     maxEventPredicates: 20,
+    maxEventFilters: 5,
     maxAttributePredicates: 50,
     maxInValues: 100,
     maxWindowSeconds: 90 * 86_400,
@@ -113,6 +134,35 @@ export const EVENT_OPERATORS: ReadonlyArray<{ value: EventOp; label: string }> =
     { value: 'lte', label: 'at most' },
     { value: 'eq', label: 'exactly' },
 ];
+
+export const EVENT_FILTER_OPERATORS: ReadonlyArray<{
+    value: EventFilterOp;
+    label: string;
+    valueKind: 'typed' | 'number' | 'boolean';
+}> = [
+    { value: 'eq', label: 'is', valueKind: 'typed' },
+    { value: 'neq', label: 'is not', valueKind: 'typed' },
+    { value: 'gt', label: 'greater than', valueKind: 'number' },
+    { value: 'gte', label: 'greater than or equal', valueKind: 'number' },
+    { value: 'lt', label: 'less than', valueKind: 'number' },
+    { value: 'lte', label: 'less than or equal', valueKind: 'number' },
+    { value: 'exists', label: 'exists', valueKind: 'boolean' },
+];
+
+export const EVENT_FILTER_VALUE_TYPES: ReadonlyArray<{ value: EventFilterValueType; label: string }> = [
+    { value: 'string', label: 'Text' },
+    { value: 'number', label: 'Number' },
+    { value: 'boolean', label: 'Boolean' },
+];
+
+/** Longest allowed event window given the configured raw-event retention (days). */
+export function retentionWindowSeconds(retentionDays?: number): number {
+    if (retentionDays === undefined || !Number.isFinite(retentionDays)) {
+        return RULE_LIMITS.maxWindowSeconds;
+    }
+    const days = Math.min(90, Math.max(1, Math.floor(retentionDays)));
+    return days * 86_400;
+}
 
 export const CONSENT_CHANNELS: ReadonlyArray<{ value: ConsentChannel; label: string }> = [
     { value: 'email', label: 'Email' },
@@ -192,9 +242,8 @@ const ATTRIBUTE_MSG = {
 const EVENT_MSG = {
     required: 'Event name is required.',
     invalid: 'Use lowercase letters, digits, and underscores; start with a letter.',
-    count: 'Enter a positive integer (1 or greater) for event occurrence count.',
+    count: 'Enter a whole number from 0 to 1,000,000.',
     window: 'Window must be between 1 second and 90 days.',
-    exactPositive: 'Exact count must be between 1 and 1000000.',
     purpose: 'Use lowercase letters, digits and underscores; start with a letter.',
 };
 
@@ -218,6 +267,19 @@ export function newAttribute(overrides: Partial<Omit<AttributeDraft, 'id' | 'kin
     };
 }
 
+export function newEventFilter(
+    overrides: Partial<Omit<EventFilterDraft, 'id'>> = {},
+): EventFilterDraft {
+    return {
+        id: nextId('filter'),
+        property: '',
+        op: 'eq',
+        valueType: 'string',
+        value: '',
+        ...overrides,
+    };
+}
+
 export function newEvent(overrides: Partial<Omit<EventDraft, 'id' | 'kind'>> = {}): EventDraft {
     return {
         id: nextId('event'),
@@ -228,6 +290,7 @@ export function newEvent(overrides: Partial<Omit<EventDraft, 'id' | 'kind'>> = {
         count: '1',
         windowAmount: '7',
         windowUnit: 'days',
+        filters: [],
         ...overrides,
     };
 }
@@ -368,13 +431,81 @@ function parseAttributeNode(obj: Record<string, unknown>): AttributeDraft | null
     return newAttribute({ attribute, op: attributeOp, valueType: typed.valueType, value: typed.value });
 }
 
+function utf8ByteLength(raw: string): number {
+    return new TextEncoder().encode(raw).length;
+}
+
+function parseEventFilter(raw: unknown): Omit<EventFilterDraft, 'id'> | null {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    if (keys.length !== 3 || !('property' in obj) || !('op' in obj) || !('value' in obj)) {
+        return null;
+    }
+    const property = typeof obj.property === 'string' ? obj.property : null;
+    const op = typeof obj.op === 'string' ? (obj.op as EventFilterOp) : null;
+    if (
+        property === null ||
+        property.length > 128 ||
+        !ATTRIBUTE_RE.test(property) ||
+        op === null ||
+        !EVENT_FILTER_OPERATORS.some((entry) => entry.value === op)
+    ) {
+        return null;
+    }
+    const operator = EVENT_FILTER_OPERATORS.find((entry) => entry.value === op);
+    const value = obj.value;
+    if (operator?.valueKind === 'number') {
+        return typeof value === 'number' && Number.isFinite(value)
+            ? { property, op, valueType: 'number', value: String(value) }
+            : null;
+    }
+    if (operator?.valueKind === 'boolean') {
+        return typeof value === 'boolean'
+            ? { property, op, valueType: 'boolean', value: value ? 'true' : 'false' }
+            : null;
+    }
+    if (typeof value === 'string') {
+        return utf8ByteLength(value) <= RULE_LIMITS.maxStringLength
+            ? { property, op, valueType: 'string', value }
+            : null;
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+        return { property, op, valueType: 'number', value: String(value) };
+    }
+    if (typeof value === 'boolean') {
+        return { property, op, valueType: 'boolean', value: value ? 'true' : 'false' };
+    }
+    return null;
+}
+
 function parseEventNode(obj: Record<string, unknown>): EventDraft | null {
+    if (Object.keys(obj).some((key) => !['type', 'event', 'window', 'op', 'count', 'filters'].includes(key))) {
+        return null;
+    }
     const event = typeof obj.event === 'string' ? obj.event : null;
     const window = typeof obj.window === 'string' ? parseWindowSeconds(obj.window) : null;
-    const op = obj.op === 'gte' || obj.op === 'lte' ? obj.op : null;
+    const op = obj.op === 'gte' || obj.op === 'lte' || obj.op === 'eq' ? obj.op : null;
     const count = typeof obj.count === 'number' && Number.isInteger(obj.count) ? obj.count : null;
     if (event === null || window === null || op === null || count === null) {
         return null;
+    }
+    let filters: EventFilterDraft[] = [];
+    if ('filters' in obj) {
+        if (!Array.isArray(obj.filters) || obj.filters.length === 0 || obj.filters.length > RULE_LIMITS.maxEventFilters) {
+            return null;
+        }
+        const parsed: EventFilterDraft[] = [];
+        for (const raw of obj.filters) {
+            const filter = parseEventFilter(raw);
+            if (!filter) {
+                return null;
+            }
+            parsed.push(newEventFilter(filter));
+        }
+        filters = parsed;
     }
     const split = splitWindow(window);
     return newEvent({
@@ -383,6 +514,7 @@ function parseEventNode(obj: Record<string, unknown>): EventDraft | null {
         count: String(count),
         windowAmount: split.amount,
         windowUnit: split.unit,
+        filters,
     });
 }
 
@@ -431,6 +563,9 @@ function parseExactBounds(obj: Record<string, unknown>): EventDraft | null {
         return null;
     }
     if (
+        'filters' in left ||
+        'filters' in right ||
+        !parseEventNode(right) ||
         left.event !== right.event ||
         left.window !== right.window ||
         left.count !== right.count ||
@@ -621,7 +756,52 @@ function windowSeconds(node: EventDraft): number | null {
     return Number(raw) * UNIT_SECONDS[unit.value];
 }
 
-function validateEvent(node: EventDraft, issues: RuleIssue[], depth = 1): void {
+function validateEventFilter(filter: EventFilterDraft, index: number, nodeId: string, issues: RuleIssue[]): void {
+    const prefix = `Filter ${index + 1}: `;
+    const push = (message: string) => issues.push({ nodeId, field: 'filters', message: prefix + message });
+    const property = filter.property.trim();
+    if (property === '') {
+        push('property is required.');
+    } else if (property.length > 128 || !ATTRIBUTE_RE.test(property)) {
+        push(ATTRIBUTE_MSG.invalid);
+    }
+    const operator = EVENT_FILTER_OPERATORS.find((entry) => entry.value === filter.op);
+    if (!operator) {
+        push('choose an operator.');
+        return;
+    }
+    const raw = filter.value;
+    const trimmed = raw.trim();
+    if (operator.valueKind === 'number') {
+        if (filter.valueType !== 'number') {
+            push('use a number for this operator.');
+        } else if (trimmed === '') {
+            push(ATTRIBUTE_MSG.valueRequired);
+        } else if (!isFiniteNumber(raw)) {
+            push(ATTRIBUTE_MSG.valueNumber);
+        }
+        return;
+    }
+    if (operator.valueKind === 'boolean') {
+        if (filter.valueType !== 'boolean' || (trimmed !== 'true' && trimmed !== 'false')) {
+            push(ATTRIBUTE_MSG.valueBoolean);
+        }
+        return;
+    }
+    if (trimmed === '') {
+        push(ATTRIBUTE_MSG.valueRequired);
+        return;
+    }
+    if (filter.valueType === 'number' && !isFiniteNumber(raw)) {
+        push(ATTRIBUTE_MSG.valueNumber);
+    } else if (filter.valueType === 'boolean' && trimmed !== 'true' && trimmed !== 'false') {
+        push(ATTRIBUTE_MSG.valueBoolean);
+    } else if (filter.valueType === 'string' && utf8ByteLength(raw) > RULE_LIMITS.maxStringLength) {
+        push(ATTRIBUTE_MSG.valueTooLong);
+    }
+}
+
+function validateEvent(node: EventDraft, issues: RuleIssue[], maxWindowSeconds: number): void {
     const name = node.event.trim();
     if (name === '') {
         issues.push({ nodeId: node.id, field: 'event', message: EVENT_MSG.required });
@@ -630,22 +810,28 @@ function validateEvent(node: EventDraft, issues: RuleIssue[], depth = 1): void {
     }
     const count = node.count.trim();
     const numeric = isWholeNumber(count) ? Number(count) : Number.NaN;
-    if (!isWholeNumber(count) || numeric > RULE_LIMITS.maxCount || (numeric < 1 && node.op !== 'eq')) {
+    if (!isWholeNumber(count) || numeric > RULE_LIMITS.maxCount) {
         issues.push({ nodeId: node.id, field: 'count', message: EVENT_MSG.count });
-    } else if (node.op === 'eq' && numeric < 1) {
-        issues.push({ nodeId: node.id, field: 'count', message: EVENT_MSG.exactPositive });
-    }
-    if (node.op === 'eq' && depth >= RULE_LIMITS.maxDepth) {
-        issues.push({
-            nodeId: node.id,
-            field: 'depth',
-            message: 'Exact counts add a nested group; move it shallower than the maximum depth of 8.',
-        });
     }
     const seconds = windowSeconds(node);
-    if (seconds === null || seconds < 1 || seconds > RULE_LIMITS.maxWindowSeconds) {
-        issues.push({ nodeId: node.id, field: 'window', message: EVENT_MSG.window });
+    if (seconds === null || seconds < 1 || seconds > maxWindowSeconds) {
+        issues.push({
+            nodeId: node.id,
+            field: 'window',
+            message:
+                maxWindowSeconds < RULE_LIMITS.maxWindowSeconds
+                    ? `Window must be between 1 second and ${Math.round(maxWindowSeconds / 86_400)} days (event retention).`
+                    : EVENT_MSG.window,
+        });
     }
+    if (node.filters.length > RULE_LIMITS.maxEventFilters) {
+        issues.push({
+            nodeId: node.id,
+            field: 'filters',
+            message: `At most ${RULE_LIMITS.maxEventFilters} property filters per event.`,
+        });
+    }
+    node.filters.forEach((filter, index) => validateEventFilter(filter, index, node.id, issues));
 }
 
 function validateConsent(node: ConsentDraft, issues: RuleIssue[]): void {
@@ -666,7 +852,13 @@ interface WalkStats {
     events: number;
 }
 
-function walkNode(node: DraftNode, depth: number, issues: RuleIssue[], stats: WalkStats): void {
+function walkNode(
+    node: DraftNode,
+    depth: number,
+    issues: RuleIssue[],
+    stats: WalkStats,
+    maxWindowSeconds: number,
+): void {
     stats.nodes += 1;
     if (depth > RULE_LIMITS.maxDepth) {
         issues.push({ nodeId: node.id, field: 'depth', message: 'Maximum nesting depth is 8.' });
@@ -678,11 +870,8 @@ function walkNode(node: DraftNode, depth: number, issues: RuleIssue[], stats: Wa
         return;
     }
     if (node.kind === 'event') {
-        // Exact counts serialize as an AND group with two event bounds.
-        const extra = node.op === 'eq' ? 2 : 0;
-        stats.nodes += extra;
-        stats.events += 1 + (node.op === 'eq' ? 1 : 0);
-        validateEvent(node, issues, depth);
+        stats.events += 1;
+        validateEvent(node, issues, maxWindowSeconds);
         return;
     }
     if (node.kind === 'consent') {
@@ -699,14 +888,14 @@ function walkNode(node: DraftNode, depth: number, issues: RuleIssue[], stats: Wa
         });
     }
     for (const child of node.children) {
-        walkNode(child, depth + 1, issues, stats);
+        walkNode(child, depth + 1, issues, stats, maxWindowSeconds);
     }
 }
 
-export function validateDraft(root: GroupDraft): RuleIssue[] {
+export function validateDraft(root: GroupDraft, retentionDays?: number): RuleIssue[] {
     const issues: RuleIssue[] = [];
     const stats: WalkStats = { nodes: 0, attributes: 0, events: 0 };
-    walkNode(root, 1, issues, stats);
+    walkNode(root, 1, issues, stats, retentionWindowSeconds(retentionDays));
     if (stats.nodes > RULE_LIMITS.maxNodes) {
         issues.unshift({
             nodeId: root.id,
@@ -783,6 +972,17 @@ function attributeValue(node: AttributeDraft): unknown {
     }
 }
 
+function filterValue(filter: EventFilterDraft): unknown {
+    const operator = EVENT_FILTER_OPERATORS.find((entry) => entry.value === filter.op);
+    if (operator?.valueKind === 'number' || filter.valueType === 'number') {
+        return Number(filter.value.trim());
+    }
+    if (operator?.valueKind === 'boolean' || filter.valueType === 'boolean') {
+        return filter.value.trim() === 'true';
+    }
+    return filter.value;
+}
+
 function serializeCore(node: DraftNode): RuleJson {
     if (node.kind === 'attribute') {
         return {
@@ -796,16 +996,15 @@ function serializeCore(node: DraftNode): RuleJson {
         const event = node.event.trim();
         const window = windowToIso(Number(node.windowAmount.trim()), node.windowUnit);
         const count = Number(node.count.trim());
-        if (node.op === 'eq') {
-            return {
-                type: 'and',
-                children: [
-                    { type: 'event', event, window, op: 'gte', count },
-                    { type: 'event', event, window, op: 'lte', count },
-                ],
-            };
+        const leaf: RuleJson = { type: 'event', event, window, op: node.op, count };
+        if (node.filters.length > 0) {
+            leaf.filters = node.filters.map((filter) => ({
+                property: filter.property.trim(),
+                op: filter.op,
+                value: filterValue(filter),
+            }));
         }
-        return { type: 'event', event, window, op: node.op, count };
+        return leaf;
     }
     if (node.kind === 'consent') {
         return {
@@ -832,8 +1031,8 @@ export function serializeDraft(root: GroupDraft): RuleJson {
 }
 
 /** Validates the draft and converts it to a Rule IR v1 document. */
-export function buildRule(root: GroupDraft): BuildResult {
-    const issues = validateDraft(root);
+export function buildRule(root: GroupDraft, retentionDays?: number): BuildResult {
+    const issues = validateDraft(root, retentionDays);
     if (issues.length > 0) {
         return { ok: false, issues };
     }
@@ -960,12 +1159,38 @@ function windowText(amount: string, unit: WindowUnit): string {
     return `${trimmed} ${label}`;
 }
 
+function summarizeEventFilter(filter: EventFilterDraft): string {
+    const property = filter.property.trim() || '(property)';
+    const raw = filter.value;
+    const trimmed = raw.trim();
+    switch (filter.op) {
+        case 'eq':
+            return `${property} is ${literal(filter.valueType, raw)}`;
+        case 'neq':
+            return `${property} is not ${literal(filter.valueType, raw)}`;
+        case 'gt':
+            return `${property} > ${trimmed || '…'}`;
+        case 'gte':
+            return `${property} ≥ ${trimmed || '…'}`;
+        case 'lt':
+            return `${property} < ${trimmed || '…'}`;
+        case 'lte':
+            return `${property} ≤ ${trimmed || '…'}`;
+        case 'exists':
+            return trimmed === 'false' ? `${property} does not exist` : `${property} exists`;
+    }
+}
+
 function summarizeEvent(node: EventDraft): string {
     const event = node.event.trim() || '(event)';
     const count = node.count.trim() || '…';
     const opLabel = node.op === 'gte' ? 'at least' : node.op === 'lte' ? 'at most' : 'exactly';
     const times = count === '1' ? 'time' : 'times';
-    return `${event} ${opLabel} ${count} ${times} in the last ${windowText(node.windowAmount, node.windowUnit)}`;
+    const core = `${event} ${opLabel} ${count} ${times} in the last ${windowText(node.windowAmount, node.windowUnit)}`;
+    if (node.filters.length === 0) {
+        return core;
+    }
+    return `${core} where ${node.filters.map(summarizeEventFilter).join(' and ')}`;
 }
 
 function summarizeConsent(node: ConsentDraft): string {

@@ -134,7 +134,7 @@ pub async fn insert_journey_signal(
     payload: &Value,
 ) -> Result<()> {
     let dedupe_key = format!("event:{event_id}");
-    sqlx::query(
+    let res = sqlx::query(
         "INSERT INTO journeys.journey_signals \
          (signal_type, dedupe_key, event_id, event_type, user_id, occurred_at, payload) \
          VALUES ('event', $1, $2, $3, $4, $5, $6) \
@@ -146,8 +146,19 @@ pub async fn insert_journey_signal(
     .bind(user_id)
     .bind(occurred_at)
     .bind(payload)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
+    if res.rows_affected() > 0 {
+        crate::delivery::connectors::fan_out_tracked_event(
+            &mut *conn,
+            user_id,
+            event_id,
+            event_type,
+            occurred_at,
+            payload,
+        )
+        .await?;
+    }
     Ok(())
 }
 

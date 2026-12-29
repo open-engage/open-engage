@@ -87,6 +87,10 @@ pub(super) async fn execute_merge(
             "source and target are the same profile".into(),
         ));
     }
+    // Serialize static capture/upload against canonical identity changes under
+    // the same privacy gate used by erasure. Acquisition happens before any
+    // profile lock so captures never snapshot a mid-merge identity.
+    open_engage_storage::segments::lock_privacy_exclusive(&mut *conn).await?;
     let pair = vec![source.to_string(), target.to_string()];
     let locked = idb::lock_profiles(conn, &pair).await?;
     let src = locked
@@ -200,7 +204,15 @@ pub(super) async fn execute_merge(
         )
         .await?;
     }
-    open_engage_storage::segments::upsert_dirty(&mut *conn, target, &[], "profile").await?;
+    // Invalidate both leases atomically. The inactive source must leave
+    // dynamic audiences even if it never receives another event.
+    open_engage_storage::segments::upsert_dirty_batch(
+        &mut *conn,
+        &[source, target],
+        &[],
+        "profile",
+    )
+    .await?;
     Ok((merge_id, counts))
 }
 

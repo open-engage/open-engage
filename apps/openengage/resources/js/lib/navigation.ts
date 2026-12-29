@@ -1,5 +1,5 @@
 import {
-    BroadcastIcon,
+    PlugsConnectedIcon,
     FunnelIcon,
     GaugeIcon,
     KeyIcon,
@@ -106,12 +106,11 @@ export const NAV_GROUPS: NavGroup[] = [
                 secondary: true,
             },
             {
-                label: 'Channels',
-                shortLabel: 'Channels',
-                href: '/usage?tab=limits',
-                tab: 'limits',
-                icon: BroadcastIcon,
-                keywords: 'providers rates limits delivery channels',
+                label: 'Integrations',
+                shortLabel: 'Integrations',
+                href: '/integrations',
+                icon: PlugsConnectedIcon,
+                keywords: 'marketplace providers sources destinations webhooks SDK channels',
             },
         ],
     },
@@ -135,12 +134,12 @@ export const NAV_GROUPS: NavGroup[] = [
                 keywords: 'keys tokens rotate revoke credentials',
             },
             {
-                label: 'System Config',
-                shortLabel: 'System Config',
+                label: 'Channels & Limits',
+                shortLabel: 'Limits',
                 href: '/usage?tab=limits',
                 tab: 'limits',
                 icon: SlidersHorizontalIcon,
-                keywords: 'settings limits channels quotas usage',
+                keywords: 'system config settings limits channels quotas usage rates',
             },
             {
                 label: 'Privacy',
@@ -148,7 +147,6 @@ export const NAV_GROUPS: NavGroup[] = [
                 href: '/privacy',
                 icon: LockIcon,
                 keywords: 'erasure gdpr consent retention purge',
-                secondary: true,
             },
             {
                 label: 'Audit Log',
@@ -331,8 +329,6 @@ export function activeNavItem(urlPath: string): NavItem | undefined {
 export function isNavItemActive(item: NavItem, urlPath: string): boolean {
     const active = activeNavItem(urlPath);
     if (!active) return false;
-    // Channels and System Config share the limits tab; only the first
-    // (Channels) owns aria-current so exactly one item is marked current.
     return active.href === item.href && active.label === item.label;
 }
 

@@ -8,6 +8,111 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
+async fn setup_and_segment_suggestions_follow_live_evidence() -> TestResult {
+    use open_engage_engine::ingestion::PII_KEYS;
+    use open_engage_storage::dashboard::{segment_catalog, setup_progress};
+    use serde_json::json;
+
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let pool = &db.pool;
+        assert_eq!(
+            setup_progress(pool, 30).await?,
+            json!({
+                "profile":false,"event":false,"segment":false,"audience_ready":false,
+                "journey":false,"journey_published":false,"connector_ready":false,
+                "destination_ready":false,"first_delivery":false,"activation":false,
+                "segment_pending":false,"segment_failed":false
+            })
+        );
+        sqlx::query("INSERT INTO identity.profiles(user_id,attributes) VALUES ('u', $1)")
+            .bind(json!({"company":{"tier":"gold","email":"secret"},"invalid-key":1,"Age":12}))
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO events.events(occurred_at,event_id,user_id,type,properties) VALUES
+            (now(),uuidv7(),'u','ordered',$1), (now(),uuidv7(),'u','visited','{}'),
+            (now() - interval '31 days',uuidv7(),'u','expired','{}'),
+            (now() + interval '1 day',uuidv7(),'u','future','{}')",
+        )
+        .bind(json!({"item":{"amount":123,"Phone":"secret"},"Email":"private"}))
+        .execute(pool)
+        .await?;
+        assert_eq!(
+            segment_catalog(pool, 30, &PII_KEYS).await?,
+            json!({
+                "attributes":["Age","company.tier"], "events":["ordered","visited"],
+                "properties":{"ordered":["item.amount"], "visited":[]}
+            })
+        );
+        assert_eq!(
+            setup_progress(pool, 30).await?,
+            json!({
+                "profile":true,"event":true,"segment":false,"audience_ready":false,
+                "journey":false,"journey_published":false,"connector_ready":false,
+                "destination_ready":false,"first_delivery":false,"activation":false,
+                "segment_pending":false,"segment_failed":false
+            })
+        );
+        let journey_id: Uuid =
+            sqlx::query_scalar("INSERT INTO journeys.journey_defs(name) VALUES ('Welcome') RETURNING journey_id")
+                .fetch_one(pool)
+                .await?;
+        sqlx::query(
+            "INSERT INTO segments.segment_defs(name,kind,mode,membership_origin,membership_status) \
+             VALUES ('Buyers','static','static','list','ready')",
+        )
+        .execute(pool)
+        .await?;
+        assert_eq!(
+            setup_progress(pool, 30).await?,
+            json!({
+                "profile":true,"event":true,"segment":true,"audience_ready":false,
+                "journey":true,"journey_published":false,"connector_ready":false,
+                "destination_ready":false,"first_delivery":false,"activation":false,
+                "segment_pending":false,"segment_failed":false
+            })
+        );
+        // A draft journey and empty audience are prepared, not ready/published.
+        sqlx::query("UPDATE segments.segment_defs SET member_count=1 WHERE name='Buyers'")
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO journeys.journey_revisions(journey_id, version, definition, status, validated_at) \
+             VALUES ($1, 1, '{}'::jsonb, 'active', now())",
+        )
+        .bind(journey_id)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "UPDATE journeys.journey_defs SET status='active', active_version=1 WHERE journey_id=$1",
+        )
+        .bind(journey_id)
+        .execute(pool)
+        .await?;
+        let ready = setup_progress(pool, 30).await?;
+        assert_eq!(ready["audience_ready"], json!(true));
+        assert_eq!(ready["journey_published"], json!(true));
+        assert_eq!(ready["activation"], json!(false));
+        // A successful destination test proves a sending path without forcing a send.
+        sqlx::query(
+            "INSERT INTO delivery.destinations \
+             (name,endpoint_url,signing_secret_ciphertext,signing_secret_nonce,event_types,last_test_status) \
+             VALUES ('Hook','https://example.test/hook','\\x00'::bytea,'\\x000000000000000000000000'::bytea,ARRAY['journey.entered'],'delivered')",
+        )
+        .execute(pool)
+        .await?;
+        let active = setup_progress(pool, 30).await?;
+        assert_eq!(active["destination_ready"], json!(true));
+        assert_eq!(active["activation"], json!(true));
+        Ok(())
+    }
+    .await;
+    db.teardown().await?;
+    result
+}
+
+#[tokio::test]
 async fn dashboard_reads_cover_empty_populated_pagination_and_failures() -> TestResult {
     let db = TestDb::fresh().await?;
     let result: TestResult = async {

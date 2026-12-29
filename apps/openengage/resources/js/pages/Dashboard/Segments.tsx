@@ -3,7 +3,9 @@ import { FunnelIcon, PlusIcon } from '@phosphor-icons/react';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { usePermissions } from '../../lib/session';
+import { segmentLifecycle, shortOriginLabel } from '../../lib/segmentLifecycle';
 import type { PageList, Segment, SessionInfo } from '../../lib/types';
+import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
@@ -27,7 +29,7 @@ export default function Segments({ segments, filters }: Props) {
             <Head title="Segments" />
             <PageHeader
                 title="Segments"
-                description="Dynamic audiences built with the query builder, plus static member lists."
+                description="Dynamic segments update from rules. Frozen snapshots are fixed captures; static CSV lists accept explicit uploads."
             >
                 {canManage ? (
                     <Button size="sm" render={<Link href="/segments/new" />}>
@@ -49,20 +51,20 @@ export default function Segments({ segments, filters }: Props) {
                         />
                     </div>
                     <div className="flex flex-col gap-1">
-                        <Label htmlFor="segments-kind">kind</Label>
+                        <Label htmlFor="segments-kind">Audience type</Label>
                         <Select id="segments-kind" name="kind" defaultValue={filters?.kind ?? ''}
                             items={{
-                                "": "All kinds",
-                                "dynamic": "dynamic",
-                                "static": "static",
+                                "": "All types",
+                                "dynamic": "Dynamic segment",
+                                "static": "Static snapshot or CSV list",
                             }}>
-                            <SelectTrigger className="w-40">
+                            <SelectTrigger className="w-56">
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                                <SelectItem value="">All kinds</SelectItem>
-                                <SelectItem value="dynamic">dynamic</SelectItem>
-                                <SelectItem value="static">static</SelectItem>
+                                <SelectItem value="">All types</SelectItem>
+                                <SelectItem value="dynamic">Dynamic segment</SelectItem>
+                                <SelectItem value="static">Static snapshot or CSV list</SelectItem>
                             </SelectContent>
                         </Select>
                     </div>
@@ -79,11 +81,20 @@ export default function Segments({ segments, filters }: Props) {
 
             {segments.data.length === 0 ? (
                 <EmptyState
-                    title="No segments yet"
+                    title={hasFilters ? 'No segments match these filters' : 'No segments yet'}
                     message={
-                        canManage
-                            ? 'Create a dynamic rule-based segment or an empty static segment to get started.'
-                            : 'No segments have been created yet. Ask an owner or admin to create one.'
+                        hasFilters ? (
+                            <>
+                                Clear the search or audience type filter.{' '}
+                                <Link className="underline underline-offset-4" href="/segments">
+                                    Reset filters
+                                </Link>
+                            </>
+                        ) : canManage ? (
+                            'Create a dynamic segment, freeze a static snapshot, or start a static CSV list.'
+                        ) : (
+                            'No segments have been created yet. Ask an owner or admin to create one.'
+                        )
                     }
                 />
             ) : (
@@ -91,8 +102,9 @@ export default function Segments({ segments, filters }: Props) {
                     <CardHeader>
                         <CardTitle>Audiences</CardTitle>
                         <CardDescription>
-                            {segments.data.length} segment{segments.data.length === 1 ? '' : 's'} on this page. Exact
-                            counts are marked; estimates show ≈.
+                            {segments.data.length} segment{segments.data.length === 1 ? '' : 's'} on this page. Dynamic
+                            counts show when membership is ready; frozen snapshots are fixed captures and static CSV
+                            lists accept explicit uploads.
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
@@ -101,7 +113,7 @@ export default function Segments({ segments, filters }: Props) {
                             <TableHeader>
                                 <TableRow>
                                     <TableHead scope="col">Name</TableHead>
-                                    <TableHead scope="col">Kind</TableHead>
+                                    <TableHead scope="col">Type</TableHead>
                                     <TableHead scope="col">Status</TableHead>
                                     <TableHead scope="col" className="text-right">
                                         Members
@@ -116,67 +128,99 @@ export default function Segments({ segments, filters }: Props) {
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
-                                {segments.data.map((segment) => (
-                                    <TableRow key={segment.segment_id}>
-                                        <TableCell>
-                                            <Link
-                                                href={`/segments/${segment.segment_id}`}
-                                                className="font-medium underline-offset-4 hover:underline"
-                                            >
-                                                {segment.name}
-                                            </Link>
-                                            {segment.description ? (
-                                                <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
-                                                    {segment.description}
-                                                </p>
-                                            ) : null}
-                                        </TableCell>
-                                        <TableCell>
-                                            <span className="inline-flex items-center gap-1.5 text-xs">
-                                                <FunnelIcon
-                                                    className="size-3.5 text-muted-foreground"
-                                                    aria-hidden="true"
-                                                />
-                                                {segment.kind}
-                                            </span>
-                                        </TableCell>
-                                        <TableCell>
-                                            <StatusBadge value={segment.status} />
-                                        </TableCell>
-                                        <TableCell className="text-right tabular-nums">
-                                            {segment.member_count_exact === false ? '≈ ' : ''}
-                                            {segment.member_count.toLocaleString()}
-                                            {segment.member_count_exact === false ? (
-                                                <span className="ml-1 text-[10px] text-muted-foreground">
-                                                    (estimate)
-                                                </span>
-                                            ) : null}
-                                        </TableCell>
-                                        <TableCell className="text-right tabular-nums">
-                                            {segment.rule_version}
-                                        </TableCell>
-                                        <TableCell>
-                                            <Ts value={segment.updated_at} />
-                                        </TableCell>
-                                        <TableCell className="text-right">
-                                            <Button
-                                                variant="ghost"
-                                                size="sm"
-                                                render={
-                                                    <Link
-                                                        href={
-                                                            canManage
-                                                                ? `/segments/${segment.segment_id}/edit`
-                                                                : `/segments/${segment.segment_id}`
-                                                        }
+                                {segments.data.map((segment) => {
+                                    const lifecycle = segmentLifecycle(segment);
+                                    if (!lifecycle) return null;
+                                    const membership =
+                                        lifecycle.membershipStatus === 'pending'
+                                            ? lifecycle.isDynamic
+                                                ? 'Building'
+                                                : 'Building snapshot'
+                                            : lifecycle.membershipStatus === 'failed'
+                                              ? lifecycle.isDynamic
+                                                  ? 'Update failed'
+                                                  : 'Capture failed'
+                                              : lifecycle.isDynamic
+                                                ? 'Live'
+                                                : lifecycle.isSnapshot
+                                                  ? 'Frozen snapshot'
+                                                  : 'Frozen list';
+                                    const editHref = lifecycle.isFrozen
+                                        ? `/segments/${segment.segment_id}`
+                                        : `/segments/${segment.segment_id}/edit`;
+                                    return (
+                                        <TableRow key={segment.segment_id}>
+                                            <TableCell>
+                                                <Link
+                                                    href={`/segments/${segment.segment_id}`}
+                                                    className="font-medium underline-offset-4 hover:underline"
+                                                >
+                                                    {segment.name}
+                                                </Link>
+                                                {segment.description ? (
+                                                    <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
+                                                        {segment.description}
+                                                    </p>
+                                                ) : null}
+                                            </TableCell>
+                                            <TableCell>
+                                                <span className="inline-flex items-center gap-1.5 text-xs">
+                                                    <FunnelIcon
+                                                        className="size-3.5 text-muted-foreground"
+                                                        aria-hidden="true"
                                                     />
-                                                }
-                                            >
-                                                {canManage ? 'Edit' : 'Open'}
-                                            </Button>
-                                        </TableCell>
-                                    </TableRow>
-                                ))}
+                                                    {shortOriginLabel(lifecycle.origin)}
+                                                </span>
+                                            </TableCell>
+                                            <TableCell>
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <StatusBadge value={segment.status} />
+                                                    {lifecycle.membershipStatus !== 'ready' ? (
+                                                        <Badge
+                                                            variant={
+                                                                lifecycle.membershipStatus === 'failed'
+                                                                    ? 'destructive'
+                                                                    : 'secondary'
+                                                            }
+                                                        >
+                                                            {membership}
+                                                        </Badge>
+                                                    ) : (
+                                                        <span className="text-xs text-muted-foreground">{membership}</span>
+                                                    )}
+                                                </div>
+                                            </TableCell>
+                                            <TableCell className="text-right tabular-nums">
+                                                {lifecycle.membershipStatus === 'pending' ? (
+                                                    <span className="text-xs text-muted-foreground">Building…</span>
+                                                ) : lifecycle.membershipStatus === 'failed' ? (
+                                                    <span className="text-xs text-destructive">Failed</span>
+                                                ) : (
+                                                    segment.member_count.toLocaleString()
+                                                )}
+                                            </TableCell>
+                                            <TableCell className="text-right tabular-nums">
+                                                {lifecycle.isDynamic
+                                                    ? segment.rule_version
+                                                    : lifecycle.isSnapshot
+                                                      ? lifecycle.sourceRuleVersion ?? segment.rule_version
+                                                      : '—'}
+                                            </TableCell>
+                                            <TableCell>
+                                                <Ts value={segment.updated_at} />
+                                            </TableCell>
+                                            <TableCell className="text-right">
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    render={<Link href={editHref} />}
+                                                >
+                                                    {canManage && !lifecycle.isFrozen ? 'Edit' : 'Open'}
+                                                </Button>
+                                            </TableCell>
+                                        </TableRow>
+                                    );
+                                })}
                             </TableBody>
                         </Table>
                         <NextPage nextCursor={segments.next_cursor} />

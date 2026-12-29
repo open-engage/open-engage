@@ -1,6 +1,9 @@
 //! X2/X3 API paths: device registration, in-app message consumption and
 //! consent-aware engagement telemetry.
 
+// Keep the same by-value ProblemDetails interface as the other HTTP adapters.
+#![allow(clippy::result_large_err)]
+
 use chrono::{DateTime, Utc};
 use laravel::prelude::*;
 use open_engage_domain::Scope;

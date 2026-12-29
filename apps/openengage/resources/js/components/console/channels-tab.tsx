@@ -1,3 +1,5 @@
+import { Link } from '@inertiajs/react';
+
 import { channelLimitError, CHANNEL_CONCURRENCY_MAX, CHANNEL_RATE_MAX, limitValueError } from '../../lib/consoleAdmin';
 import type { ChannelLimitRow, ChannelStatusRow, GovernanceLimitRow } from '../../lib/consoleAdmin';
 import type { JsonObject, Usage } from '../../lib/types';
@@ -171,7 +173,11 @@ export function ChannelsTab({
                     <CardTitle>Configured channels</CardTitle>
                     <CardDescription>
                         Environment-owned credentials stay read-only; provider connectivity is distinct from worker
-                        readiness.
+                        readiness. Webhook endpoints themselves are managed under{' '}
+                        <Link href="/destinations" className="underline underline-offset-4 hover:text-foreground">
+                            Destinations
+                        </Link>
+                        .
                     </CardDescription>
                 </CardHeader>
                 <CardContent>

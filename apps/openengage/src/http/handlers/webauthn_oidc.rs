@@ -655,10 +655,10 @@ async fn oidc_login(request: Request) -> Response {
 }
 
 fn oidc_role_from_mapping(mapping: &Value, claims: &Value) -> String {
-    if let Some(role) = mapping.get("role").and_then(Value::as_str) {
-        if Role::parse(role).is_some() {
-            return role.to_string();
-        }
+    if let Some(role) = mapping.get("role").and_then(Value::as_str)
+        && Role::parse(role).is_some()
+    {
+        return role.to_string();
     }
     if let (Some(claim), Some(map)) = (
         mapping.get("claim").and_then(Value::as_str),
@@ -670,10 +670,10 @@ fn oidc_role_from_mapping(mapping: &Value, claims: &Value) -> String {
             _ => Vec::new(),
         };
         for value in values {
-            if let Some(role) = map.get(value).and_then(Value::as_str) {
-                if Role::parse(role).is_some() {
-                    return role.to_string();
-                }
+            if let Some(role) = map.get(value).and_then(Value::as_str)
+                && Role::parse(role).is_some()
+            {
+                return role.to_string();
             }
         }
     }

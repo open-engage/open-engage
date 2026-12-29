@@ -194,14 +194,21 @@ export default function Imports({ imports, filters }: Props) {
             </FilterPanel>
 
             {imports.data.length === 0 ? (
-                <EmptyState
-                    title="No imports yet"
-                    message={
-                        canImport
-                            ? 'Start an import with a dry run, review the report, then run the real import.'
-                            : 'No imports have been created yet. Ask an owner or admin to start one.'
-                    }
-                />
+                hasFilters ? (
+                    <EmptyState
+                        title="No imports match these filters"
+                        message="Adjust the filters above or reset them to see all imports."
+                    />
+                ) : (
+                    <EmptyState
+                        title="No imports yet"
+                        message={
+                            canImport
+                                ? 'Start an import with a dry run, review the report, then run the real import.'
+                                : 'No imports have been created yet. Ask an owner or admin to start one.'
+                        }
+                    />
+                )
             ) : (
                 <Card className="gap-0 overflow-hidden py-0">
                     <CardContent className="px-0">

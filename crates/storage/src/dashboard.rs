@@ -10,6 +10,131 @@ use uuid::Uuid;
 
 use crate::{Result, StorageError};
 
+/// A small sample for autocomplete. Expand keys only after limiting source
+/// rows, and never send values, identifiers or counts to the browser.
+pub async fn segment_catalog(pool: &PgPool, days: i64, excluded: &[&str]) -> Result<Value> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn collect(
+        object: &Value,
+        prefix: &str,
+        depth: u8,
+        excluded: &[&str],
+        keys: &mut BTreeSet<String>,
+    ) {
+        let Some(map) = object.as_object() else {
+            return;
+        };
+        for (key, value) in map {
+            if keys.len() >= 64 {
+                break;
+            }
+            if key.is_empty()
+                || key.len() + prefix.len() > 128
+                || !key.bytes().enumerate().all(|(i, c)| {
+                    c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                })
+                || excluded.contains(&key.to_ascii_lowercase().as_str())
+            {
+                continue;
+            }
+            let path = format!("{prefix}{key}");
+            if value.is_object() && depth < 4 {
+                collect(value, &format!("{path}."), depth + 1, excluded, keys);
+            } else if !value.is_object() && !value.is_null() {
+                keys.insert(path);
+            }
+        }
+    }
+
+    let profiles: Vec<Value> = sqlx::query_scalar(
+        "SELECT attributes FROM identity.profiles
+         WHERE status='active' AND erased_at IS NULL ORDER BY user_id LIMIT 64",
+    )
+    .fetch_all(pool)
+    .await?;
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT type, properties FROM events.events
+         WHERE occurred_at > statement_timestamp() - $1::bigint * interval '1 day'
+           AND occurred_at <= statement_timestamp()
+         ORDER BY occurred_at DESC, event_id DESC LIMIT 64",
+    )
+    .bind(days)
+    .fetch_all(pool)
+    .await?;
+    let mut attributes = BTreeSet::new();
+    for profile in profiles {
+        collect(&profile, "", 1, excluded, &mut attributes);
+    }
+    let mut properties = BTreeMap::new();
+    for (event, payload) in rows {
+        collect(
+            &payload,
+            "",
+            1,
+            excluded,
+            properties.entry(event).or_default(),
+        );
+    }
+    Ok(serde_json::json!({
+        "attributes": attributes,
+        "events": properties.keys().collect::<Vec<_>>(),
+        "properties": properties,
+    }))
+}
+
+/// Current workspace evidence, independent of the dashboard reporting range.
+/// Keeps the legacy keys for older readers and adds the operational split:
+/// prepared audience, ready audience, published journey and a tested or
+/// delivery-proven sending path separate from credentials being configured.
+pub async fn setup_progress(pool: &PgPool, days: i64) -> Result<Value> {
+    let row = sqlx::query(
+        "SELECT \
+           EXISTS (SELECT 1 FROM identity.profiles WHERE status='active' AND erased_at IS NULL) AS profile, \
+           EXISTS (SELECT 1 FROM events.events WHERE occurred_at <= statement_timestamp() \
+                   AND occurred_at > statement_timestamp() - $1::bigint * interval '1 day') AS event, \
+           EXISTS (SELECT 1 FROM segments.segment_defs WHERE status='active') AS segment, \
+           EXISTS (SELECT 1 FROM segments.segment_defs WHERE status='active' \
+                   AND membership_status='ready' AND member_count > 0) AS audience_ready, \
+           EXISTS (SELECT 1 FROM journeys.journey_defs WHERE status <> 'archived') AS journey, \
+           EXISTS (SELECT 1 FROM journeys.journey_defs WHERE status='active') AS journey_published, \
+           EXISTS (SELECT 1 FROM delivery.connector_flows f \
+                   JOIN delivery.connector_connections c ON c.connection_id = f.connection_id \
+                   WHERE f.status='active' AND c.status='connected' \
+                     AND f.tested_config_sha256 IS NOT NULL) AS connector_ready, \
+           EXISTS (SELECT 1 FROM delivery.destinations \
+                   WHERE status='active' AND last_test_status='delivered') AS destination_ready, \
+           (EXISTS (SELECT 1 FROM delivery.send_ledger WHERE delivered_at IS NOT NULL) \
+             OR EXISTS (SELECT 1 FROM delivery.outbound_webhook_events WHERE status='delivered') \
+             OR EXISTS (SELECT 1 FROM delivery.connector_deliveries WHERE status='delivered')) AS first_delivery, \
+           EXISTS (SELECT 1 FROM segments.segment_defs WHERE status='active' \
+                   AND membership_status='pending') AS segment_pending, \
+           EXISTS (SELECT 1 FROM segments.segment_defs WHERE status='active' \
+                   AND membership_status='failed') AS segment_failed",
+    )
+    .bind(days)
+    .fetch_one(pool)
+    .await?;
+    let flag = |name: &str| row.get::<bool, _>(name);
+    let connector_ready = flag("connector_ready");
+    let destination_ready = flag("destination_ready");
+    let first_delivery = flag("first_delivery");
+    Ok(serde_json::json!({
+        "profile": flag("profile"),
+        "event": flag("event"),
+        "segment": flag("segment"),
+        "audience_ready": flag("audience_ready"),
+        "journey": flag("journey"),
+        "journey_published": flag("journey_published"),
+        "connector_ready": connector_ready,
+        "destination_ready": destination_ready,
+        "first_delivery": first_delivery,
+        "activation": connector_ready || destination_ready || first_delivery,
+        "segment_pending": flag("segment_pending"),
+        "segment_failed": flag("segment_failed"),
+    }))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum CountKind {
     Segments,

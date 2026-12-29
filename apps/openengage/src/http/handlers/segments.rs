@@ -142,12 +142,9 @@ async fn create_segment(request: Request) -> Response {
                 )])
             })?;
             validate_rule(rule)?;
-        } else if rule.is_some() {
-            return Err(pd_invalid_payload(vec![field_error(
-                "rule",
-                codes::INVALID_PAYLOAD,
-                "static segments have no rule",
-            )]));
+        } else if let Some(rule) = rule.as_ref() {
+            // kind=static with a rule is a frozen snapshot capture.
+            validate_rule(rule)?;
         }
         let created_by = principal.actor.clone();
         let svc = services().await.map_err(|_| pd_internal())?;
@@ -401,6 +398,8 @@ async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
         let sample_rows = store::list_members(&svc.pool, id, 0, limit, true)
             .await
             .map_err(|_| pd_internal())?;
+        // Preview is strictly read-only for every role and flag combination.
+        // Counts describe materialized membership, not a live promise.
         let count = if estimate {
             seg.member_count
         } else {
@@ -408,14 +407,7 @@ async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
                 .await
                 .map_err(|_| pd_internal())?
         };
-        let (count_exact, job_id) = if estimate {
-            let (_, job) = store::request_reconcile(&svc.pool, id)
-                .await
-                .map_err(|_| pd_internal())?;
-            (false, Some(job.to_string()))
-        } else {
-            (seg.member_count_exact, None)
-        };
+        let count_exact = seg.is_ready();
         let sample: Vec<Value> = sample_rows
             .iter()
             .map(|m| {
@@ -432,13 +424,17 @@ async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
                 "segment_id": id,
                 "rule_version": seg.rule_version,
                 "mode": seg.mode,
+                "membership_origin": seg.membership_origin,
+                "membership_status": seg.membership_status,
+                "captured_at": seg.captured_at.map(eng::rfc3339),
                 "evaluated_at": seg.evaluated_at.map(eng::rfc3339),
                 "reconciled_at": seg.reconciled_at.map(eng::rfc3339),
                 "freshness_slo": format!("{}s", seg.freshness_slo_secs),
                 "count": count,
                 "count_exact": count_exact,
+                "count_basis": "materialized_membership",
                 "estimate": estimate,
-                "job_id": job_id,
+                "job_id": Value::Null,
                 "sample": sample,
             }),
             None,
@@ -517,6 +513,14 @@ async fn upload_members(Params(params): Params<SegmentPath>, request: Request) -
                 "CSV members upload requires a static segment",
             ));
         }
+        if seg.membership_origin == "snapshot" {
+            return Err(pd_problem(
+                409,
+                "segment_frozen",
+                "Segment Frozen",
+                "snapshot membership is immutable",
+            ));
+        }
         let text = std::str::from_utf8(bytes).map_err(|_| {
             pd_invalid_payload(vec![field_error(
                 "",
@@ -529,6 +533,18 @@ async fn upload_members(Params(params): Params<SegmentPath>, request: Request) -
             .map_err(|err| match err {
                 open_engage_engine::EngineError::InvalidInput(message) =>
                     pd_invalid_payload(vec![field_error("user_id",codes::INVALID_PAYLOAD,&message)]),
+                open_engage_engine::EngineError::Storage(
+                    open_engage_storage::StorageError::Conflict(message)
+                ) => {
+                    let (status, code, detail) = if message.starts_with("segment_frozen") {
+                        (409, "segment_frozen", "snapshot membership is immutable")
+                    } else if message.starts_with("segment_not_static") {
+                        (422, "segment_not_static", "CSV members upload requires a static segment")
+                    } else {
+                        (409, "conflict", "segment membership conflict")
+                    };
+                    pd_problem(status, code, "Segment Conflict", detail)
+                }
                 _ => pd_internal(),
             })?;
         let errors: Vec<Value> = outcome
@@ -572,6 +588,17 @@ async fn snapshot_segment(Params(params): Params<SegmentPath>, request: Request)
                 "snapshot requires a dynamic segment",
             ));
         }
+        if !seg.is_ready() {
+            return Err(pd_problem(
+                409,
+                "segment_not_ready",
+                "Segment Not Ready",
+                &format!(
+                    "Segment {} rule version {} has not completed evaluation.",
+                    seg.segment_id, seg.rule_version
+                ),
+            ));
+        }
         let obj = body.as_object().ok_or_else(pd_internal)?;
         let name = match obj.get("name").and_then(Value::as_str) {
             Some(n) if !n.is_empty() && n.chars().count() <= 200 => n.to_string(),
@@ -587,13 +614,39 @@ async fn snapshot_segment(Params(params): Params<SegmentPath>, request: Request)
         let created_by = principal.actor.clone();
         let snap = store::snapshot_segment(&svc.pool, id, &name, Some(&created_by))
             .await
-            .map_err(|_| {
-                pd_problem(
-                    422,
-                    codes::INVALID_PAYLOAD,
-                    "Invalid Payload",
-                    "snapshot could not be created",
-                )
+            .map_err(|error| match error {
+                open_engage_storage::StorageError::Conflict(message) => {
+                    if message.starts_with("segment_not_ready") {
+                        pd_problem(
+                            409,
+                            "segment_not_ready",
+                            "Segment Not Ready",
+                            &format!(
+                                "Segment {} rule version {} has not completed evaluation.",
+                                id, seg.rule_version
+                            ),
+                        )
+                    } else if message.starts_with("segment_not_dynamic") {
+                        pd_problem(
+                            422,
+                            "segment_not_dynamic",
+                            "Segment Not Dynamic",
+                            "snapshot requires a dynamic segment",
+                        )
+                    } else {
+                        pd_problem(409, "conflict", "Conflict", "snapshot could not be created")
+                    }
+                }
+                open_engage_storage::StorageError::Db(sqlx::Error::Database(cause))
+                    if cause.constraint() == Some("segment_defs_name_uidx") =>
+                {
+                    pd_invalid_payload(vec![field_error(
+                        "name",
+                        "invalid_payload",
+                        "segment name is already in use",
+                    )])
+                }
+                _ => pd_internal(),
             })?;
         Ok(json_resp_location(
             201,
@@ -611,10 +664,27 @@ async fn reconcile_segment(Params(params): Params<SegmentPath>, request: Request
             .map_err(pd_auth_problem)?;
         let id = params.segment_id;
         let svc = services().await.map_err(|_| pd_internal())?;
-        load_segment(&svc.pool, id).await?;
-        let (run_id, _) = store::request_reconcile(&svc.pool, id)
-            .await
-            .map_err(|_| pd_internal())?;
+        let seg = load_segment(&svc.pool, id).await?;
+        if seg.kind != "dynamic" || seg.membership_origin != "dynamic" {
+            return Err(pd_problem(
+                409,
+                "segment_not_dynamic",
+                "Segment Not Dynamic",
+                "only dynamic segments can be reconciled",
+            ));
+        }
+        let (run_id, _) =
+            store::request_reconcile(&svc.pool, id)
+                .await
+                .map_err(|error| match error {
+                    open_engage_storage::StorageError::Conflict(_) => pd_problem(
+                        409,
+                        "segment_not_dynamic",
+                        "Segment Not Dynamic",
+                        "only dynamic segments can be reconciled",
+                    ),
+                    _ => pd_internal(),
+                })?;
         Ok(json_resp_location(
             202,
             serde_json::json!({"run_id": run_id, "segment_id": id, "status": "queued"}),

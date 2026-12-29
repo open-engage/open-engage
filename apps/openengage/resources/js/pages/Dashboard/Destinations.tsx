@@ -7,6 +7,7 @@ import { toast } from '../../lib/toast';
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiDelete, apiPatch, apiPost } from '../../lib/api';
 import type { ApiErrorInfo } from '../../lib/api';
+import { destinationTestFeedback } from '../../lib/deliveryFeedback';
 import { usePermissions } from '../../lib/session';
 import type { Destination, JsonObject, OutboundDelivery, PageList, SessionInfo } from '../../lib/types';
 import { Button } from '../../components/ui/button';
@@ -211,10 +212,16 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             );
             setBusyId(null);
             if (result.ok && result.data) {
-                const status = result.data.http_status;
-                const delivered = result.data.delivered;
-                const statusLabel = typeof status === 'number' || typeof status === 'string' ? String(status) : '—';
-                toast.success(delivered ? 'Test delivery succeeded.' : `Test request sent (HTTP ${statusLabel}).`);
+                const feedback = destinationTestFeedback(result.data.delivered, result.data.http_status);
+                if (feedback.tone === 'success') {
+                    toast.success(feedback.message);
+                } else {
+                    toast.error(
+                        typeof result.data.error === 'string' && result.data.error
+                            ? `${feedback.message} ${result.data.error}`
+                            : feedback.message,
+                    );
+                }
                 router.reload();
             }
             return;

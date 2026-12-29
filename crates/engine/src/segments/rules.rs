@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use open_engage_contracts::FieldError;
-use serde_json::Value;
+use open_engage_storage::segments::{EventPredicate, PropertyFilter};
+use serde_json::{Map, Value};
 
 pub fn rfc3339(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
@@ -86,12 +87,129 @@ struct RuleStats {
     nodes: usize,
     event_preds: usize,
     attr_preds: usize,
+    retention_secs: i64,
     errors: Vec<FieldError>,
 }
 
 const ATTR_OPS: [&str; 9] = [
     "eq", "neq", "in", "gt", "gte", "lt", "lte", "exists", "contains",
 ];
+
+const FILTER_OPS: [&str; 7] = ["eq", "neq", "gt", "gte", "lt", "lte", "exists"];
+pub const MAX_EVENT_FILTERS: usize = 5;
+const MAX_WINDOW_SECS: i64 = 90 * 86_400;
+
+fn validate_event_filters(filters: &Value, path: &str, stats: &mut RuleStats) {
+    let items = match filters.as_array() {
+        Some(a) if !a.is_empty() && a.len() <= MAX_EVENT_FILTERS => a,
+        _ => {
+            stats.errors.push(field_err(
+                &format!("{path}.filters"),
+                "invalid_value",
+                "filters must be an array of 1 to 5 property predicates",
+            ));
+            return;
+        }
+    };
+    for (i, item) in items.iter().enumerate() {
+        let fpath = format!("{path}.filters[{i}]");
+        let Some(obj) = item.as_object() else {
+            stats.errors.push(field_err(
+                &fpath,
+                "invalid_value",
+                "filter must be an object with property, op and value",
+            ));
+            continue;
+        };
+        for k in obj.keys() {
+            if !matches!(k.as_str(), "property" | "op" | "value") {
+                stats.errors.push(field_err(
+                    &format!("{fpath}.{k}"),
+                    "unknown_field",
+                    &format!("unknown field '{k}'"),
+                ));
+            }
+        }
+        let property = obj.get("property").and_then(Value::as_str).unwrap_or("");
+        if !valid_attribute_path(property) {
+            stats.errors.push(field_err(
+                &format!("{fpath}.property"),
+                "invalid_value",
+                "property must be a dotted path of at most 4 segments",
+            ));
+        }
+        let op = obj.get("op").and_then(Value::as_str).unwrap_or("");
+        if !FILTER_OPS.contains(&op) {
+            stats.errors.push(field_err(
+                &format!("{fpath}.op"),
+                "unknown_filter_operator",
+                &format!("unknown filter operator '{op}'"),
+            ));
+            continue;
+        }
+        let bad = |stats: &mut RuleStats, msg: &str| {
+            stats
+                .errors
+                .push(field_err(&format!("{fpath}.value"), "invalid_value", msg));
+        };
+        let value = obj.get("value");
+        match op {
+            "gt" | "gte" | "lt" | "lte" => {
+                if !matches!(value, Some(v) if v.is_number()) {
+                    bad(stats, "comparison filter requires a numeric value");
+                }
+            }
+            "exists" => {
+                if !matches!(value, Some(v) if v.is_boolean()) {
+                    bad(stats, "exists filter requires a boolean value");
+                }
+            }
+            _ => match value {
+                Some(Value::String(s)) if s.len() <= 1024 => {}
+                Some(Value::String(_)) => {
+                    bad(stats, "string literal exceeds 1024 bytes");
+                }
+                Some(Value::Number(_)) | Some(Value::Bool(_)) => {}
+                _ => bad(stats, "filter value must be a non-null scalar"),
+            },
+        }
+    }
+}
+
+/// Parses the `filters` array of an event leaf into typed predicates.
+/// Invalid shapes yield an empty vec; validation reports them separately.
+pub fn parse_event_filters(obj: &Map<String, Value>) -> Vec<PropertyFilter> {
+    let Some(items) = obj.get("filters").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let o = item.as_object()?;
+            Some(PropertyFilter {
+                property: o.get("property")?.as_str()?.to_string(),
+                op: o.get("op")?.as_str()?.to_string(),
+                value: o.get("value")?.clone(),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn event_predicate(obj: &Map<String, Value>) -> EventPredicate {
+    EventPredicate {
+        event: obj
+            .get("event")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        window_secs: obj
+            .get("window")
+            .and_then(Value::as_str)
+            .and_then(parse_duration_secs)
+            .unwrap_or(0),
+        filters: parse_event_filters(obj),
+    }
+}
 
 fn validate_node(node: &Value, path: &str, depth: usize, stats: &mut RuleStats) {
     stats.nodes += 1;
@@ -220,7 +338,10 @@ fn validate_node(node: &Value, path: &str, depth: usize, stats: &mut RuleStats) 
                     "rule exceeds the maximum of 20 event predicates",
                 ));
             }
-            check_keys(&["type", "event", "window", "op", "count"], stats);
+            check_keys(
+                &["type", "event", "window", "op", "count", "filters"],
+                stats,
+            );
             let ev = obj.get("event").and_then(Value::as_str).unwrap_or("");
             if !valid_event_name(ev) {
                 stats.errors.push(field_err(
@@ -231,22 +352,42 @@ fn validate_node(node: &Value, path: &str, depth: usize, stats: &mut RuleStats) 
             }
             let window = obj.get("window").and_then(Value::as_str).unwrap_or("");
             match parse_duration_secs(window) {
-                Some(secs) if (1..=90 * 86_400).contains(&secs) => {}
+                Some(secs) if (1..=MAX_WINDOW_SECS).contains(&secs) => {
+                    if secs > stats.retention_secs {
+                        let allowed = if stats.retention_secs % 86_400 == 0 {
+                            format!("P{}D", stats.retention_secs / 86_400)
+                        } else {
+                            format!("PT{}S", stats.retention_secs)
+                        };
+                        stats.errors.push(field_err(
+                            &format!("{path}.window"),
+                            "invalid_window",
+                            &format!(
+                                "window exceeds configured raw retention; maximum allowed window is {allowed}"
+                            ),
+                        ));
+                    }
+                }
                 _ => stats.errors.push(field_err(
                     &format!("{path}.window"),
                     "invalid_window",
                     "window must be an ISO-8601 duration between PT1S and P90D",
                 )),
             }
+            if let Some(filters) = obj.get("filters") {
+                validate_event_filters(filters, path, stats);
+            }
             let op = obj.get("op").and_then(Value::as_str).unwrap_or("");
-            if op != "gte" && op != "lte" {
+            if op != "gte" && op != "lte" && op != "eq" {
                 stats.errors.push(field_err(
                     &format!("{path}.op"),
                     "invalid_value",
-                    "event op must be gte or lte",
+                    "event op must be gte, lte or eq",
                 ));
             }
-            let count_ok = matches!(obj.get("count"), Some(v) if v.as_u64().is_some_and(|n| (n as i64) <= 1_000_000));
+            // as_u64 rejects negatives, floats and values above u64 before any cast.
+            let count_ok =
+                matches!(obj.get("count"), Some(v) if v.as_u64().is_some_and(|n| n <= 1_000_000));
             if !count_ok {
                 stats.errors.push(field_err(
                     &format!("{path}.count"),
@@ -337,41 +478,51 @@ fn validate_node(node: &Value, path: &str, depth: usize, stats: &mut RuleStats) 
     }
 }
 
-/// Validates a Rule IR v1 document. Returns detail errors (empty = valid).
-pub fn validate_rule(rule: &Value) -> Vec<FieldError> {
+/// Validates a Rule IR v1 document against an explicit retention budget in
+/// days (clamped to 1..=90; <= 0 means the 90-day cap). Windows beyond the
+/// retained event history are rejected so counts cannot silently undercount.
+pub fn validate_rule_with_retention(rule: &Value, retention_days: i64) -> Vec<FieldError> {
+    let retention_secs = if retention_days >= 1 {
+        retention_days.min(90) * 86_400
+    } else {
+        MAX_WINDOW_SECS
+    };
     let mut stats = RuleStats {
         nodes: 0,
         event_preds: 0,
         attr_preds: 0,
+        retention_secs,
         errors: Vec::new(),
     };
     validate_node(rule, "rule", 1, &mut stats);
     stats.errors
 }
 
-/// Distinct (event, window-secs) pairs referenced by a rule, in first-seen order.
-pub fn collect_event_preds(rule: &Value) -> Vec<(String, i64)> {
-    let mut out: Vec<(String, i64)> = Vec::new();
+/// Validates a Rule IR v1 document against configured raw retention.
+/// Returns detail errors (empty = valid).
+pub fn validate_rule(rule: &Value) -> Vec<FieldError> {
+    validate_rule_with_retention(rule, crate::ingestion::event_retention_days())
+}
+
+/// Distinct event aggregates referenced by a rule, in first-seen order.
+/// An aggregate is (event, window secs, typed filters); threshold comparators
+/// stay on the leaf and are evaluated against the shared count.
+pub fn collect_event_preds(rule: &Value) -> Vec<EventPredicate> {
+    let mut out: Vec<EventPredicate> = Vec::new();
     collect_preds_rec(rule, &mut out);
     out
 }
 
-fn collect_preds_rec(node: &Value, out: &mut Vec<(String, i64)>) {
+fn collect_preds_rec(node: &Value, out: &mut Vec<EventPredicate>) {
     let obj = match node.as_object() {
         Some(o) => o,
         None => return,
     };
     match obj.get("type").and_then(Value::as_str) {
         Some("event") => {
-            let ev = obj.get("event").and_then(Value::as_str).unwrap_or("");
-            let win = obj
-                .get("window")
-                .and_then(Value::as_str)
-                .and_then(parse_duration_secs)
-                .unwrap_or(0);
-            let key = (ev.to_string(), win);
-            if !out.contains(&key) {
-                out.push(key);
+            let pred = event_predicate(obj);
+            if !out.contains(&pred) {
+                out.push(pred);
             }
         }
         Some("and") | Some("or") => {

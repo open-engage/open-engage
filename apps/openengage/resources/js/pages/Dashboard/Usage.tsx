@@ -20,9 +20,10 @@ import {
     roleDraftDirty,
     rolePermissionPayload,
     summarizeSaveResults,
+    toggleRoleCapability,
     withUsageTabState,
 } from '../../lib/consoleAdmin';
-import { useSession } from '../../lib/session';
+import { setPreviewRole, usePreviewRole, useSession } from '../../lib/session';
 import type {
     ChannelLimitRow,
     ChannelStatusRow,
@@ -30,7 +31,7 @@ import type {
     IdentityProviderRow,
     RoleMatrixRow,
 } from '../../lib/consoleAdmin';
-import { parseUsageTab, usageTabUrl } from '../../lib/usageTabs';
+import { parseUsageTab, USAGE_TAB_META, usageTabUrl } from '../../lib/usageTabs';
 import type { UsageTab } from '../../lib/usageTabs';
 import type {
     ApiKeyPolicy,
@@ -186,6 +187,7 @@ export default function Usage({
     // Respect the role permission preview: under a preview the effective
     // session role/scopes are reduced and owner controls stay gated.
     const effectiveSession = useSession() ?? session;
+    const previewRole = usePreviewRole();
     const isOwner = effectiveSession?.role === 'owner';
     const csrf = effectiveSession?.csrf ?? session?.csrf ?? null;
 
@@ -500,9 +502,41 @@ export default function Usage({
         <DashboardLayout>
             <Head title="Governance & System Config" />
             <PageHeader
-                title="Governance & System Configuration"
-                description="Role-based access matrix, scoped API keys, channel rate limits, and immutable audit log."
+                title="Governance"
+                description={USAGE_TAB_META[tab].purpose}
             />
+
+            {previewRole ? (
+                <Alert className="mb-4">
+                    <AlertTitle>
+                        Previewing as{' '}
+                        {typeof effectiveSession?.preview_label === 'string'
+                            ? effectiveSession.preview_label
+                            : previewRole}
+                    </AlertTitle>
+                    <AlertDescription>
+                        <span>
+                            This preview only hides controls. Your real role, permissions and audit identity are
+                            unchanged, and the server still decides what you may do.
+                        </span>{' '}
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="ml-2"
+                            onClick={() => setPreviewRole(null)}
+                        >
+                            Clear preview
+                        </Button>
+                    </AlertDescription>
+                </Alert>
+            ) : !isOwner ? (
+                <p className="mb-4 text-sm text-muted-foreground">
+                    You are viewing as{' '}
+                    <span className="font-medium text-foreground">{effectiveSession?.role ?? 'an API session'}</span>.
+                    Governance changes require the Owner role.
+                </p>
+            ) : null}
 
             <Tabs value={tab} onValueChange={(value) => setTab(parseUsageTab(value))} className="gap-4">
                 <TabsList
@@ -527,6 +561,7 @@ export default function Usage({
                     </TabsTrigger>
                 </TabsList>
 
+
                 <TabsContent value="roles" className="flex flex-col gap-4">
                     {saveError ? <ProblemAlert error={saveError} /> : null}
                     {saveFeedback}
@@ -536,10 +571,7 @@ export default function Usage({
                         draft={roleDraft}
                         isOwner={isOwner}
                         onToggle={(role, column, checked) =>
-                            setRoleDraft((current) => ({
-                                ...current,
-                                [role]: { ...current[role], [column]: checked },
-                            }))
+                            setRoleDraft((current) => toggleRoleCapability(current, role, column, checked))
                         }
                     />
 
@@ -552,17 +584,17 @@ export default function Usage({
                         onChanged={() => router.reload()}
                     />
 
-                    <OidcProviderCard
+                    {isOwner && <OidcProviderCard
                         providers={identity_providers}
                         isOwner={isOwner}
                         csrf={csrf}
                         onSaved={() => router.reload()}
                         onError={setSaveError}
-                    />
+                    />}
                 </TabsContent>
 
                 <TabsContent value="keys">
-                    <ApiKeysTab
+                    {isOwner ? <ApiKeysTab
                         apiKeys={api_keys}
                         team={team}
                         session={effectiveSession}
@@ -570,7 +602,12 @@ export default function Usage({
                         isOwner={isOwner}
                         policy={api_key_policy}
                         onChanged={() => router.reload()}
-                    />
+                    /> : (
+                        <Alert>
+                            <AlertTitle>API keys are private to workspace owners</AlertTitle>
+                            <AlertDescription>Ask an owner to issue a scoped key for your integration. For tracking, request only ingest:write.</AlertDescription>
+                        </Alert>
+                    )}
                 </TabsContent>
 
                 <TabsContent value="limits" className="flex flex-col gap-4">

@@ -199,10 +199,9 @@ async fn limits(request: Request) -> laravel::Result<Response> {
     if let Err(err) = authorize(&request, Scope::Read).await {
         return Ok(auth_problem(err));
     }
-    // Mirrors the axum lib.rs handler: serve the checked-in registry JSON.
-    match serde_json::from_str::<Value>(open_engage_contracts::LIMITS_JSON) {
-        Ok(v) => Ok(json_resp(v, 200)),
-        Err(_) => Ok(internal()),
+    match super::dashboard::limits_value() {
+        Value::Null => Ok(internal()),
+        limits => Ok(json_resp(limits, 200)),
     }
 }
 
@@ -372,37 +371,37 @@ async fn console_login(request: Request) -> laravel::Result<Response> {
                 )
         });
         let mut recovery_ok = false;
-        if code_ok != Some(true) {
-            if let Some(code) = form.recovery_code.as_deref() {
-                let code = code.trim();
-                if !code.is_empty() {
-                    let hashes: Vec<String> = value
-                        .get("recovery_codes_hashed")
-                        .and_then(Value::as_array)
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(|v| v.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if let Some(remaining) = wf::consume_recovery_code(code, &hashes) {
-                        let webauthn = value
-                            .get("webauthn_credentials")
-                            .cloned()
-                            .unwrap_or_else(|| json!([]));
-                        let _ = wstore::upsert_mfa(
-                            &svc.pool,
-                            user_id,
-                            None,
-                            totp_enabled,
-                            &remaining,
-                            &webauthn,
-                            true,
-                        )
-                        .await;
-                        recovery_ok = true;
-                    }
+        if code_ok != Some(true)
+            && let Some(code) = form.recovery_code.as_deref()
+        {
+            let code = code.trim();
+            if !code.is_empty() {
+                let hashes: Vec<String> = value
+                    .get("recovery_codes_hashed")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(remaining) = wf::consume_recovery_code(code, &hashes) {
+                    let webauthn = value
+                        .get("webauthn_credentials")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
+                    let _ = wstore::upsert_mfa(
+                        &svc.pool,
+                        user_id,
+                        None,
+                        totp_enabled,
+                        &remaining,
+                        &webauthn,
+                        true,
+                    )
+                    .await;
+                    recovery_ok = true;
                 }
             }
         }

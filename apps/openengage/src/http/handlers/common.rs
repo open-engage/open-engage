@@ -532,7 +532,11 @@ pub fn decode_offset_cursor(cursor: &str) -> Option<i64> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(cursor)
         .ok()?;
-    String::from_utf8(bytes).ok()?.parse::<i64>().ok()
+    String::from_utf8(bytes)
+        .ok()?
+        .parse::<i64>()
+        .ok()
+        .filter(|value| *value >= 0)
 }
 
 #[cfg(test)]

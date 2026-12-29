@@ -8,7 +8,16 @@ import { apiPatch, apiPost } from '../../lib/api';
 import type { ApiErrorInfo } from '../../lib/api';
 import { usePermissions } from '../../lib/session';
 import { buildRule, defaultRuleDraft, parseRule, serializeDraft } from '../../lib/segmentRule/model';
+import type { SegmentCatalog } from '../../lib/segmentRule/model';
 import { parseJsonRule, useRuleComposer } from '../../lib/segmentRule/useRuleComposer';
+import {
+    creationKindFromSegment,
+    draftPreviewCopy,
+    originLabel,
+    segmentCreationPayload,
+    segmentLifecycle,
+} from '../../lib/segmentLifecycle';
+import type { SegmentCreationKind } from '../../lib/segmentLifecycle';
 import { toast } from '../../lib/toast';
 import type { ErrorInfo, MemberRow, Segment, SessionInfo } from '../../lib/types';
 import { ConfirmDialog } from '../../components/confirm-dialog';
@@ -18,7 +27,6 @@ import { Alert, AlertDescription, AlertTitle } from '../../components/ui/alert';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
 import { Textarea } from '../../components/ui/textarea';
 import { ErrorState, Ts, asObject } from '../../components/shared';
 import { cn } from '../../lib/utils';
@@ -43,6 +51,8 @@ interface Props {
     segment?: Segment | null;
     error?: ErrorInfo;
     session?: SessionInfo;
+    retention_days?: number;
+    catalog?: SegmentCatalog | null;
 }
 
 function initialRuleText(raw: unknown): string {
@@ -97,14 +107,15 @@ function sampleMeta(row: MemberRow): string {
     return [country, ltv].filter(Boolean).join(' · ') || row.user_id.slice(0, 12);
 }
 
-export default function SegmentBuilder({ segment, error }: Props) {
+export default function SegmentBuilder({ segment, error, retention_days, catalog = null }: Props) {
     const { csrf, canManage } = usePermissions();
     const isEdit = Boolean(segment);
-    const isDynamic = (segment?.kind ?? 'dynamic') === 'dynamic';
+    const lifecycle = React.useMemo(() => segmentLifecycle(segment), [segment]);
+    const initialChoice = segment ? creationKindFromSegment(segment) : null;
+    const [choice, setChoice] = React.useState<SegmentCreationKind | null>(initialChoice);
     const [name, setName] = React.useState(segment?.name ?? '');
     const [description, setDescription] = React.useState(segment?.description ?? '');
-    const [kind, setKind] = React.useState<'dynamic' | 'static'>(segment?.kind === 'static' ? 'static' : 'dynamic');
-    const rule = useRuleComposer(segment?.rule);
+    const rule = useRuleComposer(segment?.rule, retention_days);
     const [errorState, setErrorState] = React.useState<ApiErrorInfo | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [preview, setPreview] = React.useState<Preview | null>(null);
@@ -112,13 +123,14 @@ export default function SegmentBuilder({ segment, error }: Props) {
     const [previewError, setPreviewError] = React.useState<ApiErrorInfo | null>(null);
     const [discardOpen, setDiscardOpen] = React.useState(false);
 
-    const kindLocked = isEdit;
-    const activeDynamic = kindLocked ? isDynamic : kind === 'dynamic';
+    const ruleBased = isEdit ? Boolean(lifecycle?.isDynamic) : choice === 'dynamic' || choice === 'snapshot';
+    const choosingType = !isEdit && choice === null;
+    const isSnapshotChoice = isEdit ? Boolean(lifecycle?.isSnapshot) : choice === 'snapshot';
 
     const initialRef = React.useRef({
         name: segment?.name ?? '',
         description: segment?.description ?? '',
-        kind: segment?.kind === 'static' ? 'static' : 'dynamic',
+        choice: initialChoice,
         rule: initialRuleText(segment?.rule),
     });
 
@@ -127,19 +139,19 @@ export default function SegmentBuilder({ segment, error }: Props) {
     const dirty =
         name !== initialRef.current.name ||
         description !== initialRef.current.description ||
-        kind !== initialRef.current.kind ||
-        (activeDynamic && currentRuleText !== initialRef.current.rule);
+        choice !== initialRef.current.choice ||
+        (ruleBased && currentRuleText !== initialRef.current.rule);
 
     const modifiedRuleCount = React.useMemo(() => {
         if (!dirty) return 0;
-        if (!activeDynamic) return 0;
+        if (!ruleBased) return 0;
         if (rule.mode === 'json') {
             return rule.jsonText !== initialRef.current.rule ? 1 : 0;
         }
         const initialParsed = parseRule(segment?.rule ?? serializeDraft(defaultRuleDraft()));
         const before = initialParsed ? serializeDraft(initialParsed) : serializeDraft(defaultRuleDraft());
         return countRuleDiff(before, serializeDraft(rule.draft));
-    }, [activeDynamic, dirty, rule.draft, rule.mode, rule.jsonText, segment?.rule]);
+    }, [ruleBased, dirty, rule.draft, rule.mode, rule.jsonText, segment?.rule]);
 
     const discardDescription = React.useMemo(() => {
         const parts: string[] = [];
@@ -148,10 +160,10 @@ export default function SegmentBuilder({ segment, error }: Props) {
         }
         if (name !== initialRef.current.name) parts.push('the name');
         if (description !== initialRef.current.description) parts.push('the description');
-        if (kind !== initialRef.current.kind) parts.push('the kind');
+        if (choice !== initialRef.current.choice) parts.push('the segment type');
         const what = parts.length > 0 ? parts.join(' and ') : 'changes';
         return `You have unsaved changes (${what}) in ${segment?.name ?? 'this segment'} that have not been saved.`;
-    }, [description, kind, modifiedRuleCount, name, segment?.name]);
+    }, [description, choice, modifiedRuleCount, name, segment?.name]);
 
     const allowLeaveRef = React.useRef(false);
     const pendingUrlRef = React.useRef<string | null>(null);
@@ -161,6 +173,7 @@ export default function SegmentBuilder({ segment, error }: Props) {
             return;
         }
         const handler = (event: BeforeUnloadEvent) => {
+            if (allowLeaveRef.current) return;
             event.preventDefault();
             event.returnValue = '';
         };
@@ -181,7 +194,7 @@ export default function SegmentBuilder({ segment, error }: Props) {
     }, [dirty]);
 
     const built = React.useMemo(() => {
-        if (!activeDynamic) {
+        if (!ruleBased) {
             return { ok: true as const, rule: undefined as unknown };
         }
         if (rule.mode === 'json') {
@@ -192,18 +205,18 @@ export default function SegmentBuilder({ segment, error }: Props) {
             if (!parsed.draft) {
                 return { ok: true as const, rule: parsed.raw };
             }
-            const outcome = buildRule(parsed.draft);
+            const outcome = buildRule(parsed.draft, retention_days);
             return outcome.ok ? { ok: true as const, rule: parsed.raw } : outcome;
         }
-        return buildRule(rule.draft);
-    }, [activeDynamic, rule.mode, rule.jsonText, rule.draft]);
+        return buildRule(rule.draft, retention_days);
+    }, [ruleBased, rule.mode, rule.jsonText, rule.draft, retention_days]);
 
     const [refresh, setRefresh] = React.useState(0);
     React.useEffect(() => {
         setPreview(null);
         setPreviewError(null);
         setPreviewBusy(false);
-        if (!activeDynamic || !built.ok) {
+        if (!ruleBased || !built.ok) {
             return;
         }
         const controller = new AbortController();
@@ -229,7 +242,7 @@ export default function SegmentBuilder({ segment, error }: Props) {
             window.clearTimeout(timer);
             controller.abort();
         };
-    }, [activeDynamic, built, csrf, refresh]);
+    }, [ruleBased, built, csrf, refresh]);
 
     const backHref = segment ? `/segments/${segment.segment_id}` : '/segments';
     const leave = () => {
@@ -251,9 +264,13 @@ export default function SegmentBuilder({ segment, error }: Props) {
         if (!canManage) {
             return;
         }
+        if (!isEdit && choice === null) {
+            setErrorState({ detail: 'Choose a segment type before saving.', code: 'invalid_payload' });
+            return;
+        }
         // Attempting the build marks the composer attempted so inline field
         // issues render under their controls (Save stays clickable).
-        const outcome = activeDynamic ? rule.build() : ({ ok: true as const, rule: undefined } as const);
+        const outcome = ruleBased ? rule.build() : ({ ok: true as const, rule: undefined } as const);
         if (!outcome.ok) {
             if ('jsonError' in outcome && outcome.jsonError) {
                 setErrorState({ detail: outcome.jsonError, code: 'invalid_rule' });
@@ -273,7 +290,7 @@ export default function SegmentBuilder({ segment, error }: Props) {
             name: name.trim(),
             description: description.trim() ? description.trim() : null,
         };
-        if (activeDynamic) {
+        if (isEdit && ruleBased) {
             body.rule = outcome.rule;
         }
         setBusy(true);
@@ -281,13 +298,29 @@ export default function SegmentBuilder({ segment, error }: Props) {
             ? await apiPatch<Segment>(`/v1/segments/${segment.segment_id}`, body, { csrf, quiet: true })
             : await apiPost<Segment>(
                   '/v1/segments',
-                  { ...body, kind: activeDynamic ? 'dynamic' : 'static' },
+                  {
+                      ...body,
+                      ...segmentCreationPayload(choice ?? 'dynamic', outcome.rule),
+                  },
                   { csrf, quiet: true },
               );
         setBusy(false);
         if (result.ok && result.data) {
-            toast.success(segment ? 'Segment updated. Membership will refresh.' : 'Segment created.');
-            router.visit(`/segments/${result.data.segment_id}`, { preserveState: false });
+            const createdMessage =
+                choice === 'dynamic'
+                    ? 'Dynamic segment created. Membership is building.'
+                    : choice === 'snapshot'
+                      ? 'Static snapshot created. Membership is building.'
+                      : 'Static CSV list created. Upload members when ready.';
+            const updatedMessage = lifecycle?.isFrozen
+                ? 'Segment details updated.'
+                : 'Dynamic segment updated. Membership will refresh.';
+            toast.success(segment ? updatedMessage : createdMessage);
+            allowLeaveRef.current = true;
+            router.visit(`/segments/${result.data.segment_id}`, {
+                preserveState: false,
+                onFinish: () => { allowLeaveRef.current = false; },
+            });
         } else {
             setErrorState(result.error);
         }
@@ -305,14 +338,16 @@ export default function SegmentBuilder({ segment, error }: Props) {
         );
     }
 
-    const profilesEvaluated = preview?.profiles_evaluated ?? 0;
-    const populationTotal = preview?.profile_total ?? profilesEvaluated;
-    // Partial (sampled) previews report their share of the checked sample and
-    // disclose sampling; exact previews report share of the full population.
-    const percentageBase = preview?.partial_coverage ? profilesEvaluated : populationTotal;
-    const percentage = preview && percentageBase > 0 ? ((preview.count / percentageBase) * 100).toFixed(2) : null;
     const reachable = preview?.reachable_counts ?? {};
     const eventIssues = rule.attempted && !built.ok && 'issues' in built ? built.issues : [];
+    const previewCopy = preview ? draftPreviewCopy(preview) : null;
+    const saveLabel = isEdit
+        ? 'Save changes'
+        : choice === 'dynamic'
+          ? 'Create dynamic segment'
+          : choice === 'snapshot'
+            ? 'Create static snapshot'
+            : 'Create static CSV list';
     const nameInlineError = fieldMessage(errorState, 'name');
     const alertError = (() => {
         if (!errorState || !nameInlineError) return errorState;
@@ -329,10 +364,10 @@ export default function SegmentBuilder({ segment, error }: Props) {
             <div className="mb-4 flex flex-col items-start justify-between gap-3 sm:flex-row sm:gap-4">
                 <div className="flex w-full min-w-0 flex-col gap-1 sm:flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                        {canManage ? (
+                        {canManage && !choosingType ? (
                             <>
                                 <h1 id="page-heading" tabIndex={-1} className="sr-only">
-                                    {name.trim() || 'New segment'}
+                                    {name.trim() || (segment ? segment.name : 'New segment')}
                                 </h1>
                                 <Input
                                     id="segment-name"
@@ -361,8 +396,8 @@ export default function SegmentBuilder({ segment, error }: Props) {
                             <span className="rounded-sm bg-warning-tint px-2 py-1 text-[12px] leading-none text-on-warning-tint">
                                 Unsaved Changes
                             </span>
-                        ) : segment ? (
-                            <Badge variant="secondary">{segment.kind}</Badge>
+                        ) : segment && lifecycle ? (
+                            <Badge variant="secondary">{originLabel(lifecycle.origin)}</Badge>
                         ) : null}
                     </div>
                     {fieldMessage(errorState, 'name') ? (
@@ -371,52 +406,14 @@ export default function SegmentBuilder({ segment, error }: Props) {
                         </p>
                     ) : null}
                     <p className="text-[13px] leading-5 text-muted-foreground">
-                        Live audience scoping evaluated against profile attributes, consent, and event streams.
+                        {choosingType
+                            ? 'Choose how this audience updates before defining its name and rules.'
+                            : ruleBased
+                              ? 'Combine profile attributes, consent and activity to define your audience.'
+                              : isSnapshotChoice
+                                ? 'A static snapshot keeps its captured membership. Only the name and description can change here.'
+                                : 'A static CSV list holds explicit profile IDs. Add members from the segment page; rules do not update it.'}
                     </p>
-                    <details className="mt-1 text-[12px] text-muted-foreground">
-                        <summary className="cursor-pointer select-none text-foreground">Segment details</summary>
-                        <div className="mt-2 grid gap-3 border border-border bg-card p-3 sm:grid-cols-2">
-                            <Field label="Kind" htmlFor="segment-kind" error={fieldMessage(errorState, 'kind')}>
-                                <Select id="segment-kind" value={kindLocked ? (isDynamic ? 'dynamic' : 'static') : kind} onValueChange={(value) =>
-                                        setKind(value === 'static' ? 'static' : 'dynamic')
-                                    } disabled={kindLocked || !canManage}
-                                    items={{
-                                        "dynamic": "dynamic (rule-based)",
-                                        "static": "static (member list)",
-                                    }}>
-                                    <SelectTrigger className="h-8 w-full">
-                                        <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="dynamic">dynamic (rule-based)</SelectItem>
-                                        <SelectItem value="static">static (member list)</SelectItem>
-                                    </SelectContent>
-                                </Select>
-                            </Field>
-                            <Field
-                                label="Description (optional)"
-                                htmlFor="segment-description"
-                                error={fieldMessage(errorState, 'description')}
-                                className="sm:col-span-2"
-                            >
-                                <Textarea
-                                    id="segment-description"
-                                    value={description}
-                                    onChange={(event) => setDescription(event.target.value)}
-                                    maxLength={1000}
-                                    rows={2}
-                                    disabled={!canManage}
-                                    className="resize-y"
-                                />
-                            </Field>
-                            {isEdit && segment ? (
-                                <p className="text-[11px] text-muted-foreground sm:col-span-2">
-                                    rule_version {segment.rule_version} · edited <Ts value={segment.updated_at} /> ·
-                                    evaluated <Ts value={segment.evaluated_at} />
-                                </p>
-                            ) : null}
-                        </div>
-                    </details>
                 </div>
                 <div className="flex items-center gap-2">
                     <Button
@@ -428,18 +425,20 @@ export default function SegmentBuilder({ segment, error }: Props) {
                         disabled={busy}
                     >
                         <ArrowLeftIcon data-icon="inline-start" aria-hidden="true" />
-                        Discard
+                        {choosingType ? 'Back to segments' : dirty ? 'Discard changes' : 'Back'}
                     </Button>
-                    <Button
-                        type="button"
-                        size="sm"
-                        className="h-8"
-                        onClick={() => void save()}
-                        disabled={busy || !canManage}
-                    >
-                        <FloppyDiskIcon data-icon="inline-start" aria-hidden="true" />
-                        {busy ? 'Saving…' : 'Save Segment'}
-                    </Button>
+                    {!choosingType ? (
+                        <Button
+                            type="button"
+                            size="sm"
+                            className="h-8"
+                            onClick={() => void save()}
+                            disabled={busy || !canManage}
+                        >
+                            <FloppyDiskIcon data-icon="inline-start" aria-hidden="true" />
+                            {busy ? 'Saving…' : saveLabel}
+                        </Button>
+                    ) : null}
                 </div>
             </div>
 
@@ -452,17 +451,135 @@ export default function SegmentBuilder({ segment, error }: Props) {
             {!canManage ? (
                 <Alert className="mb-4">
                     <AlertTitle>Read-only view</AlertTitle>
-                    <AlertDescription>Saving segments requires the admin scope.</AlertDescription>
+                    <AlertDescription>
+                        Saving segments requires authoring access (Admin or Growth role).
+                    </AlertDescription>
                 </Alert>
             ) : null}
 
             <ProblemAlert error={alertError} />
 
+            {!isEdit ? (
+                <section className="mb-5" aria-labelledby="segment-type-title">
+                    <h2 id="segment-type-title" className="mb-2 font-heading text-[15px] leading-5 font-semibold text-foreground">
+                        Choose a segment type
+                    </h2>
+                    <div
+                        role="radiogroup"
+                        aria-labelledby="segment-type-title"
+                        className="grid gap-3 md:grid-cols-3"
+                    >
+                        {(
+                            [
+                                [
+                                    'dynamic',
+                                    'Dynamic segment',
+                                    'Membership updates automatically from rules as profiles and events change. Preview is a bounded sample until the segment is saved.',
+                                ],
+                                [
+                                    'snapshot',
+                                    'Static snapshot',
+                                    'Capture everyone matching a rule now into a frozen list. Later rule edits and new activity do not change it.',
+                                ],
+                                [
+                                    'csv',
+                                    'Static CSV list',
+                                    'Create a frozen list, then upload existing profile user_ids from CSV. You can append more members later.',
+                                ],
+                            ] as Array<[SegmentCreationKind, string, string]>
+                        ).map(([value, title, copy]) => {
+                            const selected = choice === value;
+                            return (
+                                <button
+                                    key={value}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={selected}
+                                    onClick={() => {
+                                        setChoice(value);
+                                        setErrorState(null);
+                                        setPreview(null);
+                                        setPreviewError(null);
+                                    }}
+                                    className={cn(
+                                        'flex flex-col gap-1 rounded-md border p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                                        selected
+                                            ? 'border-primary bg-primary-tint/40 ring-1 ring-primary'
+                                            : 'border-border bg-card hover:bg-muted/40',
+                                    )}
+                                >
+                                    <span className="font-heading text-[14px] leading-5 font-semibold text-foreground">
+                                        {title}
+                                    </span>
+                                    <span className="text-[12px] leading-5 text-muted-foreground">{copy}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </section>
+            ) : null}
+
+            {!choosingType ? (
             <div className="mt-4 grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-                <div className="flex min-w-0 flex-col gap-4 lg:col-span-8">
-                    {activeDynamic ? (
+                <div
+                    className={cn(
+                        'flex min-w-0 flex-col gap-4',
+                        ruleBased ? 'lg:col-span-8' : 'lg:col-span-12',
+                    )}
+                >
+                    <div className="rounded-md border border-border bg-card p-4">
+                        <Field
+                            label="Description (optional)"
+                            htmlFor="segment-description"
+                            error={fieldMessage(errorState, 'description')}
+                        >
+                            <Textarea
+                                id="segment-description"
+                                value={description}
+                                onChange={(event) => setDescription(event.target.value)}
+                                maxLength={1000}
+                                rows={2}
+                                disabled={!canManage}
+                                className="resize-y"
+                            />
+                        </Field>
+                        {isEdit && segment && lifecycle ? (
+                            <p className="mt-3 text-[11px] text-muted-foreground">
+                                {lifecycle.isDynamic
+                                    ? `Rule version ${segment.rule_version} · edited `
+                                    : lifecycle.isSnapshot
+                                      ? 'Frozen snapshot · captured '
+                                      : 'Frozen CSV list · created '}
+                                <Ts
+                                    value={
+                                        lifecycle.isDynamic
+                                            ? segment.updated_at
+                                            : lifecycle.capturedAt ?? segment.created_at
+                                    }
+                                />
+                                {lifecycle.isDynamic && segment.evaluated_at ? (
+                                    <>
+                                        {' '}· evaluated <Ts value={segment.evaluated_at} />
+                                    </>
+                                ) : null}
+                            </p>
+                        ) : null}
+                    </div>
+
+                    {ruleBased ? (
                         <>
-                            <RuleEditor composer={rule} disabled={busy || !canManage} />
+                            {!isEdit && choice === 'snapshot' ? (
+                                <p className="border border-border bg-muted/40 px-3 py-2 text-[12px] text-muted-foreground">
+                                    Saving will start a full capture of everyone matching this rule into a frozen
+                                    static snapshot. Membership appears after the capture completes.
+                                </p>
+                            ) : null}
+                            <RuleEditor
+                                composer={rule}
+                                disabled={busy || !canManage}
+                                catalog={catalog}
+                                retentionDays={retention_days}
+                            />
 
                             {eventIssues.length > 0 ? (
                                 <div className="flex items-start gap-2 rounded-sm border border-destructive bg-destructive-tint/40 p-3 text-[12px] text-on-destructive-tint">
@@ -484,70 +601,69 @@ export default function SegmentBuilder({ segment, error }: Props) {
                     ) : (
                         <div className="rounded-md border border-border bg-card p-4">
                             <p className="text-sm text-muted-foreground">
-                                Static segments hold an explicit member list. Upload a CSV after creating the segment.
+                                {isSnapshotChoice
+                                    ? 'This static snapshot is frozen after capture. Its rule is not editable and members cannot be uploaded or recalculated; only the name and description can change.'
+                                    : 'This static CSV list holds an explicit member list. After creating or editing details, upload a CSV of existing profile user_ids from the segment page. New uploads append members.'}
                             </p>
                         </div>
                     )}
 
-                    <details className="rounded-md border border-border bg-card px-4 py-3 text-[12px] text-muted-foreground">
-                        <summary className="cursor-pointer select-none font-medium text-foreground">
-                            Advanced fields &amp; JSON
-                        </summary>
-                        <div className="mt-3 flex flex-col gap-2">
-                            {isEdit && segment ? (
-                                <p>
-                                    mode {segment.mode} · rule_version {segment.rule_version} · freshness_slo{' '}
-                                    {segment.freshness_slo ?? '—'}
-                                </p>
-                            ) : (
-                                <p>Rule IR v1 JSON can be viewed here and edited through the JSON mode switch above.</p>
-                            )}
-                            <pre
-                                aria-label="Serialized rule definition"
-                                className="max-h-64 overflow-auto border border-border bg-surface p-3 font-mono text-[11px] text-foreground"
-                            >
-                                {currentRuleText}
-                            </pre>
-                            {!built.ok && 'jsonError' in built && built.jsonError ? (
-                                <p className="text-destructive">{built.jsonError}</p>
-                            ) : null}
-                        </div>
-                    </details>
+                    {ruleBased ? (
+                        <details className="rounded-md border border-border bg-card px-4 py-3 text-[12px] text-muted-foreground">
+                            <summary className="cursor-pointer select-none font-medium text-foreground">
+                                Advanced fields &amp; JSON
+                            </summary>
+                            <div className="mt-3 flex flex-col gap-2">
+                                {isEdit && segment && lifecycle?.isDynamic ? (
+                                    <p>
+                                        mode {segment.mode} · rule_version {segment.rule_version} · freshness_slo{' '}
+                                        {segment.freshness_slo ?? '—'}
+                                    </p>
+                                ) : (
+                                    <p>Rule IR v1 JSON can be viewed here and edited through the JSON mode switch above.</p>
+                                )}
+                                <pre
+                                    aria-label="Serialized rule definition"
+                                    className="max-h-64 overflow-auto border border-border bg-surface p-3 font-mono text-[11px] text-foreground"
+                                >
+                                    {currentRuleText}
+                                </pre>
+                                {!built.ok && 'jsonError' in built && built.jsonError ? (
+                                    <p className="text-destructive">{built.jsonError}</p>
+                                ) : null}
+                            </div>
+                        </details>
+                    ) : null}
                 </div>
 
+                {ruleBased ? (
                 <aside className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-[68px] lg:col-span-4 lg:self-start">
                     <section className="flex flex-col gap-3 rounded-md border border-border bg-card p-4">
                         <header className="flex items-center justify-between gap-2">
                             <div className="flex flex-col gap-1">
                                 <h2 className="font-heading text-[15px] leading-5 font-semibold text-foreground">
-                                    Audience Preview
+                                    Preview (not saved)
                                 </h2>
-                                <p className="text-[12px] text-muted-foreground">Estimated live match</p>
+                                <p className="text-[12px] text-muted-foreground">
+                                    {previewCopy ? previewCopy.headline : previewBusy ? 'Checking matches…' : 'Waiting for a valid rule'}
+                                </p>
                             </div>
-                            {activeDynamic ? (
-                                <button
-                                    type="button"
-                                    aria-label="Refresh audience count"
-                                    title="Refresh audience preview"
-                                    disabled={previewBusy || !built.ok}
-                                    onClick={() => setRefresh((value) => value + 1)}
-                                    className="inline-flex size-8 items-center justify-center rounded-sm border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                                >
-                                    <ArrowClockwiseIcon
-                                        className={cn('size-4', previewBusy && 'animate-spin')}
-                                        aria-hidden="true"
-                                    />
-                                </button>
-                            ) : null}
+                            <button
+                                type="button"
+                                aria-label="Refresh audience count"
+                                title="Refresh audience preview"
+                                disabled={previewBusy || !built.ok}
+                                onClick={() => setRefresh((value) => value + 1)}
+                                className="inline-flex size-8 items-center justify-center rounded-sm border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                            >
+                                <ArrowClockwiseIcon
+                                    className={cn('size-4', previewBusy && 'animate-spin')}
+                                    aria-hidden="true"
+                                />
+                            </button>
                         </header>
 
-                        {!activeDynamic ? (
-                            <p className="text-sm text-muted-foreground">
-                                {segment
-                                    ? 'See the member list on the segment detail page.'
-                                    : 'Save this segment to upload members.'}
-                            </p>
-                        ) : previewError ? (
+                        {previewError ? (
                             <ProblemAlert error={previewError} />
                         ) : preview ? (
                             <>
@@ -557,27 +673,30 @@ export default function SegmentBuilder({ segment, error }: Props) {
                                             {preview.count.toLocaleString()}
                                         </p>
                                         <p className="text-[12px] text-muted-foreground tabular-nums">
-                                            {preview.partial_coverage
-                                                ? `${percentage ?? '—'}% of ${preview.profiles_evaluated.toLocaleString()} checked profiles (sample of ${(
-                                                      preview.profile_total ?? preview.profiles_evaluated
-                                                  ).toLocaleString()} total)`
-                                                : `${percentage ?? '—'}% of ${populationTotal.toLocaleString()} profiles`}
+                                            {previewCopy?.detail}
                                         </p>
                                     </div>
-                                    <span className="rounded-sm bg-success-tint px-2 py-1 text-[12px] leading-none text-on-success-tint tabular-nums">
-                                        {preview.duration_ms != null ? `~${preview.duration_ms}ms query` : 'measured'}
+                                    <span className="rounded-sm bg-info-tint px-2 py-1 text-[11px] leading-none text-on-info-tint tabular-nums">
+                                        {preview.partial_coverage
+                                            ? `sample · ${(preview.profiles_evaluated ?? 0).toLocaleString()} checked`
+                                            : `${(preview.profile_total ?? preview.profiles_evaluated ?? 0).toLocaleString()} checked`}
                                     </span>
                                 </div>
+                                {previewCopy?.note ? (
+                                    <p className="border border-warning/40 bg-warning-tint px-3 py-2 text-[12px] text-on-warning-tint">
+                                        {previewCopy.note}
+                                    </p>
+                                ) : null}
                                 {preview.partial_coverage ? (
                                     <details className="text-[11px] text-muted-foreground">
                                         <summary className="cursor-pointer select-none">Sampling disclosure</summary>
                                         <p className="mt-1">
                                             Checked {preview.profiles_evaluated.toLocaleString()} active profiles
-                                            (sample capped at 500).{' '}
+                                            in profile ID order (up to 500).{' '}
                                             {preview.count_exact
                                                 ? ''
                                                 : 'This count is not extrapolated to the full population.'}{' '}
-                                            Save and reconcile to calculate exact full membership.
+                                            Save to capture full membership.
                                         </p>
                                     </details>
                                 ) : null}
@@ -639,12 +758,14 @@ export default function SegmentBuilder({ segment, error }: Props) {
                             </>
                         ) : (
                             <p className="text-sm text-muted-foreground">
-                                {previewBusy ? 'Evaluating draft rule…' : 'Waiting for a valid rule to preview.'}
+                                {previewBusy ? 'Checking a bounded sample of active profiles…' : 'Waiting for a valid rule to preview.'}
                             </p>
                         )}
                     </section>
                 </aside>
+                ) : null}
             </div>
+            ) : null}
 
             <ConfirmDialog
                 open={discardOpen}

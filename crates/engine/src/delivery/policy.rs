@@ -83,8 +83,7 @@ async fn load_quiet(conn: &mut sqlx::PgConnection, metadata: &Value, user_id: &s
         .await
         .ok()
         .flatten()
-        .filter(|(value,): &(String,)| !value.trim().is_empty())
-        .map(|(value,)| (value,));
+        .filter(|(value,): &(String,)| !value.trim().is_empty());
         tz = profile_tz.map(|r| r.0).unwrap_or_else(|| "UTC".to_string());
     }
     if tz == "profile" || tz.trim().is_empty() {

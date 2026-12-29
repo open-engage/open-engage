@@ -32,33 +32,40 @@ fn build_role_matrix(overrides: &[Value]) -> Vec<Value> {
     [Role::Owner, Role::Admin, Role::Growth, Role::Analyst, Role::Member]
         .into_iter()
         .map(|role| {
-            let scopes = role.scopes();
-            let has = |scope: Scope| scopes.contains(&scope);
             let is_owner = role == Role::Owner;
             let override_row = overrides
                 .iter()
                 .find(|row| row.get("role").and_then(Value::as_str) == Some(role.as_str()));
-            let capability = |key: &str, default: bool| -> bool {
-                override_row
-                    .and_then(|row| row.get(key))
+            let scopes = crate::http::auth::apply_role_overrides(
+                role,
+                role.scopes(),
+                override_row,
+            );
+            let has = |scope: Scope| scopes.contains(&scope);
+            let edit = has(Scope::Admin);
+            let dlq_retry = edit
+                && override_row
+                    .and_then(|row| row.get("can_dlq_retry"))
                     .and_then(Value::as_bool)
-                    .unwrap_or(default)
-            };
+                    .unwrap_or(matches!(role, Role::Owner | Role::Admin));
             json!({
                 "role": role.as_str(),
                 "label": role_label(role),
-                "editable": matches!(role, Role::Growth | Role::Analyst),
+                "editable": role != Role::Owner,
                 "version": override_row.and_then(|row| row.get("version")).cloned().unwrap_or(Value::Null),
                 "updated_at": override_row.and_then(|row| row.get("updated_at")).cloned().unwrap_or(Value::Null),
                 "scopes": scopes.iter().map(|scope| scope.as_str()).collect::<Vec<_>>(),
                 "capabilities": {
-                    "read": capability("can_read", has(Scope::Read)),
+                    "read": has(Scope::Read),
                     "ingest_write": has(Scope::IngestWrite),
-                    "author": capability("can_author", has(Scope::Admin)),
-                    "import_manage": capability("can_import", has(Scope::ImportManage)),
-                    "dlq_retry": capability("can_dlq_retry", has(Scope::Admin)),
-                    "privacy_erase": capability("can_privacy_erase", has(Scope::PrivacyErase)),
-                    "admin": capability("can_admin", has(Scope::Admin)),
+                    "edit": edit,
+                    // Compatibility aliases for older clients: Edit is the single
+                    // Admin-scope capability.
+                    "author": edit,
+                    "import_manage": has(Scope::ImportManage),
+                    "dlq_retry": dlq_retry,
+                    "privacy_erase": has(Scope::PrivacyErase),
+                    "admin": edit,
                     "manage_team": is_owner,
                     "manage_api_keys": is_owner,
                     "verify_audit_chain": is_owner,
@@ -67,6 +74,28 @@ fn build_role_matrix(overrides: &[Value]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Owner-only console metadata (API key records, invitations, identity
+/// providers) is sent only to a real owner console session. An API-key
+/// session or a non-owner role never satisfies this, whatever it claims.
+fn owner_metadata_visible(session: &DashSession) -> bool {
+    session.user_id.is_some() && session.role.as_deref() == Some("owner")
+}
+
+/// Parse one audit date filter. Absent is fine; malformed is an error the
+/// handler surfaces as 422 instead of silently dropping the filter.
+fn audit_ts_filter(
+    query: &HashMap<String, String>,
+    name: &str,
+) -> Result<Option<DateTime<Utc>>, String> {
+    match query.get(name) {
+        None => Ok(None),
+        Some(raw) if raw.trim().is_empty() => Ok(None),
+        Some(raw) => DateTime::parse_from_rfc3339(raw)
+            .map(|d| Some(d.with_timezone(&Utc)))
+            .map_err(|_| format!("{name} must be an RFC 3339 date/time.")),
+    }
 }
 
 async fn role_matrix_with_overrides(svc: &super::Services) -> Vec<Value> {
@@ -215,26 +244,16 @@ async fn limit_rows(svc: &super::Services) -> Vec<Value> {
 }
 
 async fn channel_rows(svc: &super::Services) -> Vec<Value> {
-    let env_set = |names: &[&str]| {
-        names.iter().all(|name| {
-            std::env::var(name)
-                .ok()
-                .is_some_and(|value| !value.trim().is_empty())
-        })
-    };
-    let ses = (env_set(&["OPENENGAGE_SES_ACCESS_KEY_ID"]) || env_set(&["AWS_ACCESS_KEY_ID"]))
-        && (env_set(&["OPENENGAGE_SES_SECRET_ACCESS_KEY"]) || env_set(&["AWS_SECRET_ACCESS_KEY"]));
-    let twilio = env_set(&[
-        "TWILIO_ACCOUNT_SID",
-        "TWILIO_AUTH_TOKEN",
-        "TWILIO_FROM_NUMBER",
-    ]);
-    let active_destinations = dstore::list_destinations(&svc.pool, Some("active"), None, 200)
+    let ProviderEnv {
+        ses,
+        twilio,
+        fcm: fcm_configured,
+        apns: apns_configured,
+    } = provider_env_status();
+    let active_destinations = dstore::destination_summary(&svc.pool)
         .await
-        .map(|rows| rows.len())
-        .ok();
-    let fcm_configured = env_set(&["OPENENGAGE_FCM_SERVER_KEY"]);
-    let apns_configured = env_set(&["OPENENGAGE_APNS_BEARER_TOKEN", "OPENENGAGE_APNS_ENDPOINT"]);
+        .ok()
+        .map(|summary| summary.0);
     let push_configured = fcm_configured || apns_configured;
     let push_detail = match (fcm_configured, apns_configured) {
         (true, true) => "FCM and APNs credentials are present in the environment; connectivity is not probed.",
@@ -260,7 +279,7 @@ async fn channel_rows(svc: &super::Services) -> Vec<Value> {
         }),
         json!({
             "key": "webhook", "label": "Webhooks",
-            "status": if active_destinations.unwrap_or(0) > 0 { "configured" } else { "not_configured" },
+            "status": match active_destinations { Some(0) => "not_configured", Some(_) => "configured", None => "unknown" },
             "source": "database (delivery.destinations)",
             "detail": match active_destinations {
                 Some(n) => format!("{n} active webhook destination(s)."),
@@ -312,10 +331,21 @@ pub(super) async fn usage_index(request: Request) -> laravel::Result<Page> {
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
     let usage = usage_value(svc).await?;
-    let team_rows = dashstore::team_members(&svc.pool).await.map_err(|error| {
-        tracing::error!(%error, "dashboard team read failed");
-        laravel::abort(500)
-    })?;
+    let owner_metadata = owner_metadata_visible(&session);
+    let own_user_id = session
+        .user_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let team_rows: Vec<_> = dashstore::team_members(&svc.pool)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "dashboard team read failed");
+            laravel::abort(500)
+        })?
+        .into_iter()
+        // Non-owners only ever receive their own team row.
+        .filter(|row| owner_metadata || own_user_id == Some(row.user_id))
+        .collect();
     let mut team: Vec<Value> = Vec::with_capacity(team_rows.len());
     for row in &team_rows {
         {
@@ -349,35 +379,43 @@ pub(super) async fn usage_index(request: Request) -> laravel::Result<Page> {
             team.push(team_row);
         }
     }
-    let invitations: Vec<Value> = wstore::list_invitations(&svc.pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|invitation| {
-            let status = if invitation.accepted_at.is_some() {
-                "accepted"
-            } else if invitation.revoked_at.is_some() {
-                "revoked"
-            } else if invitation.expires_at <= Utc::now() {
-                "expired"
-            } else {
-                "pending"
-            };
-            json!({
-                "invitation_id": invitation.invitation_id.to_string(),
-                "email": invitation.email,
-                "display_name": invitation.display_name,
-                "role": invitation.role,
-                "status": status,
-                "expires_at": fmt_ts(invitation.expires_at),
-                "accepted_at": fmt_opt(&invitation.accepted_at),
-                "created_at": fmt_ts(invitation.created_at),
+    let invitations: Vec<Value> = if owner_metadata {
+        wstore::list_invitations(&svc.pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|invitation| {
+                let status = if invitation.accepted_at.is_some() {
+                    "accepted"
+                } else if invitation.revoked_at.is_some() {
+                    "revoked"
+                } else if invitation.expires_at <= Utc::now() {
+                    "expired"
+                } else {
+                    "pending"
+                };
+                json!({
+                    "invitation_id": invitation.invitation_id.to_string(),
+                    "email": invitation.email,
+                    "display_name": invitation.display_name,
+                    "role": invitation.role,
+                    "status": status,
+                    "expires_at": fmt_ts(invitation.expires_at),
+                    "accepted_at": fmt_opt(&invitation.accepted_at),
+                    "created_at": fmt_ts(invitation.created_at),
+                })
             })
-        })
-        .collect();
-    let identity_providers = wstore::list_identity_providers(&svc.pool)
-        .await
-        .unwrap_or_default();
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let identity_providers = if owner_metadata {
+        wstore::list_identity_providers(&svc.pool)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let channel_limits = wstore::list_channel_limits(&svc.pool)
         .await
         .unwrap_or_default();
@@ -395,42 +433,46 @@ pub(super) async fn usage_index(request: Request) -> laravel::Result<Page> {
         })
         .collect();
     let now = chrono::Utc::now();
-    let api_keys: Vec<Value> = acctstore::list_api_keys(&svc.pool)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "dashboard api keys read failed");
-            laravel::abort(500)
-        })?
-        .iter()
-        .map(|key| {
-            let effective_status = if key.status == "active"
-                && key.expires_at.is_some_and(|expires_at| expires_at <= now)
-            {
-                "expired"
-            } else {
-                key.status.as_str()
-            };
-            let creator = key
-                .created_by
-                .and_then(|creator_id| team_info.get(&creator_id));
-            json!({
-                "api_key_id": key.api_key_id.to_string(),
-                "name": key.name,
-                "key_prefix": key.key_prefix,
-                "scopes": key.scopes,
-                "status": key.status,
-                "effective_status": effective_status,
-                "created_by": key.created_by.map(|id| id.to_string()),
-                "created_by_email": creator.map(|info| info.0.clone()),
-                "created_by_display_name": creator.and_then(|info| info.1.clone()),
-                "created_by_role": creator.and_then(|info| info.2.clone()),
-                "created_at": fmt_ts(key.created_at),
-                "last_used_at": fmt_opt(&key.last_used_at),
-                "revoked_at": fmt_opt(&key.revoked_at),
-                "expires_at": fmt_opt(&key.expires_at),
+    let api_keys: Vec<Value> = if owner_metadata {
+        acctstore::list_api_keys(&svc.pool)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "dashboard api keys read failed");
+                laravel::abort(500)
+            })?
+            .iter()
+            .map(|key| {
+                let effective_status = if key.status == "active"
+                    && key.expires_at.is_some_and(|expires_at| expires_at <= now)
+                {
+                    "expired"
+                } else {
+                    key.status.as_str()
+                };
+                let creator = key
+                    .created_by
+                    .and_then(|creator_id| team_info.get(&creator_id));
+                json!({
+                    "api_key_id": key.api_key_id.to_string(),
+                    "name": key.name,
+                    "key_prefix": key.key_prefix,
+                    "scopes": key.scopes,
+                    "status": key.status,
+                    "effective_status": effective_status,
+                    "created_by": key.created_by.map(|id| id.to_string()),
+                    "created_by_email": creator.map(|info| info.0.clone()),
+                    "created_by_display_name": creator.and_then(|info| info.1.clone()),
+                    "created_by_role": creator.and_then(|info| info.2.clone()),
+                    "created_at": fmt_ts(key.created_at),
+                    "last_used_at": fmt_opt(&key.last_used_at),
+                    "revoked_at": fmt_opt(&key.revoked_at),
+                    "expires_at": fmt_opt(&key.expires_at),
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
     let audit_rows = secstore::list_audit(
         &svc.pool,
         &secstore::AuditFilter {
@@ -483,22 +525,35 @@ pub(super) async fn audit_index(request: Request) -> laravel::Result<Page> {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
-    let query = query_map(&request);
+    let mut query = query_map(&request);
+    query.retain(|_, value| !value.trim().is_empty());
     let limit = parse_limit(&query);
     let before_seq = query.get("cursor").and_then(|v| v.parse::<i64>().ok());
-    let parse_ts = |name: &str| {
-        query
-            .get(name)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.with_timezone(&Utc))
+    let (from, to) = match (
+        audit_ts_filter(&query, "from"),
+        audit_ts_filter(&query, "to"),
+    ) {
+        (Ok(from), Ok(to)) => (from, to),
+        (Err(detail), _) | (_, Err(detail)) => {
+            return Ok(inertia::render(
+                "Dashboard/Audit",
+                props! {
+                    "error" => json!({"status":422,"code":"invalid_filter","detail":detail}),
+                    "filters" => json!(query),
+                    "audit" => json!({"data":[],"next_cursor":null}),
+                    "session" => session_json(&session),
+                },
+            )
+            .with_status(422));
+        }
     };
     let filter = secstore::AuditFilter {
         event_type: query.get("event_type").cloned(),
         actor_type: query.get("actor_type").cloned(),
         subject_type: query.get("subject_type").cloned(),
         subject_id: query.get("subject_id").cloned(),
-        from: parse_ts("from"),
-        to: parse_ts("to"),
+        from,
+        to,
         before_seq,
         limit: limit + 1,
     };
@@ -557,13 +612,140 @@ mod tests {
         assert_eq!(admin["capabilities"]["manage_api_keys"], false);
         assert_eq!(admin["capabilities"]["update_limits"], false);
         assert_eq!(admin["capabilities"]["admin"], true);
+        assert_eq!(admin["capabilities"]["dlq_retry"], true);
         assert_eq!(owner["editable"], false);
-        assert_eq!(admin["editable"], false);
+        assert_eq!(admin["editable"], true);
         assert_eq!(growth["editable"], true);
+        assert_eq!(growth["capabilities"]["edit"], true);
+        assert_eq!(growth["capabilities"]["author"], true);
+        assert_eq!(growth["capabilities"]["dlq_retry"], false);
+        assert_eq!(growth["capabilities"]["privacy_erase"], false);
         assert_eq!(analyst["editable"], true);
-        assert_eq!(member["editable"], false);
+        assert_eq!(analyst["capabilities"]["edit"], false);
+        assert_eq!(analyst["capabilities"]["read"], true);
+        assert_eq!(member["editable"], true);
         assert_eq!(member["capabilities"]["admin"], false);
         assert_eq!(member["capabilities"]["ingest_write"], true);
         assert_eq!(member["capabilities"]["read"], true);
+    }
+
+    #[test]
+    fn role_matrix_reports_effective_scopes_and_clamps_legacy_overrides() {
+        let overrides = vec![
+            json!({
+                "role": "growth",
+                "version": 2,
+                "can_read": true,
+                "can_author": true,
+                "can_import": true,
+                "can_dlq_retry": true,
+                "can_privacy_erase": true,
+                "can_admin": false
+            }),
+            json!({
+                "role": "analyst",
+                "version": 2,
+                "can_read": true,
+                "can_author": true,
+                "can_import": true,
+                "can_dlq_retry": true,
+                "can_privacy_erase": true,
+                "can_admin": true
+            }),
+            json!({
+                "role": "admin",
+                "version": 4,
+                "can_read": true,
+                "can_author": false,
+                "can_import": false,
+                "can_dlq_retry": false,
+                "can_privacy_erase": false,
+                "can_admin": false
+            }),
+            json!({
+                "role": "member",
+                "version": 4,
+                "can_read": false,
+                "can_author": true,
+                "can_import": true,
+                "can_dlq_retry": true,
+                "can_privacy_erase": true,
+                "can_admin": true
+            }),
+        ];
+        let rows = build_role_matrix(&overrides);
+        let growth = &rows[2];
+        assert_eq!(growth["capabilities"]["edit"], false);
+        assert_eq!(growth["capabilities"]["admin"], false);
+        assert_eq!(growth["capabilities"]["dlq_retry"], false);
+        assert_eq!(growth["capabilities"]["privacy_erase"], false);
+        assert_eq!(
+            growth["scopes"],
+            json!(["read", "ingest:write", "import:manage"])
+        );
+        let analyst = &rows[3];
+        assert_eq!(analyst["capabilities"]["edit"], false);
+        assert_eq!(analyst["capabilities"]["import_manage"], false);
+        assert_eq!(analyst["capabilities"]["privacy_erase"], false);
+        assert_eq!(analyst["capabilities"]["dlq_retry"], false);
+        assert_eq!(analyst["scopes"], json!(["read"]));
+        // Owner-set restrictions on Admin and Member are visible and effective.
+        let admin = &rows[1];
+        assert_eq!(admin["editable"], true);
+        assert_eq!(admin["scopes"], json!(["ingest:write", "read"]));
+        assert_eq!(admin["capabilities"]["read"], true);
+        assert_eq!(admin["capabilities"]["edit"], false);
+        assert_eq!(admin["capabilities"]["import_manage"], false);
+        assert_eq!(admin["capabilities"]["privacy_erase"], false);
+        assert_eq!(admin["capabilities"]["dlq_retry"], false);
+        let member = &rows[4];
+        assert_eq!(member["editable"], true);
+        assert_eq!(member["scopes"], json!(["ingest:write"]));
+        assert_eq!(member["capabilities"]["read"], false);
+        assert_eq!(member["capabilities"]["edit"], false);
+        assert_eq!(member["capabilities"]["import_manage"], false);
+        assert_eq!(member["capabilities"]["privacy_erase"], false);
+        assert_eq!(member["capabilities"]["dlq_retry"], false);
+    }
+
+    fn dash_session(user_id: Option<&str>, role: Option<&str>) -> DashSession {
+        DashSession {
+            user_id: user_id.map(str::to_string),
+            email: None,
+            display_name: None,
+            role: role.map(str::to_string),
+            scopes: Vec::new(),
+            csrf: None,
+            can_unmask: false,
+        }
+    }
+
+    #[test]
+    fn owner_metadata_visible_only_to_owner_console_sessions() {
+        assert!(owner_metadata_visible(&dash_session(
+            Some("u1"),
+            Some("owner")
+        )));
+        assert!(!owner_metadata_visible(&dash_session(
+            Some("u1"),
+            Some("admin")
+        )));
+        assert!(!owner_metadata_visible(&dash_session(
+            Some("u1"),
+            Some("analyst")
+        )));
+        // API-key session: role claim without a console user is not enough.
+        assert!(!owner_metadata_visible(&dash_session(None, Some("owner"))));
+        assert!(!owner_metadata_visible(&dash_session(None, None)));
+    }
+
+    #[test]
+    fn audit_ts_filter_parses_valid_and_rejects_malformed() {
+        let mut query: HashMap<String, String> = HashMap::new();
+        assert_eq!(audit_ts_filter(&query, "from"), Ok(None));
+        query.insert("from".to_string(), "2026-12-29T00:00:00Z".to_string());
+        assert!(matches!(audit_ts_filter(&query, "from"), Ok(Some(_))));
+        query.insert("to".to_string(), "not-a-date".to_string());
+        assert!(audit_ts_filter(&query, "to").is_err());
     }
 }

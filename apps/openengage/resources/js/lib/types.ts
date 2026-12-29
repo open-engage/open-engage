@@ -43,6 +43,13 @@ export interface Segment {
     member_count_computed_at?: string | null;
     evaluated_at?: string | null;
     reconciled_at?: string | null;
+    membership_origin?: string | null;
+    membership_status?: string | null;
+    captured_at?: string | null;
+    capture_error?: string | null;
+    membership_error?: string | null;
+    snapshot_of?: string | null;
+    snapshot_rule_version?: number | null;
     created_at?: string | null;
     updated_at?: string | null;
     last_run?: JsonObject | null;

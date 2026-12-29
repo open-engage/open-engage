@@ -29,6 +29,10 @@ pub struct Segment {
     pub mode: String,
     pub freshness_slo_secs: i64,
     pub status: String,
+    pub membership_origin: String,
+    pub membership_status: String,
+    pub captured_at: Option<DateTime<Utc>>,
+    pub membership_error: Option<String>,
     pub member_count: i64,
     pub evaluated_at: Option<DateTime<Utc>>,
     pub reconciled_at: Option<DateTime<Utc>>,
@@ -39,6 +43,14 @@ pub struct Segment {
     pub snapshot_rule_version: Option<i32>,
     pub member_count_exact: bool,
     pub last_run: Option<SegmentRun>,
+}
+
+impl Segment {
+    /// Public activation/readiness contract shared by API, dashboard and
+    /// downstream consumers. Pending or failed membership is never ready.
+    pub fn is_ready(&self) -> bool {
+        self.membership_status == "ready" && self.member_count_exact
+    }
 }
 
 #[derive(Debug, Clone)]

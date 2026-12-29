@@ -10,6 +10,18 @@ use super::*;
 // Destinations + outbound webhooks
 // ---------------------------------------------------------------------------
 
+/// Aggregate the entire registry without loading endpoints or signing material.
+pub async fn destination_summary(pool: &PgPool) -> Result<(i64, i64, Option<DateTime<Utc>>)> {
+    Ok(sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE status='active'),
+                count(*) FILTER (WHERE status='disabled'),
+                max(last_tested_at) FILTER (WHERE status='active' AND last_test_status='delivered')
+         FROM delivery.destinations",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_destination(
     conn: &mut sqlx::PgConnection,
@@ -271,8 +283,9 @@ pub(crate) async fn enqueue_events(
     .bind(event_type)
     .bind(sqlx::types::Json(events))
     .bind(target)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
+    crate::delivery::connectors::fan_out_lifecycle(&mut *conn, event_type, events).await?;
     Ok(ids)
 }
 

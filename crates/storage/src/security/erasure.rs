@@ -511,6 +511,11 @@ pub async fn delete_identity_rows(
     conn: &mut PgConnection,
     related: &[String],
 ) -> Result<IdentityDeleteCounts> {
+    // Consistent lock order: privacy gate, then per-user epochs, then rows.
+    // Static uploads and captures take the shared privacy lock; evaluator
+    // writes lock the same epoch rows before touching membership/profile.
+    crate::segments::lock_privacy_exclusive(&mut *conn).await?;
+    crate::segments::lock_user_epochs(&mut *conn, related).await?;
     let identifiers = delete_where(
         conn,
         "DELETE FROM identity.identifiers WHERE user_id = ANY($1::text[])",
@@ -543,11 +548,33 @@ pub async fn delete_identity_rows(
         related,
     )
     .await?;
-    let memberships = delete_where(
-        conn,
-        "DELETE FROM segments.segment_membership WHERE user_id = ANY($1::text[])",
-        related,
+    let affected_segments: Vec<(uuid::Uuid,)> = sqlx::query_as(
+        "DELETE FROM segments.segment_membership WHERE user_id = ANY($1::text[]) \
+         RETURNING segment_id",
     )
+    .bind(related)
+    .fetch_all(&mut *conn)
+    .await?;
+    let memberships = affected_segments.len() as i64;
+    let affected_ids: Vec<uuid::Uuid> = affected_segments.into_iter().map(|r| r.0).collect();
+    if !affected_ids.is_empty() {
+        sqlx::query(
+            "UPDATE segments.segment_defs d SET \
+               member_count = (SELECT count(*) FROM segments.segment_membership m \
+                               WHERE m.segment_id = d.segment_id), \
+               updated_at = clock_timestamp() \
+             WHERE d.segment_id = ANY($1)",
+        )
+        .bind(&affected_ids)
+        .execute(&mut *conn)
+        .await?;
+    }
+    sqlx::query(
+        "DELETE FROM segments.segment_identity_moves \
+         WHERE original_user_id = ANY($1::text[]) OR canonical_user_id = ANY($1::text[])",
+    )
+    .bind(related)
+    .execute(&mut *conn)
     .await?;
     let dirty_users = delete_where(
         conn,

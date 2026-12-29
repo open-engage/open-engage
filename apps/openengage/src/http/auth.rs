@@ -292,47 +292,73 @@ pub fn effective_scopes(role: Role, key_scopes: &[String]) -> Vec<Scope> {
         .collect()
 }
 
+/// Normalize an owner console role-permission update to capabilities the
+/// role's base ceiling can actually exercise. `can_admin` is the single Edit
+/// capability; `can_author` is kept as a compatibility mirror only and never
+/// grants Admin by itself. `can_dlq_retry` is an Edit refinement and cannot
+/// grant the Admin scope. Overrides only restrict within the role ceiling.
+pub fn normalize_role_permissions(role: Role, body: &serde_json::Value) -> serde_json::Value {
+    let base = role.scopes();
+    let requested = |key: &str| {
+        body.get(key)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+    let edit = requested("can_admin") && base.contains(&Scope::Admin);
+    serde_json::json!({
+        "can_read": requested("can_read") && base.contains(&Scope::Read),
+        "can_author": edit,
+        "can_import": requested("can_import") && base.contains(&Scope::ImportManage),
+        "can_dlq_retry": edit && requested("can_dlq_retry") && base.contains(&Scope::Admin),
+        "can_privacy_erase": requested("can_privacy_erase") && base.contains(&Scope::PrivacyErase),
+        "can_admin": edit,
+    })
+}
+
 /// Apply stored per-role capability overrides (`app.role_permissions`) to a
-/// scope set. Owners are uneditable and keep the full ceiling. The three
-/// Admin-family capabilities (author / dlq_retry / admin) share the Admin
-/// scope: it is removed only when all three are explicitly disabled, and
-/// granted when any is explicitly enabled. Finer DLQ gating lives in the
-/// DLQ handlers via `role_capability`.
+/// scope set. Owners are uneditable and keep the full ceiling. Admin, Growth,
+/// Analyst and Member are editable within their base ceiling; overrides may
+/// only restrict capabilities inside that ceiling. `can_admin` is the single
+/// Edit capability. `can_author` and `can_dlq_retry` never grant the Admin
+/// scope, so a refined capability cannot silently widen access. DLQ retry
+/// remains a refinement of Edit, checked by the DLQ handlers via
+/// `role_capability`.
 pub fn apply_role_overrides(
     role: Role,
     scopes: Vec<Scope>,
     row: Option<&serde_json::Value>,
 ) -> Vec<Scope> {
     if role == Role::Owner {
-        return scopes;
+        return role.scopes();
     }
     let Some(row) = row else {
         return scopes;
     };
     let cap = |key: &str| row.get(key).and_then(serde_json::Value::as_bool);
-    let mut out = scopes;
-    let apply = |out: &mut Vec<Scope>, scope: Scope, value: Option<bool>| match value {
-        Some(true) => {
-            if !out.contains(&scope) {
-                out.push(scope);
-            }
+    let base = role.scopes();
+    let mut out: Vec<Scope> = scopes
+        .into_iter()
+        .filter(|scope| base.contains(scope))
+        .collect();
+    let apply = |out: &mut Vec<Scope>, scope: Scope, value: Option<bool>| {
+        if !base.contains(&scope) {
+            out.retain(|s| *s != scope);
+            return;
         }
-        Some(false) => out.retain(|s| *s != scope),
-        None => {}
+        match value {
+            Some(true) => {
+                if !out.contains(&scope) {
+                    out.push(scope);
+                }
+            }
+            Some(false) => out.retain(|s| *s != scope),
+            None => {}
+        }
     };
     apply(&mut out, Scope::Read, cap("can_read"));
     apply(&mut out, Scope::ImportManage, cap("can_import"));
     apply(&mut out, Scope::PrivacyErase, cap("can_privacy_erase"));
-    let author = cap("can_author");
-    let dlq = cap("can_dlq_retry");
-    let admin = cap("can_admin");
-    if author == Some(false) && dlq == Some(false) && admin == Some(false) {
-        out.retain(|s| *s != Scope::Admin);
-    } else if author == Some(true) || dlq == Some(true) || admin == Some(true) {
-        if !out.contains(&Scope::Admin) {
-            out.push(Scope::Admin);
-        }
-    }
+    apply(&mut out, Scope::Admin, cap("can_admin"));
     out
 }
 
@@ -341,9 +367,10 @@ pub async fn effective_role_scopes(pool: &sqlx::PgPool, role: Role) -> Vec<Scope
     if role == Role::Owner {
         return role.scopes();
     }
-    let rows = open_engage_storage::workflows::list_role_permissions(pool)
-        .await
-        .unwrap_or_default();
+    let Ok(rows) = open_engage_storage::workflows::list_role_permissions(pool).await else {
+        tracing::error!("cannot resolve role permissions");
+        return Vec::new();
+    };
     let row = rows
         .iter()
         .find(|r| r.get("role").and_then(serde_json::Value::as_str) == Some(role.as_str()));
@@ -357,19 +384,21 @@ pub async fn effective_key_scopes(
     role: Role,
     key_scopes: &[String],
 ) -> Vec<Scope> {
-    if role == Role::Owner {
-        return effective_scopes(role, key_scopes);
-    }
-    let rows = open_engage_storage::workflows::list_role_permissions(pool)
-        .await
-        .unwrap_or_default();
-    let row = rows
-        .iter()
-        .find(|r| r.get("role").and_then(serde_json::Value::as_str) == Some(role.as_str()));
-    apply_role_overrides(role, effective_scopes(role, key_scopes), row)
+    let allowed = effective_role_scopes(pool, role).await;
+    restrict_key_scopes(role, key_scopes, &allowed)
 }
 
-/// Whether a stored role capability is explicitly disabled by an override.
+fn restrict_key_scopes(role: Role, issued: &[String], allowed: &[Scope]) -> Vec<Scope> {
+    // Overrides can grant console capabilities, but cannot expand an issued key.
+    effective_scopes(role, issued)
+        .into_iter()
+        .filter(|scope| allowed.contains(scope))
+        .collect()
+}
+
+/// Whether a stored role capability is unavailable to this role. `can_dlq_retry`
+/// is a refinement of Edit: it requires the explicit grant and a live Admin
+/// scope from `can_admin`, never from Author or DLQ alone.
 pub async fn role_capability_denied(pool: &sqlx::PgPool, role: Role, key: &str) -> bool {
     if role == Role::Owner {
         return false;
@@ -377,9 +406,18 @@ pub async fn role_capability_denied(pool: &sqlx::PgPool, role: Role, key: &str) 
     let rows = open_engage_storage::workflows::list_role_permissions(pool)
         .await
         .unwrap_or_default();
-    rows.iter()
-        .find(|r| r.get("role").and_then(serde_json::Value::as_str) == Some(role.as_str()))
-        .and_then(|r| r.get(key))
+    let row = rows
+        .iter()
+        .find(|r| r.get("role").and_then(serde_json::Value::as_str) == Some(role.as_str()));
+    if key == "can_dlq_retry" {
+        let scopes = apply_role_overrides(role, role.scopes(), row);
+        let granted = row
+            .and_then(|r| r.get(key))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(matches!(role, Role::Admin));
+        return !(granted && scopes.contains(&Scope::Admin));
+    }
+    row.and_then(|r| r.get(key))
         .and_then(serde_json::Value::as_bool)
         == Some(false)
 }
@@ -694,6 +732,18 @@ mod tests {
     }
 
     #[test]
+    fn key_scopes_cannot_be_widened_by_console_overrides() {
+        let read = vec!["read".to_string()];
+        let grants = [Scope::Read, Scope::Admin, Scope::PrivacyErase];
+        assert_eq!(
+            restrict_key_scopes(Role::Growth, &read, &grants),
+            vec![Scope::Read]
+        );
+        assert!(restrict_key_scopes(Role::Growth, &read, &[]).is_empty());
+        assert!(restrict_key_scopes(Role::Analyst, &["admin".into()], &grants).is_empty());
+    }
+
+    #[test]
     fn effective_scopes_intersect_role_ceiling() {
         let owner_key = vec![
             "ingest:write".to_string(),
@@ -709,5 +759,126 @@ mod tests {
         // Unknown scope strings are dropped.
         let bogus = vec!["admin".to_string(), "superuser".to_string()];
         assert_eq!(effective_scopes(Role::Member, &bogus), Vec::new());
+    }
+
+    #[test]
+    fn overrides_are_single_edit_scope_and_cannot_widen_role_ceiling() {
+        // Edit (can_admin) is the only grant of Admin scope.
+        let dlq_only = serde_json::json!({ "can_dlq_retry": true });
+        assert!(
+            !apply_role_overrides(Role::Analyst, Role::Analyst.scopes(), Some(&dlq_only))
+                .contains(&Scope::Admin)
+        );
+        let author_only = serde_json::json!({ "can_author": true });
+        assert!(
+            !apply_role_overrides(Role::Analyst, Role::Analyst.scopes(), Some(&author_only))
+                .contains(&Scope::Admin)
+        );
+        let author_off = serde_json::json!({ "can_admin": false, "can_author": true });
+        assert!(
+            !apply_role_overrides(Role::Growth, Role::Growth.scopes(), Some(&author_off))
+                .contains(&Scope::Admin)
+        );
+        let edit = serde_json::json!({ "can_admin": true });
+        assert!(
+            apply_role_overrides(Role::Growth, Role::Growth.scopes(), Some(&edit))
+                .contains(&Scope::Admin)
+        );
+
+        // Analyst base ceiling is Read only; extra overrides are clamped.
+        let widened = serde_json::json!({
+            "can_read": true,
+            "can_admin": true,
+            "can_import": true,
+            "can_privacy_erase": true,
+            "can_dlq_retry": true
+        });
+        assert_eq!(
+            apply_role_overrides(Role::Analyst, Role::Analyst.scopes(), Some(&widened)),
+            vec![Scope::Read]
+        );
+        // Growth cannot be granted PrivacyErase outside its ceiling.
+        assert!(
+            !apply_role_overrides(Role::Growth, Role::Growth.scopes(), Some(&widened))
+                .contains(&Scope::PrivacyErase)
+        );
+        // Removing Read is effective (owner sees the UI warning before saving).
+        let no_read = serde_json::json!({ "can_read": false });
+        assert!(
+            !apply_role_overrides(Role::Analyst, Role::Analyst.scopes(), Some(&no_read))
+                .contains(&Scope::Read)
+        );
+    }
+
+    #[test]
+    fn owner_is_fixed_and_non_owner_overrides_are_ceiling_clamped() {
+        let restricted = serde_json::json!({
+            "can_read": true,
+            "can_author": false,
+            "can_import": false,
+            "can_dlq_retry": false,
+            "can_privacy_erase": false,
+            "can_admin": false
+        });
+        assert_eq!(
+            apply_role_overrides(Role::Owner, Role::Owner.scopes(), Some(&restricted)),
+            Role::Owner.scopes()
+        );
+        assert_eq!(
+            apply_role_overrides(Role::Admin, Role::Admin.scopes(), Some(&restricted)),
+            vec![Scope::IngestWrite, Scope::Read]
+        );
+        // Member base ceiling is ingest + read: Edit/Import/Privacy cannot be
+        // granted, while an owner-set Read removal is honored.
+        let widened = serde_json::json!({
+            "can_read": false,
+            "can_admin": true,
+            "can_import": true,
+            "can_privacy_erase": true
+        });
+        assert_eq!(
+            apply_role_overrides(Role::Member, Role::Member.scopes(), Some(&widened)),
+            vec![Scope::IngestWrite]
+        );
+        // Editable roles still honor their documented override semantics.
+        assert_eq!(
+            apply_role_overrides(Role::Analyst, Role::Analyst.scopes(), Some(&widened)),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn role_permission_payload_normalizes_author_and_dlq_into_edit() {
+        let requested = serde_json::json!({
+            "can_read": true,
+            "can_author": true,
+            "can_import": true,
+            "can_dlq_retry": true,
+            "can_privacy_erase": true,
+            "can_admin": false
+        });
+        let normalized = normalize_role_permissions(Role::Growth, &requested);
+        assert_eq!(normalized["can_admin"], false);
+        assert_eq!(normalized["can_author"], false);
+        assert_eq!(
+            normalized["can_dlq_retry"], false,
+            "DLQ refinement cannot be on without Edit"
+        );
+        assert_eq!(
+            normalized["can_privacy_erase"], false,
+            "Growth ceiling excludes PrivacyErase"
+        );
+        let edit_on = serde_json::json!({
+            "can_read": true,
+            "can_admin": true,
+            "can_import": true,
+            "can_dlq_retry": true,
+            "can_privacy_erase": true
+        });
+        let normalized = normalize_role_permissions(Role::Growth, &edit_on);
+        assert_eq!(normalized["can_admin"], true);
+        assert_eq!(normalized["can_author"], true);
+        assert_eq!(normalized["can_dlq_retry"], true);
+        assert_eq!(normalized["can_privacy_erase"], false);
     }
 }

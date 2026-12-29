@@ -157,6 +157,7 @@ async fn hashes_hex_for_step(
 
 async fn step_block_sends(
     pool: &PgPool,
+    kdl: &PgPool,
     cfg: &Config,
     req: &store::DeletionRequestRow,
 ) -> Result<Value> {
@@ -174,6 +175,16 @@ async fn step_block_sends(
         "webhook".to_string(),
         webhook_digest(cfg, &req.related_user_ids[0]),
     ));
+    // Build the connector removal plan while the PII vault and memberships
+    // still exist (pre-vault path). This never waits for a remote provider.
+    let connector_plan = super::erasure_connectors::build_plan(
+        pool,
+        kdl,
+        cfg,
+        req.request_id,
+        &req.related_user_ids,
+    )
+    .await?;
     let mut tx = pool.begin().await.map_err(SecurityError::from)?;
     for (channel, digest) in &entries {
         store::insert_suppression(&mut tx, channel, digest, "erasure", "erasure")
@@ -183,14 +194,24 @@ async fn step_block_sends(
     let (runs, waiters, outbound) = store::cancel_open_runs(&mut tx, &req.related_user_ids)
         .await
         .map_err(SecurityError::from)?;
+    let connector_outcome =
+        super::erasure_connectors::apply_plan(&mut tx, &connector_plan, &req.related_user_ids)
+            .await?;
     tx.commit().await.map_err(SecurityError::from)?;
-    Ok(json!({
+    let mut result = json!({
         "suppressions": entries.len(),
         "recipient_hashes_hex": entries.iter().map(|(_, d)| hex::encode(d)).collect::<Vec<_>>(),
         "runs_cancelled": runs,
         "waiters_cancelled": waiters,
         "outbound_cancelled": outbound,
-    }))
+    });
+    if let (Some(target), Some(connector)) = (result.as_object_mut(), connector_outcome.as_object())
+    {
+        for (key, value) in connector {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(result)
 }
 
 async fn step_destroy_dek(
@@ -226,7 +247,7 @@ async fn execute_step(
     step_name: &str,
 ) -> Result<Value> {
     match step_name {
-        "block_sends" => step_block_sends(pool, cfg, req).await,
+        "block_sends" => step_block_sends(pool, kdl, cfg, req).await,
         "destroy_dek" => step_destroy_dek(pool, kdl, cfg, req).await,
         "delete_identity_rows" => {
             let mut tx = pool.begin().await.map_err(SecurityError::from)?;
@@ -333,6 +354,16 @@ async fn execute_step(
                     failures.push(name.clone());
                 }
             }
+            let connector_refs =
+                super::erasure_connectors::count_connector_user_refs(pool, &req.related_user_ids)
+                    .await?;
+            canary.insert(
+                "connector_delivery_user_refs".to_string(),
+                json!(connector_refs),
+            );
+            if connector_refs != 0 {
+                failures.push("connector_delivery_user_refs".to_string());
+            }
             // PII must be unreadable: vault row absent/destroyed, or decrypt fails.
             let pii_state = match store::get_vault(pool, &req.user_id).await {
                 Ok(None) => "failed_key_destroyed",
@@ -371,6 +402,8 @@ async fn execute_step(
             let mut key_id: Option<Value> = None;
             let mut key_secret_sha256: Option<Value> = None;
             let mut destination_jobs: Vec<Value> = Vec::new();
+            let mut connector_removals: Vec<Value> = Vec::new();
+            let mut connector_obligations_by_capability: Option<Value> = None;
             for s in &steps {
                 if let (Some(start), Some(end)) = (s.started_at, s.completed_at) {
                     durations.insert(s.step_name.clone(), json!((end - start).num_milliseconds()));
@@ -403,6 +436,13 @@ async fn execute_step(
                             destination_jobs = arr.clone();
                         }
                     }
+                    if s.step_name == "block_sends" {
+                        if let Some(arr) = m.get("connector_removals").and_then(Value::as_array) {
+                            connector_removals = arr.clone();
+                        }
+                        connector_obligations_by_capability =
+                            m.get("connector_obligations_by_capability").cloned();
+                    }
                 }
             }
             let bundle = json!({
@@ -417,6 +457,8 @@ async fn execute_step(
                 "rows_deleted": Value::Object(rows_deleted),
                 "canary_result": full_req.canary_result,
                 "destination_jobs": destination_jobs,
+                "connector_removals": connector_removals,
+                "connector_obligations_by_capability": connector_obligations_by_capability,
             });
             let mut tx = pool.begin().await.map_err(SecurityError::from)?;
             store::append_audit(

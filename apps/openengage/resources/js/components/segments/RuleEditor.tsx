@@ -6,12 +6,15 @@ import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
 import { JsonEditor } from '../forms';
 import { summarizeDraft } from '../../lib/segmentRule/model';
+import type { SegmentCatalog } from '../../lib/segmentRule/model';
 import { RuleBuilder } from './RuleBuilder';
 import type { RuleComposer, RuleEditorMode } from '../../lib/segmentRule/useRuleComposer';
 
 export interface RuleEditorProps {
     composer: RuleComposer;
     disabled?: boolean;
+    catalog?: SegmentCatalog | null;
+    retentionDays?: number;
 }
 
 const MODES: Array<{ value: RuleEditorMode; label: string }> = [
@@ -23,7 +26,7 @@ const MODES: Array<{ value: RuleEditorMode; label: string }> = [
  * Segment rule editor: visual query builder by default, with a synced raw
  * Rule IR v1 JSON view for advanced edits, plus a live human-readable summary.
  */
-export function RuleEditor({ composer, disabled = false }: RuleEditorProps) {
+export function RuleEditor({ composer, disabled = false, catalog = null, retentionDays }: RuleEditorProps) {
     const editorId = React.useId();
     const jsonIssues = React.useMemo(() => {
         const seen = new Set<string>();
@@ -92,6 +95,8 @@ export function RuleEditor({ composer, disabled = false }: RuleEditorProps) {
                     onChange={composer.setDraft}
                     issues={composer.issues}
                     disabled={disabled}
+                    catalog={catalog}
+                    retentionDays={retentionDays}
                 />
             ) : (
                 <div className="flex flex-col gap-2">

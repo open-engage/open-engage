@@ -166,6 +166,8 @@ export default function ImportDetail({ import: job, report, mapping, errors, err
         if (result.ok) {
             toast.success(`Import ${action} ${action === 'cancel' ? 'requested' : 'queued'}.`);
             router.reload();
+        } else {
+            toast.error(result.error?.detail ?? `Import ${action} failed.`);
         }
     };
 
@@ -213,11 +215,49 @@ export default function ImportDetail({ import: job, report, mapping, errors, err
                             ) : (
                                 <Badge variant="outline">real run</Badge>
                             )}
+                            {canManage && ['pending', 'running', 'paused'].includes(job.state) ? (
+                                <div className="flex flex-wrap items-center gap-2">
+                                    {(job.state === 'running' || job.state === 'pending') ? (
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={actionBusy !== null}
+                                            onClick={() => void importAction('pause')}
+                                        >
+                                            Pause
+                                        </Button>
+                                    ) : null}
+                                    {job.state === 'paused' ? (
+                                        <Button
+                                            size="sm"
+                                            disabled={actionBusy !== null}
+                                            onClick={() => void importAction('resume')}
+                                        >
+                                            Resume
+                                        </Button>
+                                    ) : null}
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={actionBusy !== null}
+                                        onClick={() => void importAction('cancel')}
+                                    >
+                                        Cancel
+                                    </Button>
+                                </div>
+                            ) : null}
                             {canImport && job.dry_run ? (
                                 <Button
                                     size="sm"
                                     onClick={() => setRealRunOpen(true)}
-                                    disabled={job.state !== 'completed' && job.state !== 'failed'}
+                                    disabled={job.dry_run_passed !== true}
+                                    title={
+                                        job.dry_run_passed === true
+                                            ? 'Start a real import from this passed dry run'
+                                            : job.dry_run_passed === false
+                                              ? 'Dry run did not pass. Create a new import with allow_errors enabled to proceed.'
+                                              : 'Run Migration is available after the dry run completes and passes.'
+                                    }
                                 >
                                     <PlayIcon data-icon="inline-start" aria-hidden="true" /> Run Migration
                                 </Button>
@@ -230,8 +270,9 @@ export default function ImportDetail({ import: job, report, mapping, errors, err
                             role="alert"
                             className="mb-4 border border-destructive/50 bg-card px-4 py-3 text-sm text-destructive"
                         >
-                            Dry run did not pass. A real run requires <code className="font-mono">allow_errors</code> —
-                            see the API error codes. There is no “run anyway” action in this console.
+                            Dry run did not pass. Run Migration is disabled for this job. To run with invalid rows,
+                            start a new import with <code className="font-mono">allow_errors</code> enabled in Run
+                            policy; there is no silent “run anyway” action.
                         </p>
                     ) : null}
 
@@ -259,35 +300,6 @@ export default function ImportDetail({ import: job, report, mapping, errors, err
                                     </p>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
-                                    {canManage && (job.state === 'running' || job.state === 'pending') ? (
-                                        <Button
-                                            size="sm"
-                                            variant="outline"
-                                            disabled={actionBusy !== null}
-                                            onClick={() => void importAction('pause')}
-                                        >
-                                            Pause
-                                        </Button>
-                                    ) : null}
-                                    {canManage && job.state === 'paused' ? (
-                                        <Button
-                                            size="sm"
-                                            disabled={actionBusy !== null}
-                                            onClick={() => void importAction('resume')}
-                                        >
-                                            Resume
-                                        </Button>
-                                    ) : null}
-                                    {canManage && ['pending', 'running', 'paused'].includes(job.state) ? (
-                                        <Button
-                                            size="sm"
-                                            variant="outline"
-                                            disabled={actionBusy !== null}
-                                            onClick={() => void importAction('cancel')}
-                                        >
-                                            Cancel
-                                        </Button>
-                                    ) : null}
                                     {(job.rows_errored ?? 0) > 0 ? (
                                         <a
                                             href={`/v1/imports/${job.import_id}/errors/export?format=csv`}
