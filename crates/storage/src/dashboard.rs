@@ -763,7 +763,7 @@ impl OverviewMetrics {
         else {
             return None;
         };
-        (entered > 0).then(|| converted as f64 / entered as f64)
+        (entered > 0).then_some(converted as f64 / entered as f64)
     }
 
     pub fn previous_conversion_rate(&self) -> Option<f64> {
@@ -771,7 +771,7 @@ impl OverviewMetrics {
         else {
             return None;
         };
-        (entered > 0).then(|| converted as f64 / entered as f64)
+        (entered > 0).then_some(converted as f64 / entered as f64)
     }
 }
 
@@ -1093,7 +1093,7 @@ async fn journey_overview(
                 status,
                 entered,
                 converted,
-                conversion_rate: (entered > 0).then(|| converted as f64 / entered as f64),
+                conversion_rate: (entered > 0).then_some(converted as f64 / entered as f64),
             },
         )
         .collect();

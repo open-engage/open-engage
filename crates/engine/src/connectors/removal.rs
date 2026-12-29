@@ -83,7 +83,7 @@ pub fn removal_binding(provider: &str, target: &Value, conn_config: &Value) -> O
                         .and_then(|value| match value {
                             Value::String(s) => {
                                 let trimmed = s.trim();
-                                (!trimmed.is_empty()).then(|| trimmed.to_string())
+                                (!trimmed.is_empty()).then_some(trimmed.to_string())
                             }
                             Value::Number(n) => Some(n.to_string()),
                             _ => None,

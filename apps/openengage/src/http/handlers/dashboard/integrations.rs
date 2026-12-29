@@ -617,23 +617,23 @@ pub(super) async fn integrations_index(request: Request) -> laravel::Result<Page
     };
     let connector_card_list = connector_cards(&cc);
     let builtin_cards = catalog(&ind);
-    let connected_apps = (!conn_read_failed).then(|| {
+    let connected_apps = (!conn_read_failed).then_some(
         connections
             .iter()
             .filter(|c| c.status == "connected")
-            .count() as i64
-    });
-    let active_flows =
-        (!flows_unavailable).then(|| flows.iter().filter(|f| f.status == "active").count() as i64);
-    let connection_attention = (!conn_read_failed).then(|| {
+            .count() as i64,
+    );
+    let active_flows = (!flows_unavailable)
+        .then_some(flows.iter().filter(|f| f.status == "active").count() as i64);
+    let connection_attention = (!conn_read_failed).then_some(
         connections
             .iter()
             .filter(|c| c.status == "needs_attention")
-            .count() as i64
-    });
+            .count() as i64,
+    );
     let flow_attention = (!flows_unavailable)
-        .then(|| flows.iter().filter(|f| f.last_error.is_some()).count() as i64);
-    let delivery_attention = (!stats_unavailable).then(|| stats.needs_action + stats.retrying);
+        .then_some(flows.iter().filter(|f| f.last_error.is_some()).count() as i64);
+    let delivery_attention = (!stats_unavailable).then_some(stats.needs_action + stats.retrying);
     let needs_attention = match (connection_attention, flow_attention, delivery_attention) {
         (Some(c), Some(f), Some(d)) => Some(c + f + d),
         _ => None,
