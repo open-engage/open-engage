@@ -1,0 +1,489 @@
+use serde_json::{json, Value};
+use sqlx::PgPool;
+
+use open_engage_contracts::Config;
+use open_engage_storage::security as store;
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Erasure saga (04 §5.2)
+// ---------------------------------------------------------------------------
+
+pub struct TickReport {
+    pub erasure_step: Option<String>,
+    pub dsar_export_processed: bool,
+    pub retention_ran: bool,
+}
+
+fn valid_erasure_reason(reason: &str) -> bool {
+    matches!(reason, "user_request" | "legal" | "admin")
+}
+
+/// Create an erasure request (+ 9 steps + audit) in one transaction.
+pub async fn create_erasure(
+    pool: &PgPool,
+    caller: &str,
+    user_id: &str,
+    reason: &str,
+) -> Result<(store::DeletionRequestRow, Vec<store::StepRow>)> {
+    if !valid_erasure_reason(reason) {
+        return Err(SecurityError::InvalidInput(
+            "reason must be one of user_request|legal|admin".to_string(),
+        ));
+    }
+    let status = store::profile_status(pool, user_id)
+        .await
+        .map_err(SecurityError::from)?;
+    match status.as_deref() {
+        Some("erased") => return Err(SecurityError::Erased),
+        Some(_) => {}
+        None => {
+            if store::erasure_completed_exists(pool, user_id)
+                .await
+                .map_err(SecurityError::from)?
+            {
+                return Err(SecurityError::Erased);
+            }
+            return Err(SecurityError::NotFound("profile_not_found".to_string()));
+        }
+    }
+    let mut related: Vec<String> = vec![user_id.to_string()];
+    for neighbor in store::merge_neighbors(pool, user_id)
+        .await
+        .map_err(SecurityError::from)?
+    {
+        if !related.contains(&neighbor) {
+            related.push(neighbor);
+        }
+    }
+    let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+    let request_id = store::insert_request(&mut tx, user_id, &related, reason, caller)
+        .await
+        .map_err(SecurityError::from)?;
+    store::append_audit(
+        &mut tx,
+        &store::NewAudit {
+            event_type: "erasure.requested".to_string(),
+            actor_type: if caller.starts_with("api_key:") {
+                "api_key".to_string()
+            } else if caller.starts_with("user:") {
+                "user".to_string()
+            } else {
+                "system".to_string()
+            },
+            actor_id: Some(caller.to_string()),
+            subject_type: Some("deletion_request".to_string()),
+            subject_id: Some(request_id.to_string()),
+            payload: json!({"user_id": user_id, "reason": reason}),
+        },
+    )
+    .await
+    .map_err(SecurityError::from)?;
+    tx.commit().await.map_err(SecurityError::from)?;
+    match store::get_request(pool, request_id).await {
+        Ok(Some(pair)) => Ok(pair),
+        Ok(None) => Err(SecurityError::Storage(
+            "erasure request vanished".to_string(),
+        )),
+        Err(e) => Err(SecurityError::from(e)),
+    }
+}
+
+pub(super) fn actor_type_of(caller: &str) -> String {
+    if caller.starts_with("api_key:") {
+        "api_key".to_string()
+    } else if caller.starts_with("user:") {
+        "user".to_string()
+    } else {
+        "system".to_string()
+    }
+}
+
+/// Recipient hashes captured by `block_sends` (profiles/identifiers are
+/// deleted by later steps, so later steps MUST reuse the stored result).
+async fn hashes_hex_for_step(
+    pool: &PgPool,
+    cfg: &Config,
+    request_id: uuid::Uuid,
+    related: &[String],
+) -> Result<Vec<String>> {
+    if let Some((_req, steps)) = store::get_request(pool, request_id)
+        .await
+        .map_err(SecurityError::from)?
+    {
+        for s in &steps {
+            if s.step_name == "block_sends" {
+                if let Some(arr) = s
+                    .result
+                    .get("recipient_hashes_hex")
+                    .and_then(Value::as_array)
+                {
+                    let hexes: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                    if !hexes.is_empty() {
+                        return Ok(hexes);
+                    }
+                }
+            }
+        }
+    }
+    // Fallback (block_sends not yet recorded): recompute from live rows.
+    let mut hexes: Vec<String> = Vec::new();
+    for user in related {
+        for (_channel, digest) in store::recipient_hashes(pool, user)
+            .await
+            .map_err(SecurityError::from)?
+        {
+            let h = hex::encode(&digest);
+            if !hexes.contains(&h) {
+                hexes.push(h);
+            }
+        }
+    }
+    // Always include the webhook digest of the primary user so the
+    // canary's positive suppression check has at least one row.
+    if let Some(primary) = related.first() {
+        let h = hex::encode(webhook_digest(cfg, primary));
+        if !hexes.contains(&h) {
+            hexes.push(h);
+        }
+    }
+    Ok(hexes)
+}
+
+async fn step_block_sends(
+    pool: &PgPool,
+    cfg: &Config,
+    req: &store::DeletionRequestRow,
+) -> Result<Value> {
+    // Precompute before any deletion (hashes come from profiles/identifiers).
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    for user in &req.related_user_ids {
+        for (channel, digest) in store::recipient_hashes(pool, user)
+            .await
+            .map_err(SecurityError::from)?
+        {
+            entries.push((channel, digest));
+        }
+    }
+    entries.push((
+        "webhook".to_string(),
+        webhook_digest(cfg, &req.related_user_ids[0]),
+    ));
+    let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+    for (channel, digest) in &entries {
+        store::insert_suppression(&mut tx, channel, digest, "erasure", "erasure")
+            .await
+            .map_err(SecurityError::from)?;
+    }
+    let (runs, waiters, outbound) = store::cancel_open_runs(&mut tx, &req.related_user_ids)
+        .await
+        .map_err(SecurityError::from)?;
+    tx.commit().await.map_err(SecurityError::from)?;
+    Ok(json!({
+        "suppressions": entries.len(),
+        "recipient_hashes_hex": entries.iter().map(|(_, d)| hex::encode(d)).collect::<Vec<_>>(),
+        "runs_cancelled": runs,
+        "waiters_cancelled": waiters,
+        "outbound_cancelled": outbound,
+    }))
+}
+
+async fn step_destroy_dek(
+    pool: &PgPool,
+    kdl: &PgPool,
+    cfg: &Config,
+    req: &store::DeletionRequestRow,
+) -> Result<Value> {
+    let mut destroyed: Vec<Value> = Vec::new();
+    for user in &req.related_user_ids {
+        let outcome = destroy_user_dek(pool, kdl, cfg, user, Some(req.request_id)).await?;
+        if let Some(key_id) = outcome.key_id {
+            destroyed.push(json!({
+                "user_id": user,
+                "key_id": key_id.to_string(),
+                "key_secret_sha256": outcome.key_secret_sha256,
+            }));
+        }
+    }
+    let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+    store::set_key_destroyed(&mut tx, req.request_id)
+        .await
+        .map_err(SecurityError::from)?;
+    tx.commit().await.map_err(SecurityError::from)?;
+    Ok(json!({"destroyed": destroyed}))
+}
+
+async fn execute_step(
+    pool: &PgPool,
+    kdl: &PgPool,
+    cfg: &Config,
+    req: &store::DeletionRequestRow,
+    step_name: &str,
+) -> Result<Value> {
+    match step_name {
+        "block_sends" => step_block_sends(pool, cfg, req).await,
+        "destroy_dek" => step_destroy_dek(pool, kdl, cfg, req).await,
+        "delete_identity_rows" => {
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            let c = store::delete_identity_rows(&mut tx, &req.related_user_ids)
+                .await
+                .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            Ok(json!({
+                "identifiers": c.identifiers, "consents": c.consents,
+                "merge_log": c.merge_log, "pii_vault": c.vault,
+                "profiles": c.profiles, "segment_membership": c.memberships,
+                "segment_dirty_users": c.dirty_users,
+            }))
+        }
+        "delete_events" => {
+            let mut total: i64 = 0;
+            loop {
+                let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+                let n = store::delete_events_rows(&mut tx, &req.related_user_ids)
+                    .await
+                    .map_err(SecurityError::from)?;
+                total += n;
+                tx.commit().await.map_err(SecurityError::from)?;
+                if n == 0 {
+                    break;
+                }
+            }
+            Ok(json!({"events": total}))
+        }
+        "delete_delivery_rows" => {
+            let hashes =
+                hashes_hex_for_step(pool, cfg, req.request_id, &req.related_user_ids).await?;
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            let c = store::delete_delivery_rows(&mut tx, &req.related_user_ids, &hashes)
+                .await
+                .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            Ok(json!({
+                "send_ledger": c.send_ledger, "provider_events": c.provider_events,
+                "outbound_webhook_events": c.outbound, "jobs": c.jobs,
+                "journey_signals": c.signals, "journey_goals": c.goals,
+                "journey_runs": c.runs,
+            }))
+        }
+        "delete_analytics_rows" => {
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            let (c, files) = store::delete_analytics_rows(&mut tx, &req.related_user_ids)
+                .await
+                .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            for path in &files {
+                let full = format!("{}/{}", cfg_export_dir(cfg), path.trim_start_matches('/'));
+                // std::fs: engine has no direct tokio dep (v0.1 export
+                // files are small; blocking call is brief).
+                let _ = std::fs::remove_file(&full);
+            }
+            Ok(json!({
+                "user_daily_features": c.user_daily_features,
+                "usage_counters": c.usage_counters,
+                "export_jobs": c.export_jobs,
+            }))
+        }
+        "destination_delete" => {
+            let destinations = store::active_destination_ids(pool)
+                .await
+                .map_err(SecurityError::from)?;
+            let mut jobs: Vec<Value> = Vec::new();
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            for dest in &destinations {
+                let dedupe = format!("profile.deleted:{}", req.request_id);
+                let payload = json!({
+                    "event_type": "profile.deleted",
+                    "request_id": req.request_id.to_string(),
+                });
+                // Err = already enqueued on a prior attempt: idempotent skip.
+                if let Ok((_event_id, job_id)) =
+                    store::insert_destination_delete(&mut tx, *dest, &dedupe, &payload).await
+                {
+                    jobs.push(json!({
+                        "destination_id": dest.to_string(),
+                        "kind": "profile.deleted",
+                        "job_id": job_id.to_string(),
+                    }));
+                }
+            }
+            tx.commit().await.map_err(SecurityError::from)?;
+            Ok(json!({"destination_jobs": jobs}))
+        }
+        "canary_reads" => {
+            let hashes =
+                hashes_hex_for_step(pool, cfg, req.request_id, &req.related_user_ids).await?;
+            let counts = store::canary_counts(pool, &req.related_user_ids, &hashes)
+                .await
+                .map_err(SecurityError::from)?;
+            let mut canary = serde_json::Map::new();
+            let mut failures: Vec<String> = Vec::new();
+            for (name, count) in &counts {
+                canary.insert(name.clone(), json!(count));
+                if name == "erasure_suppressions" {
+                    if *count < 1 {
+                        failures.push(name.clone());
+                    }
+                } else if *count != 0 {
+                    failures.push(name.clone());
+                }
+            }
+            // PII must be unreadable: vault row absent/destroyed, or decrypt fails.
+            let pii_state = match store::get_vault(pool, &req.user_id).await {
+                Ok(None) => "failed_key_destroyed",
+                Ok(Some(row)) if row.destroyed_at.is_some() => "failed_key_destroyed",
+                Ok(Some(_)) => match decrypt_pii(pool, kdl, cfg, &req.user_id).await {
+                    Ok(_) => "readable",
+                    Err(_) => "failed_key_destroyed",
+                },
+                Err(_) => "failed_key_destroyed",
+            };
+            if pii_state == "readable" {
+                failures.push("pii_decrypt".to_string());
+            }
+            canary.insert("pii_decrypt".to_string(), json!(pii_state));
+            let canary_value = Value::Object(canary);
+            if !failures.is_empty() {
+                return Err(SecurityError::Storage(format!(
+                    "canary failed: {}",
+                    failures.join(",")
+                )));
+            }
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            store::set_canary_result(&mut tx, req.request_id, &canary_value)
+                .await
+                .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            Ok(json!({"canary_result": canary_value}))
+        }
+        "audit_bundle" => {
+            let (full_req, steps) = store::get_request(pool, req.request_id)
+                .await
+                .map_err(SecurityError::from)?
+                .ok_or_else(|| SecurityError::NotFound("erasure_request_not_found".to_string()))?;
+            let mut durations = serde_json::Map::new();
+            let mut rows_deleted = serde_json::Map::new();
+            let mut key_id: Option<Value> = None;
+            let mut key_secret_sha256: Option<Value> = None;
+            let mut destination_jobs: Vec<Value> = Vec::new();
+            for s in &steps {
+                if let (Some(start), Some(end)) = (s.started_at, s.completed_at) {
+                    durations.insert(s.step_name.clone(), json!((end - start).num_milliseconds()));
+                }
+                if let Value::Object(m) = &s.result {
+                    for (k, v) in m {
+                        if matches!(
+                            k.as_str(),
+                            "identifiers"
+                                | "consents"
+                                | "events"
+                                | "segment_membership"
+                                | "journey_runs"
+                                | "send_ledger"
+                                | "provider_events"
+                        ) {
+                            rows_deleted.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if s.step_name == "destroy_dek" {
+                        if let Some(arr) = m.get("destroyed").and_then(Value::as_array) {
+                            if let Some(first) = arr.first() {
+                                key_id = first.get("key_id").cloned();
+                                key_secret_sha256 = first.get("key_secret_sha256").cloned();
+                            }
+                        }
+                    }
+                    if s.step_name == "destination_delete" {
+                        if let Some(arr) = m.get("destination_jobs").and_then(Value::as_array) {
+                            destination_jobs = arr.clone();
+                        }
+                    }
+                }
+            }
+            let bundle = json!({
+                "request_id": full_req.request_id.to_string(),
+                "user_id": full_req.user_id,
+                "related_user_ids": full_req.related_user_ids,
+                "requested_at": full_req.requested_at,
+                "key_destroyed_at": full_req.key_destroyed_at,
+                "key_id": key_id,
+                "key_secret_sha256": key_secret_sha256,
+                "step_durations_ms": Value::Object(durations),
+                "rows_deleted": Value::Object(rows_deleted),
+                "canary_result": full_req.canary_result,
+                "destination_jobs": destination_jobs,
+            });
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            store::append_audit(
+                &mut tx,
+                &store::NewAudit {
+                    event_type: "profile.erased".to_string(),
+                    actor_type: "system".to_string(),
+                    actor_id: None,
+                    subject_type: Some("profile".to_string()),
+                    subject_id: Some(req.user_id.clone()),
+                    payload: json!({
+                        "request_id": req.request_id.to_string(),
+                        "user_id": req.user_id,
+                        "key_id": bundle["key_id"].clone(),
+                    }),
+                },
+            )
+            .await
+            .map_err(SecurityError::from)?;
+            store::complete_request(&mut tx, req.request_id, &bundle)
+                .await
+                .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            Ok(json!({"audit_bundle_recorded": true}))
+        }
+        other => Err(SecurityError::InvalidInput(format!("unknown step {other}"))),
+    }
+}
+
+pub(super) fn cfg_export_dir(cfg: &Config) -> String {
+    cfg.export_dir.clone()
+}
+
+/// Execute one saga step (mark started -> run -> complete/fail).
+pub(super) async fn run_one_step(
+    pool: &PgPool,
+    kdl: &PgPool,
+    cfg: &Config,
+    request_id: uuid::Uuid,
+    step_name: &str,
+) -> Result<()> {
+    let (req, _steps) = store::get_request(pool, request_id)
+        .await
+        .map_err(SecurityError::from)?
+        .ok_or_else(|| SecurityError::NotFound("erasure_request_not_found".to_string()))?;
+    {
+        let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+        store::mark_step_started(&mut tx, request_id, step_name)
+            .await
+            .map_err(SecurityError::from)?;
+        tx.commit().await.map_err(SecurityError::from)?;
+    }
+    match execute_step(pool, kdl, cfg, &req, step_name).await {
+        Ok(result) => {
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            store::complete_step(&mut tx, request_id, step_name, &result)
+                .await
+                .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            Ok(())
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            let _ = store::fail_step(&mut tx, request_id, step_name, &msg).await;
+            let _ = tx.commit().await;
+            Err(e)
+        }
+    }
+}

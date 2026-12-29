@@ -1,0 +1,48 @@
+[package]
+name = "openengage"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openengage"
+path = "src/main.rs"
+
+[dependencies]
+laravel-rust = { version = "0.7", features = ["database-postgres"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+open-engage-domain = { path = "../../crates/domain" }
+open-engage-contracts = { path = "../../crates/contracts" }
+open-engage-storage = { path = "../../crates/storage" }
+open-engage-engine = { path = "../../crates/engine" }
+open-engage-migrators = { path = "../../crates/migrators" }
+open-engage-connectors = { path = "../../crates/connectors" }
+sqlx = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+subtle = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+anyhow = { workspace = true }
+miniz_oxide = { workspace = true }
+crc32fast = { workspace = true }
+rand = { workspace = true }
+ring = { workspace = true }
+reqwest = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+open-engage-testkit = { path = "../../crates/testkit" }
+
+[lints]
+workspace = true

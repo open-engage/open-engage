@@ -1,0 +1,32 @@
+# ILLUSTRATIVE LAYOUT ONLY — not scaffold-ready. See 07-runtime-and-workspace.md §2/§6.
+# Verify resolver/edition/lint keys against the pinned toolchain before use [UNVERIFIED].
+# No external (non-workspace) dependencies are named here on purpose.
+
+[workspace]
+resolver = "2" # [UNVERIFIED at scaffold]
+members = [
+    "crates/domain",
+    "crates/contracts",
+    "crates/storage",
+    "crates/engine",
+    "crates/migrators",
+    "crates/connectors",
+    "crates/testkit",
+    "apps/api",
+    "apps/worker",
+    "apps/openengage", # the ONE [[bin]]: openengage serve|api|worker|migrate|import|doctor
+]
+
+[workspace.package]
+# edition / rust-version (MSRV): pin at scaffold from locked deps [UNVERIFIED — do not invent]
+
+[workspace.lints.rust]
+# e.g. unreachable_pub = "warn"  — exact keys [UNVERIFIED], verify with toolchain.
+
+[workspace.lints.clippy]
+# e.g. unwrap_used = "deny", expect_used = "deny", panic = "deny"  (prod crates)
+#      — exact keys [UNVERIFIED], verify with toolchain.
+# tests/testkit exempt via crate-level allow attributes, never via prod allows.
+
+[profile.release]
+# Tune at benchmark time only; no values claimed here.

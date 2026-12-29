@@ -1,0 +1,69 @@
+dsl_version: 1
+name: ndjson-segment-track
+provider: generic
+
+source:
+  format: ndjson
+  ndjson:
+    max_line_bytes: 1048576
+
+profile:
+  enabled: true
+  identifiers:
+    - type: external_id
+      from: "$.userId"
+      transforms: [trim]
+    - type: anonymous_id
+      from: "$.anonymousId"
+      transforms: [trim]
+    - type: email
+      from: "$.traits.email"
+      transforms: [trim, lowercase]
+    - type: phone
+      from: "$.traits.phone"
+      transforms: [trim]
+  attributes:
+    first_name:
+      from: "$.traits.first_name"
+      type: string
+      transforms: [trim]
+      pii: true
+    last_name:
+      from: "$.traits.last_name"
+      type: string
+      transforms: [trim]
+      pii: true
+  pii_paths: ["$.traits.email", "$.traits.phone", "$.traits.first_name", "$.traits.last_name"]
+  on_error: quarantine
+
+events:
+  enabled: true
+  mode: row
+  name:
+    from: "$.event"
+  occurred_at:
+    from: "$.timestamp"
+    formats: ["auto"]
+  properties:
+    from: "$.properties"
+    include: ["*"]
+    exclude: []
+  on_error: quarantine
+
+dedupe:
+  mode: source_id
+  from: "$.messageId"
+  namespace: "segment.ndjson"
+
+chunking:
+  rows_per_batch: 500
+  rows_per_chunk: 5000
+
+error_handling:
+  on_error: quarantine
+  max_errors: 10000
+  max_error_rate: 0.05
+  quarantine_raw_truncate_bytes: 512
+
+parity:
+  sample_size: 100

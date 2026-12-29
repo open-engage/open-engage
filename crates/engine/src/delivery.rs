@@ -1,0 +1,46 @@
+//! Delivery engine (CARD-007/008): `SendPolicyGate` + `ActivationPolicyGate`,
+//! ledger claiming, provider dispatch outside the claim transaction, the
+//! job tick/reconciler, outbound webhook delivery, provider-event
+//! application, and the minimal Liquid-subset template renderer.
+//! SQL lives in `crates/storage/src/delivery.rs`.
+
+use chrono::{DateTime, TimeZone, Utc};
+
+pub use open_engage_connectors::ses::{
+    fetch_sns_certificate, valid_sns_cert_url, verify_sns_envelope,
+};
+pub use open_engage_connectors::ses::{SesAdapter, SesConfig, SesOutcome, SesSendRequest};
+pub use open_engage_connectors::twilio::{
+    parse_form, twilio_expected_signature, verify_twilio_signature,
+};
+pub use open_engage_connectors::twilio::{
+    TwilioAdapter, TwilioConfig, TwilioOutcome, TwilioSendRequest,
+};
+pub use open_engage_connectors::webhooks::verify as webhook_verify;
+pub use open_engage_connectors::webhooks::MockDestination;
+pub use open_engage_connectors::webhooks::{
+    deliver as webhook_deliver, signed_headers as webhook_signed_headers,
+    validate_url as validate_webhook_url, DeliverError, DnsResolver, SsrfPolicy, SystemResolver,
+    WebhookRequest,
+};
+
+mod adapters;
+mod dispatch;
+mod message;
+mod policy;
+mod provider_events;
+mod recovery;
+mod template;
+mod webhooks;
+
+pub use adapters::*;
+pub use dispatch::exit_user_runs;
+pub use message::*;
+pub use open_engage_connectors::push::{PushAdapter, PushError, PushSendRequest};
+pub use provider_events::*;
+pub use recovery::{tick, tick_with_adapters};
+pub use template::*;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests;

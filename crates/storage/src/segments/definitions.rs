@@ -1,0 +1,340 @@
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::Result;
+
+use super::jobs::enqueue_reconcile;
+use super::*;
+
+const SEGMENT_SELECT: &str = "SELECT s.segment_id, s.name, s.description, s.kind, s.rule, \
+    s.rule_version, s.mode, EXTRACT(EPOCH FROM s.freshness_slo)::bigint AS slo_secs, \
+    s.status, s.member_count, s.evaluated_at, s.reconciled_at, s.created_by, \
+    s.created_at, s.updated_at \
+    FROM segments.segment_defs s";
+
+fn run_from_row(row: &sqlx::postgres::PgRow) -> SegmentRun {
+    SegmentRun {
+        run_id: row.get("run_id"),
+        segment_id: row.get("segment_id"),
+        run_type: row.get("run_type"),
+        status: row.get("status"),
+        rule_version: row.get("rule_version"),
+        users_evaluated: row.get("users_evaluated"),
+        members_added: row.get("members_added"),
+        members_removed: row.get("members_removed"),
+        member_count: row.get("member_count"),
+        started_at: row.get("started_at"),
+        completed_at: row.get("completed_at"),
+        error: row.get("error"),
+    }
+}
+
+fn segment_from_row(row: &sqlx::postgres::PgRow) -> Segment {
+    Segment {
+        segment_id: row.get("segment_id"),
+        name: row.get("name"),
+        description: row.get("description"),
+        kind: row.get("kind"),
+        rule: row.get("rule"),
+        rule_version: row.get("rule_version"),
+        mode: row.get("mode"),
+        freshness_slo_secs: row.get("slo_secs"),
+        status: row.get("status"),
+        member_count: row.get("member_count"),
+        evaluated_at: row.get("evaluated_at"),
+        reconciled_at: row.get("reconciled_at"),
+        created_by: row.get("created_by"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        snapshot_of: row.try_get("snapshot_of").ok().flatten(),
+        snapshot_rule_version: row.try_get("snapshot_rule_version").ok().flatten(),
+        member_count_exact: true,
+        last_run: None,
+    }
+}
+
+pub async fn get_segment(pool: &PgPool, segment_id: Uuid) -> Result<Option<Segment>> {
+    let row = sqlx::query(&format!(
+        "{SEGMENT_SELECT} WHERE s.segment_id = $1 AND s.status <> 'deleted'"
+    ))
+    .bind(segment_id)
+    .fetch_optional(pool)
+    .await?;
+    match row {
+        Some(r) => Ok(enrich_many(pool, vec![segment_from_row(&r)]).await?.pop()),
+        None => Ok(None),
+    }
+}
+
+/// Batched enrichment for a page of segments: one query each for last
+/// runs, pending reconcile jobs/runs and snapshot provenance (instead of
+/// three queries per segment).
+async fn enrich_many(pool: &PgPool, mut segments: Vec<Segment>) -> Result<Vec<Segment>> {
+    if segments.is_empty() {
+        return Ok(segments);
+    }
+    let ids: Vec<Uuid> = segments.iter().map(|s| s.segment_id).collect();
+    let id_texts: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+
+    let run_rows = sqlx::query(
+        "SELECT DISTINCT ON (segment_id) run_id, segment_id, run_type, status, rule_version, \
+         users_evaluated, members_added, members_removed, member_count, started_at, completed_at, error \
+         FROM segments.segment_runs WHERE segment_id = ANY($1) \
+         ORDER BY segment_id, started_at DESC, run_id DESC",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    let mut runs: HashMap<Uuid, SegmentRun> = HashMap::new();
+    for r in &run_rows {
+        let run = run_from_row(r);
+        runs.insert(run.segment_id, run);
+    }
+
+    let pending_rows: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT DISTINCT payload->>'segment_id' FROM delivery.jobs \
+         WHERE kind = 'segment.reconcile' AND status IN ('pending', 'processing', 'failed') \
+           AND payload->>'segment_id' = ANY($1)",
+    )
+    .bind(&id_texts)
+    .fetch_all(pool)
+    .await?;
+    let pending_jobs: HashSet<String> = pending_rows.into_iter().flatten().collect();
+
+    let running_rows: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT segment_id, rule_version FROM segments.segment_runs \
+         WHERE segment_id = ANY($1) AND run_type = 'reconcile' AND status = 'running'",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    let running: HashSet<(Uuid, i32)> = running_rows.into_iter().collect();
+
+    let snap_rows = sqlx::query(
+        "SELECT DISTINCT ON (target_segment_id) segment_id, target_segment_id, rule_version \
+         FROM segments.segment_snapshots WHERE target_segment_id = ANY($1) \
+         ORDER BY target_segment_id, started_at DESC",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    let mut snapshots: HashMap<Uuid, (Uuid, i32)> = HashMap::new();
+    for r in &snap_rows {
+        snapshots.insert(
+            r.get("target_segment_id"),
+            (r.get("segment_id"), r.get("rule_version")),
+        );
+    }
+
+    for seg in &mut segments {
+        seg.last_run = runs.remove(&seg.segment_id);
+        seg.member_count_exact = if seg.kind == "dynamic" {
+            let pending = pending_jobs.contains(&seg.segment_id.to_string())
+                || running.contains(&(seg.segment_id, seg.rule_version));
+            !pending
+        } else {
+            true
+        };
+        if let Some((source, rule_version)) = snapshots.get(&seg.segment_id) {
+            seg.snapshot_of = Some(*source);
+            seg.snapshot_rule_version = Some(*rule_version);
+        }
+    }
+    Ok(segments)
+}
+
+pub async fn list_segments(
+    pool: &PgPool,
+    kind: Option<&str>,
+    q: Option<&str>,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<Segment>> {
+    let rows = sqlx::query(&format!(
+        "{SEGMENT_SELECT} WHERE s.status <> 'deleted' \
+         AND ($1::text IS NULL OR s.kind = $1) \
+         AND ($2::text IS NULL OR s.name ILIKE '%' || $2 || '%') \
+         ORDER BY s.created_at DESC, s.segment_id DESC LIMIT $3 OFFSET $4"
+    ))
+    .bind(kind)
+    .bind(q)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    let segments: Vec<Segment> = rows.iter().map(segment_from_row).collect();
+    enrich_many(pool, segments).await
+}
+
+pub async fn list_dynamic_segments(pool: &PgPool) -> Result<Vec<Segment>> {
+    let rows = sqlx::query(&format!(
+        "{SEGMENT_SELECT} WHERE s.status = 'active' AND s.kind = 'dynamic' ORDER BY s.segment_id"
+    ))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(segment_from_row).collect())
+}
+
+pub async fn segment_in_use(pool: &PgPool, segment_id: Uuid) -> Result<bool> {
+    let row: (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM journeys.journey_defs d \
+          JOIN journeys.journey_revisions r ON r.journey_id = d.journey_id \
+           AND r.version = d.active_version \
+          WHERE d.status = 'active' \
+           AND r.definition->'trigger'->>'segment_id' = $1::text)",
+    )
+    .bind(segment_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(row.0)
+}
+
+async fn record_change(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+    version: i32,
+    event_type: &str,
+    actor: Option<&str>,
+    backfill: bool,
+) -> Result<()> {
+    if backfill {
+        enqueue_reconcile(
+            conn,
+            id,
+            version,
+            None,
+            Some(&format!("segment-reconcile:{id}:{version}")),
+        )
+        .await?;
+    }
+    let actor_type = match actor {
+        Some(a) if a.starts_with("api_key:") => "api_key",
+        Some(a) if a.starts_with("user:") => "user",
+        _ => "system",
+    };
+    crate::security::append_audit(
+        conn,
+        &crate::security::NewAudit {
+            event_type: event_type.into(),
+            actor_type: actor_type.into(),
+            actor_id: actor.map(str::to_owned),
+            subject_type: Some("segment".into()),
+            subject_id: Some(id.to_string()),
+            payload: serde_json::json!({"rule_version":version,"backfill":backfill}),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn create_segment(
+    pool: &PgPool,
+    name: &str,
+    description: Option<&str>,
+    kind: &str,
+    rule: Option<Value>,
+    created_by: Option<&str>,
+) -> Result<Segment> {
+    let mut tx = pool.begin().await?;
+    let mode = if kind == "static" {
+        "static"
+    } else {
+        "incremental"
+    };
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO segments.segment_defs (name, description, kind, rule, mode, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING segment_id",
+    )
+    .bind(name)
+    .bind(description)
+    .bind(kind)
+    .bind(rule)
+    .bind(mode)
+    .bind(created_by)
+    .fetch_one(&mut *tx)
+    .await?;
+    record_change(
+        &mut tx,
+        id,
+        1,
+        "segment.created",
+        created_by,
+        kind == "dynamic",
+    )
+    .await?;
+    tx.commit().await?;
+    match get_segment(pool, id).await? {
+        Some(s) => Ok(s),
+        None => Err(crate::StorageError::NotFound("segment vanished".into())),
+    }
+}
+
+/// Compare against the locked definition so concurrent edits cannot reuse
+/// a version or roll back the counter on a metadata-only patch.
+pub async fn update_segment(
+    pool: &PgPool,
+    segment_id: Uuid,
+    name: Option<&str>,
+    description: Option<Option<String>>,
+    rule: Option<Value>,
+    actor: Option<&str>,
+) -> Result<Segment> {
+    let mut tx = pool.begin().await?;
+    let (version, changed): (i32, bool) = sqlx::query_as(
+        "UPDATE segments.segment_defs SET
+           name=COALESCE($2,name),description=CASE WHEN $3 THEN $4 ELSE description END,
+           rule=COALESCE($5::jsonb,rule),
+           rule_version=rule_version + (rule IS DISTINCT FROM COALESCE($5::jsonb,rule))::int,
+           updated_at=clock_timestamp()
+         WHERE segment_id=$1 AND status <> 'deleted'
+         RETURNING new.rule_version, old.rule_version <> new.rule_version",
+    )
+    .bind(segment_id)
+    .bind(name)
+    .bind(description.is_some())
+    .bind(description.flatten())
+    .bind(rule)
+    .fetch_one(&mut *tx)
+    .await?;
+    record_change(
+        &mut tx,
+        segment_id,
+        version,
+        "segment.updated",
+        actor,
+        changed,
+    )
+    .await?;
+    tx.commit().await?;
+    match get_segment(pool, segment_id).await? {
+        Some(s) => Ok(s),
+        None => Err(crate::StorageError::NotFound("segment vanished".into())),
+    }
+}
+
+pub async fn delete_segment(pool: &PgPool, id: Uuid, actor: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let version: i32 = sqlx::query_scalar(
+        "DELETE FROM segments.segment_defs WHERE segment_id=$1 RETURNING rule_version",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    record_change(&mut tx, id, version, "segment.deleted", Some(actor), false).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// (status, erased) for an existing profile, None when unknown.
+pub async fn profile_status(pool: &PgPool, user_id: &str) -> Result<Option<(String, bool)>> {
+    let row = sqlx::query(
+        "SELECT status, erased_at IS NOT NULL AS erased FROM identity.profiles WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| (r.get::<String, _>("status"), r.get::<bool, _>("erased"))))
+}

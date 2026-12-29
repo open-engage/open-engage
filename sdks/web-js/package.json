@@ -1,0 +1,18 @@
+{
+  "name": "@openengage/web-js",
+  "version": "0.1.0",
+  "description": "Open-Engage browser SDK (web-js): durable localStorage offline queue, identity-ack ordering, consent gate.",
+  "type": "module",
+  "main": "src/index.js",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/sdk.test.mjs test/ssr.test.mjs"
+  },
+  "license": "Apache-2.0"
+}
