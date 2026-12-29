@@ -2980,7 +2980,6 @@ dependencies = [
 name = "open-engage-contracts"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "open-engage-domain",
  "serde",
  "serde_json",
@@ -3017,6 +3016,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "sqlx",
  "subtle",
@@ -3054,6 +3054,7 @@ name = "open-engage-storage"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures-util",
  "hex",
  "hmac 0.12.1",
  "serde",
@@ -3074,6 +3075,7 @@ dependencies = [
  "open-engage-storage",
  "sqlx",
  "thiserror",
+ "tokio",
  "uuid",
 ]
 
@@ -3084,9 +3086,11 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "crc32fast",
  "hex",
  "hmac 0.12.1",
  "laravel-rust",
+ "miniz_oxide",
  "open-engage-connectors",
  "open-engage-contracts",
  "open-engage-domain",
@@ -3094,6 +3098,9 @@ dependencies = [
  "open-engage-migrators",
  "open-engage-storage",
  "open-engage-testkit",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",

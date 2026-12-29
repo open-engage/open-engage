@@ -10,11 +10,14 @@ use uuid::Uuid;
 
 /// The five API-key scopes (single-tenant). Anything else is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "lowercase")]
 pub enum Scope {
+    #[serde(rename = "ingest:write")]
     IngestWrite,
     Admin,
+    #[serde(rename = "import:manage")]
     ImportManage,
+    #[serde(rename = "privacy:erase")]
     PrivacyErase,
     Read,
 }
@@ -58,6 +61,8 @@ impl std::fmt::Display for Scope {
 pub enum Role {
     Owner,
     Admin,
+    Growth,
+    Analyst,
     Member,
 }
 
@@ -66,6 +71,8 @@ impl Role {
         match s {
             "owner" => Some(Role::Owner),
             "admin" => Some(Role::Admin),
+            "growth" | "growth_crm" | "growth/crm" => Some(Role::Growth),
+            "analyst" => Some(Role::Analyst),
             "member" => Some(Role::Member),
             _ => None,
         }
@@ -75,6 +82,8 @@ impl Role {
         match self {
             Role::Owner => "owner",
             Role::Admin => "admin",
+            Role::Growth => "growth",
+            Role::Analyst => "analyst",
             Role::Member => "member",
         }
     }
@@ -84,6 +93,13 @@ impl Role {
     pub fn scopes(self) -> Vec<Scope> {
         match self {
             Role::Owner | Role::Admin => Scope::all().to_vec(),
+            Role::Growth => vec![
+                Scope::Read,
+                Scope::IngestWrite,
+                Scope::ImportManage,
+                Scope::Admin,
+            ],
+            Role::Analyst => vec![Scope::Read],
             Role::Member => vec![Scope::IngestWrite, Scope::Read],
         }
     }

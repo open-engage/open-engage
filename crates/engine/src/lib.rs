@@ -13,11 +13,18 @@ pub mod journeys;
 pub mod maintenance;
 pub mod security;
 pub mod segments;
+pub mod workflows;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("storage: {0}")]
-    Storage(String),
+    Storage(#[from] open_engage_storage::StorageError),
+    #[error("database: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("internal: {0}")]
+    Internal(String),
     #[error("invalid input: {0}")]
     InvalidInput(String),
     #[error("not found: {0}")]
@@ -28,8 +35,40 @@ pub enum EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
-impl From<sqlx::Error> for EngineError {
-    fn from(e: sqlx::Error) -> Self {
-        EngineError::Storage(e.to_string())
+impl From<EngineError> for open_engage_contracts::ProblemDetails {
+    fn from(error: EngineError) -> Self {
+        use open_engage_contracts::codes;
+        match error {
+            EngineError::InvalidInput(message) => open_engage_contracts::ProblemDetails::new(
+                422,
+                codes::INVALID_PAYLOAD,
+                "Invalid payload",
+                &message,
+            ),
+            EngineError::NotFound(message) => open_engage_contracts::ProblemDetails::new(
+                404,
+                codes::NOT_FOUND,
+                "Not found",
+                &message,
+            ),
+            EngineError::Conflict(message) => open_engage_contracts::ProblemDetails::new(
+                409,
+                codes::CONFLICT,
+                "Conflict",
+                &message,
+            ),
+            EngineError::Storage(_)
+            | EngineError::Database(_)
+            | EngineError::Io(_)
+            | EngineError::Internal(_) => {
+                tracing::error!(%error, "engine operation failed");
+                open_engage_contracts::ProblemDetails::new(
+                    500,
+                    "internal_error",
+                    "Internal Server Error",
+                    "internal error",
+                )
+            }
+        }
     }
 }

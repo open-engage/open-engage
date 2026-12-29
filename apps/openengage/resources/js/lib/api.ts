@@ -21,6 +21,7 @@ export interface ApiResult<T = unknown> {
 }
 
 export interface RequestOptions {
+    signal?: AbortSignal;
     csrf?: string | null;
     /** Suppress the global error toast (the caller renders the problem inline). */
     quiet?: boolean;
@@ -28,10 +29,7 @@ export interface RequestOptions {
 }
 
 /** Append defined, non-empty query params to a path. */
-export function buildQuery(
-    path: string,
-    params: Record<string, string | number | boolean | null | undefined>,
-): string {
+export function buildQuery(path: string, params: Record<string, string | number | boolean | null | undefined>): string {
     const entries = Object.entries(params)
         .filter(([, value]) => value !== null && value !== undefined && value !== '')
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
@@ -71,7 +69,7 @@ async function send<T>(
     payload: BodyInit | undefined,
     opts: RequestOptions,
 ): Promise<ApiResult<T>> {
-    const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+    const headers: Record<string, string> = { ...opts.headers };
     if (opts.csrf) {
         headers['X-CSRF-Token'] = opts.csrf;
     }
@@ -81,10 +79,11 @@ async function send<T>(
             method,
             headers,
             body: payload,
+            signal: opts.signal,
             credentials: 'same-origin',
         });
     } catch {
-        if (!opts.quiet) {
+        if (!opts.quiet && !opts.signal?.aborted) {
             toast.error('Network error — the request did not reach the server.');
         }
         return { ok: false, status: 0, data: null, error: { status: 0, detail: 'Network error' } };
@@ -98,11 +97,7 @@ async function send<T>(
         }
         // An expired/invalid console session cannot be recovered from inside a
         // page: send the browser to the login screen (05 §4.2).
-        if (
-            response.status === 401 &&
-            typeof window !== 'undefined' &&
-            window.location.pathname !== '/console/login'
-        ) {
+        if (response.status === 401 && typeof window !== 'undefined' && window.location.pathname !== '/console/login') {
             window.location.assign('/console/login');
         }
         return { ok: false, status: response.status, data: null, error };
@@ -110,60 +105,30 @@ async function send<T>(
     return { ok: true, status: response.status, data: data as T | null, error: null };
 }
 
-function jsonBody(body: unknown): { payload: BodyInit | undefined; contentType?: string } {
+function sendJson<T>(method: string, path: string, body: unknown, opts: RequestOptions): Promise<ApiResult<T>> {
     if (body === undefined) {
-        return { payload: undefined };
+        return send<T>(method, path, undefined, opts);
     }
-    return {
-        payload: JSON.stringify(body),
-        contentType: 'application/json',
-    };
+    return send<T>(method, path, JSON.stringify(body), {
+        ...opts,
+        headers: { 'content-type': 'application/json', ...opts.headers },
+    });
 }
 
 export function apiGet<T = unknown>(path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
     return send<T>('GET', path, undefined, opts);
 }
 
-export function apiPost<T = unknown>(
-    path: string,
-    body: unknown,
-    opts: RequestOptions = {},
-): Promise<ApiResult<T>> {
-    const { payload, contentType } = jsonBody(body);
-    return send<T>('POST', path, payload, {
-        ...opts,
-        headers: contentType
-            ? { 'content-type': contentType, ...(opts.headers ?? {}) }
-            : opts.headers,
-    });
+export function apiPost<T = unknown>(path: string, body: unknown, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+    return sendJson<T>('POST', path, body, opts);
 }
 
-export function apiPut<T = unknown>(
-    path: string,
-    body: unknown,
-    opts: RequestOptions = {},
-): Promise<ApiResult<T>> {
-    const { payload, contentType } = jsonBody(body);
-    return send<T>('PUT', path, payload, {
-        ...opts,
-        headers: contentType
-            ? { 'content-type': contentType, ...(opts.headers ?? {}) }
-            : opts.headers,
-    });
+export function apiPut<T = unknown>(path: string, body: unknown, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+    return sendJson<T>('PUT', path, body, opts);
 }
 
-export function apiPatch<T = unknown>(
-    path: string,
-    body: unknown,
-    opts: RequestOptions = {},
-): Promise<ApiResult<T>> {
-    const { payload, contentType } = jsonBody(body);
-    return send<T>('PATCH', path, payload, {
-        ...opts,
-        headers: contentType
-            ? { 'content-type': contentType, ...(opts.headers ?? {}) }
-            : opts.headers,
-    });
+export function apiPatch<T = unknown>(path: string, body: unknown, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+    return sendJson<T>('PATCH', path, body, opts);
 }
 
 export function apiDelete<T = unknown>(path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
@@ -171,11 +136,7 @@ export function apiDelete<T = unknown>(path: string, opts: RequestOptions = {}):
 }
 
 /** POST multipart/form-data (browser sets the boundary header). */
-export function apiUpload<T = unknown>(
-    path: string,
-    form: FormData,
-    opts: RequestOptions = {},
-): Promise<ApiResult<T>> {
+export function apiUpload<T = unknown>(path: string, form: FormData, opts: RequestOptions = {}): Promise<ApiResult<T>> {
     return send<T>('POST', path, form, opts);
 }
 
@@ -188,6 +149,6 @@ export function apiText<T = unknown>(
 ): Promise<ApiResult<T>> {
     return send<T>('POST', path, body, {
         ...opts,
-        headers: { 'content-type': contentType, ...(opts.headers ?? {}) },
+        headers: { 'content-type': contentType, ...opts.headers },
     });
 }

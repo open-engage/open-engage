@@ -12,59 +12,51 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use open_engage_domain::Scope;
 use open_engage_engine::delivery as deng;
-use open_engage_engine::identity::{self, IdentityError};
-use open_engage_engine::import_engine::{error_json, job_json};
-use open_engage_engine::journeys as jeng;
 use open_engage_engine::security as sec;
-use open_engage_engine::segments as seng;
+use open_engage_storage::dashboard as dashstore;
 use open_engage_storage::delivery as dstore;
-use open_engage_storage::identity as idstore;
-use open_engage_storage::imports as istore;
-use open_engage_storage::ingestion as gdb;
-use open_engage_storage::journeys as jstore;
 use open_engage_storage::security as secstore;
-use open_engage_storage::segments as sstore;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::common::{fmt_ts, identity_keys, query_map, session_cookie};
+use super::common::{fmt_ts, identity_keys, percent_decode, query_map, session_cookie};
 use crate::http::auth::authorize;
 use crate::http::handlers::privacy::erasure_json;
 use crate::http::handlers::profiles::valid_user_id;
 use crate::services::{Services, services};
 
 #[derive(Deserialize)]
-struct UserIdPath {
-    user_id: String,
+pub(super) struct UserIdPath {
+    pub(super) user_id: String,
 }
 
 #[derive(Deserialize)]
-struct SegmentPath {
+pub(super) struct SegmentPath {
     segment_id: Uuid,
 }
 
 #[derive(Deserialize)]
-struct JourneyPath {
+pub(super) struct JourneyPath {
     journey_id: Uuid,
 }
 
 #[derive(Deserialize)]
-struct ImportPath {
+pub(super) struct ImportPath {
     import_id: String,
 }
 
-struct DashSession {
-    user_id: Option<String>,
-    email: Option<String>,
-    display_name: Option<String>,
-    role: Option<String>,
-    scopes: Vec<String>,
-    csrf: Option<String>,
-    can_unmask: bool,
+pub(super) struct DashSession {
+    pub(super) user_id: Option<String>,
+    pub(super) email: Option<String>,
+    pub(super) display_name: Option<String>,
+    pub(super) role: Option<String>,
+    pub(super) scopes: Vec<String>,
+    pub(super) csrf: Option<String>,
+    pub(super) can_unmask: bool,
 }
 
-fn session_json(s: &DashSession) -> Value {
+pub(super) fn session_json(s: &DashSession) -> Value {
     json!({
         "user_id": s.user_id,
         "email": s.email,
@@ -78,7 +70,7 @@ fn session_json(s: &DashSession) -> Value {
 
 /// Console session first (oe_session cookie + active user + current role,
 /// mirroring admin::console_session); fall back to a read-scoped API key.
-async fn dash_session(request: &Request, svc: &Services) -> Option<DashSession> {
+pub(super) async fn dash_session(request: &Request, svc: &Services) -> Option<DashSession> {
     if let Some(cookie) = session_cookie(request)
         && let Some(sess) = sec::verify_session(&svc.config, &cookie)
         && let Ok(Some(user)) = secstore::find_console_user(&svc.pool, sess.user_id).await
@@ -88,14 +80,14 @@ async fn dash_session(request: &Request, svc: &Services) -> Option<DashSession> 
             .role
             .as_deref()
             .and_then(open_engage_domain::Role::parse);
-        let scopes: Vec<String> = role
-            .map(|r| {
-                r.scopes()
-                    .into_iter()
-                    .map(|s| s.as_str().to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let scopes: Vec<String> = match role {
+            Some(r) => crate::http::auth::effective_role_scopes(&svc.pool, r)
+                .await
+                .into_iter()
+                .map(|s| s.as_str().to_string())
+                .collect(),
+            None => Vec::new(),
+        };
         let can_unmask = matches!(
             role,
             Some(open_engage_domain::Role::Owner | open_engage_domain::Role::Admin)
@@ -129,17 +121,32 @@ async fn dash_session(request: &Request, svc: &Services) -> Option<DashSession> 
     None
 }
 
-async fn gate(request: &Request, svc: &Services) -> laravel::Result<DashSession> {
+pub(super) async fn gate(request: &Request, svc: &Services) -> laravel::Result<DashSession> {
     dash_session(request, svc)
         .await
         .ok_or_else(|| laravel::abort_with(401, "unauthorized"))
 }
 
-async fn svc_or_500() -> laravel::Result<&'static Services> {
+pub(super) async fn svc_or_500() -> laravel::Result<&'static Services> {
     services().await.map_err(|_| laravel::abort(500))
 }
 
-fn parse_limit(query: &HashMap<String, String>) -> i64 {
+/// All decoded values for a repeated query parameter (e.g. attr chips).
+pub(super) fn query_values(request: &Request, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for pair in request.uri().query().unwrap_or("").split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if percent_decode(key) == name {
+            out.push(percent_decode(value));
+        }
+    }
+    out
+}
+
+pub(super) fn parse_limit(query: &HashMap<String, String>) -> i64 {
     query
         .get("limit")
         .and_then(|v| v.parse::<i64>().ok())
@@ -149,7 +156,7 @@ fn parse_limit(query: &HashMap<String, String>) -> i64 {
 
 /// Offset cursors for offset-based lists (segments, journeys, members,
 /// consents, profile events): the decimal offset as an opaque string.
-fn parse_offset(query: &HashMap<String, String>) -> i64 {
+pub(super) fn parse_offset(query: &HashMap<String, String>) -> i64 {
     query
         .get("cursor")
         .and_then(|v| v.parse::<i64>().ok())
@@ -157,7 +164,7 @@ fn parse_offset(query: &HashMap<String, String>) -> i64 {
         .max(0)
 }
 
-fn next_offset_cursor(offset: i64, limit: i64, has_more: bool) -> Value {
+pub(super) fn next_offset_cursor(offset: i64, limit: i64, has_more: bool) -> Value {
     if has_more {
         json!((offset + limit).to_string())
     } else {
@@ -182,7 +189,7 @@ fn page_slice<T>(mut rows: Vec<T>, offset: i64, limit: i64) -> (Vec<T>, bool) {
     (rows, has_more)
 }
 
-fn signed_after(
+pub(super) fn signed_after(
     svc: &Services,
     query: &HashMap<String, String>,
 ) -> Option<(DateTime<Utc>, String)> {
@@ -191,11 +198,17 @@ fn signed_after(
         .and_then(|c| deng::decode_cursor(&svc.config.master_key, c))
 }
 
-fn fmt_opt(d: &Option<DateTime<Utc>>) -> Option<String> {
+pub(super) fn fmt_opt(d: &Option<DateTime<Utc>>) -> Option<String> {
     d.map(fmt_ts)
 }
 
-fn fail(component: &str, session: &DashSession, status: u16, code: &str, detail: &str) -> Page {
+pub(super) fn fail(
+    component: &str,
+    session: &DashSession,
+    status: u16,
+    code: &str,
+    detail: &str,
+) -> Page {
     inertia::render(
         component,
         props! {
@@ -206,24 +219,15 @@ fn fail(component: &str, session: &DashSession, status: u16, code: &str, detail:
     .with_status(status)
 }
 
-async fn count_table(svc: &Services, sql: &'static str) -> i64 {
-    sqlx::query_scalar::<_, i64>(sql)
-        .fetch_one(&svc.pool)
+pub(super) async fn usage_value(svc: &Services) -> laravel::Result<Value> {
+    let projection = dashstore::usage_projection(&svc.pool)
         .await
-        .unwrap_or(0)
-}
-
-async fn usage_value(svc: &Services) -> laravel::Result<Value> {
-    let rows = secstore::usage_summary(&svc.pool)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let profiles_total = secstore::count_profiles(&svc.pool)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let events_total = secstore::count_events(&svc.pool)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let counters: Vec<Value> = rows
+        .map_err(|error| {
+            tracing::error!(%error, "dashboard usage read failed");
+            laravel::abort(500)
+        })?;
+    let counters: Vec<Value> = projection
+        .counters
         .iter()
         .map(|r| {
             json!({
@@ -236,16 +240,16 @@ async fn usage_value(svc: &Services) -> laravel::Result<Value> {
         .collect();
     Ok(json!({
         "counters": counters,
-        "profiles_total": profiles_total,
-        "events_total": events_total,
+        "profiles_total": projection.profiles_total,
+        "events_total": projection.events_total,
     }))
 }
 
-fn limits_value() -> Value {
+pub(super) fn limits_value() -> Value {
     serde_json::from_str::<Value>(open_engage_contracts::LIMITS_JSON).unwrap_or(Value::Null)
 }
 
-fn ledger_json(l: &dstore::LedgerRecord) -> Value {
+pub(super) fn ledger_json(l: &dstore::LedgerRecord) -> Value {
     json!({
         "message_id": l.message_id,
         "user_id": l.user_id,
@@ -279,7 +283,7 @@ fn ledger_json(l: &dstore::LedgerRecord) -> Value {
     })
 }
 
-fn destination_json(svc: &Services, d: &dstore::DestinationRecord) -> Value {
+pub(super) fn destination_json(svc: &Services, d: &dstore::DestinationRecord) -> Value {
     let prefix = deng::decrypt_secret(
         &svc.config.master_key,
         &d.signing_secret_ciphertext,
@@ -306,29 +310,201 @@ fn destination_json(svc: &Services, d: &dstore::DestinationRecord) -> Value {
     })
 }
 
-fn outbound_json(o: &dstore::OutboundRecord) -> Value {
+/// Allow-listed keys copied from outbound payloads into console props.
+const SAFE_PAYLOAD_KEYS: &[&str] = &[
+    "event_id",
+    "type",
+    "occurred_at",
+    "data",
+    "action",
+    "channel",
+    "provider",
+    "status",
+    "outcome",
+    "reason",
+    "trigger_type",
+    "entry_epoch",
+    "entered_at",
+    "completed_at",
+    "exited_at",
+    "changed_at",
+    "version",
+    "rule_version",
+    "event_type",
+    "subject_id",
+    "user_id",
+    "segment_id",
+    "journey_id",
+    "run_id",
+    "node_id",
+    "template_id",
+    "destination_id",
+    "message_id",
+    "original_delivery_id",
+    "new_delivery_id",
+    "source",
+];
+
+fn mask_identifier(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix("usr_") {
+        let head: String = rest.chars().take(4).collect();
+        return format!("usr_{head}…");
+    }
+    let head: String = value.chars().take(4).collect();
+    format!("{head}…")
+}
+
+fn looks_like_email(value: &str) -> bool {
+    let mut parts = value.split('@');
+    matches!((parts.next(), parts.next(), parts.next()), (Some(a), Some(b), None) if !a.is_empty() && b.contains('.'))
+}
+
+fn looks_like_phone(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with('+')
+        && trimmed.len() >= 8
+        && trimmed
+            .chars()
+            .skip(1)
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '(' | ')'))
+}
+
+fn safe_scalar(key: &str, value: &Value) -> Option<Value> {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => Some(value.clone()),
+        Value::String(text) => {
+            if key == "user_id" || key == "subject_id" || text.starts_with("usr_") {
+                return Some(Value::String(mask_identifier(text)));
+            }
+            if looks_like_email(text) {
+                let domain = text.split_once('@').map(|(_, d)| d).unwrap_or("");
+                return Some(Value::String(format!("•••••@{domain}")));
+            }
+            if looks_like_phone(text) {
+                return Some(Value::String("•••••••".to_string()));
+            }
+            Some(Value::String(text.chars().take(240).collect()))
+        }
+        _ => None,
+    }
+}
+
+fn redact_payload_map(value: &Value, depth: usize) -> Value {
+    if depth > 2 {
+        return Value::Null;
+    }
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (key, entry) in map {
+                if !SAFE_PAYLOAD_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
+                if key == "data" {
+                    let nested = redact_payload_map(entry, depth + 1);
+                    if !matches!(&nested, Value::Object(m) if m.is_empty()) {
+                        out.insert(key.clone(), nested);
+                    }
+                } else if let Some(safe) = safe_scalar(key, entry) {
+                    out.insert(key.clone(), safe);
+                }
+            }
+            Value::Object(out)
+        }
+        Value::String(text) => {
+            safe_scalar("value", &Value::String(text.clone())).unwrap_or(Value::Null)
+        }
+        _ => Value::Null,
+    }
+}
+
+/// Payload inspector/clipboard projection: bounded, allow-listed and masked.
+pub(super) fn redacted_request_preview(payload: &Value) -> Value {
+    let fields = redact_payload_map(payload, 0);
+    let omitted = match (payload.as_object(), fields.as_object()) {
+        (Some(source), Some(safe)) => source.keys().filter(|key| !safe.contains_key(*key)).count(),
+        _ => 0,
+    };
     json!({
+        "available": payload.is_object(),
+        "fields": fields,
+        "omitted_keys": omitted,
+        "note": "Only allow-listed, masked fields are shown. Credentials and nested provider data are omitted.",
+    })
+}
+
+pub(super) fn mask_emails(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == '@' {
+            // Replace the whole local@domain token with a mask.
+            while out
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'))
+            {
+                out.pop();
+            }
+            out.push_str("***@***");
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_alphanumeric() || matches!(bytes[i], '.' | '-')) {
+                i += 1;
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+pub(super) fn safe_error_text(error: Option<&str>) -> Option<String> {
+    error.map(|raw| {
+        let cleaned: String = raw
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(240)
+            .collect();
+        if cleaned.contains("://") {
+            safe_endpoint(&cleaned)
+        } else {
+            cleaned
+        }
+    })
+}
+
+pub(super) fn outbound_json(o: &dstore::OutboundRecord) -> Value {
+    json!({
+        "source": "webhook",
         "webhook_event_id": o.webhook_event_id.to_string(),
         "delivery_id": o.webhook_event_id.to_string(),
         "destination_id": o.destination_id.to_string(),
         "event_type": o.event_type,
-        "subject_id": o.subject_id,
+        "subject_id": o.subject_id.as_deref().map(mask_identifier),
         "dedupe_key": o.dedupe_key,
         "status": o.status,
         "attempts": o.attempts,
         "due_at": fmt_ts(o.due_at),
         "last_status_code": o.last_status_code,
-        "last_error": o.last_error,
+        "last_error": safe_error_text(o.last_error.as_deref()),
         "delivered_at": fmt_opt(&o.delivered_at),
         "dead_lettered_at": fmt_opt(&o.dead_lettered_at),
         "replay_of": o.replay_of.map(|u| u.to_string()),
         "created_at": fmt_ts(o.created_at),
         "updated_at": fmt_ts(o.updated_at),
-        "payload": o.payload,
+        "request_preview": redacted_request_preview(&o.payload),
+        "response": {
+            "status_code": o.last_status_code,
+            "error": safe_error_text(o.last_error.as_deref()),
+            "body_captured": false,
+            "note": "Provider response bodies are not captured by the delivery worker.",
+        },
     })
 }
 
-fn audit_json(row: &secstore::AuditRow) -> Value {
+pub(super) fn audit_json(row: &secstore::AuditRow) -> Value {
     json!({
         "entry_id": row.entry_id.to_string(),
         "seq": row.seq,
@@ -348,823 +524,145 @@ fn audit_json(row: &secstore::AuditRow) -> Value {
 // Pages
 // ---------------------------------------------------------------------------
 
-async fn overview(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let usage = usage_value(svc).await?;
-    let db_ok = open_engage_storage::ping(&svc.pool).await.is_ok();
-    let migrated = open_engage_storage::migrated(&svc.pool)
-        .await
-        .unwrap_or(false);
-    let health = json!({
-        "status": if db_ok && migrated { "ready" } else { "not_ready" },
-        "checks": {
-            "postgres": if db_ok { "ok" } else { "error" },
-            "migrations": if migrated { "ok" } else { "error" },
-            "worker": "ok",
-        },
-    });
-    let segments_total = count_table(
-        svc,
-        "SELECT count(*) FROM segments.segment_defs WHERE status <> 'deleted'",
-    )
-    .await;
-    let journeys_total = count_table(svc, "SELECT count(*) FROM journeys.journey_defs").await;
-    let destinations_total = count_table(svc, "SELECT count(*) FROM delivery.destinations").await;
-    let audit_rows = secstore::list_audit(
-        &svc.pool,
-        &secstore::AuditFilter {
-            event_type: None,
-            actor_type: None,
-            subject_type: None,
-            subject_id: None,
-            from: None,
-            to: None,
-            before_seq: None,
-            limit: 10,
-        },
-    )
-    .await
-    .map_err(|_| laravel::abort(500))?;
-    Ok(inertia::render(
-        "Dashboard/Overview",
-        props! {
-            "health" => health,
-            "usage" => usage,
-            "counts" => json!({
-                "segments": segments_total,
-                "journeys": journeys_total,
-                "destinations": destinations_total,
-            }),
-            "audit" => json!({
-                "data": audit_rows.iter().map(audit_json).collect::<Vec<_>>(),
-                "next_cursor": Value::Null,
-            }),
-            "limits" => limits_value(),
-            "session" => session_json(&session),
-        },
-    ))
-}
+mod governance;
+mod journeys;
+mod operations;
+mod overview;
+mod profiles;
+mod segments;
 
-async fn profiles_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    Ok(inertia::render(
-        "Dashboard/Profiles",
-        props! { "session" => session_json(&session) },
-    ))
-}
-
-async fn profile_detail(
-    Params(params): Params<UserIdPath>,
-    request: Request,
-) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let component = "Dashboard/ProfileDetail";
-    if !valid_user_id(&params.user_id) {
-        return Ok(fail(
-            component,
-            &session,
-            422,
-            "invalid_payload",
-            "user_id must match ^usr_[0-9a-f]{32}$",
-        ));
-    }
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let offset = parse_offset(&query);
-    let include_pii =
-        query.get("include_pii").map(String::as_str) == Some("true") && session.can_unmask;
-    let actor = match &session.user_id {
-        Some(u) => format!("user:{u}"),
-        None => "console:api_key".to_string(),
-    };
-    let view = match identity::get_profile_view(
-        &svc.pool,
-        &identity_keys(svc).await,
-        &params.user_id,
-        include_pii,
-        Some(&actor),
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(IdentityError::ProfileNotFound) => {
-            return Ok(fail(
-                component,
-                &session,
-                404,
-                "profile_not_found",
-                "profile not found",
-            ));
-        }
-        Err(IdentityError::UserErased) => {
-            return Ok(inertia::render(
-                component,
-                props! {
-                    "profile" => Value::Null,
-                    "erased" => true,
-                    "user_id" => params.user_id.clone(),
-                    "events" => json!({"data": [], "next_cursor": Value::Null}),
-                    "consents" => json!({"data": [], "next_cursor": Value::Null}),
-                    "sends" => json!({"data": [], "next_cursor": Value::Null}),
-                    "include_pii" => false,
-                    "session" => session_json(&session),
-                },
-            )
-            .with_status(410));
-        }
-        Err(_) => return Err(laravel::abort(500)),
-    };
-    let profile = json!({
-        "user_id": view.user_id,
-        "anonymous_id": view.anonymous_id,
-        "identifiers": view.identifiers.iter().map(|i| json!({
-            "type": i.type_,
-            "value": i.value,
-            "created_at": fmt_ts(i.created_at),
-        })).collect::<Vec<_>>(),
-        "attributes": view.attributes,
-        "status": view.status,
-        "merged_into": view.merged_into,
-        "erased_at": fmt_opt(&view.erased_at),
-        "first_seen_at": fmt_ts(view.first_seen_at),
-        "last_seen_at": fmt_ts(view.last_seen_at),
-        "created_at": fmt_ts(view.created_at),
-        "updated_at": fmt_ts(view.updated_at),
-        "event_count": view.event_count,
-        "suppressed": view.suppressed,
-        "suppression_reasons": view.suppression_reasons,
-        "pii_unmasked": view.pii_unmasked,
-    });
-
-    // Events (offset-sliced over the storage cursor API).
-    let mut conn = svc.pool.acquire().await.map_err(|_| laravel::abort(500))?;
-    let group = idstore::merge_group(&mut conn, &params.user_id)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let type_filter = query.get("type").cloned();
-    let from = query
-        .get("from")
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc));
-    let to = query
-        .get("to")
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc));
-    let fetch = offset + limit + 1;
-    let event_rows = gdb::list_profile_events(
-        &mut conn,
-        &group,
-        type_filter.as_deref(),
-        from,
-        to,
-        None,
-        fetch,
-    )
-    .await
-    .map_err(|_| laravel::abort(500))?;
-    let (event_rows, events_more) = page_slice(event_rows, offset, limit);
-    let events = json!({
-        "data": event_rows.iter().map(|e| json!({
-            "event_id": e.event_id.to_string(),
-            "user_id": e.user_id,
-            "type": e.type_,
-            "occurred_at": fmt_ts(e.occurred_at),
-            "received_at": fmt_ts(e.received_at),
-            "properties": e.properties,
-            "message_id": e.message_id,
-            "anonymous_id": e.anonymous_id,
-            "source": e.source,
-        })).collect::<Vec<_>>(),
-        "next_cursor": next_offset_cursor(offset, limit, events_more),
-    });
-
-    // Consents.
-    let history = query.get("history").map(String::as_str) == Some("true");
-    let consent_rows =
-        identity::list_consents_api(&svc.pool, &params.user_id, history, offset + limit + 1, 0)
-            .await
-            .unwrap_or_default();
-    let (consent_rows, consents_more) = page_slice(consent_rows, offset, limit);
-    let consents = json!({
-        "data": consent_rows.iter().map(|r| json!({
-            "consent_id": r.consent_id.to_string(),
-            "user_id": r.user_id,
-            "channel": r.channel,
-            "purpose": r.purpose,
-            "status": r.status,
-            "source": r.source,
-            "occurred_at": fmt_ts(r.occurred_at),
-            "recorded_at": fmt_ts(r.recorded_at),
-        })).collect::<Vec<_>>(),
-        "next_cursor": next_offset_cursor(offset, limit, consents_more),
-        "history": history,
-    });
-
-    // Sends for this profile (signed cursor, first page of the shared query).
-    let send_rows = dstore::list_ledger(
-        &svc.pool,
-        Some(&params.user_id),
-        None,
-        None,
-        None,
-        None,
-        None,
-        limit + 1,
-    )
-    .await
-    .map_err(|_| laravel::abort(500))?;
-    let sends_more = send_rows.len() as i64 > limit;
-    let send_rows: Vec<&dstore::LedgerRecord> = send_rows.iter().take(limit as usize).collect();
-    let sends_next = if sends_more {
-        send_rows
-            .last()
-            .map(|l| deng::encode_cursor(&svc.config.master_key, l.created_at, &l.message_id))
-    } else {
-        None
-    };
-    let sends = json!({
-        "data": send_rows.iter().map(|l| ledger_json(l)).collect::<Vec<_>>(),
-        "next_cursor": sends_next,
-    });
-
-    Ok(inertia::render(
-        component,
-        props! {
-            "profile" => profile,
-            "erased" => false,
-            "events" => events,
-            "consents" => consents,
-            "sends" => sends,
-            "include_pii" => include_pii,
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn segments_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let offset = parse_offset(&query);
-    let kind = query
-        .get("kind")
-        .filter(|k| *k == "dynamic" || *k == "static");
-    let q = query.get("q").cloned();
-    let mut rows = sstore::list_segments(
-        &svc.pool,
-        kind.map(String::as_str),
-        q.as_deref(),
-        offset,
-        limit + 1,
-    )
-    .await
-    .map_err(|_| laravel::abort(500))?;
-    let has_more = rows.len() as i64 > limit;
-    if has_more {
-        rows.truncate(limit as usize);
-    }
-    Ok(inertia::render(
-        "Dashboard/Segments",
-        props! {
-            "segments" => json!({
-                "data": rows.iter().map(seng::segment_to_json).collect::<Vec<_>>(),
-                "next_cursor": next_offset_cursor(offset, limit, has_more),
-            }),
-            "filters" => json!({"kind": kind, "q": q}),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn segment_detail(
-    Params(params): Params<SegmentPath>,
-    request: Request,
-) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let component = "Dashboard/SegmentDetail";
-    let seg = match sstore::get_segment(&svc.pool, params.segment_id)
-        .await
-        .map_err(|_| laravel::abort(500))?
-    {
-        Some(s) => s,
-        None => {
-            return Ok(fail(
-                component,
-                &session,
-                404,
-                "segment_not_found",
-                &format!("No segment with segment_id '{}' exists.", params.segment_id),
-            ));
-        }
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let offset = parse_offset(&query);
-    let mut members = sstore::list_members(&svc.pool, params.segment_id, offset, limit + 1, false)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let members_more = members.len() as i64 > limit;
-    if members_more {
-        members.truncate(limit as usize);
-    }
-    let sample_rows = sstore::list_members(&svc.pool, params.segment_id, 0, 10, true)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let count = sstore::count_members(&svc.pool, params.segment_id)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    Ok(inertia::render(
-        component,
-        props! {
-            "segment" => seng::segment_to_json(&seg),
-            "members" => json!({
-                "data": members.iter().map(|m| json!({
-                    "segment_id": m.segment_id,
-                    "user_id": m.user_id,
-                    "rule_version": m.rule_version,
-                    "source": m.source,
-                    "matched_at": seng::rfc3339(m.matched_at),
-                    "evaluated_at": seng::rfc3339(m.evaluated_at),
-                })).collect::<Vec<_>>(),
-                "next_cursor": next_offset_cursor(offset, limit, members_more),
-            }),
-            "preview" => json!({
-                "segment_id": params.segment_id,
-                "rule_version": seg.rule_version,
-                "mode": seg.mode,
-                "evaluated_at": seg.evaluated_at.map(seng::rfc3339),
-                "reconciled_at": seg.reconciled_at.map(seng::rfc3339),
-                "freshness_slo": format!("{}s", seg.freshness_slo_secs),
-                "count": count,
-                "count_exact": seg.member_count_exact,
-                "estimate": false,
-                "job_id": Value::Null,
-                "sample": sample_rows.iter().map(|m| json!({
-                    "user_id": m.user_id,
-                    "attributes": m.attributes.clone().unwrap_or_else(|| json!({})),
-                    "matched_at": seng::rfc3339(m.matched_at),
-                })).collect::<Vec<_>>(),
-            }),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn journeys_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let offset = parse_offset(&query);
-    let status = query
-        .get("status")
-        .filter(|s| matches!(s.as_str(), "draft" | "active" | "paused" | "archived"));
-    let mut rows = jstore::list_journeys(&svc.pool, status.map(String::as_str), offset, limit + 1)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let has_more = rows.len() as i64 > limit;
-    if has_more {
-        rows.truncate(limit as usize);
-    }
-    Ok(inertia::render(
-        "Dashboard/Journeys",
-        props! {
-            "journeys" => json!({
-                "data": rows.iter().map(jeng::journey_to_json).collect::<Vec<_>>(),
-                "next_cursor": next_offset_cursor(offset, limit, has_more),
-            }),
-            "filters" => json!({"status": status}),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn journey_detail(
-    Params(params): Params<JourneyPath>,
-    request: Request,
-) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let component = "Dashboard/JourneyDetail";
-    let journey = match jstore::get_journey(&svc.pool, params.journey_id)
-        .await
-        .map_err(|_| laravel::abort(500))?
-    {
-        Some(j) => j,
-        None => {
-            return Ok(fail(
-                component,
-                &session,
-                404,
-                "journey_not_found",
-                &format!("No journey with journey_id '{}' exists.", params.journey_id),
-            ));
-        }
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let offset = parse_offset(&query);
-    let status = query.get("status").cloned();
-    let user_id = query.get("user_id").cloned();
-    let mut runs = jstore::list_runs(
-        &svc.pool,
-        params.journey_id,
-        status.as_deref(),
-        user_id.as_deref(),
-        offset,
-        limit + 1,
-    )
-    .await
-    .map_err(|_| laravel::abort(500))?;
-    let has_more = runs.len() as i64 > limit;
-    if has_more {
-        runs.truncate(limit as usize);
-    }
-    Ok(inertia::render(
-        component,
-        props! {
-            "journey" => jeng::journey_to_json(&journey),
-            "runs" => json!({
-                "data": runs.iter().map(jeng::run_to_json).collect::<Vec<_>>(),
-                "next_cursor": next_offset_cursor(offset, limit, has_more),
-            }),
-            "filters" => json!({"status": status, "user_id": user_id}),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn sends_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let user_id = query.get("user_id").cloned();
-    let status = query.get("status").cloned();
-    let channel = query.get("channel").cloned();
-    let journey_id = query
-        .get("journey_id")
-        .and_then(|v| Uuid::parse_str(v).ok());
-    let run_id = query.get("run_id").and_then(|v| Uuid::parse_str(v).ok());
-    let after = signed_after(svc, &query);
-    let rows = dstore::list_ledger(
-        &svc.pool,
-        user_id.as_deref(),
-        status.as_deref(),
-        channel.as_deref(),
-        journey_id,
-        run_id,
-        after,
-        limit + 1,
-    )
-    .await
-    .map_err(|_| laravel::abort(500))?;
-    let has_more = rows.len() as i64 > limit;
-    let page: Vec<&dstore::LedgerRecord> = rows.iter().take(limit as usize).collect();
-    let next_cursor = if has_more {
-        page.last()
-            .map(|l| deng::encode_cursor(&svc.config.master_key, l.created_at, &l.message_id))
-    } else {
-        None
-    };
-    Ok(inertia::render(
-        "Dashboard/Sends",
-        props! {
-            "sends" => json!({
-                "data": page.iter().map(|l| ledger_json(l)).collect::<Vec<_>>(),
-                "next_cursor": next_cursor,
-            }),
-            "filters" => json!({
-                "user_id": user_id, "status": status, "channel": channel,
-                "journey_id": journey_id, "run_id": run_id,
-            }),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn destinations_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let status = query
-        .get("status")
-        .filter(|s| *s == "active" || *s == "disabled")
-        .cloned();
-    let after =
-        signed_after(svc, &query).and_then(|(ts, id)| id.parse::<Uuid>().ok().map(|u| (ts, u)));
-    let rows = dstore::list_destinations(&svc.pool, status.as_deref(), after, limit + 1)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let has_more = rows.len() as i64 > limit;
-    let page: Vec<&dstore::DestinationRecord> = rows.iter().take(limit as usize).collect();
-    let next_cursor = if has_more {
-        page.last().map(|d| {
-            deng::encode_cursor(
-                &svc.config.master_key,
-                d.created_at,
-                &d.destination_id.to_string(),
-            )
-        })
-    } else {
-        None
-    };
-    let mut deliveries: Map<String, Value> = Map::new();
-    for d in &page {
-        let outs = dstore::list_outbound(&svc.pool, d.destination_id, None, None, None, 5)
-            .await
-            .unwrap_or_default();
-        deliveries.insert(
-            d.destination_id.to_string(),
-            json!(outs.iter().map(outbound_json).collect::<Vec<_>>()),
-        );
-    }
-    Ok(inertia::render(
-        "Dashboard/Destinations",
-        props! {
-            "destinations" => json!({
-                "data": page.iter().map(|d| destination_json(svc, d)).collect::<Vec<_>>(),
-                "next_cursor": next_cursor,
-            }),
-            "deliveries_by_destination" => Value::Object(deliveries),
-            "filters" => json!({"status": status}),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn privacy_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let rows = secstore::list_requests(&svc.pool, limit)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    Ok(inertia::render(
-        "Dashboard/Privacy",
-        props! {
-            "erasures" => json!({
-                "data": rows.iter().map(|(r, s)| erasure_json(r, s)).collect::<Vec<_>>(),
-                "next_cursor": Value::Null,
-            }),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn imports_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let cursor =
-        signed_after(svc, &query).and_then(|(ts, id)| id.parse::<Uuid>().ok().map(|u| (ts, u)));
-    let state = query.get("state").cloned();
-    let dry_run = query.get("dry_run").and_then(|v| v.parse::<bool>().ok());
-    let source_type = query.get("source_type").cloned();
-    let provider = query.get("provider").cloned();
-    let filter = istore::JobFilter {
-        state: state.clone(),
-        dry_run,
-        source_type: source_type.clone(),
-        provider: provider.clone(),
-        cursor,
-        limit: limit + 1,
-    };
-    let mut rows = istore::list_jobs(&svc.pool, &filter)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let has_more = rows.len() as i64 > limit;
-    let next_cursor = if has_more {
-        rows.truncate(limit as usize);
-        rows.last().map(|j| {
-            deng::encode_cursor(
-                &svc.config.master_key,
-                j.created_at,
-                &j.import_id.to_string(),
-            )
-        })
-    } else {
-        None
-    };
-    Ok(inertia::render(
-        "Dashboard/Imports",
-        props! {
-            "imports" => json!({
-                "data": rows.iter().map(|j| job_json(j, None)).collect::<Vec<_>>(),
-                "next_cursor": next_cursor,
-            }),
-            "filters" => json!({
-                "state": state, "dry_run": dry_run,
-                "source_type": source_type, "provider": provider,
-            }),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn import_detail(
-    Params(params): Params<ImportPath>,
-    request: Request,
-) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let component = "Dashboard/ImportDetail";
-    let id = match Uuid::parse_str(&params.import_id) {
-        Ok(u) => u,
-        Err(_) => {
-            return Ok(fail(
-                component,
-                &session,
-                404,
-                "import_not_found",
-                "import not found",
-            ));
-        }
-    };
-    let job = match istore::get_job(&svc.pool, id)
-        .await
-        .map_err(|_| laravel::abort(500))?
-    {
-        Some(j) => j,
-        None => {
-            return Ok(fail(
-                component,
-                &session,
-                404,
-                "import_not_found",
-                "import not found",
-            ));
-        }
-    };
-    let files = istore::get_files(&svc.pool, id)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let cursor =
-        signed_after(svc, &query).and_then(|(ts, raw)| raw.parse::<Uuid>().ok().map(|u| (ts, u)));
-    let mut errors = istore::list_errors(&svc.pool, id, None, None, None, None, cursor, limit + 1)
-        .await
-        .unwrap_or_default();
-    let errors_more = errors.len() as i64 > limit;
-    if errors_more {
-        errors.truncate(limit as usize);
-    }
-    let errors_next = if errors_more {
-        errors.last().map(|e| {
-            deng::encode_cursor(
-                &svc.config.master_key,
-                e.created_at,
-                &e.error_id.to_string(),
-            )
-        })
-    } else {
-        None
-    };
-    Ok(inertia::render(
-        component,
-        props! {
-            "import" => job_json(&job, Some(&files)),
-            "report" => job.report.clone().unwrap_or(Value::Null),
-            "errors" => json!({
-                "data": errors.iter().map(error_json).collect::<Vec<_>>(),
-                "next_cursor": errors_next,
-            }),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn usage_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let usage = usage_value(svc).await?;
-    Ok(inertia::render(
-        "Dashboard/Usage",
-        props! {
-            "usage" => usage,
-            "limits" => limits_value(),
-            "session" => session_json(&session),
-        },
-    ))
-}
-
-async fn audit_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
-        Ok(s) => s,
-        Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
-    };
-    let query = query_map(&request);
-    let limit = parse_limit(&query);
-    let before_seq = query.get("cursor").and_then(|v| v.parse::<i64>().ok());
-    let parse_ts = |name: &str| {
-        query
-            .get(name)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.with_timezone(&Utc))
-    };
-    let filter = secstore::AuditFilter {
-        event_type: query.get("event_type").cloned(),
-        actor_type: query.get("actor_type").cloned(),
-        subject_type: query.get("subject_type").cloned(),
-        subject_id: query.get("subject_id").cloned(),
-        from: parse_ts("from"),
-        to: parse_ts("to"),
-        before_seq,
-        limit: limit + 1,
-    };
-    let mut rows = secstore::list_audit(&svc.pool, &filter)
-        .await
-        .map_err(|_| laravel::abort(500))?;
-    let has_more = rows.len() as i64 > limit;
-    let next_cursor = if has_more {
-        rows.truncate(limit as usize);
-        rows.last().map(|r| r.seq.to_string())
-    } else {
-        None
-    };
-    Ok(inertia::render(
-        "Dashboard/Audit",
-        props! {
-            "audit" => json!({
-                "data": rows.iter().map(audit_json).collect::<Vec<_>>(),
-                "next_cursor": next_cursor,
-            }),
-            "filters" => json!({
-                "event_type": filter.event_type,
-                "actor_type": filter.actor_type,
-                "subject_type": filter.subject_type,
-                "subject_id": filter.subject_id,
-                "from": query.get("from"),
-                "to": query.get("to"),
-            }),
-            "session" => session_json(&session),
-        },
-    ))
-}
+use governance::{audit_index, privacy_index, usage_index};
+use journeys::{journey_detail, journeys_index};
+use operations::{
+    delivery_logs_index, destinations_index, import_detail, imports_index, sends_index,
+};
+use overview::overview;
+use profiles::{profile_detail, profile_inspector, profiles_index};
+use segments::{segment_builder_edit, segment_builder_new, segment_detail, segments_index};
 
 async fn login_page() -> laravel::Result<Page> {
     Ok(inertia::render("Login", props! {}))
 }
 
+async fn invite_accept_page() -> laravel::Result<Page> {
+    Ok(inertia::render("Dashboard/InviteAccept", props! {}))
+}
+
+/// Shell navigation metadata: real actionable counts, configured channels
+/// and webhook destinations, and worker readiness kept separate from provider
+/// configuration. Unknown reads stay null so the shell hides the badge.
+pub(super) async fn nav_json(request: Request) -> laravel::Result<Response> {
+    let Some(svc) = services().await.ok() else {
+        return Ok(Response::new(Json(json!({"error": "service_unavailable"}))).with_status(503));
+    };
+    if dash_session(&request, svc).await.is_none() {
+        return Ok(Response::new(Json(json!({"error": "unauthorized"}))).with_status(401));
+    }
+    let delivery_actionable =
+        dashstore::status_counts(&svc.pool, dashstore::StatusCountKind::Outbound)
+            .await
+            .ok()
+            .map(|counts| {
+                counts.get("failed").copied().unwrap_or(0)
+                    + counts.get("dead").copied().unwrap_or(0)
+                    + counts.get("cancelled").copied().unwrap_or(0)
+            });
+    let imports_actionable = dashstore::imports_attention_count(&svc.pool).await.ok();
+    let destinations = dstore::list_destinations(&svc.pool, None, None, 50)
+        .await
+        .ok()
+        .map(|rows| {
+            rows.iter()
+                .map(|d| {
+                    json!({
+                        "destination_id": d.destination_id.to_string(),
+                        "name": d.name,
+                        "status": d.status,
+                        "endpoint": safe_endpoint(&d.endpoint_url),
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+    let active_destinations = destinations
+        .as_ref()
+        .map(|rows| rows.iter().filter(|d| d["status"] == "active").count());
+    let env_set = |names: &[&str]| {
+        names.iter().all(|name| {
+            std::env::var(name)
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+    };
+    let ses = (env_set(&["OPENENGAGE_SES_ACCESS_KEY_ID"]) || env_set(&["AWS_ACCESS_KEY_ID"]))
+        && (env_set(&["OPENENGAGE_SES_SECRET_ACCESS_KEY"]) || env_set(&["AWS_SECRET_ACCESS_KEY"]));
+    let twilio = env_set(&[
+        "TWILIO_ACCOUNT_SID",
+        "TWILIO_AUTH_TOKEN",
+        "TWILIO_FROM_NUMBER",
+    ]);
+    let push = env_set(&["OPENENGAGE_FCM_SERVER_KEY"])
+        || env_set(&["OPENENGAGE_APNS_BEARER_TOKEN", "OPENENGAGE_APNS_ENDPOINT"]);
+    let channel = |key: &str, label: &str, configured: bool, detail: &str| {
+        json!({
+            "key": key,
+            "label": label,
+            "status": if configured { "configured" } else { "not_configured" },
+            "detail": detail,
+        })
+    };
+    let readiness = super::ops::readiness().await.snapshot();
+    Ok(Response::new(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "counts": {
+            "delivery_actionable": delivery_actionable,
+            "imports_actionable": imports_actionable,
+        },
+        "worker": readiness.get("status").cloned().unwrap_or(Value::Null),
+        "worker_checks": readiness.get("checks").cloned().unwrap_or(Value::Null),
+        "channels": [
+            channel("email", "Email (SES)", ses, "Provider credentials configured; delivery connectivity is not probed here."),
+            channel("sms", "SMS (Twilio)", twilio, "Provider credentials configured; delivery connectivity is not probed here."),
+            channel("push", "Push (FCM / APNs)", push, "Push provider credentials in the environment; connectivity is not probed here."),
+            channel("in_app", "In-App Messages", true, "Stored in-app messages served over the SDK/API; no external credentials required."),
+            channel(
+                "webhook",
+                "Webhooks",
+                active_destinations.unwrap_or(0) > 0,
+                &match active_destinations {
+                    Some(n) => format!("{n} active destination(s)"),
+                    None => "Destinations could not be read".to_string(),
+                },
+            ),
+        ],
+        "destinations": destinations,
+    }))))
+}
+
+/// Display-only endpoint text: strips userinfo, query strings and fragments.
+pub(super) fn safe_endpoint(raw: &str) -> String {
+    let without_scheme = raw.split_once("://").map(|(_, rest)| rest).unwrap_or(raw);
+    let without_tail = without_scheme.split(['?', '#']).next().unwrap_or_default();
+    let without_userinfo = without_tail
+        .rsplit_once('@')
+        .map(|(_, rest)| rest)
+        .unwrap_or(without_tail);
+    without_userinfo.chars().take(200).collect()
+}
+
 pub fn register(route: &mut Router) {
     route.get("/console/login", login_page);
+    route.get("/invite/accept", invite_accept_page);
     route.get("/", overview);
     route.get("/profiles", profiles_index);
     route.get("/profiles/{user_id}", profile_detail);
     route.get("/segments", segments_index);
+    route.get("/segments/new", segment_builder_new);
     route.get("/segments/{segment_id}", segment_detail);
+    route.get("/segments/{segment_id}/edit", segment_builder_edit);
     route.get("/journeys", journeys_index);
     route.get("/journeys/{journey_id}", journey_detail);
     route.get("/sends", sends_index);
+    route.get("/delivery-logs", delivery_logs_index);
     route.get("/destinations", destinations_index);
     route.get("/privacy", privacy_index);
     route.get("/imports", imports_index);
@@ -1176,15 +674,68 @@ pub fn register(route: &mut Router) {
     route.get("/console/overview", overview);
     route.get("/console/profiles", profiles_index);
     route.get("/console/profiles/{user_id}", profile_detail);
+    route.get("/console/profiles/{user_id}/inspector", profile_inspector);
     route.get("/console/segments", segments_index);
+    route.get("/console/segments/new", segment_builder_new);
     route.get("/console/segments/{segment_id}", segment_detail);
+    route.get("/console/segments/{segment_id}/edit", segment_builder_edit);
     route.get("/console/journeys", journeys_index);
     route.get("/console/journeys/{journey_id}", journey_detail);
     route.get("/console/sends", sends_index);
+    route.get("/console/delivery-logs", delivery_logs_index);
     route.get("/console/destinations", destinations_index);
     route.get("/console/privacy", privacy_index);
     route.get("/console/imports", imports_index);
     route.get("/console/imports/{import_id}", import_detail);
     route.get("/console/settings", usage_index);
     route.get("/console/settings/audit", audit_index);
+    route.get("/console/nav", nav_json);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_preview_uses_allowlist_and_masks_identifiers() {
+        let payload = json!({
+            "event_id": "evt_1",
+            "type": "message.sent",
+            "subject_id": "usr_0123456789abcdef0123456789abcdef",
+            "data": {
+                "user_id": "usr_abcdef0123456789abcdef01234567",
+                "email": "person@example.com",
+                "authorization": "Bearer secret",
+                "nested": {"token": "abc"}
+            },
+            "credentials": {"password": "hunter2"},
+            "webhook_url": "https://user:pass@example.test/hook?token=secret"
+        });
+        let preview = redacted_request_preview(&payload);
+        assert_eq!(preview["available"], true);
+        let fields = &preview["fields"];
+        assert_eq!(fields["subject_id"], "usr_0123…");
+        assert_eq!(fields["data"]["user_id"], "usr_abcd…");
+        assert!(fields["data"].get("email").is_none());
+        assert!(fields["data"].get("authorization").is_none());
+        assert!(fields["data"].get("nested").is_none());
+        assert!(fields.get("credentials").is_none());
+        assert!(fields.get("webhook_url").is_none());
+        let text = preview.to_string();
+        assert!(!text.contains("person@example.com"));
+        assert!(!text.contains("secret"));
+        assert!(!text.contains("hunter2"));
+    }
+
+    #[test]
+    fn safe_endpoint_omits_userinfo_query_and_fragment() {
+        assert_eq!(
+            safe_endpoint("https://user:pass@hooks.example.test/events?token=abc#frag"),
+            "hooks.example.test/events"
+        );
+        assert_eq!(
+            safe_endpoint("http://127.0.0.1:8080/hook?x=1"),
+            "127.0.0.1:8080/hook"
+        );
+    }
 }

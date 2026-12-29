@@ -24,7 +24,7 @@ import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText } from '../../components/forms';
-import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
 import { EmptyState, NextPage, PageHeader, StatusBadge, Ts } from '../../components/shared';
 
 interface Props {
@@ -45,15 +45,41 @@ export default function Journeys({ journeys, filters }: Props) {
     const [name, setName] = React.useState('');
     const [description, setDescription] = React.useState('');
     const [reentry, setReentry] = React.useState('never');
+    const [triggerType, setTriggerType] = React.useState<'api' | 'event'>('api');
+    const [triggerEvent, setTriggerEvent] = React.useState('');
+    const [freqCap, setFreqCap] = React.useState('');
     const [definitionText, setDefinitionText] = React.useState(JOURNEY_DEFINITION_TEMPLATE);
     const [defError, setDefError] = React.useState<string | null>(null);
     const [error, setError] = React.useState<ApiErrorInfo | null>(null);
     const [busy, setBusy] = React.useState(false);
+    const openedFromQuery = React.useRef(false);
+
+    React.useEffect(() => {
+        if (!canManage || openedFromQuery.current) {
+            return;
+        }
+        if (new URLSearchParams(window.location.search).get('create') === '1') {
+            openedFromQuery.current = true;
+            setName('');
+            setDescription('');
+            setReentry('never');
+            setTriggerType('api');
+            setTriggerEvent('');
+            setFreqCap('');
+            setDefinitionText(JOURNEY_DEFINITION_TEMPLATE);
+            setDefError(null);
+            setError(null);
+            setOpen(true);
+        }
+    }, [canManage]);
 
     const openCreate = () => {
         setName('');
         setDescription('');
         setReentry('never');
+        setTriggerType('api');
+        setTriggerEvent('');
+        setFreqCap('');
         setDefinitionText(JOURNEY_DEFINITION_TEMPLATE);
         setDefError(null);
         setError(null);
@@ -63,18 +89,43 @@ export default function Journeys({ journeys, filters }: Props) {
     const submit = async (event: React.FormEvent) => {
         event.preventDefault();
         setError(null);
-        const parsed = parseJsonText(definitionText);
-        if (!parsed.ok) {
-            setDefError(parsed.error);
-            return;
+        // Primary path: build the seed definition from form fields + canvas
+        // editing after creation. Advanced JSON (below) overrides when edited.
+        const trigger: Record<string, unknown> = { type: triggerType };
+        if (triggerType === 'event') {
+            if (!triggerEvent.trim()) {
+                setDefError('Trigger event is required for event journeys.');
+                return;
+            }
+            trigger.event = triggerEvent.trim();
         }
-        if (parsed.value === null || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
-            setDefError('Definition must be a JSON object.');
-            return;
+        if (freqCap) {
+            trigger.frequency_cap = { window: freqCap, max: 1 };
+        }
+        let definition: Record<string, unknown> = {
+            trigger,
+            entry_conditions: null,
+            exit_conditions: [],
+            goals: [],
+            entry_node_id: 'start',
+            nodes: [{ id: 'start', type: 'end', name: 'Exit', outcome: 'completed' }],
+            edges: [],
+        };
+        if (definitionText.trim() !== JOURNEY_DEFINITION_TEMPLATE) {
+            const parsed = parseJsonText(definitionText);
+            if (!parsed.ok) {
+                setDefError(parsed.error);
+                return;
+            }
+            if (parsed.value === null || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
+                setDefError('Definition must be a JSON object.');
+                return;
+            }
+            definition = parsed.value as Record<string, unknown>;
         }
         setDefError(null);
         const body = {
-            ...(parsed.value as Record<string, unknown>),
+            ...definition,
             name: name.trim(),
             description: description.trim() ? description.trim() : null,
             reentry_policy: reentry,
@@ -108,15 +159,29 @@ export default function Journeys({ journeys, filters }: Props) {
             <form method="get" action="/journeys" className="mb-4 flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
                     <Label htmlFor="journeys-status">status</Label>
-                    <NativeSelect id="journeys-status" name="status" defaultValue={filters?.status ?? ''} className="w-40">
-                        <NativeSelectOption value="">All statuses</NativeSelectOption>
-                        <NativeSelectOption value="draft">draft</NativeSelectOption>
-                        <NativeSelectOption value="active">active</NativeSelectOption>
-                        <NativeSelectOption value="paused">paused</NativeSelectOption>
-                        <NativeSelectOption value="archived">archived</NativeSelectOption>
-                    </NativeSelect>
+                    <Select id="journeys-status" name="status" defaultValue={filters?.status ?? ''}
+                        items={{
+                            "": "All statuses",
+                            "draft": "draft",
+                            "active": "active",
+                            "paused": "paused",
+                            "archived": "archived",
+                        }}>
+                        <SelectTrigger className="w-40">
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value="">All statuses</SelectItem>
+                            <SelectItem value="draft">draft</SelectItem>
+                            <SelectItem value="active">active</SelectItem>
+                            <SelectItem value="paused">paused</SelectItem>
+                            <SelectItem value="archived">archived</SelectItem>
+                        </SelectContent>
+                    </Select>
                 </div>
-                <Button type="submit" variant="outline" size="sm">Filter</Button>
+                <Button type="submit" variant="outline" size="sm">
+                    Filter
+                </Button>
             </form>
 
             {journeys.data.length === 0 ? (
@@ -153,10 +218,14 @@ export default function Journeys({ journeys, filters }: Props) {
                                             {journey.name}
                                         </Link>
                                         {journey.description ? (
-                                            <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{journey.description}</p>
+                                            <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
+                                                {journey.description}
+                                            </p>
                                         ) : null}
                                     </TableCell>
-                                    <TableCell><StatusBadge value={journey.status} /></TableCell>
+                                    <TableCell>
+                                        <StatusBadge value={journey.status} />
+                                    </TableCell>
                                     <TableCell>{journey.version}</TableCell>
                                     <TableCell>
                                         {journey.active_version != null ? (
@@ -166,7 +235,9 @@ export default function Journeys({ journeys, filters }: Props) {
                                         )}
                                     </TableCell>
                                     <TableCell>{journey.reentry_policy ?? '—'}</TableCell>
-                                    <TableCell><Ts value={journey.updated_at} /></TableCell>
+                                    <TableCell>
+                                        <Ts value={journey.updated_at} />
+                                    </TableCell>
                                 </TableRow>
                             ))}
                         </TableBody>
@@ -180,36 +251,116 @@ export default function Journeys({ journeys, filters }: Props) {
                     <DialogHeader>
                         <DialogTitle>New journey</DialogTitle>
                         <DialogDescription>
-                            Creates a draft revision. Use the definition JSON for trigger, nodes, edges, entry/exit conditions and goals.
+                            Creates a draft revision with an exit node. Add waits, branches and actions on the canvas,
+                            then validate and publish.
                         </DialogDescription>
                     </DialogHeader>
                     <form onSubmit={submit} className="space-y-4">
                         <Field label="Name" htmlFor="journey-name" error={fieldMessage(error, 'name')}>
-                            <Input id="journey-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} required autoFocus />
-                        </Field>
-                        <Field label="Description (optional)" htmlFor="journey-description" error={fieldMessage(error, 'description')}>
-                            <Input id="journey-description" value={description} onChange={(event) => setDescription(event.target.value)} />
-                        </Field>
-                        <Field label="Re-entry policy" htmlFor="journey-reentry" error={fieldMessage(error, 'reentry_policy')}>
-                            <NativeSelect
-                                id="journey-reentry"
-                                value={reentry}
-                                onChange={(event) => setReentry(event.target.value)}
-                                className="w-full"
-                            >
-                                {REENTRY_OPTIONS.map((option) => (
-                                    <NativeSelectOption key={option.value} value={option.value}>{option.label}</NativeSelectOption>
-                                ))}
-                            </NativeSelect>
+                            <Input
+                                id="journey-name"
+                                value={name}
+                                onChange={(event) => setName(event.target.value)}
+                                maxLength={200}
+                                required
+                                autoFocus
+                            />
                         </Field>
                         <Field
-                            label="Definition (JSON)"
-                            htmlFor="journey-definition"
-                            hint="Fields: trigger, entry_conditions, exit_conditions, goals, entry_node_id, nodes, edges."
-                            error={defError ?? fieldMessage(error, 'trigger')}
+                            label="Description (optional)"
+                            htmlFor="journey-description"
+                            error={fieldMessage(error, 'description')}
                         >
-                            <JsonEditor id="journey-definition" value={definitionText} onChange={setDefinitionText} rows={14} />
+                            <Input
+                                id="journey-description"
+                                value={description}
+                                onChange={(event) => setDescription(event.target.value)}
+                            />
                         </Field>
+                        <Field
+                            label="Re-entry policy"
+                            htmlFor="journey-reentry"
+                            error={fieldMessage(error, 'reentry_policy')}
+                        >
+                            <Select id="journey-reentry" value={reentry} onValueChange={(value) => setReentry(value ?? '')}
+                                items={Object.fromEntries(REENTRY_OPTIONS.map((option) => [option.value, option.label]))}>
+                                <SelectTrigger className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {REENTRY_OPTIONS.map((option) => (
+                                        <SelectItem key={option.value} value={option.value}>
+                                            {option.label}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </Field>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <Field label="Trigger type" htmlFor="journey-trigger-type" error={fieldMessage(error, 'trigger')}>
+                                <Select id="journey-trigger-type" value={triggerType} onValueChange={(value) => setTriggerType(value === 'event' ? 'event' : 'api')}
+                                    items={{
+                                        "api": "API trigger (call the trigger endpoint)",
+                                        "event": "Profile event",
+                                    }}>
+                                    <SelectTrigger className="w-full">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="api">API trigger (call the trigger endpoint)</SelectItem>
+                                        <SelectItem value="event">Profile event</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </Field>
+                            <Field label="Frequency cap" htmlFor="journey-freq-cap" error={fieldMessage(error, 'trigger.frequency_cap')} hint="Enforced atomically per profile.">
+                                <Select id="journey-freq-cap" value={freqCap} onValueChange={(value) => setFreqCap(value ?? '')}
+                                    items={{
+                                        "": "No timed entry cap",
+                                        "24h": "Max 1 entry per 24 hours",
+                                        "7d": "Max 1 entry per 7 days",
+                                    }}>
+                                    <SelectTrigger className="w-full">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="">No timed entry cap</SelectItem>
+                                        <SelectItem value="24h">Max 1 entry per 24 hours</SelectItem>
+                                        <SelectItem value="7d">Max 1 entry per 7 days</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </Field>
+                        </div>
+                        {triggerType === 'event' ? (
+                            <Field label="Trigger event" htmlFor="journey-trigger-event" error={defError}>
+                                <Input
+                                    id="journey-trigger-event"
+                                    value={triggerEvent}
+                                    onChange={(event) => setTriggerEvent(event.target.value)}
+                                    placeholder="checkout.started"
+                                    className="font-mono text-xs"
+                                    required
+                                />
+                            </Field>
+                        ) : null}
+                        <details className="text-[12px] text-muted-foreground">
+                            <summary className="cursor-pointer select-none font-medium text-foreground">
+                                Advanced definition JSON (optional override)
+                            </summary>
+                            <div className="mt-2">
+                                <JsonEditor
+                                    id="journey-definition"
+                                    value={definitionText}
+                                    onChange={setDefinitionText}
+                                    rows={8}
+                                    error={defError}
+                                    ariaLabel="Journey definition JSON"
+                                />
+                                <p className="mt-1">
+                                    Editing this replaces the form-built seed definition. Fields: trigger,
+                                    entry_conditions, exit_conditions, goals, entry_node_id, nodes, edges.
+                                </p>
+                            </div>
+                        </details>
                         <ProblemAlert error={error} />
                         <DialogFooter>
                             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>

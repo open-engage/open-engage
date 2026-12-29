@@ -24,7 +24,7 @@ import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs';
 import { Field, JsonEditor, ProblemAlert, fieldMessage, parseJsonText } from '../../components/forms';
-import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
 import { Textarea } from '../../components/ui/textarea';
 import { EmptyState, JsonView, NextPage, PageHeader, ShortId, StatusBadge, Ts } from '../../components/shared';
 
@@ -138,15 +138,15 @@ function TemplateFormDialog({
                             <Input id="tpl-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} required />
                         </Field>
                         <Field label="Channel" htmlFor="tpl-channel" error={fieldMessage(error, 'channel')}>
-                            <NativeSelect
-                                id="tpl-channel"
-                                value={channel}
-                                onChange={(event) => setChannel(event.target.value === 'sms' ? 'sms' : 'email')}
-                                className="w-full"
-                            >
-                                <NativeSelectOption value="email">email</NativeSelectOption>
-                                <NativeSelectOption value="sms">sms</NativeSelectOption>
-                            </NativeSelect>
+                            <Select id="tpl-channel" value={channel} onValueChange={(value) => setChannel(value === 'sms' ? 'sms' : 'email')}>
+                                <SelectTrigger className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="email">email</SelectItem>
+                                    <SelectItem value="sms">sms</SelectItem>
+                                </SelectContent>
+                            </Select>
                         </Field>
                     </div>
                     {channel === 'email' ? (
@@ -365,20 +365,36 @@ export default function Sends({ sends, filters }: Props) {
                         </div>
                         <div className="space-y-1.5">
                             <Label htmlFor="sends-status">status</Label>
-                            <NativeSelect id="sends-status" name="status" defaultValue={filters?.status ?? ''} className="w-44">
-                                <NativeSelectOption value="">All statuses</NativeSelectOption>
-                                {LEDGER_STATUSES.map((status) => (
-                                    <NativeSelectOption key={status} value={status}>{status}</NativeSelectOption>
-                                ))}
-                            </NativeSelect>
+                            <Select id="sends-status" name="status" defaultValue={filters?.status ?? ''}
+                                items={{ "": 'All statuses' }}>
+                                <SelectTrigger className="w-44">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="">All statuses</SelectItem>
+                                    {LEDGER_STATUSES.map((status) => (
+                                        <SelectItem key={status} value={status}>{status}</SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
                         </div>
                         <div className="space-y-1.5">
                             <Label htmlFor="sends-channel">channel</Label>
-                            <NativeSelect id="sends-channel" name="channel" defaultValue={filters?.channel ?? ''} className="w-40">
-                                <NativeSelectOption value="">All channels</NativeSelectOption>
-                                <NativeSelectOption value="email">email</NativeSelectOption>
-                                <NativeSelectOption value="sms">sms</NativeSelectOption>
-                            </NativeSelect>
+                            <Select id="sends-channel" name="channel" defaultValue={filters?.channel ?? ''}
+                                items={{
+                                    "": "All channels",
+                                    "email": "email",
+                                    "sms": "sms",
+                                }}>
+                                <SelectTrigger className="w-40">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="">All channels</SelectItem>
+                                    <SelectItem value="email">email</SelectItem>
+                                    <SelectItem value="sms">sms</SelectItem>
+                                </SelectContent>
+                            </Select>
                         </div>
                         <div className="space-y-1">
                             <Label htmlFor="sends-journey">journey_id</Label>
@@ -574,27 +590,35 @@ export default function Sends({ sends, filters }: Props) {
                             />
                         </Field>
                         <Field label="Template" htmlFor="send-template" error={fieldMessage(sendError, 'template_id')}>
-                            <NativeSelect
-                                id="send-template"
-                                value={sendTemplateId}
-                                onChange={(event) => {
-                                    const id = event.target.value;
-                                    setSendTemplateId(id);
+                            <Select id="send-template" value={sendTemplateId} onValueChange={(value) => {
+                                    const id = value;
+                                    setSendTemplateId(id ?? '');
                                     const found = templates?.find((t) => t.template_id === id);
                                     if (found) {
                                         setSendChannel(found.channel === 'sms' ? 'sms' : 'email');
                                     }
-                                }}
-                                className="w-full"
-                                required
-                            >
-                                <NativeSelectOption value="">Select a template…</NativeSelectOption>
-                                {(templates ?? []).map((template) => (
-                                    <NativeSelectOption key={template.template_id} value={template.template_id}>
-                                        {template.name} ({template.channel}{template.subject ? ` — ${template.subject}` : ''})
-                                    </NativeSelectOption>
-                                ))}
-                            </NativeSelect>
+                                }} required
+                                items={{
+                                    "": 'Select a template…',
+                                    ...Object.fromEntries(
+                                        (templates ?? []).map((template) => [
+                                            template.template_id,
+                                            `${template.name} (${template.channel}${template.subject ? ` — ${template.subject}` : ''})`,
+                                        ]),
+                                    ),
+                                }}>
+                                <SelectTrigger className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="">Select a template…</SelectItem>
+                                    {(templates ?? []).map((template) => (
+                                        <SelectItem key={template.template_id} value={template.template_id}>
+                                            {template.name} ({template.channel}{template.subject ? ` — ${template.subject}` : ''})
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
                         </Field>
                         {selectedSendTemplate ? (
                             <p className="text-xs text-muted-foreground">
@@ -608,15 +632,15 @@ export default function Sends({ sends, filters }: Props) {
                             error={fieldMessage(sendError, 'channel')}
                             hint={selectedSendTemplate ? 'Must match the template channel.' : undefined}
                         >
-                            <NativeSelect
-                                id="send-channel"
-                                value={sendChannel}
-                                onChange={(event) => setSendChannel(event.target.value === 'sms' ? 'sms' : 'email')}
-                                className="w-full"
-                            >
-                                <NativeSelectOption value="email">email</NativeSelectOption>
-                                <NativeSelectOption value="sms">sms</NativeSelectOption>
-                            </NativeSelect>
+                            <Select id="send-channel" value={sendChannel} onValueChange={(value) => setSendChannel(value === 'sms' ? 'sms' : 'email')}>
+                                <SelectTrigger className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="email">email</SelectItem>
+                                    <SelectItem value="sms">sms</SelectItem>
+                                </SelectContent>
+                            </Select>
                         </Field>
                         <Field label="Template data (JSON object)" htmlFor="send-data" error={sendDataError ?? fieldMessage(sendError, 'data')}>
                             <JsonEditor id="send-data" value={sendDataText} onChange={setSendDataText} rows={5} />

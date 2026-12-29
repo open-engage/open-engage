@@ -36,7 +36,7 @@ fn map_storage(e: StorageError) -> EngineError {
         StorageError::Conflict(m) => EngineError::Conflict(m),
         StorageError::NotFound(m) => EngineError::NotFound(m),
         StorageError::Invalid(m) => EngineError::InvalidInput(m),
-        StorageError::Db(e) => EngineError::Storage(e.to_string()),
+        StorageError::Db(e) => EngineError::Database(e),
     }
 }
 
@@ -71,9 +71,54 @@ pub async fn create_user(
     password: &str,
     role: &str,
 ) -> Result<Uuid> {
+    create_user_with_actor(
+        pool,
+        email,
+        display_name,
+        password,
+        role,
+        "system",
+        Some("cli"),
+    )
+    .await
+}
+
+/// Owner-console variant of [`create_user`] that attributes the audit entry
+/// to the signed-in operator (`user:<id>`).
+pub async fn create_user_by(
+    pool: &PgPool,
+    email: &str,
+    display_name: Option<&str>,
+    password: &str,
+    role: &str,
+    actor: &str,
+) -> Result<Uuid> {
+    create_user_with_actor(
+        pool,
+        email,
+        display_name,
+        password,
+        role,
+        "user",
+        Some(actor),
+    )
+    .await
+}
+
+async fn create_user_with_actor(
+    pool: &PgPool,
+    email: &str,
+    display_name: Option<&str>,
+    password: &str,
+    role: &str,
+    actor_type: &str,
+    actor_id: Option<&str>,
+) -> Result<Uuid> {
     let email = normalize_email(email)?;
     let role = Role::parse(role).ok_or_else(|| {
-        EngineError::InvalidInput("role must be one of: owner, admin, member".to_string())
+        EngineError::InvalidInput(
+            "role must be one of: owner, admin, growth, analyst, member".to_string(),
+        )
     })?;
     let display_name = display_name.map(str::trim).filter(|d| !d.is_empty());
     if display_name.is_some_and(|d| d.chars().count() > 200) {
@@ -90,8 +135,8 @@ pub async fn create_user(
         pool,
         secstore::NewAudit {
             event_type: "user.created".to_string(),
-            actor_type: "system".to_string(),
-            actor_id: Some("cli".to_string()),
+            actor_type: actor_type.to_string(),
+            actor_id: actor_id.map(str::to_string),
             subject_type: Some("user".to_string()),
             subject_id: Some(user_id.to_string()),
             payload: serde_json::json!({"role": role.as_str()}),
@@ -103,8 +148,25 @@ pub async fn create_user(
 
 /// Change a user's role. Demoting the last owner is a conflict.
 pub async fn set_role(pool: &PgPool, user_id: Uuid, role: &str) -> Result<()> {
+    set_role_with_actor(pool, user_id, role, "system", Some("cli")).await
+}
+
+/// Owner-console variant of [`set_role`] attributed to the signed-in operator.
+pub async fn set_role_by(pool: &PgPool, user_id: Uuid, role: &str, actor: &str) -> Result<()> {
+    set_role_with_actor(pool, user_id, role, "user", Some(actor)).await
+}
+
+async fn set_role_with_actor(
+    pool: &PgPool,
+    user_id: Uuid,
+    role: &str,
+    actor_type: &str,
+    actor_id: Option<&str>,
+) -> Result<()> {
     let new_role = Role::parse(role).ok_or_else(|| {
-        EngineError::InvalidInput("role must be one of: owner, admin, member".to_string())
+        EngineError::InvalidInput(
+            "role must be one of: owner, admin, growth, analyst, member".to_string(),
+        )
     })?;
     let mut tx = pool.begin().await?;
     let current = store::lock_user_with_role(&mut tx, user_id)
@@ -125,8 +187,8 @@ pub async fn set_role(pool: &PgPool, user_id: Uuid, role: &str) -> Result<()> {
         &mut tx,
         &secstore::NewAudit {
             event_type: "user.role_changed".to_string(),
-            actor_type: "system".to_string(),
-            actor_id: Some("cli".to_string()),
+            actor_type: actor_type.to_string(),
+            actor_id: actor_id.map(str::to_string),
             subject_type: Some("user".to_string()),
             subject_id: Some(user_id.to_string()),
             payload: serde_json::json!({"from": previous, "to": new_role.as_str()}),
@@ -139,26 +201,66 @@ pub async fn set_role(pool: &PgPool, user_id: Uuid, role: &str) -> Result<()> {
 
 /// Disable a console user. Disabling the last owner is a conflict.
 pub async fn disable_user(pool: &PgPool, user_id: Uuid) -> Result<()> {
+    set_user_status_with_actor(
+        pool,
+        user_id,
+        "disabled",
+        "user.disabled",
+        "system",
+        Some("cli"),
+    )
+    .await
+}
+
+/// Owner-console variant of [`disable_user`] attributed to the operator.
+pub async fn disable_user_by(pool: &PgPool, user_id: Uuid, actor: &str) -> Result<()> {
+    set_user_status_with_actor(
+        pool,
+        user_id,
+        "disabled",
+        "user.disabled",
+        "user",
+        Some(actor),
+    )
+    .await
+}
+
+/// Re-enable a disabled console user (owner console lifecycle action).
+pub async fn enable_user_by(pool: &PgPool, user_id: Uuid, actor: &str) -> Result<()> {
+    set_user_status_with_actor(pool, user_id, "active", "user.enabled", "user", Some(actor)).await
+}
+
+async fn set_user_status_with_actor(
+    pool: &PgPool,
+    user_id: Uuid,
+    status: &str,
+    event_type: &str,
+    actor_type: &str,
+    actor_id: Option<&str>,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
     let current = store::lock_user_with_role(&mut tx, user_id)
         .await
         .map_err(map_storage)?
         .ok_or_else(|| EngineError::NotFound("user_not_found".to_string()))?;
-    if current.1.as_deref() == Some("owner") {
+    if status == "disabled" && current.1.as_deref() == Some("owner") {
         let owners = store::owner_count(&mut tx).await.map_err(map_storage)?;
         if owners <= 1 {
             return Err(EngineError::Conflict("last_owner".to_string()));
         }
     }
-    store::set_user_status(&mut tx, user_id, "disabled")
+    if !store::set_user_status(&mut tx, user_id, status)
         .await
-        .map_err(map_storage)?;
+        .map_err(map_storage)?
+    {
+        return Err(EngineError::NotFound("user_not_found".to_string()));
+    }
     let _ = crate::security::record_audit_conn(
         &mut tx,
         &secstore::NewAudit {
-            event_type: "user.disabled".to_string(),
-            actor_type: "system".to_string(),
-            actor_id: Some("cli".to_string()),
+            event_type: event_type.to_string(),
+            actor_type: actor_type.to_string(),
+            actor_id: actor_id.map(str::to_string),
             subject_type: Some("user".to_string()),
             subject_id: Some(user_id.to_string()),
             payload: serde_json::json!({}),
@@ -226,6 +328,29 @@ pub async fn create_api_key(
     creator_id: Uuid,
     ttl_days: Option<i64>,
 ) -> Result<CreatedApiKey> {
+    create_api_key_with_actor(pool, name, scopes, creator_id, ttl_days, None).await
+}
+
+/// Owner-console variant of [`create_api_key`] attributed to the operator.
+pub async fn create_api_key_by(
+    pool: &PgPool,
+    name: &str,
+    scopes: &[String],
+    creator_id: Uuid,
+    ttl_days: Option<i64>,
+    actor: &str,
+) -> Result<CreatedApiKey> {
+    create_api_key_with_actor(pool, name, scopes, creator_id, ttl_days, Some(actor)).await
+}
+
+async fn create_api_key_with_actor(
+    pool: &PgPool,
+    name: &str,
+    scopes: &[String],
+    creator_id: Uuid,
+    ttl_days: Option<i64>,
+    actor: Option<&str>,
+) -> Result<CreatedApiKey> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 200 {
         return Err(EngineError::InvalidInput(
@@ -286,7 +411,11 @@ pub async fn create_api_key(
         secstore::NewAudit {
             event_type: "api_key.created".to_string(),
             actor_type: "user".to_string(),
-            actor_id: Some(creator_id.to_string()),
+            actor_id: Some(
+                actor
+                    .map(str::to_string)
+                    .unwrap_or_else(|| creator_id.to_string()),
+            ),
             subject_type: Some("api_key".to_string()),
             subject_id: Some(api_key_id.to_string()),
             payload: serde_json::json!({
@@ -312,6 +441,25 @@ pub async fn rotate_api_key(
     pool: &PgPool,
     api_key_id: Uuid,
     grace_hours: Option<i64>,
+) -> Result<CreatedApiKey> {
+    rotate_api_key_with_actor(pool, api_key_id, grace_hours, None).await
+}
+
+/// Owner-console variant of [`rotate_api_key`] attributed to the operator.
+pub async fn rotate_api_key_by(
+    pool: &PgPool,
+    api_key_id: Uuid,
+    grace_hours: Option<i64>,
+    actor: &str,
+) -> Result<CreatedApiKey> {
+    rotate_api_key_with_actor(pool, api_key_id, grace_hours, Some(actor)).await
+}
+
+async fn rotate_api_key_with_actor(
+    pool: &PgPool,
+    api_key_id: Uuid,
+    grace_hours: Option<i64>,
+    actor: Option<&str>,
 ) -> Result<CreatedApiKey> {
     let old = store::get_api_key(pool, api_key_id)
         .await
@@ -356,7 +504,11 @@ pub async fn rotate_api_key(
         secstore::NewAudit {
             event_type: "api_key.rotated".to_string(),
             actor_type: "user".to_string(),
-            actor_id: Some(creator.to_string()),
+            actor_id: Some(
+                actor
+                    .map(str::to_string)
+                    .unwrap_or_else(|| creator.to_string()),
+            ),
             subject_type: Some("api_key".to_string()),
             subject_id: Some(new_id.to_string()),
             payload: serde_json::json!({
@@ -380,6 +532,19 @@ pub async fn rotate_api_key(
 
 /// Revoke a key immediately. Returns false when it was already revoked.
 pub async fn revoke_api_key(pool: &PgPool, api_key_id: Uuid) -> Result<bool> {
+    revoke_api_key_with_actor(pool, api_key_id, None).await
+}
+
+/// Owner-console variant of [`revoke_api_key`] attributed to the operator.
+pub async fn revoke_api_key_by(pool: &PgPool, api_key_id: Uuid, actor: &str) -> Result<bool> {
+    revoke_api_key_with_actor(pool, api_key_id, Some(actor)).await
+}
+
+async fn revoke_api_key_with_actor(
+    pool: &PgPool,
+    api_key_id: Uuid,
+    actor: Option<&str>,
+) -> Result<bool> {
     let key = store::get_api_key(pool, api_key_id)
         .await
         .map_err(map_storage)?
@@ -393,7 +558,9 @@ pub async fn revoke_api_key(pool: &PgPool, api_key_id: Uuid) -> Result<bool> {
             secstore::NewAudit {
                 event_type: "api_key.revoked".to_string(),
                 actor_type: "user".to_string(),
-                actor_id: key.created_by.map(|c| c.to_string()),
+                actor_id: actor
+                    .map(str::to_string)
+                    .or_else(|| key.created_by.map(|c| c.to_string())),
                 subject_type: Some("api_key".to_string()),
                 subject_id: Some(api_key_id.to_string()),
                 payload: serde_json::json!({
@@ -436,9 +603,7 @@ mod tests {
 
     #[tokio::test]
     async fn user_role_and_last_owner_guard() -> BoxErr {
-        let Some(db) = TestDb::fresh().await? else {
-            return Ok(());
-        };
+        let db = TestDb::fresh().await?;
         let owner_id = owner(&db.pool).await;
         // Duplicate email is a conflict (case-insensitive normalisation).
         assert!(matches!(
@@ -485,15 +650,13 @@ mod tests {
         let audit = crate::security::verify_audit(&db.pool).await.unwrap();
         assert!(audit.ok);
         assert!(audit.checked >= 5);
-        db.teardown().await;
+        db.teardown().await?;
         Ok(())
     }
 
     #[tokio::test]
     async fn api_key_lifecycle_and_scope_ceiling() -> BoxErr {
-        let Some(db) = TestDb::fresh().await? else {
-            return Ok(());
-        };
+        let db = TestDb::fresh().await?;
         let owner_id = owner(&db.pool).await;
         // Member ceiling: admin scope is rejected; ingest+read allowed.
         let member_id = create_user(
@@ -579,7 +742,102 @@ mod tests {
         .await?;
         assert_eq!((created, rotated_n, revoked, leaked), (2, 1, 1, 0));
         assert_eq!(list_api_keys(&db.pool).await?.len(), 3);
-        db.teardown().await;
+        db.teardown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn console_actor_lifecycle_and_enable() -> BoxErr {
+        let db = TestDb::fresh().await?;
+        let owner_id = owner(&db.pool).await;
+        let actor = format!("user:{owner_id}");
+        let member_id = create_user_by(
+            &db.pool,
+            "ui-member@example.com",
+            Some("UI Member"),
+            "member password long",
+            "member",
+            &actor,
+        )
+        .await?;
+        let created: (String, Option<String>, String) = sqlx::query_as(
+            "SELECT actor_type, actor_id, payload::text FROM app.audit_log \
+             WHERE event_type='user.created' AND subject_id=$1",
+        )
+        .bind(member_id.to_string())
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(created.0, "user");
+        assert_eq!(created.1.as_deref(), Some(actor.as_str()));
+        assert!(created.2.contains("member"));
+
+        set_role_by(&db.pool, member_id, "admin", &actor).await?;
+        let (_, role) = store::user_with_role(&db.pool, member_id).await?.unwrap();
+        assert_eq!(role.as_deref(), Some("admin"));
+
+        disable_user_by(&db.pool, member_id, &actor).await?;
+        let disabled = secstore::find_console_user(&db.pool, member_id)
+            .await?
+            .unwrap();
+        assert_eq!(disabled.status, "disabled");
+
+        enable_user_by(&db.pool, member_id, &actor).await?;
+        let enabled = secstore::find_console_user(&db.pool, member_id)
+            .await?
+            .unwrap();
+        assert_eq!(enabled.status, "active");
+
+        let events: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT event_type, actor_type, actor_id FROM app.audit_log \
+             WHERE subject_id=$1 ORDER BY seq",
+        )
+        .bind(member_id.to_string())
+        .fetch_all(&db.pool)
+        .await?;
+        let names: Vec<&str> = events.iter().map(|(event, _, _)| event.as_str()).collect();
+        assert!(names.contains(&"user.role_changed"));
+        assert!(names.contains(&"user.disabled"));
+        assert!(names.contains(&"user.enabled"));
+        for (_, actor_type, actor_id) in &events {
+            assert_eq!(actor_type, "user");
+            assert_eq!(actor_id.as_deref(), Some(actor.as_str()));
+        }
+        assert!(crate::security::verify_audit(&db.pool).await?.ok);
+        db.teardown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn console_actor_api_key_audit() -> BoxErr {
+        let db = TestDb::fresh().await?;
+        let owner_id = owner(&db.pool).await;
+        let actor = format!("user:{owner_id}");
+        let created = create_api_key_by(
+            &db.pool,
+            "ui-key",
+            &["read".into(), "admin".into()],
+            owner_id,
+            Some(30),
+            &actor,
+        )
+        .await?;
+        let rotated = rotate_api_key_by(&db.pool, created.api_key_id, Some(2), &actor).await?;
+        assert!(revoke_api_key_by(&db.pool, created.api_key_id, &actor).await?);
+        assert_ne!(rotated.api_key_id, created.api_key_id);
+
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT event_type, actor_type, actor_id FROM app.audit_log \
+             WHERE event_type IN ('api_key.created','api_key.rotated','api_key.revoked') \
+             ORDER BY seq",
+        )
+        .fetch_all(&db.pool)
+        .await?;
+        assert_eq!(rows.len(), 3);
+        for (_, actor_type, actor_id) in rows {
+            assert_eq!(actor_type, "user");
+            assert_eq!(actor_id.as_deref(), Some(actor.as_str()));
+        }
+        db.teardown().await?;
         Ok(())
     }
 }

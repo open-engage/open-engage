@@ -230,7 +230,9 @@ async fn put_journey(Params(params): Params<JourneyPath>, request: Request) -> R
         let svc = services().await.map_err(|_| pd_internal())?;
         let _ = load_journey(&svc.pool, id).await?;
         let (name, reentry, definition) = validate_body_name(&body)?;
-        check_valid(&svc.pool, &definition, &reentry).await?;
+        // PUT is the draft-save path: incomplete graphs persist as revisions
+        // with validation problems surfaced by the validate/activate routes
+        // instead of rejecting intermediate work. Activation re-validates.
         let created_by = principal.actor.clone();
         let journey = store::insert_revision(
             &svc.pool,
@@ -297,6 +299,21 @@ async fn activate_journey(Params(params): Params<JourneyPath>, request: Request)
             .get("version")
             .and_then(Value::as_i64)
             .unwrap_or(i64::from(journey.version)) as i32;
+        if version != journey.version {
+            return Err(pd_problem(
+                409,
+                "journey_version_conflict",
+                "Conflict",
+                "journey has a newer revision; validate and publish the current version",
+            ));
+        }
+        if journey.status == "active" && journey.active_version == Some(version) {
+            return Ok(json_resp_location(
+                200,
+                eng::journey_to_json(&journey),
+                None,
+            ));
+        }
         let target = store::get_journey_version(&svc.pool, id, version)
             .await
             .map_err(|_| pd_internal())?

@@ -29,18 +29,23 @@ data class BatchBodyResult(
 object Transport {
     const val TIMEOUT_MS = 10_000
 
-    fun postJson(apiHost: String, path: String, bodyJson: String, writeKey: String): RawResponse {
+    fun postJson(apiHost: String, path: String, bodyJson: String, writeKey: String): RawResponse =
+        requestJson(apiHost, "POST", path, bodyJson, writeKey)
+
+    fun requestJson(apiHost: String, method: String, path: String, bodyJson: String?, writeKey: String): RawResponse {
         val conn = (URL(apiHost.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
+            requestMethod = method.uppercase()
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
-            doOutput = true
+            doOutput = bodyJson != null
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Authorization", "Bearer $writeKey")
             instanceFollowRedirects = false
         }
         try {
-            conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            if (bodyJson != null) {
+                conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            }
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
@@ -55,7 +60,13 @@ object Transport {
         if (text.isBlank()) return null
         return try {
             val obj = JSONObject(text)
-            if (!obj.has("accepted") && !obj.has("received")) return null
+            val received = obj.opt("received") as? Int ?: return null
+            val accepted = obj.opt("accepted") as? Int ?: return null
+            val duplicates = obj.opt("duplicates") as? Int ?: return null
+            val rejected = obj.opt("rejected") as? Int ?: return null
+            if (accepted < 0 || duplicates < 0 || rejected < 0 ||
+                accepted.toLong() + duplicates + rejected != received.toLong()
+            ) return null
             val errors = mutableListOf<BatchErrorEntry>()
             val arr: JSONArray = obj.optJSONArray("errors") ?: JSONArray()
             for (i in 0 until arr.length()) {
@@ -72,10 +83,10 @@ object Transport {
             }
             BatchBodyResult(
                 requestId = obj.optString("request_id"),
-                received = obj.optInt("received", 0),
-                accepted = obj.optInt("accepted", 0),
-                duplicates = obj.optInt("duplicates", 0),
-                rejected = obj.optInt("rejected", 0),
+                received = received,
+                accepted = accepted,
+                duplicates = duplicates,
+                rejected = rejected,
                 errors = errors,
             )
         } catch (t: Throwable) {

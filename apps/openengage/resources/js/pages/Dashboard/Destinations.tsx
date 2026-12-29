@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { Head, router } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 import { PencilSimpleIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react';
 import { toast } from '../../lib/toast';
 
@@ -20,14 +20,23 @@ import {
     DialogTitle,
 } from '../../components/ui/dialog';
 import { Input } from '../../components/ui/input';
-import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
 import { Checkbox } from '../../components/ui/checkbox';
 import { Field as FieldRoot, FieldLabel } from '../../components/ui/field';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { ConfirmDialog } from '../../components/confirm-dialog';
 import { Field, ProblemAlert, fieldMessage } from '../../components/forms';
-import { CopyButton, EmptyState, JsonView, NextPage, PageHeader, ShortId, StatusBadge, Ts } from '../../components/shared';
+import {
+    CopyButton,
+    EmptyState,
+    JsonView,
+    NextPage,
+    PageHeader,
+    ShortId,
+    StatusBadge,
+    Ts,
+} from '../../components/shared';
 
 interface Props {
     destinations: PageList<Destination>;
@@ -204,9 +213,8 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             if (result.ok && result.data) {
                 const status = result.data.http_status;
                 const delivered = result.data.delivered;
-                toast.success(
-                    delivered ? 'Test delivery succeeded.' : `Test request sent (HTTP ${String(status ?? '—')}).`,
-                );
+                const statusLabel = typeof status === 'number' || typeof status === 'string' ? String(status) : '—';
+                toast.success(delivered ? 'Test delivery succeeded.' : `Test request sent (HTTP ${statusLabel}).`);
                 router.reload();
             }
             return;
@@ -253,7 +261,9 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             setReplayTarget(null);
             router.reload();
         } else {
-            setDialogError(result.error?.detail ?? 'Replay was not accepted. The delivery may no longer be replayable.');
+            setDialogError(
+                result.error?.detail ?? 'Replay was not accepted. The delivery may no longer be replayable.',
+            );
         }
     };
 
@@ -264,6 +274,9 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                 title="Destinations"
                 description="Outbound webhook endpoints with SSRF protection and signed payloads."
             >
+                <Button variant="outline" size="sm" render={<Link href="/delivery-logs" />}>
+                    Delivery logs
+                </Button>
                 {canManage ? (
                     <Button type="button" onClick={openCreate}>
                         <PlusIcon data-icon="inline-start" aria-hidden="true" /> New destination
@@ -274,13 +287,25 @@ export default function Destinations({ destinations, deliveries_by_destination, 
             <form method="get" action="/destinations" className="mb-4 flex flex-wrap items-end gap-3">
                 <div className="space-y-1">
                     <Label htmlFor="destinations-status">status</Label>
-                    <NativeSelect id="destinations-status" name="status" defaultValue={filters?.status ?? ''} className="w-40">
-                        <NativeSelectOption value="">All statuses</NativeSelectOption>
-                        <NativeSelectOption value="active">active</NativeSelectOption>
-                        <NativeSelectOption value="disabled">disabled</NativeSelectOption>
-                    </NativeSelect>
+                    <Select id="destinations-status" name="status" defaultValue={filters?.status ?? ''}
+                        items={{
+                            "": "All statuses",
+                            "active": "active",
+                            "disabled": "disabled",
+                        }}>
+                        <SelectTrigger className="w-40">
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value="">All statuses</SelectItem>
+                            <SelectItem value="active">active</SelectItem>
+                            <SelectItem value="disabled">disabled</SelectItem>
+                        </SelectContent>
+                    </Select>
                 </div>
-                <Button type="submit" variant="outline" size="sm">Filter</Button>
+                <Button type="submit" variant="outline" size="sm">
+                    Filter
+                </Button>
             </form>
 
             {destinations.data.length === 0 ? (
@@ -312,14 +337,37 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                                 <StatusBadge value={destination.status} />
                                                 {canManage ? (
                                                     <>
-                                                        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void destinationAction(destination, 'test')}>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            disabled={busy}
+                                                            onClick={() => void destinationAction(destination, 'test')}
+                                                        >
                                                             Test
                                                         </Button>
-                                                        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void destinationAction(destination, 'toggle')}>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            disabled={busy}
+                                                            onClick={() =>
+                                                                void destinationAction(destination, 'toggle')
+                                                            }
+                                                        >
                                                             {destination.status === 'active' ? 'Disable' : 'Enable'}
                                                         </Button>
-                                                        <Button type="button" size="sm" variant="outline" onClick={() => openEdit(destination)}>
-                                                            <PencilSimpleIcon data-icon="inline-start" aria-hidden="true" /> Edit
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            onClick={() => openEdit(destination)}
+                                                        >
+                                                            <PencilSimpleIcon
+                                                                data-icon="inline-start"
+                                                                aria-hidden="true"
+                                                            />{' '}
+                                                            Edit
                                                         </Button>
                                                         <Button
                                                             type="button"
@@ -331,7 +379,8 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                                                 setDeleteTarget(destination);
                                                             }}
                                                         >
-                                                            <TrashIcon data-icon="inline-start" aria-hidden="true" /> Delete
+                                                            <TrashIcon data-icon="inline-start" aria-hidden="true" />{' '}
+                                                            Delete
                                                         </Button>
                                                     </>
                                                 ) : null}
@@ -342,11 +391,17 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                         <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-4">
                                             <div>
                                                 <dt className="text-muted-foreground">destination_id</dt>
-                                                <dd><ShortId value={destination.destination_id} /></dd>
+                                                <dd>
+                                                    <ShortId value={destination.destination_id} />
+                                                </dd>
                                             </div>
                                             <div>
                                                 <dt className="text-muted-foreground">event_types</dt>
-                                                <dd>{destination.event_types && destination.event_types.length > 0 ? destination.event_types.join(', ') : 'All events'}</dd>
+                                                <dd>
+                                                    {destination.event_types && destination.event_types.length > 0
+                                                        ? destination.event_types.join(', ')
+                                                        : 'All events'}
+                                                </dd>
                                             </div>
                                             <div>
                                                 <dt className="text-muted-foreground">concurrency_limit</dt>
@@ -362,11 +417,17 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                             </div>
                                             <div>
                                                 <dt className="text-muted-foreground">signing_secret_prefix</dt>
-                                                <dd className="font-mono text-xs">{destination.signing_secret_prefix ? `whsec_…${destination.signing_secret_prefix}` : '—'}</dd>
+                                                <dd className="font-mono text-xs">
+                                                    {destination.signing_secret_prefix
+                                                        ? `whsec_…${destination.signing_secret_prefix}`
+                                                        : '—'}
+                                                </dd>
                                             </div>
                                             <div>
                                                 <dt className="text-muted-foreground">last_tested_at</dt>
-                                                <dd><Ts value={destination.last_tested_at} /></dd>
+                                                <dd>
+                                                    <Ts value={destination.last_tested_at} />
+                                                </dd>
                                             </div>
                                             <div>
                                                 <dt className="text-muted-foreground">last_test_status</dt>
@@ -389,24 +450,45 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                                         <TableHead scope="col">Last status</TableHead>
                                                         <TableHead scope="col">Dead-lettered</TableHead>
                                                         <TableHead scope="col">Payload</TableHead>
-                                                        <TableHead scope="col"><span className="sr-only">Actions</span></TableHead>
+                                                        <TableHead scope="col">
+                                                            <span className="sr-only">Actions</span>
+                                                        </TableHead>
                                                     </TableRow>
                                                 </TableHeader>
                                                 <TableBody>
                                                     {deliveries.map((delivery) => (
                                                         <TableRow key={delivery.webhook_event_id}>
-                                                            <TableCell className="font-mono text-xs">{delivery.event_type}</TableCell>
+                                                            <TableCell className="font-mono text-xs">
+                                                                {delivery.event_type}
+                                                            </TableCell>
                                                             <TableCell>
                                                                 <StatusBadge value={delivery.status} />
                                                                 {delivery.last_error ? (
-                                                                    <span className="ml-2 text-xs text-muted-foreground">{delivery.last_error}</span>
+                                                                    <span className="ml-2 text-xs text-muted-foreground">
+                                                                        {delivery.last_error}
+                                                                    </span>
                                                                 ) : null}
                                                             </TableCell>
                                                             <TableCell>{delivery.attempts ?? 0}</TableCell>
-                                                            <TableCell><Ts value={delivery.due_at} /></TableCell>
+                                                            <TableCell>
+                                                                <Ts value={delivery.due_at} />
+                                                            </TableCell>
                                                             <TableCell>{delivery.last_status_code ?? '—'}</TableCell>
-                                                            <TableCell><Ts value={delivery.dead_lettered_at} /></TableCell>
-                                                            <TableCell><JsonView value={delivery.payload} label="JSON" /></TableCell>
+                                                            <TableCell>
+                                                                <Ts value={delivery.dead_lettered_at} />
+                                                            </TableCell>
+                                                            <TableCell>
+                                                                {delivery.request_preview?.available ? (
+                                                                    <JsonView
+                                                                        value={delivery.request_preview.fields ?? {}}
+                                                                        label="Safe request"
+                                                                    />
+                                                                ) : (
+                                                                    <span className="text-xs text-muted-foreground">
+                                                                        Masked / unavailable
+                                                                    </span>
+                                                                )}
+                                                            </TableCell>
                                                             <TableCell>
                                                                 {canManage && REPLAYABLE.has(delivery.status) ? (
                                                                     <Button
@@ -415,7 +497,11 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                                                         size="sm"
                                                                         onClick={() => {
                                                                             setDialogError(null);
-                                                                            setReplayTarget({ ...delivery, destination_id: destination.destination_id });
+                                                                            setReplayTarget({
+                                                                                ...delivery,
+                                                                                destination_id:
+                                                                                    destination.destination_id,
+                                                                            });
                                                                         }}
                                                                     >
                                                                         Replay
@@ -441,14 +527,25 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                     <DialogHeader>
                         <DialogTitle>{editTarget ? 'Edit destination' : 'New destination'}</DialogTitle>
                         <DialogDescription>
-                            Webhook endpoint that receives outbound events. URLs are checked against the egress policy (HTTPS, public addresses only by default).
+                            Webhook endpoint that receives outbound events. URLs are checked against the egress policy
+                            (HTTPS, public addresses only by default).
                         </DialogDescription>
                     </DialogHeader>
                     <form onSubmit={submitForm} className="space-y-4">
                         <Field label="Name" htmlFor="dest-name" error={fieldMessage(formError, 'name')}>
-                            <Input id="dest-name" value={form.name} onChange={(event) => patchForm({ name: event.target.value })} maxLength={200} required />
+                            <Input
+                                id="dest-name"
+                                value={form.name}
+                                onChange={(event) => patchForm({ name: event.target.value })}
+                                maxLength={200}
+                                required
+                            />
                         </Field>
-                        <Field label="Endpoint URL" htmlFor="dest-endpoint" error={fieldMessage(formError, 'endpoint_url')}>
+                        <Field
+                            label="Endpoint URL"
+                            htmlFor="dest-endpoint"
+                            error={fieldMessage(formError, 'endpoint_url')}
+                        >
                             <Input
                                 id="dest-endpoint"
                                 value={form.endpointUrl}
@@ -457,34 +554,99 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                                 required
                             />
                         </Field>
-                        <Field label="Event types (select 1–9)" htmlFor="dest-events" error={fieldMessage(formError, 'event_types')}>
-                            <EventTypePicker value={form.eventTypes} onChange={(next) => patchForm({ eventTypes: next })} />
+                        <Field
+                            label="Event types (select 1–9)"
+                            htmlFor="dest-events"
+                            error={fieldMessage(formError, 'event_types')}
+                        >
+                            <EventTypePicker
+                                value={form.eventTypes}
+                                onChange={(next) => patchForm({ eventTypes: next })}
+                            />
                         </Field>
                         <Field
                             label={editTarget ? 'Rotate signing secret (optional)' : 'Signing secret (optional)'}
                             htmlFor="dest-secret"
-                            hint={editTarget ? 'Leave blank to keep the current secret. 32–128 visible ASCII chars.' : 'Leave blank to generate one. 32–128 visible ASCII chars.'}
+                            hint={
+                                editTarget
+                                    ? 'Leave blank to keep the current secret. 32–128 visible ASCII chars.'
+                                    : 'Leave blank to generate one. 32–128 visible ASCII chars.'
+                            }
                             error={fieldMessage(formError, 'signing_secret')}
                         >
-                            <Input id="dest-secret" value={form.signingSecret} onChange={(event) => patchForm({ signingSecret: event.target.value })} autoComplete="off" />
+                            <Input
+                                id="dest-secret"
+                                value={form.signingSecret}
+                                onChange={(event) => patchForm({ signingSecret: event.target.value })}
+                                autoComplete="off"
+                            />
                         </Field>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                            <Field label="Concurrency limit" htmlFor="dest-conc" hint="1–100 (default 5)" error={fieldMessage(formError, 'concurrency_limit')}>
-                                <Input id="dest-conc" type="number" min={1} max={100} value={form.concurrencyLimit} onChange={(event) => patchForm({ concurrencyLimit: event.target.value })} />
+                            <Field
+                                label="Concurrency limit"
+                                htmlFor="dest-conc"
+                                hint="1–100 (default 5)"
+                                error={fieldMessage(formError, 'concurrency_limit')}
+                            >
+                                <Input
+                                    id="dest-conc"
+                                    type="number"
+                                    min={1}
+                                    max={100}
+                                    value={form.concurrencyLimit}
+                                    onChange={(event) => patchForm({ concurrencyLimit: event.target.value })}
+                                />
                             </Field>
-                            <Field label="Timeout (ms)" htmlFor="dest-timeout" hint="100–60000 (default 5000)" error={fieldMessage(formError, 'timeout_ms')}>
-                                <Input id="dest-timeout" type="number" min={100} max={60000} value={form.timeoutMs} onChange={(event) => patchForm({ timeoutMs: event.target.value })} />
+                            <Field
+                                label="Timeout (ms)"
+                                htmlFor="dest-timeout"
+                                hint="100–60000 (default 5000)"
+                                error={fieldMessage(formError, 'timeout_ms')}
+                            >
+                                <Input
+                                    id="dest-timeout"
+                                    type="number"
+                                    min={100}
+                                    max={60000}
+                                    value={form.timeoutMs}
+                                    onChange={(event) => patchForm({ timeoutMs: event.target.value })}
+                                />
                             </Field>
-                            <Field label="Max attempts" htmlFor="dest-attempts" hint="1–50 (default 8)" error={fieldMessage(formError, 'max_attempts')}>
-                                <Input id="dest-attempts" type="number" min={1} max={50} value={form.maxAttempts} onChange={(event) => patchForm({ maxAttempts: event.target.value })} />
+                            <Field
+                                label="Max attempts"
+                                htmlFor="dest-attempts"
+                                hint="1–50 (default 8)"
+                                error={fieldMessage(formError, 'max_attempts')}
+                            >
+                                <Input
+                                    id="dest-attempts"
+                                    type="number"
+                                    min={1}
+                                    max={50}
+                                    value={form.maxAttempts}
+                                    onChange={(event) => patchForm({ maxAttempts: event.target.value })}
+                                />
                             </Field>
                         </div>
                         <ProblemAlert error={formError} />
                         <DialogFooter>
-                            <Button type="button" variant="outline" onClick={() => setFormOpen(false)} disabled={formBusy}>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setFormOpen(false)}
+                                disabled={formBusy}
+                            >
                                 Cancel
                             </Button>
-                            <Button type="submit" disabled={formBusy || !form.name.trim() || !form.endpointUrl.trim() || form.eventTypes.length === 0}>
+                            <Button
+                                type="submit"
+                                disabled={
+                                    formBusy ||
+                                    !form.name.trim() ||
+                                    !form.endpointUrl.trim() ||
+                                    form.eventTypes.length === 0
+                                }
+                            >
                                 {formBusy ? 'Saving…' : editTarget ? 'Save changes' : 'Create destination'}
                             </Button>
                         </DialogFooter>
@@ -492,12 +654,18 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                 </DialogContent>
             </Dialog>
 
-            <Dialog open={createdSecret !== null} onOpenChange={(open) => { if (!open) setCreatedSecret(null); }}>
+            <Dialog
+                open={createdSecret !== null}
+                onOpenChange={(open) => {
+                    if (!open) setCreatedSecret(null);
+                }}
+            >
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Signing secret</DialogTitle>
                         <DialogDescription>
-                            Copy this secret now for <strong>{createdSecret?.name}</strong>. It is shown only once; only a prefix is stored for display.
+                            Copy this secret now for <strong>{createdSecret?.name}</strong>. It is shown only once; only
+                            a prefix is stored for display.
                         </DialogDescription>
                     </DialogHeader>
                     <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2">
@@ -505,7 +673,9 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                         <CopyButton value={createdSecret?.secret ?? ''} label="Copy" />
                     </div>
                     <DialogFooter>
-                        <Button type="button" onClick={() => setCreatedSecret(null)}>Done</Button>
+                        <Button type="button" onClick={() => setCreatedSecret(null)}>
+                            Done
+                        </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
@@ -524,8 +694,8 @@ export default function Destinations({ destinations, deliveries_by_destination, 
                             A <strong>new</strong> delivery row will be created for event{' '}
                             <code className="font-mono text-xs">{replayTarget.event_type}</code> (attempts:{' '}
                             {replayTarget.attempts ?? 0}
-                            {replayTarget.last_error ? `, last error: ${replayTarget.last_error}` : ''}). The
-                            original delivery stays visible as its replay target.
+                            {replayTarget.last_error ? `, last error: ${replayTarget.last_error}` : ''}). The original
+                            delivery stays visible as its replay target.
                         </>
                     ) : null
                 }

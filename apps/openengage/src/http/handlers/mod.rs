@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod common;
+pub mod console_accounts;
 pub mod dashboard;
 pub mod delivery;
 pub mod imports;
@@ -9,6 +10,7 @@ pub mod ops;
 pub mod privacy;
 pub mod profiles;
 pub mod segments;
+pub mod workflows;
 
 /// Build an RFC 9457 Problem Details response (shared by all handlers).
 pub fn problem_response(

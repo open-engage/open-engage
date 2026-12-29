@@ -81,9 +81,9 @@ pub mod codes {
     pub const CONFLICT: &str = "conflict";
 }
 
-/// Runtime configuration from environment. Secrets are never logged;
-/// validation errors name the variable, never echo its value.
-#[derive(Debug, Clone)]
+/// Runtime configuration populated by the application composition boundary.
+/// Secrets are never logged.
+#[derive(Clone)]
 pub struct Config {
     pub database_url: String,
     pub master_key: Vec<u8>,
@@ -93,47 +93,6 @@ pub struct Config {
     pub http_addr: String,
     pub metrics_public: bool,
     pub allow_insecure_webhooks: bool,
-}
-
-fn decode_key(var: &str, value: &str) -> Result<Vec<u8>, String> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(value.trim())
-        .map_err(|_| format!("{var} is not valid unpadded base64url"))?;
-    if bytes.len() != 32 {
-        return Err(format!("{var} must decode to exactly 32 bytes"));
-    }
-    Ok(bytes)
-}
-
-impl Config {
-    pub fn from_env() -> Result<Config, String> {
-        let database_url = std::env::var("OPENENGAGE_DATABASE_URL")
-            .or_else(|_| std::env::var("DATABASE_URL"))
-            .map_err(|_| "OPENENGAGE_DATABASE_URL is required".to_string())?;
-        let master_raw = std::env::var("OPENENGAGE_MASTER_KEY")
-            .map_err(|_| "OPENENGAGE_MASTER_KEY is required".to_string())?;
-        let hash_raw =
-            std::env::var("PII_HASH_KEY").map_err(|_| "PII_HASH_KEY is required".to_string())?;
-        let master_key = decode_key("OPENENGAGE_MASTER_KEY", &master_raw)?;
-        let pii_hash_key = decode_key("PII_HASH_KEY", &hash_raw)?;
-        Ok(Config {
-            database_url,
-            master_key,
-            pii_hash_key,
-            kdl_dsn: std::env::var("OPENENGAGE_KDL_DSN").ok(),
-            export_dir: std::env::var("OPENENGAGE_EXPORT_DIR")
-                .unwrap_or_else(|_| "./data/exports".to_string()),
-            http_addr: std::env::var("OPENENGAGE_HTTP_ADDR")
-                .unwrap_or_else(|_| "127.0.0.1:8080".to_string()),
-            metrics_public: std::env::var("OPENENGAGE_METRICS_PUBLIC")
-                .map(|v| v == "true")
-                .unwrap_or(false),
-            allow_insecure_webhooks: std::env::var("OPENENGAGE_ALLOW_INSECURE_WEBHOOKS")
-                .map(|v| v == "true")
-                .unwrap_or(false),
-        })
-    }
 }
 
 /// Checked-in limits registry bytes (served at `GET /v1/limits`).
@@ -172,6 +131,23 @@ mod tests {
             serde_json::from_str(OPENAPI_JSON).expect("openapi.json must be valid JSON");
         assert_eq!(v["openapi"], "3.1.0");
         assert_eq!(v["info"]["title"], "Open-Engage API");
+        for (path, method, status, reference) in [
+            ("/v1/batch", "post", "202", "BatchReceipt"),
+            ("/v1/segments", "post", "201", "Segment"),
+            ("/v1/segments/preview", "post", "200", "SegmentPreview"),
+            (
+                "/v1/segments/{segment_id}/preview",
+                "post",
+                "200",
+                "SegmentPreview",
+            ),
+        ] {
+            let schema = &v["paths"][path][method]["responses"][status]["content"]
+                ["application/json"]["schema"];
+            assert_eq!(schema["$ref"], format!("#/components/schemas/{reference}"));
+            assert!(v["components"]["schemas"][reference]["properties"].is_object());
+        }
+        assert!(v["paths"]["/readyz"]["get"]["responses"]["503"].is_object());
         assert!(v["paths"].as_object().is_some_and(|p| p.len() >= 60));
     }
 }

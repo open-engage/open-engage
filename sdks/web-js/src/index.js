@@ -136,6 +136,13 @@ class InertClient {
   async group() { return { queued: false, reason: this._reason }; }
   async alias() { return { queued: false, reason: this._reason }; }
   async consent() { return { queued: false, reason: this._reason }; }
+  async registerDevice() { return { queued: false, reason: this._reason }; }
+  async unregisterDevice() { return { queued: false, reason: this._reason }; }
+  async deleteDevice() { return { queued: false, reason: this._reason }; }
+  async listInAppMessages() { return { queued: false, reason: this._reason }; }
+  async markInAppRead() { return { queued: false, reason: this._reason }; }
+  async trackEngagement() { return { queued: false, reason: this._reason }; }
+  async engagementSummary() { return { queued: false, reason: this._reason }; }
   async reset() { return undefined; }
   async flush() { return { sent: 0, duplicates: 0, rejected: 0, errors: [] }; }
 }
@@ -447,6 +454,49 @@ class Client {
     }
     return { queued: true };
   }
+  async _apiCall(method, path, bodyObj) {
+    const resp = await this._request(method, path, bodyObj, true);
+    if (resp.status < 200 || resp.status >= 300) {
+      throw this._parseProblem(resp.text, resp.status, resp.headers);
+    }
+    try { return resp.text ? JSON.parse(resp.text) : {}; } catch { return {}; }
+  }
+  async registerDevice(input) {
+    const userId = input?.userId ?? this._identity.userId;
+    return this._apiCall("POST", "/v1/devices", {
+      user_id: userId, token: input?.token, platform: input?.platform ?? "web",
+      provider: input?.provider ?? null, locale: input?.locale ?? null,
+    });
+  }
+  async unregisterDevice(input) {
+    return this._apiCall("POST", "/v1/devices/unregister", { user_id: input?.userId ?? this._identity.userId, token: input?.token });
+  }
+  async deleteDevice(deviceId, userId) {
+    return this._apiCall("DELETE", `/v1/devices/${encodeURIComponent(deviceId)}`, userId ? { user_id: userId } : {});
+  }
+  async listInAppMessages(userId, limit) {
+    const uid = userId ?? this._identity.userId;
+    const q = new URLSearchParams({ user_id: String(uid) });
+    if (limit != null) q.set("limit", String(limit));
+    return this._apiCall("GET", `/v1/in-app/messages?${q.toString()}`);
+  }
+  async markInAppRead(messageId, userId, status) {
+    return this._apiCall("POST", `/v1/in-app/messages/${encodeURIComponent(messageId)}/read`, {
+      user_id: userId ?? this._identity.userId, status: status ?? "read",
+    });
+  }
+  async trackEngagement(input) {
+    return this._apiCall("POST", "/v1/engagement", {
+      event_type: input?.eventType, user_id: input?.userId ?? this._identity.userId,
+      message_id: input?.messageId ?? null, channel: input?.channel ?? "email",
+      occurred_at: input?.occurredAt ?? null, dedupe_key: input?.dedupeKey ?? null,
+      metadata: input?.metadata ?? {},
+    });
+  }
+  async engagementSummary(days) {
+    const q = days != null ? `?days=${encodeURIComponent(days)}` : "";
+    return this._apiCall("GET", `/v1/engagement/summary${q}`);
+  }
   async reset() {
     try { await this.flush(); } catch { /* best-effort */ }
     this._identity = { userId: null, traits: {} };
@@ -534,6 +584,12 @@ class Client {
     }
   }
 
+  _scheduleBackoff() {
+    const delay = backoffMs(this._attempt++, () => this._random());
+    this._nextRetryAt = this._now() + delay;
+    this._scheduleWake(delay);
+  }
+
   async _drain() {
     const result = { sent: 0, duplicates: 0, rejected: 0, errors: [] };
     while (this._queue.length > 0) {
@@ -545,34 +601,32 @@ class Client {
       try {
         resp = await this._request("POST", "/v1/batch", { batch }, false);
       } catch {
-        const delay = backoffMs(this._attempt, () => this._random());
-        this._attempt++;
-        this._nextRetryAt = this._now() + delay;
-        this._scheduleWake(delay);
+        this._scheduleBackoff();
         break;
       }
       const { status } = resp;
-      if (status === 200 || status === 202) {
+      if (status >= 200 && status < 300) {
+        let body;
+        try { body = JSON.parse(resp.text); } catch { body = null; }
+        if (!isPlainObject(body) || body.received !== batch.length ||
+            ![body.accepted, body.duplicates, body.rejected].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+            body.accepted + body.duplicates + body.rejected !== batch.length) {
+          this._scheduleBackoff();
+          break;
+        }
         this._attempt = 0;
-        let body = null;
-        try { body = resp.text ? JSON.parse(resp.text) : null; } catch { body = null; }
-        const identifyInBatch = batch.find((e) => e.type === "identify");
         let identifyProblem = null;
-        if (isPlainObject(body) && (typeof body.accepted === "number" || typeof body.received === "number")) {
-          result.sent += body.accepted || 0;
-          result.duplicates += body.duplicates || 0;
-          result.rejected += body.rejected || 0;
-          const errs = Array.isArray(body.errors) ? body.errors : [];
-          result.errors.push(...errs);
-          for (const entry of errs) {
-            if (entry.code === "duplicate_event" || entry.code === "identity_quarantined") continue;
-            const target = batch[entry.index] ?? null;
-            const problem = makeProblem({ code: entry.code || "invalid_payload", status, title: entry.code || "Rejected", detail: entry.message || "", errors: [{ field: entry.field || "", code: entry.code || "", message: entry.message || "" }] });
-            this._reportError(problem, target);
-            if (target && target.type === "identify") identifyProblem = problem;
-          }
-        } else {
-          result.sent += batch.length;
+        result.sent += body.accepted;
+        result.duplicates += body.duplicates;
+        result.rejected += body.rejected;
+        const errs = Array.isArray(body.errors) ? body.errors : [];
+        result.errors.push(...errs);
+        for (const entry of errs) {
+          if (entry.code === "duplicate_event" || entry.code === "identity_quarantined") continue;
+          const target = batch[entry.index] ?? null;
+          const problem = makeProblem({ code: entry.code || "invalid_payload", status, title: entry.code || "Rejected", detail: entry.message || "", errors: [{ field: entry.field || "", code: entry.code || "", message: entry.message || "" }] });
+          this._reportError(problem, target);
+          if (target && target.type === "identify") identifyProblem = problem;
         }
         this._removeBatch(batch);
         this._persistQueue();
@@ -611,10 +665,7 @@ class Client {
         break;
       }
       if (status === 408 || status >= 500) {
-        const delay = backoffMs(this._attempt, () => this._random());
-        this._attempt++;
-        this._nextRetryAt = this._now() + delay;
-        this._scheduleWake(delay);
+        this._scheduleBackoff();
         break;
       }
       // Non-retryable 4xx (and any other 4xx): drop batch, report each envelope.
@@ -674,8 +725,15 @@ export async function screen(...args) { return active().screen(...args); }
 export async function group(...args) { return active().group(...args); }
 export async function alias(...args) { return active().alias(...args); }
 export async function consent(...args) { return active().consent(...args); }
+export async function registerDevice(...args) { return active().registerDevice(...args); }
+export async function unregisterDevice(...args) { return active().unregisterDevice(...args); }
+export async function deleteDevice(...args) { return active().deleteDevice(...args); }
+export async function listInAppMessages(...args) { return active().listInAppMessages(...args); }
+export async function markInAppRead(...args) { return active().markInAppRead(...args); }
+export async function trackEngagement(...args) { return active().trackEngagement(...args); }
+export async function engagementSummary(...args) { return active().engagementSummary(...args); }
 export async function reset() { return active().reset(); }
 export async function flush() { return active().flush(); }
 
-const openengage = { init, createClient, identify, track, page, screen, group, alias, consent, reset, flush, VERSION };
+const openengage = { init, createClient, identify, track, page, screen, group, alias, consent, registerDevice, unregisterDevice, deleteDevice, listInAppMessages, markInAppRead, trackEngagement, engagementSummary, reset, flush, VERSION };
 export default openengage;

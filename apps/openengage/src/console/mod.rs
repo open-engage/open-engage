@@ -2,9 +2,8 @@
 //! (04 §2.1–2.3, §11): `user create|set-role|disable`, `api-key
 //! create|rotate|revoke|list`, `audit verify`.
 //!
-//! These are the only paths for API-key and role management in v0.1 (no
-//! REST surface); the secret key is printed once to stdout and never
-//! stored or logged.
+//! The owner dashboard shares the same account services. The CLI also
+//! supports first-owner bootstrap and prints newly issued keys once.
 
 use laravel::console::{Console, clap};
 use open_engage_engine::EngineError;
@@ -29,7 +28,8 @@ fn friendly(e: &EngineError) -> String {
         EngineError::Conflict(m) => format!("conflict: {m}"),
         EngineError::NotFound(m) => format!("not found: {m}"),
         EngineError::InvalidInput(m) => m.clone(),
-        EngineError::Storage(_) => "database error".to_string(),
+        EngineError::Storage(_) | EngineError::Database(_) => "database error".to_string(),
+        EngineError::Io(_) | EngineError::Internal(_) => "internal error".to_string(),
     }
 }
 

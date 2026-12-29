@@ -1,0 +1,140 @@
+use std::collections::HashSet;
+
+use sqlx::PgPool;
+
+use crate::{EngineError, Result};
+use open_engage_storage::segments as store;
+
+// ---- static CSV members ----
+
+#[derive(Debug, Clone)]
+pub struct CsvRowError {
+    pub index: usize,
+    pub field: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Default)]
+pub struct StaticImportOutcome {
+    pub received: usize,
+    pub accepted: usize,
+    pub duplicates: usize,
+    pub rejected: usize,
+    pub errors: Vec<CsvRowError>,
+}
+
+/// Parses a `text/csv` body with a `user_id` header column (extra columns
+/// ignored). Returns rows in file order on a well-formed header.
+pub fn parse_static_csv(body: &str) -> std::result::Result<Vec<String>, String> {
+    let mut reader = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .flexible(true)
+        .from_reader(body.as_bytes());
+    let mut columns = reader
+        .headers()
+        .map_err(|_| "invalid csv header")?
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| *name == "user_id");
+    let index = columns.next().ok_or("missing user_id header")?.0;
+    if columns.next().is_some() {
+        return Err("duplicate user_id header".into());
+    }
+    let mut rows = Vec::new();
+    let mut record = csv::StringRecord::new();
+    while reader
+        .read_record(&mut record)
+        .map_err(|_| "invalid csv record")?
+    {
+        if rows.len() >= 100_000 {
+            return Err("csv exceeds 100000 rows".into());
+        }
+        rows.push(record.get(index).unwrap_or_default().to_owned());
+    }
+    Ok(rows)
+}
+
+/// Validates and imports static members. Caller pre-checks the segment is
+/// static (422 mapping lives at the HTTP edge via `kind`). Profile and
+/// existing-membership lookups are batched (no per-row queries).
+pub async fn import_static_members(
+    pool: &PgPool,
+    segment: &store::Segment,
+    csv_body: &str,
+) -> Result<StaticImportOutcome> {
+    let rows = parse_static_csv(csv_body).map_err(EngineError::InvalidInput)?;
+    let mut outcome = StaticImportOutcome {
+        received: rows.len(),
+        ..Default::default()
+    };
+    // Pass 1: blank rows and in-file duplicates (first occurrence wins).
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<(usize, String)> = Vec::new();
+    for (i, uid) in rows.into_iter().enumerate() {
+        if uid.is_empty() {
+            outcome.rejected += 1;
+            outcome.errors.push(CsvRowError {
+                index: i,
+                field: "user_id".into(),
+                code: "invalid_payload".into(),
+                message: "blank user_id".into(),
+            });
+            continue;
+        }
+        if !seen.insert(uid.clone()) {
+            outcome.duplicates += 1;
+            continue;
+        }
+        candidates.push((i, uid));
+    }
+    // Pass 2: batched lookups against existing members and profiles.
+    let ids: Vec<String> = candidates.iter().map(|(_, u)| u.clone()).collect();
+    let existing: HashSet<String> = store::members_among(pool, segment.segment_id, &ids)
+        .await?
+        .into_iter()
+        .collect();
+    let statuses = store::profile_statuses(pool, &ids).await?;
+    let mut accepted_ids: Vec<String> = Vec::new();
+    for (i, uid) in candidates {
+        if existing.contains(&uid) {
+            outcome.duplicates += 1;
+            continue;
+        }
+        match statuses.get(&uid) {
+            None => {
+                outcome.rejected += 1;
+                outcome.errors.push(CsvRowError {
+                    index: i,
+                    field: "user_id".into(),
+                    code: "profile_not_found".into(),
+                    message: format!("no profile exists for user_id '{uid}'"),
+                });
+            }
+            Some((_, true)) => {
+                outcome.rejected += 1;
+                outcome.errors.push(CsvRowError {
+                    index: i,
+                    field: "user_id".into(),
+                    code: "user_erased".into(),
+                    message: format!("profile '{uid}' is erased"),
+                });
+            }
+            Some(_) => {
+                accepted_ids.push(uid);
+            }
+        }
+    }
+    if !accepted_ids.is_empty() {
+        let inserted = store::import_static_members(
+            pool,
+            segment.segment_id,
+            segment.rule_version,
+            &accepted_ids,
+        )
+        .await?;
+        outcome.accepted = inserted as usize;
+        outcome.duplicates += accepted_ids.len() - outcome.accepted;
+    }
+    Ok(outcome)
+}

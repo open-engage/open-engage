@@ -144,6 +144,21 @@ test("duplicate handling: 202 duplicate_event counted, no onError; whole-request
   assert.deepEqual(storedQueue(e2.storage), []);
 });
 
+test("ambiguous success keeps queued items and retries with the same messageId", async () => {
+  for (const response of [{ status: 202, body: {} }, batch202({ accepted: 2 }), { status: 204 }]) {
+    const { fetchFn, calls } = fakeFetch([response, batch202({ accepted: 1 })]);
+    const { env, nowRef, storage } = fakeEnv({ fetchFn });
+    const c = createClient(makeOptions(), env);
+    await c.track("ev", {}, { messageId: "pending" });
+    assert.equal((await c.flush()).sent, 0);
+    assert.equal(storedQueue(storage)[0].messageId, "pending");
+    nowRef.t += 1000;
+    assert.equal((await c.flush()).sent, 1);
+    assert.equal(calls[1].body.batch[0].messageId, "pending");
+    assert.deepEqual(storedQueue(storage), []);
+  }
+});
+
 test("queue caps drop-oldest with onQueueDrop + droppedCount", async () => {
   const dropped = [];
   const { fetchFn } = fakeFetch([batch202({ accepted: 3 })]);
@@ -355,4 +370,25 @@ test("invalid payload (circular properties) rejected, not queued, no crash", asy
   assert.deepEqual(r, { queued: false, reason: "invalid_payload" });
   assert.deepEqual(errs, ["invalid_payload"]);
   assert.deepEqual(storedQueue(storage), []);
+});
+
+import { readFileSync } from "node:fs";
+const wireFixture = JSON.parse(
+    readFileSync(new URL("../../../crates/contracts/fixtures/wire.json", import.meta.url), "utf8"),
+);
+
+test("shared wire fixture: partial receipt is consumed", async () => {
+    const partial = wireFixture.receipts.partial;
+    const { fetchFn } = fakeFetch([{ status: 202, body: partial }]);
+    const errors = [];
+    const { env, storage } = fakeEnv({ fetchFn });
+    const c = createClient(makeOptions({ onError: (problem) => errors.push(problem.code) }), env);
+    for (let i = 0; i < 3; i += 1) {
+        await c.track("ev", {}, { messageId: `p${i}` });
+    }
+    const result = await c.flush();
+    assert.equal(result.sent, partial.accepted);
+    assert.equal(result.rejected, partial.rejected);
+    assert.deepEqual(errors, ["schema_violation"]);
+    assert.deepEqual(storedQueue(storage), []);
 });

@@ -20,6 +20,9 @@ interface ConfirmDialogProps {
     title: string;
     description: React.ReactNode;
     confirmLabel: string;
+    cancelLabel?: string;
+    /** Visual treatment of the confirm action; defaults to destructive. */
+    confirmVariant?: 'destructive' | 'default' | 'outline';
     /** When set, the confirm button enables only on an exact match. */
     expectedText?: string;
     expectedHint?: string;
@@ -34,6 +37,8 @@ export function ConfirmDialog({
     title,
     description,
     confirmLabel,
+    cancelLabel = 'Cancel',
+    confirmVariant = 'destructive',
     expectedText,
     expectedHint,
     busy = false,
@@ -48,7 +53,7 @@ export function ConfirmDialog({
         }
     }, [open]);
 
-    const armed = !expectedText || typed === expectedText;
+    const armed = !expectedText || typed.trim() === expectedText;
 
     return (
         <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -64,8 +69,8 @@ export function ConfirmDialog({
                         htmlFor="confirm-type-input"
                         hint={
                             <>
-                                Type <code className="font-mono">{expectedText}</code> exactly (case-sensitive)
-                                to enable the button.
+                                Type <code className="font-mono">{expectedText}</code> exactly (case-sensitive) to
+                                enable the button.
                             </>
                         }
                     >
@@ -87,8 +92,8 @@ export function ConfirmDialog({
                 ) : null}
 
                 <AlertDialogFooter>
-                    <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-                    <Button variant="destructive" onClick={onConfirm} disabled={!armed || busy}>
+                    <AlertDialogCancel disabled={busy}>{cancelLabel}</AlertDialogCancel>
+                    <Button variant={confirmVariant} onClick={onConfirm} disabled={!armed || busy}>
                         {busy ? 'Working…' : confirmLabel}
                     </Button>
                 </AlertDialogFooter>

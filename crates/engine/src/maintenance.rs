@@ -18,14 +18,14 @@ pub async fn ensure_event_partitions(pool: &PgPool) -> Result<Vec<String>, Engin
     let mut tx = pool.begin().await?;
     store::lock_partitions(&mut tx)
         .await
-        .map_err(|e| EngineError::Storage(e.to_string()))?;
+        .map_err(EngineError::Storage)?;
     let today = Utc::now().date_naive();
     let mut created = Vec::new();
     for offset in 0..=PARTITION_LOOKAHEAD_DAYS {
         let day = today + Duration::days(offset);
         let did_create = store::ensure_event_partition(&mut tx, day)
             .await
-            .map_err(|e| EngineError::Storage(e.to_string()))?;
+            .map_err(EngineError::Storage)?;
         if did_create {
             created.push(store::partition_name(day));
         }
@@ -45,9 +45,7 @@ mod tests {
 
     #[tokio::test]
     async fn creates_missing_partition_and_drains_default() -> BoxErr {
-        let Some(db) = TestDb::fresh().await? else {
-            return Ok(());
-        };
+        let db = TestDb::fresh().await?;
         let day = (Utc::now().date_naive() + Duration::days(30))
             .format("%Y%m%d")
             .to_string();
@@ -100,22 +98,20 @@ mod tests {
         let created_again = store::ensure_event_partition(&mut tx, day_date).await?;
         tx.rollback().await?;
         assert!(!created_again);
-        db.teardown().await;
+        db.teardown().await?;
         Ok(())
     }
 
     #[tokio::test]
     async fn lookahead_partitions_exist_after_tick() -> BoxErr {
-        let Some(db) = TestDb::fresh().await? else {
-            return Ok(());
-        };
+        let db = TestDb::fresh().await?;
         // Migration bootstraps [yesterday, today+3]; call is idempotent.
         let created = ensure_event_partitions(&db.pool).await?;
         assert!(
             created.is_empty(),
             "bootstrap already covers [today, today+3]"
         );
-        db.teardown().await;
+        db.teardown().await?;
         Ok(())
     }
 }

@@ -1,0 +1,152 @@
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::Result;
+
+use super::*;
+
+/// New input invalidates any in-flight result, including a narrower targeted claim.
+pub async fn upsert_dirty<'e>(
+    exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    user_id: &str,
+    segment_ids: &[Uuid],
+    reason: &str,
+) -> Result<()> {
+    upsert_dirty_batch(exec, &[user_id], segment_ids, reason).await
+}
+
+pub(crate) async fn upsert_dirty_batch<'e>(
+    exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    users: &[&str],
+    segment_ids: &[Uuid],
+    reason: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO segments.segment_dirty_users (user_id, segment_ids, reason) \
+         SELECT DISTINCT u, $2::uuid[], $3::text FROM unnest($1::text[]) u ORDER BY u \
+         ON CONFLICT (user_id) DO UPDATE SET \
+           lease_id = NULL, lease_until = NULL, reason = EXCLUDED.reason, \
+           segment_ids = CASE \
+             WHEN cardinality(EXCLUDED.segment_ids) = 0 \
+               OR cardinality(segments.segment_dirty_users.segment_ids) = 0 THEN '{}'::uuid[] \
+             ELSE ARRAY(SELECT DISTINCT v \
+                        FROM unnest(segments.segment_dirty_users.segment_ids \
+                                    || EXCLUDED.segment_ids) AS t(v) ORDER BY v) \
+           END, \
+           due_at = LEAST(segments.segment_dirty_users.due_at, clock_timestamp())",
+    )
+    .bind(users)
+    .bind(segment_ids)
+    .bind(reason)
+    .execute(exec)
+    .await?;
+    Ok(())
+}
+
+pub async fn claim_dirty_batch(
+    pool: &PgPool,
+    lease_id: Uuid,
+    limit: i64,
+) -> Result<Vec<DirtyUser>> {
+    let rows = sqlx::query(
+        "WITH due AS ( \
+           SELECT user_id FROM segments.segment_dirty_users \
+           WHERE (lease_id IS NULL OR lease_until < clock_timestamp()) \
+             AND due_at <= clock_timestamp() \
+           ORDER BY due_at LIMIT $1 FOR UPDATE SKIP LOCKED \
+         ) \
+         UPDATE segments.segment_dirty_users d \
+         SET lease_id = $2, lease_until = clock_timestamp() + interval '30 seconds', \
+             attempts = d.attempts + 1 \
+         FROM due WHERE d.user_id = due.user_id \
+         RETURNING d.user_id, d.segment_ids, d.reason, d.attempts",
+    )
+    .bind(limit)
+    .bind(lease_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| DirtyUser {
+            user_id: r.get("user_id"),
+            segment_ids: r.get("segment_ids"),
+            reason: r.get("reason"),
+            attempts: r.get("attempts"),
+        })
+        .collect())
+}
+
+pub async fn complete_dirty<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    user_id: &str,
+    lease_id: Uuid,
+) -> Result<bool> {
+    let res = sqlx::query(
+        "DELETE FROM segments.segment_dirty_users WHERE user_id = $1 AND lease_id = $2 AND lease_until>clock_timestamp()",
+    )
+    .bind(user_id)
+    .bind(lease_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn release_dirty(
+    pool: &PgPool,
+    user_id: &str,
+    lease_id: Uuid,
+    error: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE segments.segment_dirty_users SET lease_id = NULL, lease_until = NULL, \
+         last_error = $3, due_at = clock_timestamp() + interval '5 seconds' \
+         WHERE user_id = $1 AND lease_id = $2",
+    )
+    .bind(user_id)
+    .bind(lease_id)
+    .bind(error)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Expiry can change a nonmember without any new events. Walk the profile
+/// primary key in bounded pages and advance only when the enqueue commits.
+pub async fn enqueue_absence_sweep(pool: &PgPool, limit: i64) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    let after: Option<String> =
+        sqlx::query_scalar("SELECT after_user_id FROM segments.sweep_cursor FOR UPDATE")
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    let candidates: Vec<String> = sqlx::query_scalar(
+        "SELECT user_id FROM identity.profiles
+         WHERE user_id > $1 AND status='active' AND erased_at IS NULL
+         ORDER BY user_id LIMIT $2",
+    )
+    .bind(after.as_deref().unwrap_or_default())
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await?;
+    let inserted = sqlx::query(
+        "INSERT INTO segments.segment_dirty_users (user_id, reason)
+         SELECT unnest($1::text[]), 'absence_sweep'
+         ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(&candidates)
+    .execute(&mut *tx)
+    .await?;
+    let next = candidates
+        .last()
+        .filter(|_| candidates.len() as i64 == limit);
+    sqlx::query(
+        "INSERT INTO segments.sweep_cursor (after_user_id) VALUES ($1)
+         ON CONFLICT (singleton) DO UPDATE SET after_user_id = EXCLUDED.after_user_id
+         WHERE segments.sweep_cursor.after_user_id IS DISTINCT FROM EXCLUDED.after_user_id",
+    )
+    .bind(next)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(inserted.rows_affected())
+}

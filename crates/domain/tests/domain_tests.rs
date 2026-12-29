@@ -84,3 +84,15 @@ fn predicate_evaluates_attrs_and_counts() {
 }
 
 use open_engage_domain::Cmp;
+
+#[test]
+fn scopes_use_wire_names_in_json() -> Result<(), serde_json::Error> {
+    for scope in Scope::all() {
+        assert_eq!(serde_json::to_value(scope)?, scope.as_str());
+        assert_eq!(
+            serde_json::from_value::<Scope>(serde_json::json!(scope.as_str()))?,
+            scope
+        );
+    }
+    Ok(())
+}

@@ -321,6 +321,20 @@ async fn retry_after_429_honoured() {
 }
 
 #[tokio::test]
+async fn batch_requires_a_complete_receipt() {
+    for body in [
+        "{}",
+        r#"{"received":1,"accepted":0,"duplicates":0,"rejected":0}"#,
+    ] {
+        let (_server, base) = server_with(vec![http_response(202, "", body)]);
+        let result = client_for(&base)
+            .batch(vec![BatchItem::track("u_1", "ev", json!({}))])
+            .await;
+        assert!(matches!(result, Err(Error::Problem(p)) if p.code == "invalid_response"));
+    }
+}
+
+#[tokio::test]
 async fn batch_chunks_at_250_and_rebases_indexes() {
     let chunk1 = json!({"request_id":"r1","received":250,"accepted":250,"duplicates":0,"rejected":0,"errors":[]}).to_string();
     let chunk2 = json!({"request_id":"r2","received":10,"accepted":9,"duplicates":0,"rejected":1,"errors":[{"index":0,"messageId":"x","field":"event","code":"invalid_payload","message":"bad"}]}).to_string();

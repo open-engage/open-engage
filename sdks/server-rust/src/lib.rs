@@ -94,7 +94,7 @@ impl std::error::Error for Problem {}
 #[derive(Debug, thiserror::Error)]
 #[allow(clippy::result_large_err)] // Problem is carried by value for ergonomic matching
 pub enum Error {
-    /// Non-2xx response surfaced as typed Problem Details (never retried
+    /// Non-2xx or malformed success response surfaced as typed Problem Details (never retried
     /// except 429 / 408 / 5xx / idempotency_in_progress per the retry matrix).
     #[error(transparent)]
     Problem(#[from] Problem),
@@ -579,15 +579,24 @@ impl Client {
             let body =
                 json!({ "batch": chunk.iter().map(|(_, v, _)| v.clone()).collect::<Vec<_>>() });
             let value = self.send_json("/v1/batch", body, Auth::WriteKey).await?;
-            let part: BatchResult =
-                serde_json::from_value(value.clone()).unwrap_or_else(|_| BatchResult {
-                    request_id: String::new(),
-                    received: chunk.len(),
-                    accepted: chunk.len(),
-                    duplicates: 0,
-                    rejected: 0,
-                    errors: Vec::new(),
-                });
+            let part = serde_json::from_value::<BatchResult>(value)
+                .ok()
+                .filter(|part| {
+                    part.received == chunk.len()
+                        && part
+                            .accepted
+                            .checked_add(part.duplicates)
+                            .and_then(|n| n.checked_add(part.rejected))
+                            == Some(chunk.len())
+                })
+                .ok_or_else(|| {
+                    Error::Problem(Problem::synthetic(
+                        0,
+                        "invalid_response",
+                        "Invalid batch receipt",
+                        "Batch counts do not account for the submitted items",
+                    ))
+                })?;
             if !part.request_id.is_empty() {
                 request_ids.push(part.request_id.clone());
             }
@@ -641,6 +650,108 @@ impl Client {
         Ok(completed)
     }
 
+    /// Register a push device token for a profile (X2).
+    #[allow(clippy::result_large_err)]
+    pub async fn register_device(
+        &self,
+        user_id: &str,
+        token: &str,
+        platform: &str,
+        provider: Option<&str>,
+        locale: Option<&str>,
+    ) -> Result<Value, Error> {
+        self.send_json(
+            "/v1/devices",
+            json!({
+                "user_id": user_id,
+                "token": token,
+                "platform": platform,
+                "provider": provider,
+                "locale": locale,
+            }),
+            Auth::Bearer,
+        )
+        .await
+    }
+
+    /// Invalidate a device registration by raw token (X2).
+    #[allow(clippy::result_large_err)]
+    pub async fn unregister_device(&self, user_id: &str, token: &str) -> Result<Value, Error> {
+        self.send_json(
+            "/v1/devices/unregister",
+            json!({"user_id": user_id, "token": token}),
+            Auth::Bearer,
+        )
+        .await
+    }
+
+    /// Invalidate a device by id (X2).
+    #[allow(clippy::result_large_err)]
+    pub async fn delete_device(
+        &self,
+        device_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<Value, Error> {
+        let body = match user_id {
+            Some(uid) => json!({"user_id": uid}),
+            None => json!({}),
+        };
+        self.send_request(
+            "DELETE",
+            &format!("/v1/devices/{device_id}"),
+            Some(body),
+            Auth::Bearer,
+        )
+        .await
+    }
+
+    /// List pending in-app messages for a profile (X2).
+    #[allow(clippy::result_large_err)]
+    pub async fn list_in_app_messages(
+        &self,
+        user_id: &str,
+        limit: Option<u32>,
+    ) -> Result<Value, Error> {
+        let path = match limit {
+            Some(n) => format!("/v1/in-app/messages?user_id={user_id}&limit={n}"),
+            None => format!("/v1/in-app/messages?user_id={user_id}"),
+        };
+        self.send_request("GET", &path, None, Auth::Bearer).await
+    }
+
+    /// Mark an in-app message read (or another status) for a profile (X2).
+    #[allow(clippy::result_large_err)]
+    pub async fn mark_in_app_read(
+        &self,
+        message_id: &str,
+        user_id: &str,
+        status: &str,
+    ) -> Result<Value, Error> {
+        self.send_json(
+            &format!("/v1/in-app/messages/{message_id}/read"),
+            json!({"user_id": user_id, "status": status}),
+            Auth::Bearer,
+        )
+        .await
+    }
+
+    /// Record a consent-aware engagement event (delivered/opened/clicked/
+    /// tapped/converted) with server deduplication (X2/X3).
+    #[allow(clippy::result_large_err)]
+    pub async fn track_engagement(&self, body: Value) -> Result<Value, Error> {
+        self.send_json("/v1/engagement", body, Auth::Bearer).await
+    }
+
+    /// Engagement counts over the trailing window (X3).
+    #[allow(clippy::result_large_err)]
+    pub async fn engagement_summary(&self, days: Option<u32>) -> Result<Value, Error> {
+        let path = match days {
+            Some(n) => format!("/v1/engagement/summary?days={n}"),
+            None => "/v1/engagement/summary".to_string(),
+        };
+        self.send_request("GET", &path, None, Auth::Bearer).await
+    }
+
     /// Documented no-op (05 §3.4): server-rust queues nothing, so there is
     /// never anything to flush. Returns all-zero result, performs no I/O.
     pub async fn flush(&self) -> FlushResult {
@@ -652,10 +763,27 @@ impl Client {
 
     #[allow(clippy::result_large_err)]
     async fn send_json(&self, path: &str, body: Value, auth: Auth) -> Result<Value, Error> {
+        self.send_request("POST", path, Some(body), auth).await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn send_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        auth: Auth,
+    ) -> Result<Value, Error> {
         let url = format!("{}{}", self.inner.api_host, path);
         let mut last_err: Option<Error> = None;
         for attempt in 0..=self.inner.max_retries {
-            let mut req = self.inner.http.post(&url).json(&body);
+            let mut req = self.inner.http.request(
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::POST),
+                &url,
+            );
+            if let Some(body) = &body {
+                req = req.json(body);
+            }
             req = match auth {
                 Auth::WriteKey => req.header("X-Write-Key", &self.inner.write_key),
                 Auth::Bearer => {

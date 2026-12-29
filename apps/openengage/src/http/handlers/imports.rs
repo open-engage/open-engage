@@ -53,6 +53,62 @@ use crate::services::services;
 
 const MAX_BUFFERED_BODY: usize = 512 * 1024 * 1024;
 
+async fn list_presets(request: Request) -> Response {
+    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
+        return resp;
+    }
+    Response::new(Json(serde_json::json!({
+        "presets": open_engage_engine::import_engine::presets::catalog(),
+        "groups": [
+            {"provider":"generic","label":"Generic formats"}
+        ]
+    })))
+}
+
+async fn preview_mapping_handler(request: Request) -> Response {
+    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
+        return resp;
+    }
+    let content_type = request.header("content-type").unwrap_or("");
+    if !content_type.contains("application/json") {
+        return problem(
+            415,
+            "unsupported_media_type",
+            "preview requires application/json",
+        );
+    }
+    let bytes = request.content().map(|c| &c[..]).unwrap_or(&[]);
+    if bytes.len() > 1_200_000 {
+        return problem(413, "payload_too_large", "preview body too large");
+    }
+    let value: Value = match serde_json::from_slice(bytes) {
+        Ok(v) => v,
+        Err(_) => return problem(400, "invalid_json", "request body is not valid JSON"),
+    };
+    let obj = match value.as_object() {
+        Some(o) => o,
+        None => return problem(422, "invalid_payload", "body must be a JSON object"),
+    };
+    if let Some(key) = obj
+        .keys()
+        .find(|key| !matches!(key.as_str(), "mapping" | "sample"))
+    {
+        return problem(422, "invalid_payload", &format!("unknown field {key}"));
+    }
+    let mapping = match obj.get("mapping").and_then(Value::as_str) {
+        Some(m) if !m.trim().is_empty() => m,
+        _ => return problem(422, "invalid_payload", "mapping is required"),
+    };
+    let sample = obj.get("sample").and_then(Value::as_str).unwrap_or("");
+    if sample.len() > 65_536 {
+        return problem(413, "payload_too_large", "sample exceeds 64 KiB");
+    }
+    match open_engage_engine::import_engine::preview_mapping(mapping.as_bytes(), sample) {
+        Ok(preview) => Response::new(Json(preview)),
+        Err(error) => problem_from(error),
+    }
+}
+
 pub fn register(route: &mut Router) {
     route
         .post("/imports", create_import_handler)
@@ -60,6 +116,8 @@ pub fn register(route: &mut Router) {
         .middleware(LimitUploads::bytes(MAX_BUFFERED_BODY))
         .middleware(Timeout::after(Duration::from_secs(3600)));
     route.get("/imports", list_imports);
+    route.get("/imports/presets", list_presets);
+    route.post("/imports/preview", preview_mapping_handler);
     route.get("/imports/{import_id}", get_import);
     route.post("/imports/{import_id}/pause", pause_import);
     route.post("/imports/{import_id}/resume", resume_import);
@@ -219,13 +277,144 @@ fn find_double_crlf(seg: &[u8]) -> Option<usize> {
     seg.windows(2).position(|w| w == b"\n\n").map(|p| p + 2)
 }
 
-fn is_archive(file_name: &str, content: &[u8]) -> bool {
+const MAX_EXPANDED_IMPORT_BYTES: usize = 64 * 1024 * 1024;
+
+fn is_zip(file_name: &str, content: &[u8]) -> bool {
     let lower = file_name.to_lowercase();
-    if lower.ends_with(".zip") || lower.ends_with(".gz") || lower.ends_with(".gzip") {
-        return true;
-    }
-    (content.len() >= 4 && &content[0..4] == b"PK\x03\x04")
+    lower.ends_with(".zip") || (content.len() >= 4 && &content[0..4] == b"PK\x03\x04")
+}
+
+fn is_gzip(file_name: &str, content: &[u8]) -> bool {
+    let lower = file_name.to_lowercase();
+    (lower.ends_with(".gz") || lower.ends_with(".gzip"))
         || (content.len() >= 2 && content[0] == 0x1f && content[1] == 0x8b)
+}
+
+/// Parse one gzip member header starting at `pos`; returns the offset where
+/// the deflate stream begins.
+fn gzip_member_header_end(bytes: &[u8], pos: usize) -> Result<usize, String> {
+    if bytes.len() < pos + 18
+        || bytes[pos] != 0x1f
+        || bytes[pos + 1] != 0x8b
+        || bytes[pos + 2] != 0x08
+    {
+        return Err("invalid gzip header".to_string());
+    }
+    let flags = bytes[pos + 3];
+    if flags & 0xe0 != 0 {
+        return Err("unsupported gzip flags".to_string());
+    }
+    let mut p = pos + 10;
+    if flags & 0x04 != 0 {
+        if p + 2 > bytes.len() {
+            return Err("truncated gzip extra field".to_string());
+        }
+        let xlen = u16::from_le_bytes([bytes[p], bytes[p + 1]]) as usize;
+        p += 2 + xlen;
+        if p > bytes.len() {
+            return Err("truncated gzip extra field".to_string());
+        }
+    }
+    for mask in [0x08u8, 0x10u8] {
+        if flags & mask != 0 {
+            while p < bytes.len() && bytes[p] != 0 {
+                p += 1;
+            }
+            if p >= bytes.len() {
+                return Err("truncated gzip header string".to_string());
+            }
+            p += 1;
+        }
+    }
+    if flags & 0x02 != 0 {
+        p += 2;
+    }
+    if p > bytes.len() {
+        return Err("truncated gzip stream".to_string());
+    }
+    Ok(p)
+}
+
+/// Streaming bounded gzip decode (multi-member aware): inflates each member
+/// in fixed-size chunks straight to `dest`, verifying per-member CRC32/ISIZE
+/// and enforcing the expanded-size cap without holding the output in memory.
+/// Returns (expanded byte count, SHA-256 hex of the decoded bytes).
+fn decode_gzip_bounded_to_path(bytes: &[u8], dest: &Path) -> Result<(i64, String), String> {
+    use miniz_oxide::inflate::TINFLStatus;
+    use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
+    use std::io::Write as _;
+
+    let mut out_file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut total_out: u64 = 0;
+    let mut pos = 0usize;
+    let mut out_buf = vec![0u8; 64 * 1024];
+    while pos < bytes.len() {
+        let data_start = gzip_member_header_end(bytes, pos)?;
+        let mut decompressor = DecompressorOxide::new();
+        let mut crc = crc32fast::Hasher::new();
+        let mut member_out: u64 = 0;
+        let mut consumed_total: usize = 0;
+        loop {
+            let input = &bytes[data_start + consumed_total..];
+            let (status, read, written) = decompress(
+                &mut decompressor,
+                input,
+                &mut out_buf,
+                0,
+                inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+            );
+            consumed_total += read;
+            if written > 0 {
+                let chunk = &out_buf[..written];
+                hasher.update(chunk);
+                crc.update(chunk);
+                member_out += written as u64;
+                total_out += written as u64;
+                if total_out > MAX_EXPANDED_IMPORT_BYTES as u64 {
+                    return Err("expanded import exceeds size limit".to_string());
+                }
+                out_file.write_all(chunk).map_err(|e| e.to_string())?;
+            }
+            match status {
+                TINFLStatus::Done => break,
+                TINFLStatus::HasMoreOutput => {
+                    if read == 0 && written == 0 {
+                        return Err("malformed gzip stream".to_string());
+                    }
+                }
+                _ => return Err("malformed gzip stream".to_string()),
+            }
+        }
+        let trailer = data_start + consumed_total;
+        if trailer + 8 > bytes.len() {
+            return Err("truncated gzip trailer".to_string());
+        }
+        let expected_crc = u32::from_le_bytes([
+            bytes[trailer],
+            bytes[trailer + 1],
+            bytes[trailer + 2],
+            bytes[trailer + 3],
+        ]);
+        let expected_size = u32::from_le_bytes([
+            bytes[trailer + 4],
+            bytes[trailer + 5],
+            bytes[trailer + 6],
+            bytes[trailer + 7],
+        ]);
+        if crc.finalize() != expected_crc {
+            return Err("gzip CRC mismatch".to_string());
+        }
+        if (member_out & 0xffff_ffff) as u32 != expected_size {
+            return Err("gzip size mismatch".to_string());
+        }
+        pos = trailer + 8;
+    }
+    if pos == 0 {
+        return Err("invalid gzip header".to_string());
+    }
+    out_file.flush().map_err(|e| e.to_string())?;
+    Ok((total_out as i64, hex::encode(hasher.finalize())))
 }
 
 fn cleanup_staging(dir: Option<&Path>, staged: &[StagedFile]) {
@@ -286,6 +475,9 @@ async fn create_import_handler(request: AxumRequest) -> Response {
     let mut mapping_bytes: Option<Vec<u8>> = None;
     let mut options = Value::Object(Default::default());
     let mut file_parts: Vec<Part> = Vec::new();
+    // Declared per-file checksums arrive as file_sha256_<index> fields
+    // (browsers cannot set per-part headers through FormData).
+    let mut declared_by_index: std::collections::HashMap<usize, String> = Default::default();
     for part in parts {
         match part.name.as_str() {
             "mapping" => mapping_bytes = Some(part.content),
@@ -302,6 +494,17 @@ async fn create_import_handler(request: AxumRequest) -> Response {
                 }
             }
             "file" => file_parts.push(part),
+            name if name.starts_with("file_sha256_") => {
+                if let Some(index) = name
+                    .strip_prefix("file_sha256_")
+                    .and_then(|suffix| suffix.parse::<usize>().ok())
+                {
+                    let declared = String::from_utf8_lossy(&part.content).trim().to_string();
+                    if !declared.is_empty() {
+                        declared_by_index.insert(index, declared);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -317,61 +520,127 @@ async fn create_import_handler(request: AxumRequest) -> Response {
             }],
         );
     };
-    if file_parts.is_empty() {
-        return problem_errors(
-            422,
-            "invalid_payload",
-            "at least one file part is required",
-            vec![FieldError {
-                field: "file".into(),
-                code: "import_files_required".into(),
-                message: "no file part".into(),
-            }],
-        );
-    }
-
     let svc = match services().await {
         Ok(s) => s,
         Err(_) => return internal(),
     };
     let pool = &svc.pool;
     let rt = ImportRuntime::from_config(pool, &svc.config).await;
-    let staging_dir = rt
-        .import_dir
-        .join(format!(".staging-{}", uuid::Uuid::now_v7()));
-    if std::fs::create_dir_all(&staging_dir).is_err() {
-        return internal();
-    }
+
+    // Real runs linked to a completed dry run may omit file parts: the dry
+    // job's staged files are copied (never moved) under fingerprint checks.
     let mut staged: Vec<StagedFile> = Vec::new();
+    if file_parts.is_empty() {
+        let dry_run_id = options
+            .get("dry_run_id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<uuid::Uuid>().ok());
+        let reused = match dry_run_id {
+            Some(dry_id) => match db::get_files(pool, dry_id).await {
+                Ok(files) if !files.is_empty() => Some(
+                    files
+                        .iter()
+                        .map(|f| StagedFile {
+                            file_name: f.file_name.clone(),
+                            size_bytes: f.size_bytes,
+                            sha256: f.sha256.clone(),
+                            staging_path: PathBuf::from(&f.storage_path),
+                            declared_sha256: Some(f.sha256.clone()),
+                            raw_sha256: None,
+                            copy_only: true,
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            },
+            None => None,
+        };
+        match reused {
+            Some(files) => staged = files,
+            None => {
+                return problem_errors(
+                    422,
+                    "invalid_payload",
+                    "at least one file part is required",
+                    vec![FieldError {
+                        field: "file".into(),
+                        code: "import_files_required".into(),
+                        message: "no file part".into(),
+                    }],
+                );
+            }
+        }
+    }
+    let staging_dir_path = if staged.is_empty() {
+        let dir = rt
+            .import_dir
+            .join(format!(".staging-{}", uuid::Uuid::now_v7()));
+        if std::fs::create_dir_all(&dir).is_err() {
+            return internal();
+        }
+        Some(dir)
+    } else {
+        None
+    };
+    let staging_dir = staging_dir_path.as_deref();
     for (i, part) in file_parts.iter().enumerate() {
+        let Some(staging_dir) = staging_dir else {
+            break;
+        };
         let raw_name = part.file_name.clone().unwrap_or_else(|| "file".to_string());
-        if is_archive(&raw_name, &part.content) {
-            cleanup_staging(Some(&staging_dir), &staged);
+        if is_zip(&raw_name, &part.content) {
+            cleanup_staging(Some(staging_dir), &staged);
             return problem(
                 415,
                 "unsupported_media_type",
-                "only plain CSV/NDJSON uploads are accepted (no zip/gzip)",
+                "only CSV/NDJSON uploads (plain or gzip-compressed) are accepted; zip archives are not supported",
             );
         }
         let path: PathBuf = staging_dir.join(format!("{i}.bin"));
-        if std::fs::write(&path, &part.content).is_err() {
-            cleanup_staging(Some(&staging_dir), &staged);
-            return internal();
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
-        if let Ok(f) = std::fs::File::open(&path) {
-            let _ = f.sync_all();
-        }
+        let (stored_name, size_bytes, sha256_hex) = if is_gzip(&raw_name, &part.content) {
+            let stripped = raw_name
+                .strip_suffix(".gzip")
+                .or_else(|| raw_name.strip_suffix(".gz"))
+                .unwrap_or(&raw_name)
+                .to_string();
+            match decode_gzip_bounded_to_path(&part.content, &path) {
+                Ok((size, sha)) => (stripped, size, sha),
+                Err(detail) => {
+                    cleanup_staging(Some(staging_dir), &staged);
+                    return problem_errors(
+                        422,
+                        "invalid_payload",
+                        &format!("gzip decode failed: {detail}"),
+                        vec![FieldError {
+                            field: "file".into(),
+                            code: "import_file_malformed".into(),
+                            message: detail,
+                        }],
+                    );
+                }
+            }
+        } else {
+            if std::fs::write(&path, &part.content).is_err() {
+                cleanup_staging(Some(staging_dir), &staged);
+                return internal();
+            }
+            (
+                raw_name.clone(),
+                part.content.len() as i64,
+                hex::encode(Sha256::digest(&part.content)),
+            )
+        };
         staged.push(StagedFile {
-            file_name: raw_name,
-            size_bytes: part.content.len() as i64,
-            sha256: hex::encode(Sha256::digest(&part.content)),
+            file_name: stored_name,
+            size_bytes,
+            sha256: sha256_hex,
             staging_path: path,
-            declared_sha256: part.declared_sha256.clone(),
+            declared_sha256: declared_by_index
+                .get(&i)
+                .cloned()
+                .or_else(|| part.declared_sha256.clone()),
+            raw_sha256: Some(hex::encode(Sha256::digest(&part.content))),
+            copy_only: false,
         });
     }
 
@@ -389,7 +658,9 @@ async fn create_import_handler(request: AxumRequest) -> Response {
     };
     match create_import(pool, &rt, input).await {
         Ok(job) => {
-            let _ = std::fs::remove_dir(&staging_dir);
+            if let Some(dir) = staging_dir_path.as_deref() {
+                let _ = std::fs::remove_dir(dir);
+            }
             let files = match db::get_files(pool, job.import_id).await {
                 Ok(f) => f,
                 Err(_) => return internal(),
@@ -399,7 +670,9 @@ async fn create_import_handler(request: AxumRequest) -> Response {
                 .with_header("location", format!("/v1/imports/{}", job.import_id))
         }
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&staging_dir);
+            if let Some(dir) = staging_dir_path.as_deref() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
             problem_from(e)
         }
     }

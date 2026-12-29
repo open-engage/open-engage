@@ -15,6 +15,7 @@ use open_engage_domain::Scope;
 use open_engage_engine::identity::{self, IdentityError};
 use open_engage_storage::ingestion as gdb;
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::common::{
     b64url_decode, b64url_encode, fmt_ts, identity_keys, percent_decode, req_auth_problem,
@@ -880,6 +881,92 @@ async fn get_consents(Params(params): Params<UserIdParam>, request: Request) -> 
     }
 }
 
+fn validate_tag(raw: &str, req: &str) -> Result<String, Response> {
+    let tag = raw.trim();
+    let valid = (1..=64).contains(&tag.chars().count())
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.' | ':' | '/'));
+    if !valid {
+        return Err(invalid_payload(
+            "tags",
+            "tags must be 1-64 characters using letters, digits, space, _ - . : /",
+            req,
+        ));
+    }
+    Ok(tag.to_string())
+}
+
+async fn post_tags(Params(params): Params<UserIdParam>, request: Request) -> Response {
+    let req = request_id(&request);
+    let principal = match auth_scope(&request, Scope::Admin, &req).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = check_user_id(&params.user_id, &req) {
+        return resp;
+    }
+    let svc = match svc_or_internal(&req).await {
+        Ok(svc) => svc,
+        Err(resp) => return resp,
+    };
+    let body = match read_body(request, &req).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let value = match parse_json_body(&body, &req) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let obj = match value.as_object() {
+        Some(o) => o,
+        None => return invalid_payload("", "body must be an object", &req),
+    };
+    if let Some(key) = obj
+        .keys()
+        .find(|key| !matches!(key.as_str(), "tag" | "tags"))
+    {
+        return invalid_payload(key, "unknown field", &req);
+    }
+    let raw_tags: Vec<String> = match (obj.get("tag"), obj.get("tags")) {
+        (Some(Value::String(tag)), None) => vec![tag.clone()],
+        (None, Some(Value::Array(items))) if !items.is_empty() && items.len() <= 50 => {
+            match items
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+            {
+                Some(tags) => tags,
+                None => return invalid_payload("tags", "tags must be strings", &req),
+            }
+        }
+        _ => {
+            return invalid_payload("tags", "provide tag (string) or tags (1-50 strings)", &req);
+        }
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for raw in raw_tags {
+        let tag = match validate_tag(&raw, &req) {
+            Ok(tag) => tag,
+            Err(resp) => return resp,
+        };
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    if tags.len() > 50 {
+        return invalid_payload("tags", "at most 50 tags per request", &req);
+    }
+    match identity::add_tags(&svc.pool, &params.user_id, &tags, &actor_label(&principal)).await {
+        Ok(merged) => Response::new(Json(serde_json::json!({
+            "user_id": params.user_id,
+            "added": tags,
+            "tags": merged,
+        }))),
+        Err(e) => map_identity_error(&e, &req),
+    }
+}
+
 pub fn register(route: &mut Router) {
     route.post("/profiles/merge", post_merge);
     route.post("/profiles/merges/{merge_id}/unmerge", post_unmerge);
@@ -888,6 +975,7 @@ pub fn register(route: &mut Router) {
     route.post("/profiles/{user_id}/suppress", post_suppress);
     route.get("/profiles/{user_id}/consents", get_consents);
     route.post("/profiles/{user_id}/consents", post_consent);
+    route.post("/profiles/{user_id}/tags", post_tags);
 }
 
 #[cfg(test)]

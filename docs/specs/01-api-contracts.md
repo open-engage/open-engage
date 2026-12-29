@@ -164,16 +164,16 @@ A key lacking a required scope gets `403 insufficient_scope` with `detail` namin
 
 If `messageId` is omitted, the server generates a UUID v7 `event_id` and the event cannot be deduplicated. The response returns both `event_id` and `message_id` (`null` when omitted).
 
-**Admin writes (optional `Idempotency-Key` header).** Supported on every `POST`, `PUT`, `PATCH`, `DELETE` under `/v1/*` except ingest. Rules:
+**Admin writes (optional `Idempotency-Key` header).** The single-process runtime supports `POST`, `PUT`, `PATCH` and `DELETE` under `/v1/*` except ingest and imports. Requests are limited to 1 MiB, or 5 MiB for static member CSV uploads.
 
 | Rule | Behaviour |
 |---|---|
 | Header format | `Idempotency-Key: <key>`, 1–255 visible ASCII characters (`^[\x21-\x7e]{1,255}$`). Invalid → `422 invalid_payload` (field `Idempotency-Key`). |
-| Scope | `(Idempotency-Key)`; the key is bound to `method + path + SHA-256(raw request body)`. |
-| Replay | Same key + same method/path/body within **24 hours** returns the original status and body byte-for-byte, with response header `Idempotent-Replayed: true`. |
-| Conflict | Same key with a different method/path/body → `409 idempotency_key_conflict`. |
-| In flight | Same key while the first request is still running: the server waits up to 5 s for the original to complete, then replays its stored response (`Idempotent-Replayed: true`); if still running after 5 s → `409 idempotency_in_progress` with `Retry-After: 1`. |
-| Caching | Only `2xx` and `4xx` responses are stored. `5xx` responses are not stored, so the client may retry with the same key. |
+| Scope | A key is unique across the instance. The server authenticates before lookup and binds the key to actor, effective scopes, method, path and raw request body. |
+| Replay | A matching request within 24 hours receives the recorded status and body with `Idempotent-Replayed: true`. A destination signing secret appears only on the original response. |
+| Conflict | Different binding returns `409 idempotency_key_conflict`. |
+| In flight | Requests sharing a key wait up to five seconds within one process. A timeout returns `409 idempotency_in_progress` with `Retry-After: 1`. |
+| Caching | The server records bounded JSON 2xx and 4xx handler responses up to 1 MiB and empty 204 responses. Unknown-length, oversized and 5xx responses bypass storage. A crash or storage failure after the operation commits can leave no replay record. |
 | Storage | `app.idempotency_keys` (§3.16; DDL in `02-database-schema.sql`): `(key)` unique, `method`, `path`, `request_hash`, `status_code`, `response_body`, `created_at`, `expires_at`. |
 
 ### 1.7 Rate-limit headers
@@ -1767,6 +1767,8 @@ curl -sS -X POST http://localhost:8080/v1/alias \
 
 #### 4.8 `POST /v1/batch`
 
+SDKs require non-negative integer receipt counts. `received` must equal both the submitted chunk size and `accepted + duplicates + rejected`. On a missing or inconsistent receipt the queued SDKs keep the batch behind retry backoff with the original message IDs. The synchronous server SDK surfaces `invalid_response` for an invalid JSON receipt. Earlier chunks may already have committed.
+
 | Property | Value |
 |---|---|
 | Purpose | Ingest up to 2,500 Segment method calls in one request, returning per-record results |
@@ -3109,7 +3111,19 @@ X-RateLimit-Remaining: 59
 X-RateLimit-Reset: 1798452060
 ```
 
-#### 7.4.6 `POST /v1/segments/{segment_id}/preview`
+#### 7.4.6 `POST /v1/segments/preview` and `POST /v1/segments/{segment_id}/preview`
+
+**Draft preview** requires the `read` scope and a valid `rule` on the path without an ID. A rule override on the saved path uses the same evaluator. Both read the first 500 active, non-erased profiles ordered by user ID and return at most `limit` matches (default 10, range 1–50). No segment or membership is written. `count` covers only `profiles_evaluated` and `count_exact` is false when another profile exists. The sample is deterministic and may be biased. Draft matches have no stored timestamp. Combining a rule and `estimate: true` returns 422.
+
+```json
+{
+  "count": 1, "profiles_evaluated": 500, "count_exact": false,
+  "estimate": false, "job_id": null,
+  "sample": [{"user_id": "usr_123", "attributes": {"plan": "pro"}, "matched_at": null}]
+}
+```
+
+**Saved membership preview** uses the following contract when the rule is omitted.
 
 | Property | Value |
 |---|---|
@@ -4948,6 +4962,8 @@ curl -sS -X POST http://localhost:8080/v1/destinations/0194b2c3-d4e5-7f6a-8b9c-d
 
 ### 10.2 Outbound event envelope and catalogue
 
+A journey webhook node produces a directed `journey.webhook` event for its configured active destination. This type is separate from the nine subscribable types below. It bypasses subscription matching and still goes through the delivery queue, activation policy, signing and retry handling. The node accepts an object payload up to 32,768 bytes and renders string values against the run context. The rendered payload must fit the same limit.
+
 **Envelope (exact 4 top-level fields; field name `event_id` matches `04-security-and-reliability.md` §7.5):**
 
 | Field | Type | Meaning |
@@ -5266,6 +5282,8 @@ curl -sS http://localhost:8080/healthz
 `/healthz` never touches the database; it returns `200` while the process is alive.
 
 ### 12.2 `GET /readyz`
+
+The database probe has a two-second deadline and checks for the API key table, the segment sweep cursor and the outbound event constraint supporting `journey.webhook`. This is a schema compatibility check. Each of the segment, journey, delivery, privacy and import workers must have completed a successful pass within 60 seconds, including after startup. The dashboard uses the same checks.
 
 | Property | Value |
 |---|---|
@@ -5988,3 +6006,30 @@ All retrieval dates are **2026-12-28**. Context7 IDs are the exact library IDs p
 | SES EventBridge event structure (`source: aws.ses`, `detail-type`, `detail` with `eventType`/`mail`) | Context7 `/websites/aws_amazon_ses_dg` — https://docs.aws.amazon.com/ses/latest/dg/monitoring-eventbridge.html |
 | Twilio status callback form fields, standard request parameters, Message status values, `X-Twilio-Signature` algorithm | Context7 `/websites/twilio` — https://www.twilio.com/docs/messaging/guides/track-outbound-message-status, https://www.twilio.com/docs/messaging/guides/webhook-request, https://www.twilio.com/docs/messaging/api/message-resource, https://www.twilio.com/docs/usage/security |
 | Repository scope, limits and invariants | `docs/specs/00-SPEC-INDEX.md`, `docs/research/audit/FINAL-ACTION-PLAN.md`, `docs/research/audit/03-stack-simplification.md`, `docs/research/audit/04-product-verdict.md`, `docs/research/05-MVP-AND-ROADMAP-V2.md` |
+
+---
+
+## 19. Dashboard parity additive endpoints (2026-12-29)
+
+These console/dashboard endpoints are additive to the v1 contract; existing
+endpoints and error shapes are unchanged.
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/console/nav` | console session / read key | Shell counts (`delivery_actionable`, `imports_actionable` or null when unreadable), worker readiness, configured channels and webhook destination summaries (endpoint display strips userinfo/query/fragment). |
+| GET | `/console/profiles/{user_id}/inspector` | console session / read key | Bounded profile inspector JSON (`profile`, events, consents, sends). Returns `404 profile_not_found`, `410 user_erased` (with `erased: true`), `422 invalid_payload`. |
+| POST | `/v1/profiles/{user_id}/tags` | `admin` + console CSRF when cookie-authenticated | Body `{tag}` or `{tags: [1..50]}`. Tags are additive/deduplicated and bounded to 50 per profile, 1-64 chars. `200 {user_id, added, tags}`; `404 profile_not_found`, `410 user_erased`, `422 invalid_payload`. Atomic with audit `profile.tagged`. |
+| POST | `/v1/delivery-logs/discard` | `admin` + console CSRF when cookie-authenticated | Body `{reason, items:[{source:"webhook"|"send", id, reason?}]}` (1-100 items, nonblank reason ≤500 chars). Returns `200 {results:[{source,id,outcome,code?,detail?,disposition?}]}` where outcome is `discarded|already_discarded|not_eligible|not_found|error`; per-item failures never roll back successful siblings. Locked recheck in the same transaction as `delivery.operator_dispositions` + audit `delivery.discarded`; original record status is preserved. Active leases / non-terminal rows are rejected. Request/auth errors are `401/403/422`; internal item failures are per-item `error`. A discarded webhook is rejected by replay with `409 delivery_discarded`. |
+| GET | `/v1/imports/presets` | `read` | Parsed catalog of the 15 embedded mapping presets grouped by provider/entity, with YAML, identifiers/attributes/events selectors and required-ID metadata. |
+| POST | `/v1/imports/preview` | `read` | Body `{mapping, sample}` (sample ≤64 KiB). Uses the existing mapping parser; returns redacted bounded sample rows, target selectors, `unmapped_columns`/`unmapped_count`, `rows_mapped`/`rows_skipped`, required-ID checks and the canonical YAML/JSON round-trip. `422` carries field `errors[]`; oversize is `413 payload_too_large`. |
+| PUT | `/console/limits` | owner console session + CSRF | Body `{key, value, expected_version}`; key must be one of the ingestion-enforced mutable limits, value integer `1..=1000000000`, `expected_version` non-negative (0 inserts). Optimistic concurrency returns `409 version_conflict` with current version on mismatch; success audits `limit.updated` and updates the value read by live ingestion admission. Environment-owned and settings-managed limits stay read-only. |
+
+Dashboard read-only changes: profile directory filters accept validated
+`consent_channel`, `consent_purpose`, `consent_status` and repeatable
+`attr=key=value` chips applied before counts/pagination; delivery logs accept
+`channel`, `response_code` (100-599), `retryable=true|false`, `status`,
+`destination_id` and a signed time+ID cursor over the combined webhook/send
+projection. Inspector payloads are allow-listed and masked server-side; raw
+payloads and endpoint query strings are not serialized. Overview metrics use
+UTC half-open windows and equal preceding windows with selected ranges
+`1h|24h|7d|30d`.

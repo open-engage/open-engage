@@ -7,6 +7,17 @@ use laravel::db::Transaction;
 /// the migration future free of sqlx types (the migrations macro requires
 /// executor-generic futures).
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    // Existing installations created before the framework migration table may
+    // already have the domain schema. Treat that schema as the baseline and
+    // let later migrations apply the incremental upgrades.
+    let existing = tx
+        .query("SELECT to_regclass('app.api_keys') IS NOT NULL")
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+    if existing {
+        return Ok(());
+    }
     // Leak once per migrate run: Query borrows the SQL text for its lifetime.
     let statements: &'static [String] =
         Box::leak(split_statements(open_engage_migrators::DDL).into_boxed_slice());
@@ -30,23 +41,6 @@ fn split_statements(sql: &str) -> Vec<String> {
         if let Some(tag) = &dollar_tag {
             cur.push(c);
             if c == '$' {
-                // Check whether the upcoming chars complete the closing tag.
-                let mut probe = String::from("$");
-                let mut it = chars.clone();
-                let mut closed = false;
-                for expected in tag.chars() {
-                    match it.next() {
-                        Some(ch) if ch == expected => probe.push(ch),
-                        _ => break,
-                    }
-                    if probe.len() == tag.len() + 1 {
-                        closed = true;
-                    }
-                }
-                // Simpler robust check: consume tag chars eagerly below.
-                let _ = closed;
-                let _ = probe;
-                // Fall through to manual tag matching:
                 let mut matched = true;
                 let mut look = chars.clone();
                 for expected in tag.chars() {

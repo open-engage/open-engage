@@ -10,7 +10,9 @@
 
 export type AttributeOp = 'eq' | 'neq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists' | 'contains';
 export type AttributeValueType = 'string' | 'number' | 'boolean' | 'null';
-export type EventOp = 'gte' | 'lte';
+export type EventOp = 'gte' | 'lte' | 'eq';
+export type ConsentChannel = 'email' | 'sms' | 'webhook' | 'push' | 'in_app';
+export type ConsentStatus = 'granted' | 'denied' | 'revoked';
 export type WindowUnit = 'seconds' | 'minutes' | 'hours' | 'days';
 export type AttributeValueKind = 'typed' | 'list' | 'number' | 'boolean' | 'text';
 
@@ -35,6 +37,15 @@ export interface EventDraft {
     windowUnit: WindowUnit;
 }
 
+export interface ConsentDraft {
+    id: string;
+    kind: 'consent';
+    negated: boolean;
+    channel: ConsentChannel;
+    purpose: string;
+    status: ConsentStatus;
+}
+
 export interface GroupDraft {
     id: string;
     kind: 'group';
@@ -43,7 +54,7 @@ export interface GroupDraft {
     children: DraftNode[];
 }
 
-export type DraftNode = AttributeDraft | EventDraft | GroupDraft;
+export type DraftNode = AttributeDraft | EventDraft | ConsentDraft | GroupDraft;
 
 export type RuleIssueField =
     | 'rule'
@@ -54,7 +65,10 @@ export type RuleIssueField =
     | 'count'
     | 'window'
     | 'children'
-    | 'depth';
+    | 'depth'
+    | 'channel'
+    | 'purpose'
+    | 'status';
 
 export interface RuleIssue {
     nodeId: string;
@@ -97,6 +111,21 @@ export const ATTRIBUTE_OPERATORS: ReadonlyArray<{
 export const EVENT_OPERATORS: ReadonlyArray<{ value: EventOp; label: string }> = [
     { value: 'gte', label: 'at least' },
     { value: 'lte', label: 'at most' },
+    { value: 'eq', label: 'exactly' },
+];
+
+export const CONSENT_CHANNELS: ReadonlyArray<{ value: ConsentChannel; label: string }> = [
+    { value: 'email', label: 'Email' },
+    { value: 'push', label: 'Push' },
+    { value: 'in_app', label: 'In-App' },
+    { value: 'sms', label: 'SMS' },
+    { value: 'webhook', label: 'Webhook' },
+];
+
+export const CONSENT_STATUSES: ReadonlyArray<{ value: ConsentStatus; label: string }> = [
+    { value: 'granted', label: 'Granted' },
+    { value: 'denied', label: 'Denied' },
+    { value: 'revoked', label: 'Revoked' },
 ];
 
 export const WINDOW_UNITS: ReadonlyArray<{ value: WindowUnit; label: string; plural: string }> = [
@@ -145,6 +174,7 @@ const UNIT_SECONDS: Record<WindowUnit, number> = {
 
 const ATTRIBUTE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,3}$/;
 const EVENT_RE = /^[a-z][a-z0-9_]{0,99}$/;
+const PURPOSE_RE = /^[a-z][a-z0-9_]{0,99}$/;
 
 const ATTRIBUTE_MSG = {
     required: 'Attribute is required.',
@@ -162,8 +192,10 @@ const ATTRIBUTE_MSG = {
 const EVENT_MSG = {
     required: 'Event name is required.',
     invalid: 'Use lowercase letters, digits, and underscores; start with a letter.',
-    count: 'Enter a whole number between 0 and 1000000.',
+    count: 'Enter a positive integer (1 or greater) for event occurrence count.',
     window: 'Window must be between 1 second and 90 days.',
+    exactPositive: 'Exact count must be between 1 and 1000000.',
+    purpose: 'Use lowercase letters, digits and underscores; start with a letter.',
 };
 
 let idCounter = 0;
@@ -196,6 +228,18 @@ export function newEvent(overrides: Partial<Omit<EventDraft, 'id' | 'kind'>> = {
         count: '1',
         windowAmount: '7',
         windowUnit: 'days',
+        ...overrides,
+    };
+}
+
+export function newConsent(overrides: Partial<Omit<ConsentDraft, 'id' | 'kind'>> = {}): ConsentDraft {
+    return {
+        id: nextId('consent'),
+        kind: 'consent',
+        negated: false,
+        channel: 'email',
+        purpose: 'marketing',
+        status: 'granted',
         ...overrides,
     };
 }
@@ -342,6 +386,69 @@ function parseEventNode(obj: Record<string, unknown>): EventDraft | null {
     });
 }
 
+function parseConsentNode(obj: Record<string, unknown>): ConsentDraft | null {
+    if (
+        typeof obj.channel === 'string' &&
+        ['email', 'sms', 'webhook', 'push', 'in_app'].includes(obj.channel) &&
+        typeof obj.purpose === 'string' &&
+        PURPOSE_RE.test(obj.purpose) &&
+        typeof obj.status === 'string' &&
+        ['granted', 'denied', 'revoked'].includes(obj.status)
+    ) {
+        return newConsent({
+            channel: obj.channel as ConsentChannel,
+            purpose: obj.purpose,
+            status: obj.status as ConsentStatus,
+        });
+    }
+    return null;
+}
+
+/** Recognises an AND group that is exactly paired gte/lte bounds for one event count. */
+function parseExactBounds(obj: Record<string, unknown>): EventDraft | null {
+    if (!Array.isArray(obj.children) || obj.children.length !== 2) {
+        return null;
+    }
+    const a = obj.children[0];
+    const b = obj.children[1];
+    if (
+        a === null ||
+        b === null ||
+        typeof a !== 'object' ||
+        typeof b !== 'object' ||
+        Array.isArray(a) ||
+        Array.isArray(b)
+    ) {
+        return null;
+    }
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    if (left.type !== 'event' || right.type !== 'event') {
+        return null;
+    }
+    const ops = [left.op, right.op];
+    if (!ops.includes('gte') || !ops.includes('lte')) {
+        return null;
+    }
+    if (
+        left.event !== right.event ||
+        left.window !== right.window ||
+        left.count !== right.count ||
+        typeof left.event !== 'string' ||
+        typeof left.window !== 'string' ||
+        typeof left.count !== 'number' ||
+        !Number.isInteger(left.count) ||
+        left.count < 1
+    ) {
+        return null;
+    }
+    const parsed = parseEventNode({ ...left, op: 'gte' });
+    if (!parsed) {
+        return null;
+    }
+    return { ...parsed, op: 'eq' };
+}
+
 function parseNode(raw: unknown): DraftNode | null {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
         return null;
@@ -354,10 +461,19 @@ function parseNode(raw: unknown): DraftNode | null {
         case 'event': {
             return parseEventNode(obj);
         }
+        case 'consent': {
+            return parseConsentNode(obj);
+        }
         case 'and':
         case 'or': {
             if (!Array.isArray(obj.children)) {
                 return null;
+            }
+            if (obj.type === 'and') {
+                const exact = parseExactBounds(obj);
+                if (exact) {
+                    return exact;
+                }
             }
             const children: DraftNode[] = [];
             for (const child of obj.children) {
@@ -505,7 +621,7 @@ function windowSeconds(node: EventDraft): number | null {
     return Number(raw) * UNIT_SECONDS[unit.value];
 }
 
-function validateEvent(node: EventDraft, issues: RuleIssue[]): void {
+function validateEvent(node: EventDraft, issues: RuleIssue[], depth = 1): void {
     const name = node.event.trim();
     if (name === '') {
         issues.push({ nodeId: node.id, field: 'event', message: EVENT_MSG.required });
@@ -513,12 +629,34 @@ function validateEvent(node: EventDraft, issues: RuleIssue[]): void {
         issues.push({ nodeId: node.id, field: 'event', message: EVENT_MSG.invalid });
     }
     const count = node.count.trim();
-    if (!isWholeNumber(count) || Number(count) > RULE_LIMITS.maxCount) {
+    const numeric = isWholeNumber(count) ? Number(count) : Number.NaN;
+    if (!isWholeNumber(count) || numeric > RULE_LIMITS.maxCount || (numeric < 1 && node.op !== 'eq')) {
         issues.push({ nodeId: node.id, field: 'count', message: EVENT_MSG.count });
+    } else if (node.op === 'eq' && numeric < 1) {
+        issues.push({ nodeId: node.id, field: 'count', message: EVENT_MSG.exactPositive });
+    }
+    if (node.op === 'eq' && depth >= RULE_LIMITS.maxDepth) {
+        issues.push({
+            nodeId: node.id,
+            field: 'depth',
+            message: 'Exact counts add a nested group; move it shallower than the maximum depth of 8.',
+        });
     }
     const seconds = windowSeconds(node);
     if (seconds === null || seconds < 1 || seconds > RULE_LIMITS.maxWindowSeconds) {
         issues.push({ nodeId: node.id, field: 'window', message: EVENT_MSG.window });
+    }
+}
+
+function validateConsent(node: ConsentDraft, issues: RuleIssue[]): void {
+    if (!CONSENT_CHANNELS.some((entry) => entry.value === node.channel)) {
+        issues.push({ nodeId: node.id, field: 'channel', message: 'Choose a consent channel.' });
+    }
+    if (!PURPOSE_RE.test(node.purpose.trim())) {
+        issues.push({ nodeId: node.id, field: 'purpose', message: EVENT_MSG.purpose });
+    }
+    if (!CONSENT_STATUSES.some((entry) => entry.value === node.status)) {
+        issues.push({ nodeId: node.id, field: 'status', message: 'Choose a consent state.' });
     }
 }
 
@@ -540,8 +678,15 @@ function walkNode(node: DraftNode, depth: number, issues: RuleIssue[], stats: Wa
         return;
     }
     if (node.kind === 'event') {
-        stats.events += 1;
-        validateEvent(node, issues);
+        // Exact counts serialize as an AND group with two event bounds.
+        const extra = node.op === 'eq' ? 2 : 0;
+        stats.nodes += extra;
+        stats.events += 1 + (node.op === 'eq' ? 1 : 0);
+        validateEvent(node, issues, depth);
+        return;
+    }
+    if (node.kind === 'consent') {
+        validateConsent(node, issues);
         return;
     }
     if (node.children.length === 0) {
@@ -648,12 +793,26 @@ function serializeCore(node: DraftNode): RuleJson {
         };
     }
     if (node.kind === 'event') {
+        const event = node.event.trim();
+        const window = windowToIso(Number(node.windowAmount.trim()), node.windowUnit);
+        const count = Number(node.count.trim());
+        if (node.op === 'eq') {
+            return {
+                type: 'and',
+                children: [
+                    { type: 'event', event, window, op: 'gte', count },
+                    { type: 'event', event, window, op: 'lte', count },
+                ],
+            };
+        }
+        return { type: 'event', event, window, op: node.op, count };
+    }
+    if (node.kind === 'consent') {
         return {
-            type: 'event',
-            event: node.event.trim(),
-            window: windowToIso(Number(node.windowAmount.trim()), node.windowUnit),
-            op: node.op,
-            count: Number(node.count.trim()),
+            type: 'consent',
+            channel: node.channel,
+            purpose: node.purpose.trim(),
+            status: node.status,
         };
     }
     return {
@@ -732,7 +891,7 @@ export function draftStats(root: GroupDraft): {
             stats.attributes += 1;
         } else if (node.kind === 'event') {
             stats.events += 1;
-        } else {
+        } else if (node.kind === 'group') {
             node.children.forEach(walk);
         }
     }
@@ -804,9 +963,14 @@ function windowText(amount: string, unit: WindowUnit): string {
 function summarizeEvent(node: EventDraft): string {
     const event = node.event.trim() || '(event)';
     const count = node.count.trim() || '…';
-    const opLabel = node.op === 'gte' ? 'at least' : 'at most';
+    const opLabel = node.op === 'gte' ? 'at least' : node.op === 'lte' ? 'at most' : 'exactly';
     const times = count === '1' ? 'time' : 'times';
     return `${event} ${opLabel} ${count} ${times} in the last ${windowText(node.windowAmount, node.windowUnit)}`;
+}
+
+function summarizeConsent(node: ConsentDraft): string {
+    const purpose = node.purpose.trim() || '(purpose)';
+    return `${node.channel} consent for "${purpose}" is ${node.status}`;
 }
 
 function summarizeGroupChildren(group: GroupDraft): string {
@@ -821,6 +985,10 @@ function summarizeNode(node: DraftNode): string {
     }
     if (node.kind === 'event') {
         const core = summarizeEvent(node);
+        return node.negated ? `NOT (${core})` : core;
+    }
+    if (node.kind === 'consent') {
+        const core = summarizeConsent(node);
         return node.negated ? `NOT (${core})` : core;
     }
     const inner = summarizeGroupChildren(node);

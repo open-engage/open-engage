@@ -36,15 +36,61 @@ pub fn configure() -> ApplicationBuilder {
             });
         })
         .with_ticks(|ticks, _| {
+            // Each domain gets its own cadence. A slow provider or import must
+            // not delay timers, privacy work or segment freshness.
+            macro_rules! register_worker {
+                ($module:ident,$beat:ident) => {
+                    ticks
+                        .every(1.seconds(), || async {
+                            let svc = services().await?;
+                            match open_engage_engine::$module::tick(&svc.pool, &svc.config).await {
+                                Ok(_) => $beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
+                                Err(error) => tracing::warn!(worker = stringify!($module), %error, "worker tick failed"),
+                            }
+                            Ok(())
+                        })
+                        .name(stringify!($module))
+                        .immediately();
+                };
+            }
+            register_worker!(segments, SEGMENTS);
+            register_worker!(journeys, JOURNEYS);
+            register_worker!(delivery, DELIVERY);
+            register_worker!(security, PRIVACY);
+            register_worker!(import_engine, IMPORT);
             ticks
-                .every(1.seconds(), || async {
-                    let svc = services().await?;
-                    tick_all(svc).await;
+                .every(60.seconds(), || async {
+                    maintain_partitions(services().await?).await;
                     Ok(())
                 })
-                .name("engine-tick")
+                .name("event-partitions")
                 .immediately();
         })
+}
+
+static SEGMENTS: AtomicI64 = AtomicI64::new(0);
+static JOURNEYS: AtomicI64 = AtomicI64::new(0);
+static DELIVERY: AtomicI64 = AtomicI64::new(0);
+static PRIVACY: AtomicI64 = AtomicI64::new(0);
+static IMPORT: AtomicI64 = AtomicI64::new(0);
+
+pub(crate) fn workers_ready() -> bool {
+    let now = chrono::Utc::now().timestamp();
+    [&SEGMENTS, &JOURNEYS, &DELIVERY, &PRIVACY, &IMPORT]
+        .iter()
+        .all(|beat| fresh(now, beat.load(Ordering::Relaxed)))
+}
+
+fn fresh(now: i64, beat: i64) -> bool {
+    beat > 0 && (0..=60).contains(&now.saturating_sub(beat))
+}
+
+#[test]
+fn worker_readiness_requires_a_recent_successful_pass() {
+    assert!(!fresh(100, 0));
+    assert!(!fresh(100, 101));
+    assert!(fresh(100, 40));
+    assert!(!fresh(100, 39));
 }
 
 /// Hourly events-partition maintenance cadence (idempotent lookahead).
@@ -67,27 +113,6 @@ async fn maintain_partitions(svc: &crate::services::Services) {
             Ordering::Relaxed,
         );
     }
-}
-
-async fn tick_all(svc: &crate::services::Services) {
-    let pool = &svc.pool;
-    let cfg = &svc.config;
-    if let Err(e) = open_engage_engine::segments::tick(pool, cfg).await {
-        tracing::warn!(error = %e, "segments tick failed");
-    }
-    if let Err(e) = open_engage_engine::journeys::tick(pool, cfg).await {
-        tracing::warn!(error = %e, "journeys tick failed");
-    }
-    if let Err(e) = open_engage_engine::delivery::tick(pool, cfg).await {
-        tracing::warn!(error = %e, "delivery tick failed");
-    }
-    if let Err(e) = open_engage_engine::security::tick(pool, cfg).await {
-        tracing::warn!(error = %e, "security tick failed");
-    }
-    if let Err(e) = open_engage_engine::import_engine::tick(pool, cfg).await {
-        tracing::warn!(error = %e, "import tick failed");
-    }
-    maintain_partitions(svc).await;
 }
 
 pub fn create() -> Application {

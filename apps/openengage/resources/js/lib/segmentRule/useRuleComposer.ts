@@ -71,6 +71,7 @@ export interface RuleComposer {
     jsonError: string | null;
     /** False when JSON mode holds a rule the visual builder cannot represent. */
     jsonSupported: boolean;
+    attempted: boolean;
     issues: RuleIssue[];
     setDraft: (next: GroupDraft) => void;
     setMode: (next: RuleEditorMode) => void;
@@ -163,6 +164,7 @@ export function useRuleComposer(initialRule?: unknown): RuleComposer {
         mode: state.mode,
         jsonText: state.jsonText,
         jsonError: state.jsonError,
+        attempted: state.attempted,
         jsonSupported: state.jsonSupported,
         issues,
         setDraft,

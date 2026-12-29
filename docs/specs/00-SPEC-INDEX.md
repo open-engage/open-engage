@@ -14,13 +14,15 @@ supersedes: "Revision 2 multi-tenant scope lock (2026-12-27)"
 
 This file is the **single source of truth for v0.1 scope, naming, and cross-document conventions**. Every spec in `docs/specs/` and every card in `docs/cards/` must conform to it. The locked product/stack verdict is `docs/research/audit/FINAL-ACTION-PLAN.md`; this index is the Revision 3 application of that verdict (single-tenant, Rust-first, single-container). Flag conflicts here or in the owning spec's "Open questions" section — do not invent a third answer.
 
+The [framework migration](08-laravel-rust-migration.md) supersedes earlier runtime and dashboard packaging decisions. See the [implementation review](../audit/RUNTIME-AND-DATA-FLOWS.md) for verified flows and outstanding limits.
+
 ## 1. Locked v0.1 stack (do not change in specs)
 
 | Layer | v0.1 decision |
 |---|---|
 | Tenancy | **Single-tenant only** (`MULTI_TENANCY = OUT_OF_SCOPE_V1`): one company self-hosts one instance. No `workspace_id`/`tenant_id`, no RLS, no workspace switcher, no billing/metering abstractions. Single-org RBAC (`owner`/`admin`/`member`) plus exactly five API-key scopes: `ingest:write`, `admin`, `import:manage`, `privacy:erase`, `read`. |
 | Stateful system | **Stock PostgreSQL 18** (18.7; PostgreSQL 19 was released 2026-11-19 — pin 18.x). One database, schemas `app`, `identity`, `events`, `segments`, `journeys`, `delivery`, `analytics`. No required extensions. |
-| Application | **One Rust workspace, one binary `openengage`** (`apps/openengage` composition root; `apps/api`/`apps/worker` are libraries; subcommands `serve|api|worker|migrate|import|doctor`). **One process by default**: `openengage serve` = API + worker + scheduler loops; dashboard assets embedded. `openengage migrate` is explicit. Crates: `crates/domain` (pure, zero I/O), `crates/contracts` (pure DTO/schema/codegen source of truth), `crates/storage` (SQL), `crates/engine` (domain services), `crates/migrators`, `crates/connectors`, `crates/testkit`. See `07-runtime-and-workspace.md` for the acyclic DAG and forbidden edges. |
+| Application | One `openengage` binary in `apps/openengage` runs HTTP, the dashboard and background ticks under Laravel Rust. Run `openengage migrate --force` explicitly. Operator commands are `user`, `api-key` and `audit`. Shared Rust crates contain domain, contracts, storage, engine, migrators, connectors and test support. |
 | Background work | Own `delivery.jobs` outbox/queue table behind the `JobQueue` port: `FOR UPDATE SKIP LOCKED`, `lease_id` + `lease_until` fencing, exponential backoff, DLQ, cleanup. **No required queue library** (River/pg-boss/pgmq are optional later adapters; River is Go-only/MPL-2.0 and pg-boss is Node-only — neither may be required by a Rust binary). |
 | Event store | `events.events`, `PARTITION BY RANGE (occurred_at)` (daily partitions), PK `(occurred_at, event_id)`, B-tree `(user_id, occurred_at)` (+ `(type, user_id, occurred_at)`), sparse `JSONB` properties (≤32 KiB), retention by partition drop (default **30 days**, configurable 7–90). |
 | Segmentation | Dirty-user incremental evaluation in Postgres: `segment_dirty_users` → one indexed pass per dirty user per batch using `count(*) FILTER` (never one query per rule) → `segment_membership`; scheduled reconcile; absence/window expiry sweep; rollups for counts. |
@@ -29,7 +31,7 @@ This file is the **single source of truth for v0.1 scope, naming, and cross-docu
 | Channels | Email via **Amazon SES** (required; SendGrid adapter is optional/v0.2), SMS via **Twilio** (required), **signed outbound webhooks** (required). Meta Custom Audiences is v0.2 (`Destination` port + webhook reference adapter + mock destination in CI now). |
 | Templates | In-process renderer supporting a **documented minimal Liquid subset** (`{{ var }}`, `{% if %}`, `{% for %}`, core filters, `default`), with preview. Exact subset is defined in `01-api-contracts.md`. |
 | SDKs | `sdks/web-js` (build first), `sdks/server-rust` (build second), `sdks/android` (Kotlin) and `sdks/ios` (Swift) — **v0.1 specs now**, implementation sequenced in cards. **No Flutter/Dart anywhere** (directory, package, toolchain, or test). See `05-ui-ux-and-sdks.md`. |
-| Dashboard | `apps/dashboard` assets **embedded in the binary**, read-only console (profile/event lookup, segment list + preview/count, journey run viewer, send log, erasure requests, usage/limits, import status/DLQ). Authoring via API + JSON examples + validation endpoint. No separate frontend service. |
+| Dashboard | Inertia, React, TypeScript and shadcn/ui in `apps/openengage/resources/js`. Vite writes assets to `public/build`. Authoring includes segments, journeys and imports. Owner operations use authenticated console routes outside `/v1`. |
 | Ops / observability | `docker compose` = 2 services (`postgres`, `app`); `/healthz`, `/readyz`, `/metrics` (Prometheus text; requires `read` unless `OPENENGAGE_METRICS_PUBLIC=true`), structured JSON logs, `pg_stat_statements`/`auto_explain` (in server package); explicit `openengage migrate`; pgBackRest (MIT) recipe + restore drill; `/v1/limits` and `/v1/usage`. |
 | Deployment | Docker Compose only for v0.1. No Kubernetes requirement, no MinIO/S3 requirement (local disk default; external S3-compatible endpoint optional). |
 
@@ -140,7 +142,7 @@ The authoritative DDL is `docs/specs/02-database-schema.sql`; notes and rational
 | `docs/specs/02-schema-notes.md` | Spec Agent 2 | Rationale: partitioning/retention, identity-merge rules, erasure semantics, index list, traces |
 | `docs/specs/03-migration-and-import.md` | Spec Agent 3 | Provider mapping DSL, dry-run, checkpoints, DLQ, parity, cutover/rollback |
 | `docs/specs/04-security-and-reliability.md` | Spec Agent 4 | Threat model, authz (single-org), SSRF/KMS/PII, rate limits, DLQ/circuit breakers, deletion cascades |
-| `docs/specs/05-ui-ux-and-sdks.md` | Reviewer 4 | Dashboard UX (read-only) + SDK contracts (web-js, android/Kotlin, ios/Swift, server-rust) |
+| `docs/specs/05-ui-ux-and-sdks.md` | Reviewer 4 | Dashboard UX + SDK contracts (web-js, android/Kotlin, ios/Swift, server-rust) |
 | `docs/specs/06-test-strategy.md` | Reviewer 5 | Contract, integration, migration parity, SDK offline-queue, concurrency, security test matrix + gates |
 | `docs/specs/07-runtime-and-workspace.md` | Reviewer 1 | Runtime, Rust workspace DAG, single-container profile, prune triggers |
 | `docs/specs/06-reconciliation-log.md` | Reconciler | Resolution of parallel-spec conflicts (R1–R12) |

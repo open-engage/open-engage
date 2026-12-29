@@ -108,19 +108,19 @@ object Jsons {
 
     fun utf8Bytes(text: String): Int = text.toByteArray(Charsets.UTF_8).size
 
-    private val isoFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+    private val isoFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
             isLenient = false
         }
     }
 
-    fun nowIsoZ(): String = isoFormat.get().format(Date())
+    fun nowIsoZ(): String = checkNotNull(isoFormat.get()).format(Date())
 
     fun parseIsoMillis(text: String?): Long? {
         if (text.isNullOrEmpty()) return null
         return try {
-            isoFormat.get().parse(text)?.time
+            checkNotNull(isoFormat.get()).parse(text)?.time
         } catch (t: Throwable) {
             null
         }

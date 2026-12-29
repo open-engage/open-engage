@@ -4,31 +4,15 @@ Kotlin SDK mirroring web-js semantics (05 §2/§3.2): durable Room FIFO queue
 surviving process death, WorkManager unique-work flush on connectivity/background,
 identity-ack ordering, consent gate, `openengage-android` library name.
 
-## Toolchain status (authoring environment, 2026-12-28)
+## Build and test
 
-BLOCKED_TOOLCHAIN for compilation — evidence from the authoring machine:
+Use a JDK compatible with Android Gradle Plugin 8.5.2 and set `ANDROID_HOME` to an SDK containing platform 34. The SDK builds as a standalone Gradle project. The following command was verified with Gradle 8.14 from `sdks/android`.
 
-```
-$ which gradle kotlinc java; ls $ANDROID_HOME
-gradle not found
-kotlinc not found
-/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java
-ls: : No such file or directory        (ANDROID_HOME unset/empty)
+```sh
+gradle testDebugUnitTest assembleDebug lintDebug
 ```
 
-So the sources below are complete but **not compiled or test-run**. AGP/Kotlin/
-Room/WorkManager versions in `build.gradle.kts` are marked `[UNVERIFIED]`.
-
-## Build / test (once an Android SDK is present)
-
-```bash
-export ANDROID_HOME=<path-to-sdk>   # or ANDROID_SDK_ROOT
-# include this module from the host app settings.gradle.kts, e.g.:
-#   include(":openengage-android"); project(":openengage-android").projectDir = file("sdks/android")
-./gradlew :openengage-android:assembleRelease
-./gradlew :openengage-android:testDebugUnitTest      # Robolectric PR gate (SDK-020…029)
-./gradlew :openengage-android:connectedDebugAndroidTest  # emulator: process-death persistence (SDK-022)
-```
+Robolectric exercises Room persistence across database reopen and receipt parsing. Process death, connectivity callbacks and WorkManager scheduling still need device or emulator coverage. The manifest supplies internet and network-state permissions. The minimum supported Android API level is 24.
 
 ## Usage
 

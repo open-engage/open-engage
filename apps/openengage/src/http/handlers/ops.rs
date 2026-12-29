@@ -9,27 +9,94 @@ pub async fn healthz() -> Json<serde_json::Value> {
     Json(json!({"status": "ok"}))
 }
 
-pub async fn readyz() -> laravel::Result<Json<serde_json::Value>> {
-    let svc = services().await?;
-    let db_ok = open_engage_storage::ping(&svc.pool).await.is_ok();
-    let migrated = open_engage_storage::migrated(&svc.pool)
-        .await
-        .unwrap_or(false);
-    if db_ok && migrated {
-        Ok(Json(json!({
-            "status": "ready",
-            "checks": {"postgres": "ok", "migrations": "ok", "worker": "ok"}
-        })))
-    } else {
-        Err(laravel::Error::new(
-            503,
-            anyhow::anyhow!(if !migrated {
-                "migrations not applied"
-            } else {
-                "postgres unreachable"
-            }),
-        ))
+pub(super) struct Readiness {
+    postgres: bool,
+    migrations: bool,
+    worker: bool,
+}
+
+impl Readiness {
+    fn checks(&self) -> [(&'static str, bool); 3] {
+        [
+            ("postgres", self.postgres),
+            ("migrations", self.migrations),
+            ("worker", self.worker),
+        ]
     }
+
+    pub(super) fn snapshot(&self) -> serde_json::Value {
+        let mut checks = json!({});
+        for (key, ok) in self.checks() {
+            checks[key] = if ok { "ok" } else { "error" }.into();
+        }
+        json!({"status":if self.postgres && self.migrations && self.worker {"ready"}else{"not_ready"},"checks":checks})
+    }
+
+    fn errors(&self) -> Vec<open_engage_contracts::FieldError> {
+        self.checks()
+            .into_iter()
+            .filter(|(_, ok)| !ok)
+            .map(|(name, _)| {
+                super::common::field_error(
+                    name,
+                    open_engage_contracts::codes::SERVICE_UNAVAILABLE,
+                    match name {
+                        "postgres" => "Database connection or service initialization failed.",
+                        "migrations" => "Required schema could not be verified.",
+                        _ => "At least one worker has no successful pass in the last 60 seconds.",
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+pub(super) async fn readiness() -> Readiness {
+    let probe = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let svc = services().await.ok()?;
+        open_engage_storage::schema_ready(&svc.pool).await.ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    Readiness {
+        postgres: probe.is_some(),
+        migrations: probe == Some(true),
+        worker: crate::app::workers_ready(),
+    }
+}
+
+pub async fn readyz() -> Response {
+    let health = readiness().await;
+    let errors = health.errors();
+    if errors.is_empty() {
+        return super::common::json_resp(health.snapshot(), 200);
+    }
+    super::problem_response_with_errors(
+        503,
+        open_engage_contracts::codes::SERVICE_UNAVAILABLE,
+        "Service unavailable",
+        "Readiness check failed.",
+        errors,
+    )
+}
+
+#[test]
+fn readiness_reports_every_failed_check() {
+    let state = Readiness {
+        postgres: true,
+        migrations: false,
+        worker: false,
+    };
+    assert_eq!(state.snapshot()["status"], "not_ready");
+    assert_eq!(
+        state
+            .errors()
+            .iter()
+            .map(|err| err.field.as_str())
+            .collect::<Vec<_>>(),
+        ["migrations", "worker"]
+    );
 }
 
 pub async fn openapi_json() -> Json<serde_json::Value> {

@@ -151,6 +151,61 @@ public final class OpenEngageClient {
         return ConsentResult(queued: true)
     }
 
+    private func apiCall(method: String, path: String, body: [String: Any]? = nil) async -> [String: Any] {
+        do {
+            let data = body != nil ? try Jsons.data(body!) : nil
+            let resp = try await transport.request(method: method, path: path, body: data, useBackground: false)
+            if !(200..<300).contains(resp.status) {
+                reportError(parseProblem(resp.bodyText, status: resp.status), nil)
+                return [:]
+            }
+            return Jsons.parseObject(resp.bodyText) ?? [:]
+        } catch {
+            reportError(Problem.synthetic(status: 0, code: "network_error", title: "Network error", detail: "request failed"), nil)
+            return [:]
+        }
+    }
+
+    public func registerDevice(userId: String? = nil, token: String, platform: String = "ios", provider: String? = nil, locale: String? = nil) async -> [String: Any] {
+        var body: [String: Any] = ["user_id": userId ?? self.userId ?? "", "token": token, "platform": platform]
+        if let provider { body["provider"] = provider }
+        if let locale { body["locale"] = locale }
+        return await apiCall(method: "POST", path: "/v1/devices", body: body)
+    }
+
+    public func unregisterDevice(userId: String? = nil, token: String) async -> [String: Any] {
+        await apiCall(method: "POST", path: "/v1/devices/unregister", body: ["user_id": userId ?? self.userId ?? "", "token": token])
+    }
+
+    public func deleteDevice(deviceId: String, userId: String? = nil) async -> [String: Any] {
+        var body: [String: Any] = [:]
+        if let uid = userId ?? self.userId { body["user_id"] = uid }
+        return await apiCall(method: "DELETE", path: "/v1/devices/\(deviceId)", body: body)
+    }
+
+    public func listInAppMessages(userId: String? = nil, limit: Int? = nil) async -> [String: Any] {
+        var path = "/v1/in-app/messages?user_id=\((userId ?? self.userId ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"
+        if let limit { path += "&limit=\(limit)" }
+        return await apiCall(method: "GET", path: path)
+    }
+
+    public func markInAppRead(messageId: String, userId: String? = nil, status: String = "read") async -> [String: Any] {
+        await apiCall(method: "POST", path: "/v1/in-app/messages/\(messageId)/read", body: ["user_id": userId ?? self.userId ?? "", "status": status])
+    }
+
+    public func trackEngagement(eventType: String, userId: String? = nil, messageId: String? = nil, channel: String = "email", occurredAt: String? = nil, dedupeKey: String? = nil, metadata: [String: Any] = [:]) async -> [String: Any] {
+        var body: [String: Any] = ["event_type": eventType, "user_id": userId ?? self.userId ?? "", "channel": channel, "metadata": metadata]
+        if let messageId { body["message_id"] = messageId }
+        if let occurredAt { body["occurred_at"] = occurredAt }
+        if let dedupeKey { body["dedupe_key"] = dedupeKey }
+        return await apiCall(method: "POST", path: "/v1/engagement", body: body)
+    }
+
+    public func engagementSummary(days: Int? = nil) async -> [String: Any] {
+        let path = days != nil ? "/v1/engagement/summary?days=\(days!)" : "/v1/engagement/summary"
+        return await apiCall(method: "GET", path: path)
+    }
+
     public func reset() async {
         _ = await flush()
         ioQueue.sync {
@@ -308,27 +363,28 @@ public final class OpenEngageClient {
             }
 
             if (200..<300).contains(resp.status) {
+                guard let body = try? JSONDecoder().decode(BatchBody.self, from: Data(resp.bodyText.utf8)),
+                      body.acknowledges(batch.count) else {
+                    scheduleBackoff()
+                    break
+                }
                 attempt = 0
                 var identifyProblem: Problem?
-                if let body = parseBatchBody(resp.bodyText) {
-                    result.sent += body.accepted
-                    result.duplicates += body.duplicates
-                    result.rejected += body.rejected
-                    result.errors.append(contentsOf: body.errors)
-                    for entry in body.errors {
-                        if entry.code == "duplicate_event" || entry.code == "identity_quarantined" { continue }
-                        let target = batch.indices.contains(entry.index) ? batch[entry.index].envelope : nil
-                        let problem = Problem(
-                            type: "https://docs.openengage.dev/problems/\(entry.code)",
-                            title: entry.code, status: resp.status, detail: entry.message,
-                            code: entry.code,
-                            errors: [FieldError(field: entry.field, code: entry.code, message: entry.message)]
-                        )
-                        reportError(problem, target)
-                        if (target?["type"] as? String) == "identify" { identifyProblem = problem }
-                    }
-                } else {
-                    result.sent += batch.count
+                result.sent += body.accepted
+                result.duplicates += body.duplicates
+                result.rejected += body.rejected
+                result.errors.append(contentsOf: body.errors)
+                for entry in body.errors {
+                    if entry.code == "duplicate_event" || entry.code == "identity_quarantined" { continue }
+                    let target = batch.indices.contains(entry.index) ? batch[entry.index].envelope : nil
+                    let problem = Problem(
+                        type: "https://docs.openengage.dev/problems/\(entry.code)",
+                        title: entry.code, status: resp.status, detail: entry.message,
+                        code: entry.code,
+                        errors: [FieldError(field: entry.field, code: entry.code, message: entry.message)]
+                    )
+                    reportError(problem, target)
+                    if (target?["type"] as? String) == "identify" { identifyProblem = problem }
                 }
                 removeEntries(seqs: Set(batch.map { $0.seq }))
                 if let identifyProblem {
@@ -548,30 +604,15 @@ public final class OpenEngageClient {
 
     // --------------------------------------------------------------- parsing
 
-    private struct BatchBody {
-        var accepted = 0, duplicates = 0, rejected = 0
-        var errors: [BatchErrorEntry] = []
-    }
+    private struct BatchBody: Decodable {
+        let received, accepted, duplicates, rejected: Int
+        let errors: [BatchErrorEntry]
 
-    private func parseBatchBody(_ text: String) -> BatchBody? {
-        guard let obj = Jsons.parseObject(text),
-              obj["accepted"] != nil || obj["received"] != nil else { return nil }
-        var body = BatchBody()
-        body.accepted = (obj["accepted"] as? NSNumber)?.intValue ?? 0
-        body.duplicates = (obj["duplicates"] as? NSNumber)?.intValue ?? 0
-        body.rejected = (obj["rejected"] as? NSNumber)?.intValue ?? 0
-        if let errs = obj["errors"] as? [[String: Any]] {
-            body.errors = errs.map { e in
-                BatchErrorEntry(
-                    index: (e["index"] as? NSNumber)?.intValue ?? -1,
-                    messageId: e["messageId"] as? String,
-                    field: e["field"] as? String ?? "",
-                    code: e["code"] as? String ?? "",
-                    message: e["message"] as? String ?? ""
-                )
-            }
+        func acknowledges(_ count: Int) -> Bool {
+            received == count &&
+                [accepted, duplicates, rejected].allSatisfy { (0...count).contains($0) } &&
+                accepted + duplicates + rejected == count
         }
-        return body
     }
 
     private func parseProblem(_ text: String, status: Int) -> Problem {

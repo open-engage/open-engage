@@ -242,6 +242,7 @@ COMMENT ON COLUMN app.usage_counters.counter_key IS
 CREATE TABLE app.limits (
     limit_key    text        NOT NULL CHECK (char_length(limit_key) BETWEEN 1 AND 100),
     limit_value  bigint      NOT NULL CHECK (limit_value >= 0),
+    version      integer     NOT NULL DEFAULT 1 CHECK (version >= 1),
     updated_at   timestamptz NOT NULL DEFAULT now(),
     updated_by   text,
     PRIMARY KEY (limit_key)
@@ -271,9 +272,9 @@ CREATE TABLE app.settings (
 -- Owner: apps/api (Idempotency-Key middleware on mutating admin endpoints).
 -- Server-side replay store for the optional Idempotency-Key header
 -- (01-api-contracts.md section 1.6): scoped to (key) and bound to
--- method + path + SHA-256(raw request body). Only 2xx/4xx responses are stored;
+-- actor, effective scopes, method, path and request bytes. Bounded 2xx/4xx responses are stored.
 -- 5xx responses are never stored. Replays last 24 hours.
--- response_body is the exact response bytes (byte-for-byte replay).
+-- response_body excludes one-time destination signing secrets.
 -- Cleanup: DELETE rows WHERE expires_at < clock_timestamp().
 -- ----------------------------------------------------------------------------
 CREATE TABLE app.idempotency_keys (
@@ -458,6 +459,8 @@ CREATE TABLE identity.profiles (
     phone_hash   bytea       CHECK (phone_hash IS NULL OR octet_length(phone_hash) = 32),
     attributes   jsonb       NOT NULL DEFAULT '{}'::jsonb
                                CHECK (jsonb_typeof(attributes) = 'object' AND pg_column_size(attributes) <= 32768),
+    tags         text[]      NOT NULL DEFAULT '{}'::text[]
+                               CHECK (cardinality(tags) <= 50 AND array_position(tags, NULL) IS NULL),
     status       text        NOT NULL DEFAULT 'active'
                                CHECK (status IN ('active', 'merged', 'erased')),
     merged_into  text,
@@ -1092,6 +1095,12 @@ CREATE INDEX segment_membership_segment_matched_idx
     ON segments.segment_membership (segment_id, matched_at DESC);
 
 -- ----------------------------------------------------------------------------
+-- A single durable keyset cursor includes nonmembers in rolling window evaluation.
+CREATE TABLE IF NOT EXISTS segments.sweep_cursor (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    after_user_id text REFERENCES identity.profiles(user_id) ON DELETE SET NULL
+);
+
 -- segments.segment_dirty_users
 -- Owner: apps/api (ingest tx upserts distinct users of the micro-batch), apps/worker.
 -- One row per (user_id). segment_ids is the affected segment list
@@ -1398,6 +1407,12 @@ ALTER TABLE journeys.journey_waiters SET (
     autovacuum_vacuum_threshold = 500
 );
 
+-- Durable rotating cursor for periodic exit-while-waiting scans.
+CREATE TABLE IF NOT EXISTS journeys.waiting_sweep_cursor (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    after_run_id uuid
+);
+
 -- ----------------------------------------------------------------------------
 -- journeys.journey_signals
 -- Owner: apps/api (event ingest tx inserts an 'event' signal), apps/worker
@@ -1452,6 +1467,29 @@ ALTER TABLE journeys.journey_signals SET (
     autovacuum_vacuum_scale_factor = 0.05,
     autovacuum_vacuum_threshold = 500
 );
+
+-- Durable scheduled fan-out snapshot + per-occurrence dedupe. Snapshot is
+-- captured once per scheduled signal so membership changes between pages do
+-- not change the occurrence audience and retries cannot start a second run.
+CREATE TABLE IF NOT EXISTS journeys.schedule_fanout_progress (
+    signal_id  uuid        PRIMARY KEY REFERENCES journeys.journey_signals(signal_id) ON DELETE CASCADE,
+    total      integer     NOT NULL DEFAULT 0 CHECK (total >= 0),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS journeys.schedule_fanout_members (
+    signal_id  uuid        NOT NULL REFERENCES journeys.journey_signals(signal_id) ON DELETE CASCADE,
+    ordinal    bigint      NOT NULL CHECK (ordinal >= 1),
+    user_id    text        NOT NULL CHECK (char_length(user_id) BETWEEN 1 AND 128 AND user_id !~ '\s'),
+    processed  boolean     NOT NULL DEFAULT false,
+    run_id     uuid,
+    PRIMARY KEY (signal_id, ordinal),
+    UNIQUE (signal_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS schedule_fanout_members_pending_idx
+    ON journeys.schedule_fanout_members (signal_id, ordinal)
+    WHERE processed = false;
 
 -- ----------------------------------------------------------------------------
 -- journeys.journey_goals
@@ -1832,7 +1870,7 @@ CREATE TABLE delivery.outbound_webhook_events (
     webhook_event_id uuid        PRIMARY KEY DEFAULT uuidv7(),
     destination_id uuid        NOT NULL,
     event_type     text        NOT NULL
-                                 CHECK (event_type IN ('journey.entered', 'journey.completed', 'journey.exited',
+                                 CHECK (event_type IN ('journey.entered', 'journey.completed', 'journey.exited', 'journey.webhook',
                                                          'message.sent', 'message.delivered', 'message.bounced',
                                                          'message.failed', 'segment.membership.changed',
                                                          'profile.deleted')),
@@ -1879,6 +1917,23 @@ ALTER TABLE delivery.outbound_webhook_events SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = 0.05,
     autovacuum_vacuum_threshold = 500
+);
+
+-- ----------------------------------------------------------------------------
+-- delivery.operator_dispositions
+-- Owner: apps/api (console discard with reason).
+-- Durable operator disposition keyed by source + record id. The original
+-- ledger/outbound history is preserved; disposition blocks future replays.
+-- source: webhook (outbound dispatch) | send (send ledger message)
+-- ----------------------------------------------------------------------------
+CREATE TABLE delivery.operator_dispositions (
+    source          text        NOT NULL CHECK (source IN ('webhook', 'send')),
+    record_id       text        NOT NULL CHECK (char_length(record_id) BETWEEN 1 AND 128),
+    reason          text        NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 1 AND 500),
+    actor           text        NOT NULL,
+    original_status text        NOT NULL CHECK (char_length(original_status) BETWEEN 1 AND 64),
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (source, record_id)
 );
 
 -- ============================================================================

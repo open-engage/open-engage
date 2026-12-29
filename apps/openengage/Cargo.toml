@@ -34,8 +34,14 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
+miniz_oxide = { workspace = true }
+crc32fast = { workspace = true }
+rand = { workspace = true }
+ring = { workspace = true }
+reqwest = { workspace = true }
 
 [dev-dependencies]
+reqwest = { workspace = true }
 open-engage-testkit = { path = "../../crates/testkit" }
 
 [lints]

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     addChild,
     buildRule,
+    newConsent,
     defaultRuleDraft,
     describeRule,
     draftStats,
@@ -208,10 +209,10 @@ describe('validateDraft', () => {
             'event:Use lowercase letters, digits, and underscores; start with a letter.',
         );
         expect(issues(newEvent({ event: 'page_viewed', count: '-1' }))).toContain(
-            'count:Enter a whole number between 0 and 1000000.',
+            'count:Enter a positive integer (1 or greater) for event occurrence count.',
         );
         expect(issues(newEvent({ event: 'page_viewed', count: '1.5' }))).toContain(
-            'count:Enter a whole number between 0 and 1000000.',
+            'count:Enter a positive integer (1 or greater) for event occurrence count.',
         );
         expect(issues(newEvent({ event: 'page_viewed', windowAmount: '0' }))).toContain(
             'window:Window must be between 1 second and 90 days.',
@@ -225,7 +226,7 @@ describe('validateDraft', () => {
         expect(issues(newEvent({ event: 'page_viewed', windowAmount: '90', windowUnit: 'days' }))).toEqual([]);
         expect(
             issues(newEvent({ event: 'page_viewed', count: '0', windowAmount: '1', windowUnit: 'seconds' })),
-        ).toEqual([]);
+        ).toContain('count:Enter a positive integer (1 or greater) for event occurrence count.');
     });
 
     it('requires groups to have children', () => {
@@ -463,5 +464,98 @@ describe('draft tree helpers', () => {
             type: 'or',
             children: [{ type: 'attribute', attribute: 'country', op: 'in', value: ['TR', 'US'] }],
         });
+    });
+});
+
+describe('exact event counts and consent predicates', () => {
+    it('serialises a positive exact count as a paired gte/lte AND group', () => {
+        const rule = ruleOf(
+            newGroup({
+                children: [
+                    newAttribute({ attribute: 'country', op: 'eq', value: 'TR' }),
+                    newEvent({ event: 'order_completed', op: 'eq', count: '3', windowAmount: '7', windowUnit: 'days' }),
+                ],
+            }),
+        );
+        expect(rule).toEqual({
+            type: 'and',
+            children: [
+                { type: 'attribute', attribute: 'country', op: 'eq', value: 'TR' },
+                {
+                    type: 'and',
+                    children: [
+                        { type: 'event', event: 'order_completed', window: 'P7D', op: 'gte', count: 3 },
+                        { type: 'event', event: 'order_completed', window: 'P7D', op: 'lte', count: 3 },
+                    ],
+                },
+            ],
+        });
+    });
+
+    it('keeps exact counts as nested AND inside OR groups and parses them back', () => {
+        const root = newGroup({
+            combinator: 'or',
+            children: [
+                newEvent({ event: 'page_viewed', op: 'eq', count: '2', windowAmount: '1', windowUnit: 'days' }),
+                newAttribute({ attribute: 'plan', op: 'eq', value: 'pro' }),
+            ],
+        });
+        const rule = ruleOf(root) as { type: string; children: unknown[] };
+        expect(rule.type).toBe('or');
+        expect(rule.children[0]).toEqual({
+            type: 'and',
+            children: [
+                { type: 'event', event: 'page_viewed', window: 'P1D', op: 'gte', count: 2 },
+                { type: 'event', event: 'page_viewed', window: 'P1D', op: 'lte', count: 2 },
+            ],
+        });
+        const parsed = parseRule(rule);
+        const first = parsed?.children[0];
+        expect(first?.kind).toBe('event');
+        if (first?.kind === 'event') {
+            expect([first.op, first.count, first.windowAmount, first.windowUnit]).toEqual(['eq', '2', '1', 'days']);
+        }
+        expect(ruleOf(parsed as GroupDraft)).toEqual(rule);
+    });
+
+    it('rejects exact zero, negative and over-budget paired bounds', () => {
+        expect(issuesOf(newGroup({ children: [newEvent({ event: 'page_viewed', op: 'eq', count: '0' })] }))).toContain(
+            'count:Exact count must be between 1 and 1000000.',
+        );
+        const events = Array.from({ length: 50 }, (_, i) =>
+            newEvent({ event: `event_${i}`, op: 'eq', count: '2', windowAmount: '7', windowUnit: 'days' }),
+        );
+        expect(issuesOf(newGroup({ children: events })).some((issue) => issue.includes('maximum of 100 nodes'))).toBe(
+            true,
+        );
+    });
+
+    it('serialises and validates typed consent predicates without reading attributes', () => {
+        const rule = ruleOf(
+            newGroup({
+                children: [
+                    newConsent({ channel: 'email', purpose: 'marketing', status: 'granted' }),
+                    newConsent({ channel: 'sms', purpose: 'marketing', status: 'revoked', negated: true }),
+                ],
+            }),
+        );
+        expect(rule).toEqual({
+            type: 'and',
+            children: [
+                { type: 'consent', channel: 'email', purpose: 'marketing', status: 'granted' },
+                {
+                    type: 'not',
+                    child: { type: 'consent', channel: 'sms', purpose: 'marketing', status: 'revoked' },
+                },
+            ],
+        });
+        const parsed = parseRule(rule);
+        expect(ruleOf(parsed as GroupDraft)).toEqual(rule);
+        expect(issuesOf(newGroup({ children: [newConsent({ purpose: 'Bad Purpose' })] }))).toContain(
+            'purpose:Use lowercase letters, digits and underscores; start with a letter.',
+        );
+        expect(describeRule(rule)).toBe(
+            'email consent for "marketing" is granted AND NOT (sms consent for "marketing" is revoked)',
+        );
     });
 });

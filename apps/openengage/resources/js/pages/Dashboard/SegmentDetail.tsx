@@ -1,16 +1,20 @@
 import * as React from 'react';
 
 import { Head, Link, router } from '@inertiajs/react';
-import { ArrowsClockwiseIcon, DownloadSimpleIcon, PencilSimpleIcon, TrashIcon, UploadSimpleIcon } from '@phosphor-icons/react';
+import {
+    ArrowsClockwiseIcon,
+    DownloadSimpleIcon,
+    PencilSimpleIcon,
+    TrashIcon,
+    UploadSimpleIcon,
+} from '@phosphor-icons/react';
 import { toast } from '../../lib/toast';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
-import { apiDelete, apiGet, apiPatch, apiPost, apiText } from '../../lib/api';
+import { apiDelete, apiGet, apiPost, apiText } from '../../lib/api';
 import type { ApiErrorInfo, ApiResult } from '../../lib/api';
 import { usePermissions } from '../../lib/session';
 import { describeRule } from '../../lib/segmentRule/model';
-import { useRuleComposer } from '../../lib/segmentRule/useRuleComposer';
-import { RuleEditor } from '../../components/segments/RuleEditor';
 import type { ErrorInfo, JsonObject, MemberRow, PageList, Segment, SessionInfo } from '../../lib/types';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -70,14 +74,6 @@ function sleep(ms: number): Promise<void> {
 
 export default function SegmentDetail({ segment, members, preview, error }: Props) {
     const { csrf, canManage } = usePermissions();
-    const [localPreview, setLocalPreview] = React.useState<Preview | null>(preview ?? null);
-    const [editOpen, setEditOpen] = React.useState(false);
-    const [editName, setEditName] = React.useState('');
-    const [editDescription, setEditDescription] = React.useState('');
-    const [editError, setEditError] = React.useState<ApiErrorInfo | null>(null);
-    const rule = useRuleComposer();
-    const [editBusy, setEditBusy] = React.useState(false);
-    const [validateBusy, setValidateBusy] = React.useState(false);
     const [deleteOpen, setDeleteOpen] = React.useState(false);
     const [deleteError, setDeleteError] = React.useState<ApiErrorInfo | null>(null);
     const [deleteBusy, setDeleteBusy] = React.useState(false);
@@ -95,74 +91,32 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
 
     const isDynamic = segment?.kind === 'dynamic';
 
-    const openEdit = () => {
-        if (!segment) return;
-        setEditName(segment.name);
-        setEditDescription(segment.description ?? '');
-        rule.reset(segment.rule ?? undefined);
-        setEditError(null);
-        setEditOpen(true);
-    };
+    const pending = segment?.member_count_exact === false;
 
-    const saveEdit = async (event: React.FormEvent) => {
-        event.preventDefault();
-        if (!segment) return;
-        setEditError(null);
-        const body: Record<string, unknown> = {
-            name: editName.trim(),
-            description: editDescription.trim() ? editDescription.trim() : null,
+    // Keep the summary, preview and members on the same server response.
+    // Bound automatic refreshes if the worker is unavailable.
+    React.useEffect(() => {
+        if (!pending) return;
+        let remaining = 15;
+        let timer: number;
+        function schedule() {
+            if (remaining <= 0) return;
+            remaining--;
+            timer = window.setTimeout(() => {
+                router.reload({ only: ['segment', 'members', 'preview'], onFinish: schedule });
+            }, 2000);
+        }
+        schedule();
+        return () => {
+            remaining = 0;
+            window.clearTimeout(timer);
         };
-        if (isDynamic) {
-            const built = rule.build();
-            if (!built.ok) {
-                return;
-            }
-            body.rule = built.rule;
-        }
-        setEditBusy(true);
-        const result = await apiPatch<Segment>(`/v1/segments/${segment.segment_id}`, body, {
-            csrf,
-            quiet: true,
-        });
-        setEditBusy(false);
-        if (result.ok) {
-            toast.success('Segment updated.');
-            setEditOpen(false);
-            router.reload();
-        } else {
-            setEditError(result.error);
-        }
-    };
-
-    const validateRule = async () => {
-        if (!segment) return;
-        const built = rule.build();
-        if (!built.ok) {
-            return;
-        }
-        setValidateBusy(true);
-        setEditError(null);
-        const result = await apiPost<Preview>(
-            `/v1/segments/${segment.segment_id}/preview`,
-            { rule: built.rule, limit: 1 },
-            { csrf, quiet: true },
-        );
-        setValidateBusy(false);
-        if (result.ok) {
-            toast.success('Rule is valid.');
-        } else {
-            setEditError(result.error);
-        }
-    };
+    }, [pending, segment?.segment_id, segment?.rule_version]);
 
     const runReconcile = async () => {
         if (!segment) return;
         setWorking('reconcile');
-        const result = await apiPost<JsonObject>(
-            `/v1/segments/${segment.segment_id}/reconcile`,
-            {},
-            { csrf },
-        );
+        const result = await apiPost<JsonObject>(`/v1/segments/${segment.segment_id}/reconcile`, {}, { csrf });
         setWorking(null);
         if (result.ok) {
             toast.success('Reconcile queued.');
@@ -170,19 +124,12 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
         }
     };
 
-    const refreshPreview = async () => {
-        if (!segment) return;
+    const refreshPreview = () => {
         setWorking('preview');
-        const result = await apiPost<Preview>(
-            `/v1/segments/${segment.segment_id}/preview`,
-            { limit: 10 },
-            { csrf },
-        );
-        setWorking(null);
-        if (result.ok && result.data) {
-            setLocalPreview(result.data);
-            toast.success('Preview refreshed.');
-        }
+        router.reload({
+            only: ['segment', 'members', 'preview'],
+            onFinish: () => setWorking(null),
+        });
     };
 
     const createSnapshot = async () => {
@@ -193,11 +140,10 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
         if (snapshotName.trim()) {
             body.name = snapshotName.trim();
         }
-        const result = await apiPost<Segment>(
-            `/v1/segments/${segment.segment_id}/snapshot`,
-            body,
-            { csrf, quiet: true },
-        );
+        const result = await apiPost<Segment>(`/v1/segments/${segment.segment_id}/snapshot`, body, {
+            csrf,
+            quiet: true,
+        });
         setSnapshotBusy(false);
         if (result.ok && result.data) {
             toast.success('Snapshot created.');
@@ -225,12 +171,15 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
         }
         const exportId = created.data.export_id;
         let job: ExportJob | null = created.data;
-        for (let attempt = 0; attempt < 30 && job && job.status !== 'completed' && job.status !== 'failed'; attempt += 1) {
+        for (
+            let attempt = 0;
+            attempt < 30 && job && job.status !== 'completed' && job.status !== 'failed';
+            attempt += 1
+        ) {
             await sleep(700);
-            const polled = await apiGet<ExportJob>(
-                `/v1/segments/${segment.segment_id}/export/${exportId}`,
-                { quiet: true },
-            );
+            const polled = await apiGet<ExportJob>(`/v1/segments/${segment.segment_id}/export/${exportId}`, {
+                quiet: true,
+            });
             if (polled.ok && polled.data) {
                 job = polled.data;
             }
@@ -293,7 +242,9 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
             {error || !segment ? (
                 <>
                     <PageHeader title="Segment" />
-                    <ErrorState error={error ?? { status: 404, code: 'segment_not_found', detail: 'Segment not found.' }} />
+                    <ErrorState
+                        error={error ?? { status: 404, code: 'segment_not_found', detail: 'Segment not found.' }}
+                    />
                 </>
             ) : (
                 <>
@@ -301,13 +252,15 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                         <div className="flex flex-wrap items-center gap-2">
                             <Badge variant="secondary">{segment.kind}</Badge>
                             <StatusBadge value={segment.status} />
-                            {segment.member_count_exact === false ? (
-                                <Badge variant="outline">≈ estimate</Badge>
-                            ) : null}
+                            {segment.member_count_exact === false ? <Badge variant="outline">≈ estimate</Badge> : null}
                             {canManage ? (
                                 <>
-                                    <Button type="button" variant="outline" size="sm" onClick={openEdit}>
-                                        <PencilSimpleIcon data-icon="inline-start" aria-hidden="true" /> Edit
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        render={<Link href={`/segments/${segment.segment_id}/edit`} />}
+                                    >
+                                        <PencilSimpleIcon data-icon="inline-start" aria-hidden="true" /> Edit in builder
                                     </Button>
                                     {isDynamic ? (
                                         <>
@@ -382,7 +335,10 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                         <div className="mb-4 flex items-center justify-between rounded-md border bg-muted/40 px-3 py-2 text-sm">
                             <span>
                                 Export ready ({exportJob.row_count ?? 0} members).{' '}
-                                <a className="font-mono text-xs text-primary underline-offset-4 hover:underline" href={exportJob.download_url}>
+                                <a
+                                    className="font-mono text-xs text-primary underline-offset-4 hover:underline"
+                                    href={exportJob.download_url}
+                                >
                                     Download CSV
                                 </a>
                             </span>
@@ -436,29 +392,29 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                         variant="ghost"
                                         size="sm"
                                         disabled={working !== null}
-                                        onClick={() => void refreshPreview()}
+                                        onClick={refreshPreview}
                                     >
                                         <ArrowsClockwiseIcon data-icon="inline-start" aria-hidden="true" /> Refresh
                                     </Button>
                                 </div>
                             </CardHeader>
                             <CardContent>
-                                {localPreview ? (
+                                {preview ? (
                                     <div className="space-y-3">
                                         <p className="text-sm">
                                             Count:{' '}
                                             <strong>
-                                                {localPreview.count_exact === false || localPreview.estimate
-                                                    ? `≈ ${localPreview.count.toLocaleString()} (estimate — exact count running)`
-                                                    : localPreview.count.toLocaleString()}
+                                                {preview.count_exact === false || preview.estimate
+                                                    ? `≈ ${preview.count.toLocaleString()} (estimate — exact count running)`
+                                                    : preview.count.toLocaleString()}
                                             </strong>
-                                            {localPreview.job_id ? (
+                                            {preview.job_id ? (
                                                 <span className="ml-2 text-xs text-muted-foreground">
-                                                    job <span className="font-mono">{localPreview.job_id}</span>
+                                                    job <span className="font-mono">{preview.job_id}</span>
                                                 </span>
                                             ) : null}
                                         </p>
-                                        {localPreview.sample.length === 0 ? (
+                                        {preview.sample.length === 0 ? (
                                             <p className="text-sm text-muted-foreground">No sample members yet.</p>
                                         ) : (
                                             <Table>
@@ -470,15 +426,22 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                                     </TableRow>
                                                 </TableHeader>
                                                 <TableBody>
-                                                    {localPreview.sample.map((row) => (
+                                                    {preview.sample.map((row) => (
                                                         <TableRow key={row.user_id}>
                                                             <TableCell>
-                                                                <Link href={`/profiles/${row.user_id}`} className="font-mono text-xs underline-offset-4 hover:underline">
+                                                                <Link
+                                                                    href={`/profiles/${row.user_id}`}
+                                                                    className="font-mono text-xs underline-offset-4 hover:underline"
+                                                                >
                                                                     {row.user_id}
                                                                 </Link>
                                                             </TableCell>
-                                                            <TableCell><Ts value={row.matched_at} /></TableCell>
-                                                            <TableCell><JsonView value={row.attributes} label="JSON" /></TableCell>
+                                                            <TableCell>
+                                                                <Ts value={row.matched_at} />
+                                                            </TableCell>
+                                                            <TableCell>
+                                                                <JsonView value={row.attributes} label="JSON" />
+                                                            </TableCell>
                                                         </TableRow>
                                                     ))}
                                                 </TableBody>
@@ -508,9 +471,7 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                         <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                                             Reads as
                                         </p>
-                                        <p className="mt-1 text-sm leading-relaxed">
-                                            {describeRule(segment.rule)}
-                                        </p>
+                                        <p className="mt-1 text-sm leading-relaxed">{describeRule(segment.rule)}</p>
                                     </div>
                                     <JsonView value={segment.rule} label="Raw rule JSON (Rule IR v1)" />
                                 </div>
@@ -542,14 +503,21 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                             {members.data.map((member) => (
                                                 <TableRow key={member.user_id}>
                                                     <TableCell>
-                                                        <Link href={`/profiles/${member.user_id}`} className="font-mono text-xs underline-offset-4 hover:underline">
+                                                        <Link
+                                                            href={`/profiles/${member.user_id}`}
+                                                            className="font-mono text-xs underline-offset-4 hover:underline"
+                                                        >
                                                             {member.user_id}
                                                         </Link>
                                                     </TableCell>
                                                     <TableCell>{member.source ?? '—'}</TableCell>
                                                     <TableCell>{member.rule_version ?? '—'}</TableCell>
-                                                    <TableCell><Ts value={member.matched_at} /></TableCell>
-                                                    <TableCell><Ts value={member.evaluated_at} /></TableCell>
+                                                    <TableCell>
+                                                        <Ts value={member.matched_at} />
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <Ts value={member.evaluated_at} />
+                                                    </TableCell>
                                                 </TableRow>
                                             ))}
                                         </TableBody>
@@ -558,83 +526,26 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                 </>
                             ) : (
                                 <EmptyState
-                                    title="No members"
+                                    title={pending ? 'Evaluating audience' : 'No members'}
                                     message={
-                                        isDynamic
-                                            ? 'No profile matches this rule yet. Events and profile updates re-evaluate members automatically.'
-                                            : 'No members yet. Upload a CSV file with a user_id header to add members.'
+                                        pending
+                                            ? 'Membership is being recalculated. Refresh to check again if the count is still pending.'
+                                            : isDynamic
+                                              ? 'No profile matches this rule yet. Events and profile updates re-evaluate members automatically.'
+                                              : 'No members yet. Upload a CSV file with a user_id header to add members.'
                                     }
                                 />
                             )}
                         </CardContent>
                     </Card>
 
-                    <Dialog open={editOpen} onOpenChange={setEditOpen}>
-                        <DialogContent className="sm:max-w-3xl">
-                            <DialogHeader>
-                                <DialogTitle>Edit segment</DialogTitle>
-                                <DialogDescription>
-                                    {isDynamic
-                                        ? 'Changing the rule bumps rule_version and marks the count as estimate until the next reconcile.'
-                                        : 'Update the segment name or description.'}
-                                </DialogDescription>
-                            </DialogHeader>
-                            <form onSubmit={saveEdit} className="space-y-4">
-                                <Field label="Name" htmlFor="edit-seg-name" error={fieldMessage(editError, 'name')}>
-                                    <Input id="edit-seg-name" value={editName} onChange={(event) => setEditName(event.target.value)} maxLength={200} required />
-                                </Field>
-                                <Field label="Description (optional)" htmlFor="edit-seg-desc" error={fieldMessage(editError, 'description')}>
-                                    <Input id="edit-seg-desc" value={editDescription} onChange={(event) => setEditDescription(event.target.value)} maxLength={1000} />
-                                </Field>
-                                {isDynamic ? (
-                                    <div className="space-y-1.5">
-                                        <div className="flex flex-wrap items-baseline justify-between gap-2">
-                                            <span
-                                                id="edit-seg-rule-label"
-                                                className="text-sm font-medium leading-none"
-                                            >
-                                                Rule
-                                            </span>
-                                            <span className="text-xs text-muted-foreground">
-                                                Use “Validate rule” to preview against the server before saving.
-                                            </span>
-                                        </div>
-                                        <div role="group" aria-labelledby="edit-seg-rule-label">
-                                            <RuleEditor
-                                                composer={rule}
-                                                disabled={editBusy || validateBusy}
-                                            />
-                                        </div>
-                                    </div>
-                                ) : null}
-                                <ProblemAlert error={editError} />
-                                <DialogFooter className="justify-between gap-2 sm:justify-between">
-                                    {isDynamic ? (
-                                        <Button type="button" variant="outline" disabled={validateBusy || editBusy} onClick={() => void validateRule()}>
-                                            {validateBusy ? 'Validating…' : 'Validate rule'}
-                                        </Button>
-                                    ) : (
-                                        <span />
-                                    )}
-                                    <div className="flex gap-2">
-                                        <Button type="button" variant="outline" onClick={() => setEditOpen(false)} disabled={editBusy}>
-                                            Cancel
-                                        </Button>
-                                        <Button type="submit" disabled={editBusy || !editName.trim()}>
-                                            {editBusy ? 'Saving…' : 'Save changes'}
-                                        </Button>
-                                    </div>
-                                </DialogFooter>
-                            </form>
-                        </DialogContent>
-                    </Dialog>
-
                     <Dialog open={snapshotOpen} onOpenChange={setSnapshotOpen}>
                         <DialogContent>
                             <DialogHeader>
                                 <DialogTitle>Snapshot to static segment</DialogTitle>
                                 <DialogDescription>
-                                    Copies the current members into a new static segment. The current dynamic segment keeps evaluating.
+                                    Copies the current members into a new static segment. The current dynamic segment
+                                    keeps evaluating.
                                 </DialogDescription>
                             </DialogHeader>
                             <form
@@ -644,12 +555,27 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                 }}
                                 className="space-y-4"
                             >
-                                <Field label="Snapshot name (optional)" htmlFor="snapshot-name" hint="Defaults to “<segment name> snapshot <timestamp>”." error={fieldMessage(snapshotError, 'name')}>
-                                    <Input id="snapshot-name" value={snapshotName} onChange={(event) => setSnapshotName(event.target.value)} maxLength={200} />
+                                <Field
+                                    label="Snapshot name (optional)"
+                                    htmlFor="snapshot-name"
+                                    hint="Defaults to “<segment name> snapshot <timestamp>”."
+                                    error={fieldMessage(snapshotError, 'name')}
+                                >
+                                    <Input
+                                        id="snapshot-name"
+                                        value={snapshotName}
+                                        onChange={(event) => setSnapshotName(event.target.value)}
+                                        maxLength={200}
+                                    />
                                 </Field>
                                 <ProblemAlert error={snapshotError} />
                                 <DialogFooter>
-                                    <Button type="button" variant="outline" onClick={() => setSnapshotOpen(false)} disabled={snapshotBusy}>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => setSnapshotOpen(false)}
+                                        disabled={snapshotBusy}
+                                    >
                                         Cancel
                                     </Button>
                                     <Button type="submit" disabled={snapshotBusy}>
@@ -665,7 +591,8 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                             <DialogHeader>
                                 <DialogTitle>Upload static members (CSV)</DialogTitle>
                                 <DialogDescription>
-                                    CSV with a <code className="font-mono">user_id</code> header column. Up to 100,000 rows; profiles must exist and not be erased.
+                                    CSV with a <code className="font-mono">user_id</code> header column. Up to 100,000
+                                    rows; profiles must exist and not be erased.
                                 </DialogDescription>
                             </DialogHeader>
                             <form onSubmit={uploadMembers} className="space-y-4">
@@ -679,7 +606,12 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                                 </Field>
                                 <ProblemAlert error={uploadError} />
                                 <DialogFooter>
-                                    <Button type="button" variant="outline" onClick={() => setUploadOpen(false)} disabled={uploadBusy}>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => setUploadOpen(false)}
+                                        disabled={uploadBusy}
+                                    >
                                         Cancel
                                     </Button>
                                     <Button type="submit" disabled={uploadBusy || !uploadFile}>
@@ -696,7 +628,8 @@ export default function SegmentDetail({ segment, members, preview, error }: Prop
                         title="Delete segment?"
                         description={
                             <span>
-                                <strong>{segment.name}</strong> and its memberships are removed. Journeys referencing this segment block deletion with a conflict.
+                                <strong>{segment.name}</strong> and its memberships are removed. Journeys referencing
+                                this segment block deletion with a conflict.
                             </span>
                         }
                         confirmLabel="Delete segment"

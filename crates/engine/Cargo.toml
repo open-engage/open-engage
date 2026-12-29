@@ -27,7 +27,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 futures-util = { workspace = true }
 sqlx = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
+sha1 = { workspace = true }
 
 [lints]
 workspace = true

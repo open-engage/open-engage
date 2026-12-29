@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
 import java.util.TimeZone
@@ -104,7 +105,7 @@ class OpenEngageClient internal constructor(
         this.traits = traits
         identityStore.userId = userId
         identityStore.traitsJson = try { Jsons.stringify(traits) } catch (t: Throwable) { "{}" }
-        enqueue(env, options)
+        enqueue(env)
     }
 
     suspend fun track(
@@ -117,7 +118,7 @@ class OpenEngageClient internal constructor(
         val env = baseEnvelope("track", options)
         env["event"] = event
         env["properties"] = properties
-        enqueue(env, options)
+        enqueue(env)
     }
 
     suspend fun page(
@@ -129,7 +130,7 @@ class OpenEngageClient internal constructor(
         val env = baseEnvelope("page", options)
         if (!name.isNullOrEmpty()) env["name"] = name
         env["properties"] = properties
-        enqueue(env, options)
+        enqueue(env)
     }
 
     suspend fun screen(
@@ -141,7 +142,7 @@ class OpenEngageClient internal constructor(
         val env = baseEnvelope("screen", options)
         if (!name.isNullOrEmpty()) env["name"] = name
         env["properties"] = properties
-        enqueue(env, options)
+        enqueue(env)
     }
 
     suspend fun group(
@@ -154,7 +155,7 @@ class OpenEngageClient internal constructor(
         val env = baseEnvelope("group", options)
         env["groupId"] = groupId
         env["traits"] = traits
-        enqueue(env, options)
+        enqueue(env)
     }
 
     suspend fun alias(
@@ -168,7 +169,7 @@ class OpenEngageClient internal constructor(
         env.remove("userId")
         env["userId"] = newId
         env["previousId"] = previousId
-        enqueue(env, options)
+        enqueue(env)
     }
 
     suspend fun consent(input: ConsentInput): ConsentResult {
@@ -207,6 +208,82 @@ class OpenEngageClient internal constructor(
         }
         return ConsentResult(queued = true)
     }
+
+    private suspend fun apiCall(method: String, path: String, body: Map<String, Any?>? = null): JSONObject {
+        return try {
+            val resp = withContext(Dispatchers.IO) {
+                Transport.requestJson(
+                    config.apiHost,
+                    method,
+                    path,
+                    body?.let { Jsons.stringify(it) },
+                    config.writeKey,
+                )
+            }
+            if (resp.status !in 200..299) {
+                reportError(Transport.parseProblem(resp.bodyText, resp.status), null)
+                JSONObject()
+            } else {
+                try { JSONObject(resp.bodyText) } catch (t: Throwable) { JSONObject() }
+            }
+        } catch (t: Throwable) {
+            reportError(Problem.synthetic(0, "network_error", "Network error", "request failed"), null)
+            JSONObject()
+        }
+    }
+
+    suspend fun registerDevice(token: String, platform: String = "android", provider: String? = null, locale: String? = null, userIdOverride: String? = null): JSONObject {
+        val uid = userIdOverride ?: mutex.withLock { userId }
+        val body = mutableMapOf<String, Any?>(
+            "user_id" to uid, "token" to token, "platform" to platform,
+            "provider" to provider, "locale" to locale,
+        )
+        return apiCall("POST", "/v1/devices", body)
+    }
+
+    suspend fun unregisterDevice(token: String, userIdOverride: String? = null): JSONObject {
+        val uid = userIdOverride ?: mutex.withLock { userId }
+        return apiCall("POST", "/v1/devices/unregister", mapOf("user_id" to uid, "token" to token))
+    }
+
+    suspend fun deleteDevice(deviceId: String, userIdOverride: String? = null): JSONObject {
+        val uid = userIdOverride ?: mutex.withLock { userId }
+        val body: Map<String, Any?> = if (uid != null) mapOf("user_id" to uid) else emptyMap()
+        return apiCall("DELETE", "/v1/devices/$deviceId", body)
+    }
+
+    suspend fun listInAppMessages(userIdOverride: String? = null, limit: Int? = null): JSONObject {
+        val uid = userIdOverride ?: mutex.withLock { userId }
+        val q = mutableListOf("user_id=" + java.net.URLEncoder.encode(uid ?: "", "UTF-8"))
+        if (limit != null) q.add("limit=$limit")
+        return apiCall("GET", "/v1/in-app/messages?" + q.joinToString("&"))
+    }
+
+    suspend fun markInAppRead(messageId: String, userIdOverride: String? = null, status: String = "read"): JSONObject {
+        val uid = userIdOverride ?: mutex.withLock { userId }
+        return apiCall("POST", "/v1/in-app/messages/$messageId/read", mapOf("user_id" to uid, "status" to status))
+    }
+
+    suspend fun trackEngagement(
+        eventType: String,
+        userIdOverride: String? = null,
+        messageId: String? = null,
+        channel: String = "email",
+        occurredAt: String? = null,
+        dedupeKey: String? = null,
+        metadata: Map<String, Any?> = emptyMap(),
+    ): JSONObject {
+        val uid = userIdOverride ?: mutex.withLock { userId }
+        val body = mutableMapOf<String, Any?>(
+            "event_type" to eventType, "user_id" to uid, "channel" to channel,
+            "message_id" to messageId, "occurred_at" to occurredAt,
+            "dedupe_key" to dedupeKey, "metadata" to metadata,
+        )
+        return apiCall("POST", "/v1/engagement", body)
+    }
+
+    suspend fun engagementSummary(days: Int? = null): JSONObject =
+        apiCall("GET", if (days != null) "/v1/engagement/summary?days=$days" else "/v1/engagement/summary")
 
     suspend fun reset() {
         try {
@@ -258,7 +335,7 @@ class OpenEngageClient internal constructor(
 
     // ------------------------------------------------------------- enqueue
 
-    private suspend fun enqueue(env: MutableMap<String, Any?>, options: CallOptions?): QueuedAck {
+    private suspend fun enqueue(env: MutableMap<String, Any?>): QueuedAck {
         val json = try {
             Jsons.stringify(env)
         } catch (t: Throwable) {
@@ -304,13 +381,12 @@ class OpenEngageClient internal constructor(
         env["messageId"] = options?.messageId?.takeIf { it.isNotEmpty() } ?: Uuids.uuidv7()
         env["timestamp"] = options?.timestamp?.takeIf { it.isNotEmpty() } ?: Jsons.nowIsoZ()
         val context = LinkedHashMap<String, Any?>()
-        context["library"] = mapOf("name" to LIBRARY_NAME, "version" to LIBRARY_VERSION)
         context["locale"] = Locale.getDefault().toLanguageTag()
         context["timezone"] = TimeZone.getDefault().id
         options?.context?.let { context.putAll(it) }
         context["library"] = mapOf("name" to LIBRARY_NAME, "version" to LIBRARY_VERSION)
         env["context"] = context
-        if (!options?.integrations.isNullOrEmpty()) env["integrations"] = options.integrations
+        options?.integrations?.takeIf { it.isNotEmpty() }?.let { env["integrations"] = it }
         return env
     }
 
@@ -382,30 +458,30 @@ class OpenEngageClient internal constructor(
 
             when {
                 resp.status in 200..299 -> {
-                    attempt = 0
                     val body = Transport.parseBatchBody(resp.bodyText)
+                    if (body == null || body.received != batch.size) {
+                        scheduleBackoff()
+                        break
+                    }
+                    attempt = 0
                     var identifyProblem: Problem? = null
-                    if (body != null) {
-                        sent += body.accepted
-                        duplicates += body.duplicates
-                        rejected += body.rejected
-                        errors.addAll(body.errors)
-                        for (entry in body.errors) {
-                            if (entry.code == "duplicate_event" || entry.code == "identity_quarantined") continue
-                            val target = batch.getOrNull(entry.index)?.second
-                            val problem = Problem(
-                                type = "https://docs.openengage.dev/problems/${entry.code}",
-                                title = entry.code,
-                                status = resp.status,
-                                detail = entry.message,
-                                code = entry.code,
-                                errors = listOf(FieldError(entry.field, entry.code, entry.message)),
-                            )
-                            reportError(problem, target)
-                            if (target?.get("type") == "identify") identifyProblem = problem
-                        }
-                    } else {
-                        sent += batch.size
+                    sent += body.accepted
+                    duplicates += body.duplicates
+                    rejected += body.rejected
+                    errors.addAll(body.errors)
+                    for (entry in body.errors) {
+                        if (entry.code == "duplicate_event" || entry.code == "identity_quarantined") continue
+                        val target = batch.getOrNull(entry.index)?.second
+                        val problem = Problem(
+                            type = "https://docs.openengage.dev/problems/${entry.code}",
+                            title = entry.code,
+                            status = resp.status,
+                            detail = entry.message,
+                            code = entry.code,
+                            errors = listOf(FieldError(entry.field, entry.code, entry.message)),
+                        )
+                        reportError(problem, target)
+                        if (target?.get("type") == "identify") identifyProblem = problem
                     }
                     deleteRows(batch.map { it.first.seq })
                     if (identifyProblem != null) {
@@ -552,8 +628,7 @@ class OpenEngageClient internal constructor(
             if (parsed == null) {
                 reportError(Problem.synthetic(0, "storage_corrupt", "Stored state corrupt", "identity traits discarded"), null)
             } else {
-                @Suppress("UNCHECKED_CAST")
-                traits = parsed as Map<String, Any?>
+                traits = parsed
             }
         }
         val grants = identityStore.loadConsentGrants()

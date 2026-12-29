@@ -12,7 +12,9 @@ use laravel::prelude::*;
 use open_engage_contracts::codes;
 use open_engage_domain::Scope;
 use open_engage_engine::security as sec;
+use open_engage_engine::workflows as wf;
 use open_engage_storage::security as store;
+use open_engage_storage::workflows as wstore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -212,6 +214,10 @@ async fn limits(request: Request) -> laravel::Result<Response> {
 struct LoginForm {
     email: String,
     password: String,
+    #[serde(default)]
+    mfa_code: Option<String>,
+    #[serde(default)]
+    recovery_code: Option<String>,
 }
 
 fn dev_mode() -> bool {
@@ -324,6 +330,117 @@ async fn console_login(request: Request) -> laravel::Result<Response> {
         .await;
         return Ok(unauthorized("Invalid email or password."));
     }
+    // MFA gate: accounts with an enabled second factor must present a
+    // valid TOTP code or a single-use recovery code.
+    let mfa = wstore::get_mfa(&svc.pool, user_id).await.ok().flatten();
+    let mfa_enabled = mfa.as_ref().is_some_and(|value| {
+        value
+            .get("totp_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || value
+                .get("webauthn_credentials")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+    });
+    if mfa_enabled {
+        let Some(value) = mfa.as_ref() else {
+            return Ok(prob(
+                401,
+                codes::UNAUTHORIZED,
+                "Unauthorized",
+                "MFA code required.",
+            ));
+        };
+        let totp_enabled = value
+            .get("totp_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let stored_secret = value
+            .get("totp_secret")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let secret = wf::decrypt_totp_secret(&svc.config.master_key, stored_secret)
+            .unwrap_or_else(|| stored_secret.to_string());
+        let code_ok = form.mfa_code.as_deref().map(|code| {
+            totp_enabled
+                && !code.trim().is_empty()
+                && wf::verify_totp(
+                    &secret,
+                    code.trim(),
+                    chrono::Utc::now().timestamp().max(0) as u64,
+                )
+        });
+        let mut recovery_ok = false;
+        if code_ok != Some(true) {
+            if let Some(code) = form.recovery_code.as_deref() {
+                let code = code.trim();
+                if !code.is_empty() {
+                    let hashes: Vec<String> = value
+                        .get("recovery_codes_hashed")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(remaining) = wf::consume_recovery_code(code, &hashes) {
+                        let webauthn = value
+                            .get("webauthn_credentials")
+                            .cloned()
+                            .unwrap_or_else(|| json!([]));
+                        let _ = wstore::upsert_mfa(
+                            &svc.pool,
+                            user_id,
+                            None,
+                            totp_enabled,
+                            &remaining,
+                            &webauthn,
+                            true,
+                        )
+                        .await;
+                        recovery_ok = true;
+                    }
+                }
+            }
+        }
+        if code_ok != Some(true) && !recovery_ok {
+            LOGIN_EMAIL_FAILURES.record(&email);
+            LOGIN_IP_FAILURES.record(&ip);
+            let detail = if form.mfa_code.is_none() && form.recovery_code.is_none() {
+                "MFA code required."
+            } else {
+                "Invalid email, password, or MFA code."
+            };
+            let _ = sec::record_audit(
+                &svc.pool,
+                store::NewAudit {
+                    event_type: "auth.login.failed".to_string(),
+                    actor_type: "user".to_string(),
+                    actor_id: Some(format!("user:{user_id}")),
+                    subject_type: Some("user".to_string()),
+                    subject_id: Some(user_id.to_string()),
+                    payload: json!({"reason": "mfa_required_or_invalid"}),
+                },
+            )
+            .await;
+            return Ok(prob(401, codes::UNAUTHORIZED, "Unauthorized", detail));
+        }
+        let _ = sec::record_audit(
+            &svc.pool,
+            store::NewAudit {
+                event_type: "auth.mfa.verified".to_string(),
+                actor_type: "user".to_string(),
+                actor_id: Some(format!("user:{user_id}")),
+                subject_type: Some("user".to_string()),
+                subject_id: Some(user_id.to_string()),
+                payload: json!({"via": if recovery_ok { "recovery_code" } else { "totp" }}),
+            },
+        )
+        .await;
+    }
     LOGIN_EMAIL_FAILURES.reset(&email);
     let role = match store::user_role(&svc.pool, user_id).await {
         Ok(r) => r,
@@ -405,12 +522,18 @@ async fn console_session(request: Request) -> laravel::Result<Response> {
     if user.status != "active" {
         return Ok(unauthorized("Invalid console session."));
     }
-    let scopes: Vec<&str> = user
+    let scopes: Vec<String> = match user
         .role
         .as_deref()
         .and_then(open_engage_domain::Role::parse)
-        .map(|r| r.scopes().into_iter().map(|s| s.as_str()).collect())
-        .unwrap_or_default();
+    {
+        Some(r) => crate::http::auth::effective_role_scopes(&svc.pool, r)
+            .await
+            .into_iter()
+            .map(|s| s.as_str().to_string())
+            .collect(),
+        None => Vec::new(),
+    };
     Ok(json_resp(
         json!({
             "user_id": session.user_id.to_string(),

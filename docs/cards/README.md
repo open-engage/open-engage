@@ -32,7 +32,7 @@ webhooks; Meta = v0.2; console read-only v0.1.
 | CARD-010 | Security middleware, audit chain & erasure pipeline (+DSAR, retention) | P0 | CARD-001, CARD-002 | DONE |
 | CARD-011 | Dashboard (read-only MVP, expanded in quality reset) | P1 | CARD-003, CARD-005, CARD-006, CARD-007, CARD-010 | DONE |
 | CARD-012 | SDK web-js | P0 | CARD-003 | DONE |
-| CARD-013 | SDK android (Kotlin) | P1 | CARD-003 | BLOCKED_TOOLCHAIN |
+| CARD-013 | SDK android (Kotlin) | P1 | CARD-003 | PARTIAL — debug build, unit tests and lint pass. Device validation pending. |
 | CARD-014 | SDK ios (Swift) | P1 | CARD-003 | DONE_WITH_CAVEAT |
 | CARD-015 | SDK server-rust | P0 | CARD-003 | DONE |
 | CARD-016 | Ops: compose, backup/restore drill, metrics/limits, validation spike | P0 | CARD-006, CARD-007, CARD-011 | PARTIAL |

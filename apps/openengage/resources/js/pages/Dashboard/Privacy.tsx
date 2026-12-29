@@ -10,7 +10,7 @@ import type { Erasure, JsonObject, PageList, SessionInfo } from '../../lib/types
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
-import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
 import { Label } from '../../components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { ConfirmDialog } from '../../components/confirm-dialog';
@@ -49,6 +49,18 @@ export default function Privacy({ erasures }: Props) {
     const [purgeReport, setPurgeReport] = React.useState<PurgeReport | null>(null);
     const [purgeDryRunDone, setPurgeDryRunDone] = React.useState(false);
     const [purgeOpen, setPurgeOpen] = React.useState(false);
+    const openedFromQuery = React.useRef(false);
+
+    React.useEffect(() => {
+        if (!canErase || openedFromQuery.current) {
+            return;
+        }
+        if (new URLSearchParams(window.location.search).get('create') === '1') {
+            openedFromQuery.current = true;
+            setDialogError(null);
+            setErasureOpen(true);
+        }
+    }, [canErase]);
 
     const toggle = (requestId: string) => {
         setExpanded((prev) => {
@@ -78,7 +90,9 @@ export default function Privacy({ erasures }: Props) {
             setConfirmUserId('');
             router.reload();
         } else {
-            setDialogError(result.error?.detail ?? 'The erasure request was not created. It may already be in progress.');
+            setDialogError(
+                result.error?.detail ?? 'The erasure request was not created. It may already be in progress.',
+            );
         }
     };
 
@@ -98,16 +112,20 @@ export default function Privacy({ erasures }: Props) {
         return result.ok;
     };
 
-    const candidateRows = purgeReport?.candidates
-        ? Object.entries(purgeReport.candidates)
-        : [];
+    const candidateRows = purgeReport?.candidates ? Object.entries(purgeReport.candidates) : [];
 
     return (
         <DashboardLayout>
             <Head title="Privacy" />
             <PageHeader title="Privacy" description="Erasure requests, DSAR exports and the retention purge.">
                 {canErase ? (
-                    <Button type="button" onClick={() => { setDialogError(null); setErasureOpen(true); }}>
+                    <Button
+                        type="button"
+                        onClick={() => {
+                            setDialogError(null);
+                            setErasureOpen(true);
+                        }}
+                    >
                         New erasure request
                     </Button>
                 ) : null}
@@ -120,7 +138,10 @@ export default function Privacy({ erasures }: Props) {
                     </CardHeader>
                     <CardContent>
                         {erasures.data.length === 0 ? (
-                            <EmptyState title="No erasure requests" message="No erasure requests have been created yet." />
+                            <EmptyState
+                                title="No erasure requests"
+                                message="No erasure requests have been created yet."
+                            />
                         ) : (
                             <Table>
                                 <caption className="sr-only">Erasure requests</caption>
@@ -132,7 +153,9 @@ export default function Privacy({ erasures }: Props) {
                                         <TableHead scope="col">Reason</TableHead>
                                         <TableHead scope="col">Requested</TableHead>
                                         <TableHead scope="col">Completed</TableHead>
-                                        <TableHead scope="col"><span className="sr-only">Details</span></TableHead>
+                                        <TableHead scope="col">
+                                            <span className="sr-only">Details</span>
+                                        </TableHead>
                                     </TableRow>
                                 </TableHeader>
                                 <TableBody>
@@ -141,18 +164,35 @@ export default function Privacy({ erasures }: Props) {
                                         return (
                                             <React.Fragment key={erasure.request_id}>
                                                 <TableRow>
-                                                    <TableCell><ShortId value={erasure.request_id} /></TableCell>
                                                     <TableCell>
-                                                        <Link href={`/profiles/${erasure.user_id}`} className="font-mono text-xs underline-offset-4 hover:underline">
+                                                        <ShortId value={erasure.request_id} />
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <Link
+                                                            href={`/profiles/${erasure.user_id}`}
+                                                            className="font-mono text-xs underline-offset-4 hover:underline"
+                                                        >
                                                             {erasure.user_id}
                                                         </Link>
                                                     </TableCell>
-                                                    <TableCell><StatusBadge value={erasure.status} /></TableCell>
-                                                    <TableCell>{erasure.reason ?? '—'}</TableCell>
-                                                    <TableCell><Ts value={erasure.requested_at} /></TableCell>
-                                                    <TableCell><Ts value={erasure.completed_at} /></TableCell>
                                                     <TableCell>
-                                                        <Button type="button" variant="ghost" size="sm" onClick={() => toggle(erasure.request_id)} aria-expanded={open}>
+                                                        <StatusBadge value={erasure.status} />
+                                                    </TableCell>
+                                                    <TableCell>{erasure.reason ?? '—'}</TableCell>
+                                                    <TableCell>
+                                                        <Ts value={erasure.requested_at} />
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <Ts value={erasure.completed_at} />
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="sm"
+                                                            onClick={() => toggle(erasure.request_id)}
+                                                            aria-expanded={open}
+                                                        >
                                                             {open ? 'Hide' : 'Details'}
                                                         </Button>
                                                     </TableCell>
@@ -161,7 +201,10 @@ export default function Privacy({ erasures }: Props) {
                                                     <TableRow>
                                                         <TableCell colSpan={7}>
                                                             {erasure.error ? (
-                                                                <p role="alert" className="mb-3 rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">
+                                                                <p
+                                                                    role="alert"
+                                                                    className="mb-3 rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive"
+                                                                >
                                                                     {erasure.error}
                                                                 </p>
                                                             ) : null}
@@ -178,25 +221,43 @@ export default function Privacy({ erasures }: Props) {
                                                                     </TableHeader>
                                                                     <TableBody>
                                                                         {erasure.steps.map((step) => (
-                                                                            <TableRow key={`${step.step_order}-${step.step_name}`}>
-                                                                                <TableCell className="font-mono text-xs">{step.step_name}</TableCell>
-                                                                                <TableCell><StatusBadge value={step.status} /></TableCell>
-                                                                                <TableCell>{step.attempts ?? 0}</TableCell>
-                                                                                <TableCell className="text-xs">{step.error ?? '—'}</TableCell>
+                                                                            <TableRow
+                                                                                key={`${step.step_order}-${step.step_name}`}
+                                                                            >
+                                                                                <TableCell className="font-mono text-xs">
+                                                                                    {step.step_name}
+                                                                                </TableCell>
+                                                                                <TableCell>
+                                                                                    <StatusBadge value={step.status} />
+                                                                                </TableCell>
+                                                                                <TableCell>
+                                                                                    {step.attempts ?? 0}
+                                                                                </TableCell>
+                                                                                <TableCell className="text-xs">
+                                                                                    {step.error ?? '—'}
+                                                                                </TableCell>
                                                                             </TableRow>
                                                                         ))}
                                                                     </TableBody>
                                                                 </Table>
                                                             ) : (
-                                                                <p className="text-sm text-muted-foreground">No steps recorded.</p>
+                                                                <p className="text-sm text-muted-foreground">
+                                                                    No steps recorded.
+                                                                </p>
                                                             )}
                                                             <div className="mt-3 grid gap-3 sm:grid-cols-2">
                                                                 <div>
-                                                                    <h3 className="mb-1 text-sm font-medium">Canary result</h3>
-                                                                    <JsonView value={erasure.canary_result} label="Canary JSON" />
+                                                                    <h3 className="mb-1 text-sm font-medium">
+                                                                        Canary result
+                                                                    </h3>
+                                                                    <JsonView
+                                                                        value={erasure.canary_result}
+                                                                        label="Canary JSON"
+                                                                    />
                                                                 </div>
                                                                 <p className="text-xs text-muted-foreground">
-                                                                    key_destroyed_at: <Ts value={erasure.key_destroyed_at} />
+                                                                    key_destroyed_at:{' '}
+                                                                    <Ts value={erasure.key_destroyed_at} />
                                                                 </p>
                                                             </div>
                                                         </TableCell>
@@ -219,7 +280,13 @@ export default function Privacy({ erasures }: Props) {
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-3">
-                        <Button type="button" variant="outline" className="w-full" disabled={!canErase} onClick={() => void runPurge(true)}>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            className="w-full"
+                            disabled={!canErase}
+                            onClick={() => void runPurge(true)}
+                        >
                             Report candidates (dry run)
                         </Button>
                         {purgeReport ? (
@@ -233,7 +300,13 @@ export default function Privacy({ erasures }: Props) {
                                         {candidateRows.map(([key, value]) => (
                                             <li key={key} className="flex justify-between">
                                                 <span className="font-mono">{key}</span>
-                                                <span>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</span>
+                                                <span>
+                                                    {typeof value === 'number' ||
+                                                    typeof value === 'string' ||
+                                                    typeof value === 'boolean'
+                                                        ? String(value)
+                                                        : JSON.stringify(value)}
+                                                </span>
                                             </li>
                                         ))}
                                     </ul>
@@ -254,7 +327,9 @@ export default function Privacy({ erasures }: Props) {
                             Execute purge
                         </Button>
                         {!canErase ? (
-                            <p className="text-xs text-muted-foreground">Requires the privacy:erase scope (owner/admin session).</p>
+                            <p className="text-xs text-muted-foreground">
+                                Requires the privacy:erase scope (owner/admin session).
+                            </p>
                         ) : !purgeDryRunDone ? (
                             <p className="text-xs text-muted-foreground">Run a dry run first.</p>
                         ) : null}
@@ -285,16 +360,16 @@ export default function Privacy({ erasures }: Props) {
                         </div>
                         <div className="space-y-1">
                             <Label htmlFor="erasure-reason">reason</Label>
-                            <NativeSelect
-                                id="erasure-reason"
-                                value={newReason}
-                                onChange={(event) => setNewReason(event.target.value)}
-                                className="w-full"
-                            >
-                                <NativeSelectOption value="user_request">user_request</NativeSelectOption>
-                                <NativeSelectOption value="legal">legal</NativeSelectOption>
-                                <NativeSelectOption value="admin">admin</NativeSelectOption>
-                            </NativeSelect>
+                            <Select id="erasure-reason" value={newReason} onValueChange={(value) => setNewReason(value ?? '')}>
+                                <SelectTrigger className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="user_request">user_request</SelectItem>
+                                    <SelectItem value="legal">legal</SelectItem>
+                                    <SelectItem value="admin">admin</SelectItem>
+                                </SelectContent>
+                            </Select>
                         </div>
                         <div className="space-y-1">
                             <Label htmlFor="erasure-confirm">Type the user_id to confirm</Label>
@@ -312,7 +387,10 @@ export default function Privacy({ erasures }: Props) {
                             </p>
                         </div>
                         {dialogError ? (
-                            <p role="alert" className="rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">
+                            <p
+                                role="alert"
+                                className="rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive"
+                            >
                                 {dialogError}
                             </p>
                         ) : null}
@@ -338,8 +416,8 @@ export default function Privacy({ erasures }: Props) {
                 title="Execute retention purge?"
                 description={
                     <span>
-                        This deletes data past the retention window. The most recent dry-run counts are shown on
-                        the card; this cannot be undone.
+                        This deletes data past the retention window. The most recent dry-run counts are shown on the
+                        card; this cannot be undone.
                     </span>
                 }
                 confirmLabel="Execute purge"

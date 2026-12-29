@@ -8,7 +8,7 @@ import { Toaster } from './components/ui/toast';
 
 type PageModule = { default: ComponentType<Record<string, unknown>> };
 
-const pages = import.meta.glob<PageModule>('./pages/**/*.tsx', { eager: true });
+const pages = import.meta.glob<PageModule>('./pages/**/*.tsx');
 
 // Slim top loading bar for Inertia navigations.
 if (typeof document !== 'undefined') {
@@ -49,12 +49,12 @@ if (typeof document !== 'undefined') {
 
 void createInertiaApp({
     title: (title) => (title ? `${title} · Open-Engage` : 'Open-Engage'),
-    resolve: (name) => {
+    resolve: async (name) => {
         const page = pages[`./pages/${name}.tsx`];
         if (!page) {
             throw new Error(`Inertia page not found: ${name}`);
         }
-        return page.default;
+        return (await page()).default;
     },
     setup({ el, App, props }) {
         createRoot(el).render(

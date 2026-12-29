@@ -9,6 +9,7 @@ import type { ErrorInfo } from '../lib/types';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
+import { Card, CardContent } from './ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './ui/empty';
 
 export function PageHeader({
@@ -21,20 +22,66 @@ export function PageHeader({
     children?: React.ReactNode;
 }) {
     return (
-        <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
-            <div>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+            <div className="min-w-0 max-w-3xl">
                 <h1
                     id="page-heading"
                     tabIndex={-1}
-                    className="font-heading text-2xl font-semibold tracking-wider uppercase outline-none"
+                    className="font-heading text-[24px] leading-8 font-semibold tracking-[-0.4px] outline-none"
                 >
                     {title}
                 </h1>
-                {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
+                {description ? <p className="mt-1 text-[13px] leading-5 text-muted-foreground">{description}</p> : null}
             </div>
-            {children}
+            {children ? <div className="flex flex-wrap items-center gap-2">{children}</div> : null}
         </div>
     );
+}
+
+export function StatCard({
+    label,
+    value,
+    hint,
+    icon: Icon,
+    href,
+}: {
+    label: string;
+    value: React.ReactNode;
+    hint?: React.ReactNode;
+    icon?: React.ComponentType<{ className?: string }>;
+    href?: string;
+}) {
+    const body = (
+        <Card size="sm" className={cn('h-full', href && 'transition-colors hover:bg-muted/30')}>
+            <CardContent className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-col gap-1">
+                    <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{label}</p>
+                    <p className="font-heading text-2xl font-semibold tabular-nums">{value}</p>
+                    {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+                </div>
+                {Icon ? (
+                    <span
+                        aria-hidden="true"
+                        className="flex size-9 shrink-0 items-center justify-center bg-muted text-muted-foreground"
+                    >
+                        <Icon className="size-4" />
+                    </span>
+                ) : null}
+            </CardContent>
+        </Card>
+    );
+    if (href) {
+        return (
+            <Link href={href} className="block outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                {body}
+            </Link>
+        );
+    }
+    return body;
+}
+
+export function FilterPanel({ children }: { children: React.ReactNode }) {
+    return <div className="mb-4 flex flex-wrap items-end gap-2 border border-border bg-card p-3">{children}</div>;
 }
 
 export function Ts({ value }: { value?: string | null }) {
@@ -55,38 +102,66 @@ const STATUS_VARIANTS: Record<string, 'default' | 'secondary' | 'destructive' | 
     delivered: 'default',
     granted: 'default',
     ok: 'default',
+    accepted: 'default',
+    opened: 'default',
+    clicked: 'default',
+    merged: 'default',
     failed: 'destructive',
     dead: 'destructive',
     error: 'destructive',
     bounced: 'destructive',
     erased: 'destructive',
     denied: 'destructive',
+    revoked: 'destructive',
     suppressed: 'destructive',
+    quarantined: 'destructive',
     cancelled: 'secondary',
     draft: 'secondary',
     pending: 'secondary',
     queued: 'secondary',
     paused: 'secondary',
-    running: 'outline',
-    sending: 'outline',
-    processing: 'outline',
-    waiting: 'outline',
-    reconciled: 'default',
     archived: 'secondary',
     disabled: 'secondary',
-    revoked: 'destructive',
+    expired: 'destructive',
     applied: 'default',
     reverted: 'secondary',
     open: 'secondary',
     skipped: 'secondary',
     exited: 'secondary',
+    running: 'outline',
+    delivering: 'outline',
+    sending: 'outline',
+    processing: 'outline',
+    waiting: 'outline',
+    reconciled: 'default',
+    paused_review: 'outline',
+    in_progress: 'outline',
 };
 
 export function StatusBadge({ value }: { value?: string | null }) {
     if (!value) {
         return <span className="text-muted-foreground">—</span>;
     }
-    return <Badge variant={STATUS_VARIANTS[value] ?? 'secondary'}>{value}</Badge>;
+    const variant = STATUS_VARIANTS[value] ?? 'secondary';
+    const tones = {
+        default: 'bg-success-tint text-on-success-tint',
+        destructive: 'bg-destructive-tint text-on-destructive-tint',
+        secondary: 'bg-muted text-muted-foreground',
+        outline: 'bg-info-tint text-on-info-tint',
+    };
+    return (
+        <Badge
+            variant={variant}
+            className={cn(
+                'px-2 py-0.5',
+                value === 'paused' || value === 'paused_review'
+                    ? 'bg-warning-tint text-on-warning-tint'
+                    : tones[variant],
+            )}
+        >
+            {value.replaceAll('_', ' ')}
+        </Badge>
+    );
 }
 
 export function EmptyState({ title, message }: { title: string; message: React.ReactNode }) {
@@ -148,7 +223,15 @@ export function JsonView({ value, label = 'Details (JSON)' }: { value: unknown; 
 }
 
 /** Copy a value to the clipboard with toast feedback. */
-export function CopyButton({ value, label = 'Copy', className }: { value: string; label?: string; className?: string }) {
+export function CopyButton({
+    value,
+    label = 'Copy',
+    className,
+}: {
+    value: string;
+    label?: string;
+    className?: string;
+}) {
     const [copied, setCopied] = React.useState(false);
     const copy = async () => {
         try {

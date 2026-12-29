@@ -36,10 +36,8 @@ export function RuleEditor({ composer, disabled = false }: RuleEditorProps) {
         }
         return messages;
     }, [composer.issues]);
-    const unsupportedJson =
-        composer.mode === 'json' && !composer.jsonSupported && composer.jsonError === null;
-    const visualDisabled =
-        disabled || (composer.mode === 'json' && !composer.jsonSupported);
+    const unsupportedJson = composer.mode === 'json' && !composer.jsonSupported && composer.jsonError === null;
+    const visualDisabled = disabled || (composer.mode === 'json' && !composer.jsonSupported);
 
     return (
         <div className="flex flex-col gap-3">
@@ -107,8 +105,8 @@ export function RuleEditor({ composer, disabled = false }: RuleEditorProps) {
                     />
                     {unsupportedJson ? (
                         <p className="border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                            This rule uses Rule IR features outside the visual builder. It will be
-                            saved exactly as written and validated by the server.
+                            This rule uses Rule IR features outside the visual builder. It will be saved exactly as
+                            written and validated by the server.
                         </p>
                     ) : null}
                     {jsonIssues.length > 0 ? (
@@ -128,9 +126,7 @@ export function RuleEditor({ composer, disabled = false }: RuleEditorProps) {
             )}
 
             <div className="border bg-muted/30 px-3 py-2">
-                <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-                    Reads as
-                </p>
+                <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">Reads as</p>
                 <p className="mt-0.5 text-sm leading-relaxed">
                     {unsupportedJson
                         ? 'Saved as raw Rule IR JSON; the server validates this shape.'

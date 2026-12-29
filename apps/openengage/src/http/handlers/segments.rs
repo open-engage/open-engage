@@ -1,6 +1,5 @@
 //! Segment handlers (§7.4): CRUD, preview, members (GET list + CSV upload),
-//! snapshot, reconcile, export create/poll. Ported from the axum handlers in
-//! `apps/api/src/routes/segments.rs`; engine/storage calls are unchanged.
+//! snapshot, reconciliation and exports.
 #![allow(clippy::result_large_err)]
 
 use laravel::http::middleware::LimitBody;
@@ -48,6 +47,47 @@ async fn load_segment(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<store::Segment
         })
 }
 
+fn validate_rule(rule: &Value) -> ApiResult<()> {
+    let errors = eng::validate_rule(rule);
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(pd_problem(
+        422,
+        codes::INVALID_RULE,
+        "Invalid Segment Rule",
+        "segment rule failed validation",
+    )
+    .with_errors(errors))
+}
+
+fn validate_description(value: Option<&Value>) -> ApiResult<Option<Option<String>>> {
+    match value {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(text)) if text.chars().count() <= 1000 => Ok(Some(Some(text.clone()))),
+        _ => Err(pd_invalid_payload(vec![field_error(
+            "description",
+            codes::INVALID_PAYLOAD,
+            "description must be null or a string of at most 1000 characters",
+        )])),
+    }
+}
+
+fn write_error(error: open_engage_storage::StorageError) -> ProblemDetails {
+    if let open_engage_storage::StorageError::Db(sqlx::Error::Database(cause)) = &error
+        && cause.constraint() == Some("segment_defs_name_uidx")
+    {
+        return pd_invalid_payload(vec![field_error(
+            "name",
+            codes::INVALID_PAYLOAD,
+            "segment name is already in use",
+        )]);
+    }
+    tracing::warn!(%error,"segment write failed");
+    pd_internal()
+}
+
 async fn create_segment(request: Request) -> Response {
     respond(async move {
         let principal = authorize(&request, Scope::Admin)
@@ -71,28 +111,17 @@ async fn create_segment(request: Request) -> Response {
         let obj = body.as_object().ok_or_else(pd_internal)?;
         let mut errors = Vec::new();
         let name = obj.get("name").and_then(Value::as_str).unwrap_or("");
-        if name.is_empty() || name.chars().count() > 200 {
+        if name.trim().is_empty() || name.chars().count() > 200 {
             errors.push(field_error(
                 "name",
                 codes::INVALID_PAYLOAD,
                 "name is required and must be 1-200 characters",
             ));
         }
-        let description = obj
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if description
-            .as_deref()
-            .is_some_and(|d| d.chars().count() > 1000)
-        {
-            errors.push(field_error(
-                "description",
-                codes::INVALID_PAYLOAD,
-                "description must be at most 1000 characters",
-            ));
-        }
-        let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("dynamic");
+        let description = validate_description(obj.get("description"))?.flatten();
+        let kind = obj
+            .get("kind")
+            .map_or("dynamic", |k| k.as_str().unwrap_or_default());
         if kind != "dynamic" && kind != "static" {
             errors.push(field_error(
                 "kind",
@@ -105,27 +134,14 @@ async fn create_segment(request: Request) -> Response {
         }
         let rule = obj.get("rule").cloned().filter(|v| !v.is_null());
         if kind == "dynamic" {
-            match &rule {
-                None => {
-                    return Err(pd_invalid_payload(vec![field_error(
-                        "rule",
-                        codes::INVALID_PAYLOAD,
-                        "rule is required for dynamic segments",
-                    )]));
-                }
-                Some(r) => {
-                    let errs = eng::validate_rule(r);
-                    if !errs.is_empty() {
-                        return Err(pd_problem(
-                            422,
-                            codes::INVALID_RULE,
-                            "Invalid Segment Rule",
-                            "segment rule failed validation",
-                        )
-                        .with_errors(errs));
-                    }
-                }
-            }
+            let rule = rule.as_ref().ok_or_else(|| {
+                pd_invalid_payload(vec![field_error(
+                    "rule",
+                    codes::INVALID_PAYLOAD,
+                    "rule is required for dynamic segments",
+                )])
+            })?;
+            validate_rule(rule)?;
         } else if rule.is_some() {
             return Err(pd_invalid_payload(vec![field_error(
                 "rule",
@@ -144,21 +160,7 @@ async fn create_segment(request: Request) -> Response {
             Some(&created_by),
         )
         .await
-        .map_err(|_| {
-            pd_problem(
-                422,
-                codes::INVALID_PAYLOAD,
-                "Invalid Payload",
-                "segment could not be created",
-            )
-        })?;
-        if kind == "dynamic" {
-            let payload =
-                serde_json::json!({"segment_id": seg.segment_id, "rule_version": seg.rule_version});
-            let dedupe = format!("segment-reconcile:{}:{}", seg.segment_id, seg.rule_version);
-            let _ =
-                store::enqueue_job(&svc.pool, "segment.reconcile", payload, Some(&dedupe)).await;
-        }
+        .map_err(write_error)?;
         Ok(json_resp_location(
             201,
             eng::segment_to_json(&seg),
@@ -221,7 +223,7 @@ async fn get_segment(Params(params): Params<SegmentPath>, request: Request) -> R
 
 async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
     respond(async move {
-        authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin)
             .await
             .map_err(pd_auth_problem)?;
         require_content_type(&request, "application/json")?;
@@ -248,27 +250,25 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
             )]));
         }
         let name = obj.get("name").and_then(Value::as_str);
-        if name.is_some_and(|n| n.is_empty() || n.chars().count() > 200) {
+        if obj.contains_key("name")
+            && name.is_none_or(|n| n.trim().is_empty() || n.chars().count() > 200)
+        {
             return Err(pd_invalid_payload(vec![field_error(
                 "name",
                 codes::INVALID_PAYLOAD,
                 "name must be 1-200 characters",
             )]));
         }
-        let description_present = obj.contains_key("description");
-        let description = if description_present {
-            Some(
-                obj.get("description")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-            )
-        } else {
-            None
-        };
-        let mut rule_to_set: Option<Value> = None;
-        let mut rule_changed = false;
-        let mut new_version = seg.rule_version;
-        if let Some(rule) = obj.get("rule").filter(|v| !v.is_null()) {
+        let description = validate_description(obj.get("description"))?;
+        if seg.kind == "dynamic" && obj.get("rule").is_some_and(Value::is_null) {
+            return Err(pd_invalid_payload(vec![field_error(
+                "rule",
+                codes::INVALID_PAYLOAD,
+                "dynamic segments require a rule",
+            )]));
+        }
+        let rule_to_set = obj.get("rule").filter(|v| !v.is_null());
+        if let Some(rule) = rule_to_set {
             if seg.kind == "static" {
                 return Err(pd_invalid_payload(vec![field_error(
                     "rule",
@@ -276,39 +276,18 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
                     "static segments have no rule",
                 )]));
             }
-            let errs = eng::validate_rule(rule);
-            if !errs.is_empty() {
-                return Err(pd_problem(
-                    422,
-                    codes::INVALID_RULE,
-                    "Invalid Segment Rule",
-                    "segment rule failed validation",
-                )
-                .with_errors(errs));
-            }
-            if seg.rule.as_ref() != Some(rule) {
-                rule_changed = true;
-                new_version = seg.rule_version + 1;
-                rule_to_set = Some(rule.clone());
-            }
+            validate_rule(rule)?;
         }
         let updated = store::update_segment(
             &svc.pool,
             id,
             name,
             description,
-            rule_to_set,
-            new_version,
-            rule_changed,
+            rule_to_set.cloned(),
+            Some(&principal.actor),
         )
         .await
-        .map_err(|_| pd_internal())?;
-        if rule_changed {
-            let payload = serde_json::json!({"segment_id": id, "rule_version": new_version});
-            let dedupe = format!("segment-reconcile:{id}:{new_version}");
-            let _ =
-                store::enqueue_job(&svc.pool, "segment.reconcile", payload, Some(&dedupe)).await;
-        }
+        .map_err(write_error)?;
         Ok(json_resp_location(
             200,
             eng::segment_to_json(&updated),
@@ -320,7 +299,7 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
 
 async fn delete_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
     respond(async move {
-        authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin)
             .await
             .map_err(pd_auth_problem)?;
         let id = params.segment_id;
@@ -337,7 +316,7 @@ async fn delete_segment(Params(params): Params<SegmentPath>, request: Request) -
                 "segment is referenced by an active journey",
             ));
         }
-        let _ = store::delete_segment(&svc.pool, id)
+        store::delete_segment(&svc.pool, id, &principal.actor)
             .await
             .map_err(|_| pd_internal())?;
         Ok(Response::new(StatusCode::NO_CONTENT))
@@ -346,6 +325,14 @@ async fn delete_segment(Params(params): Params<SegmentPath>, request: Request) -
 }
 
 async fn preview_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
+    preview(request, Some(params.segment_id)).await
+}
+
+async fn preview_draft(request: Request) -> Response {
+    preview(request, None).await
+}
+
+async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
     respond(async move {
         authorize(&request, Scope::Read)
             .await
@@ -354,7 +341,7 @@ async fn preview_segment(Params(params): Params<SegmentPath>, request: Request) 
         let body = parse_json_body(body_bytes(&request))?;
         reject_unknown(&body, &["limit", "estimate", "rule"])?;
         let obj = body.as_object().ok_or_else(pd_internal)?;
-        let limit = obj.get("limit").and_then(Value::as_i64).unwrap_or(10);
+        let limit = obj.get("limit").map_or(10, |v| v.as_i64().unwrap_or(0));
         if !(1..=50).contains(&limit) {
             return Err(pd_invalid_payload(vec![field_error(
                 "limit",
@@ -363,34 +350,66 @@ async fn preview_segment(Params(params): Params<SegmentPath>, request: Request) 
             )]));
         }
         if let Some(rule) = obj.get("rule").filter(|v| !v.is_null()) {
-            let errs = eng::validate_rule(rule);
-            if !errs.is_empty() {
-                return Err(pd_problem(
-                    422,
-                    codes::INVALID_RULE,
-                    "Invalid Segment Rule",
-                    "segment rule failed validation",
-                )
-                .with_errors(errs));
-            }
+            validate_rule(rule)?;
         }
-        let estimate = obj
-            .get("estimate")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let id = params.segment_id;
         let svc = services().await.map_err(|_| pd_internal())?;
-        let seg = load_segment(&svc.pool, id).await?;
+        let segment = match segment_id {
+            Some(id) => Some(load_segment(&svc.pool, id).await?),
+            None => None,
+        };
+        let estimate = match obj.get("estimate") {
+            Some(Value::Bool(b)) => *b,
+            None => false,
+            _ => {
+                return Err(pd_invalid_payload(vec![field_error(
+                    "estimate",
+                    codes::INVALID_PAYLOAD,
+                    "estimate must be boolean",
+                )]));
+            }
+        };
+        if let Some(rule) = obj.get("rule").filter(|v| !v.is_null()) {
+            if estimate {
+                return Err(pd_invalid_payload(vec![field_error(
+                    "estimate",
+                    codes::INVALID_PAYLOAD,
+                    "estimate requires a saved audience without a rule override",
+                )]));
+            }
+            let keys = crate::http::handlers::common::identity_keys(svc).await;
+            let mut result = eng::preview_rule(&svc.pool, &keys, rule, limit as usize)
+                .await
+                .map_err(|_| pd_internal())?;
+            if let Some(seg) = segment {
+                result["segment_id"] = serde_json::json!(seg.segment_id);
+                result["rule_version"] = seg.rule_version.into();
+                result["mode"] = seg.mode.into();
+                result["freshness_slo"] = format!("{}s", seg.freshness_slo_secs).into();
+                result["evaluated_at"] = serde_json::json!(chrono::Utc::now());
+                result["reconciled_at"] = Value::Null;
+            }
+            return Ok(json_resp_location(200, result, None));
+        }
+        let seg = segment.ok_or_else(|| {
+            pd_invalid_payload(vec![field_error(
+                "rule",
+                codes::INVALID_PAYLOAD,
+                "draft preview requires a rule",
+            )])
+        })?;
+        let id = seg.segment_id;
         let sample_rows = store::list_members(&svc.pool, id, 0, limit, true)
             .await
             .map_err(|_| pd_internal())?;
-        let count = store::count_members(&svc.pool, id)
-            .await
-            .map_err(|_| pd_internal())?;
+        let count = if estimate {
+            seg.member_count
+        } else {
+            store::count_members(&svc.pool, id)
+                .await
+                .map_err(|_| pd_internal())?
+        };
         let (count_exact, job_id) = if estimate {
-            let payload = serde_json::json!({"segment_id": id, "rule_version": seg.rule_version});
-            let dedupe = format!("segment-preview:{}:{}", id, Uuid::now_v7());
-            let job = store::enqueue_job(&svc.pool, "segment.reconcile", payload, Some(&dedupe))
+            let (_, job) = store::request_reconcile(&svc.pool, id)
                 .await
                 .map_err(|_| pd_internal())?;
             (false, Some(job.to_string()))
@@ -478,7 +497,7 @@ async fn upload_members(Params(params): Params<SegmentPath>, request: Request) -
         require_content_type(&request, "text/csv")?;
         // Raw CSV body, as in axum (not multipart): Request::content() is
         // the exact byte body for non-multipart content types.
-        let bytes = body_bytes(&request).to_vec();
+        let bytes = body_bytes(&request);
         if bytes.len() > 5_242_880 {
             return Err(pd_problem(
                 413,
@@ -498,30 +517,20 @@ async fn upload_members(Params(params): Params<SegmentPath>, request: Request) -
                 "CSV members upload requires a static segment",
             ));
         }
-        let text = String::from_utf8(bytes).map_err(|_| {
+        let text = std::str::from_utf8(bytes).map_err(|_| {
             pd_invalid_payload(vec![field_error(
                 "",
                 codes::INVALID_PAYLOAD,
                 "csv body must be utf-8",
             )])
         })?;
-        let rows_preview = eng::parse_static_csv(&text).map_err(|_| {
-            pd_invalid_payload(vec![field_error(
-                "user_id",
-                codes::INVALID_PAYLOAD,
-                "missing user_id header",
-            )])
-        })?;
-        if rows_preview.len() > 100_000 {
-            return Err(pd_invalid_payload(vec![field_error(
-                "",
-                codes::INVALID_PAYLOAD,
-                "csv exceeds 100000 rows",
-            )]));
-        }
-        let outcome = eng::import_static_members(&svc.pool, &seg, &text)
+        let outcome = eng::import_static_members(&svc.pool, &seg, text)
             .await
-            .map_err(|_| pd_internal())?;
+            .map_err(|err| match err {
+                open_engage_engine::EngineError::InvalidInput(message) =>
+                    pd_invalid_payload(vec![field_error("user_id",codes::INVALID_PAYLOAD,&message)]),
+                _ => pd_internal(),
+            })?;
         let errors: Vec<Value> = outcome
             .errors
             .iter()
@@ -602,13 +611,10 @@ async fn reconcile_segment(Params(params): Params<SegmentPath>, request: Request
             .map_err(pd_auth_problem)?;
         let id = params.segment_id;
         let svc = services().await.map_err(|_| pd_internal())?;
-        let seg = load_segment(&svc.pool, id).await?;
-        let run_id = store::create_run(&svc.pool, id, "reconcile", seg.rule_version)
+        load_segment(&svc.pool, id).await?;
+        let (run_id, _) = store::request_reconcile(&svc.pool, id)
             .await
             .map_err(|_| pd_internal())?;
-        let payload =
-            serde_json::json!({"segment_id": id, "rule_version": seg.rule_version, "run_id": run_id});
-        let _ = store::enqueue_job(&svc.pool, "segment.reconcile", payload, None).await;
         Ok(json_resp_location(
             202,
             serde_json::json!({"run_id": run_id, "segment_id": id, "status": "queued"}),
@@ -683,6 +689,7 @@ async fn poll_export(Params(params): Params<SegmentExportPath>, request: Request
 pub fn register(route: &mut Router) {
     route.post("/segments", create_segment);
     route.get("/segments", list_segments);
+    route.post("/segments/preview", preview_draft);
     route.get("/segments/{segment_id}", get_segment);
     route.patch("/segments/{segment_id}", patch_segment);
     route.delete("/segments/{segment_id}", delete_segment);

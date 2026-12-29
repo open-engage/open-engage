@@ -4,9 +4,23 @@
 
 Open-Engage helps teams turn customer activity into timely, relevant experiences — unified profiles, behavioural audiences, multi-step journeys and cross-channel delivery — on infrastructure they own and can operate without a large platform team.
 
-> **Status:** early design and development. Nothing here is production-ready yet.
+> **Development preview.** The dashboard, HTTP API and background workers run in one Rust process with PostgreSQL 18. Production capacity and recovery targets are still under validation.
 
----
+## Run locally
+
+Use Docker Compose with a persistent set of three independent secrets. Set `APP_KEY` to a framework key (`base64:` followed by standard base64 for 32 random bytes). Set `OPENENGAGE_MASTER_KEY` and `PII_HASH_KEY` to separate 32-byte random values encoded as unpadded base64url. Keep them outside source control and reuse the same values on upgrades. The default database credentials in Compose are for local development.
+
+```sh
+docker compose build app
+docker compose up -d --wait postgres
+docker compose run --rm app migrate --force
+docker compose up -d app
+curl -fsS http://localhost:8080/readyz
+```
+
+The readiness probe can return 503 until the first successful worker passes. To create the first owner, pipe a password from a trusted password source into `docker compose run --rm -T app user create --email owner@example.com --role owner --password-stdin`. Sign in at [the console](http://localhost:8080/console/login) and use Governance to manage operators and issue scoped keys.
+
+For an existing installation, back up PostgreSQL and retain its original keys. Run migrations before starting the updated binary. Read the [upgrade notes and implementation review](docs/audit/RUNTIME-AND-DATA-FLOWS.md) for replay and delivery limitations.
 
 ## Why Open-Engage
 
@@ -29,7 +43,7 @@ Customer engagement software often arrives with heavy operational baggage and pr
 
 ### Capture meaningful customer signals
 
-Track events from web and server-side sources today — mobile SDKs are next — identify customers, and keep data clean and consistent. The HTTP tracking API follows the common identify/track/page/screen/group/alias convention used by popular analytics tooling, and ingestion validates input, handles retries safely and never hides failures.
+Use the HTTP API or the [JavaScript](sdks/web-js), [Rust](sdks/server-rust), [Swift](sdks/ios) and [Kotlin](sdks/android) clients. Batch receipts distinguish accepted events, duplicates and rejections. Keep stable message IDs across retries. Mobile SDKs still need real-device validation.
 
 ### Build a customer picture you can trust
 
@@ -76,15 +90,11 @@ The first release is deliberately small and is being validated before it is froz
 - Privacy workflows: consent, retention (30-day default for raw events), DSAR export and erasure
 - A simple two-service self-hosted install
 
-**Evidence-backed envelope for the first release** (targets to be validated by the benchmark plan, not yet measured): 1M customer profiles, up to 1,000 events/sec sustained with 5,000 events/sec bursts, 30-day default raw-event retention, segment membership typically within seconds (p95 target ≤5 s). A 15-minute quickstart is planned with the first release.
-
-**Not in the first release yet:** mobile SDKs, push/web push/in-app messages, additional messaging channels, B2B account relationships, predictive/AI features, ad-platform audience sync, single sign-on, and a visual journey/segment builder. If you need mobile push or a visual builder today, Open-Engage is not the right fit yet.
+Capacity targets include one million profiles, 1,000 sustained events per second and five-second p95 incremental segment freshness. These numbers remain benchmark goals. Rolling-window expiry also depends on the background sweep interval and audience size.
 
 ## Roadmap
 
-- **First release:** the focus above.
-- **Next:** mobile SDKs, push and in-app channels, additional messaging channels, B2B account and relationship modelling, experiments, ad-platform audience sync, visual builders, and single sign-on.
-- **Later:** deeper analytics, advanced personalisation and predictive features, and options for very large deployments — while keeping the simple self-hosted path first-class.
+The dashboard includes a segment builder and journey canvas. Further work includes device-level SDK testing, push and in-app delivery, experiments, additional integrations and single sign-on.
 
 ## What Open-Engage is not
 
@@ -95,7 +105,7 @@ The first release is deliberately small and is being validated before it is froz
 
 ## Status & contributing
 
-Open-Engage is at the start of its journey: product scope and the first milestone are being defined. Watch the repository, open an issue with a use case or a problem you want solved, or join the discussion.
+See the [spec index](docs/specs/00-SPEC-INDEX.md), [task list](docs/cards/README.md) and [API contracts](docs/specs/01-api-contracts.md). Run `scripts/check-quality.sh quick` for non-database checks, or `scripts/check-quality.sh required` with `OPENENGAGE_TEST_DATABASE_URL` set to an isolated PostgreSQL 18 maintenance database whose role can create and drop test databases. Database suites fail loudly when that variable is missing; they never report a skipped suite as passing. Dashboard builds and tests run from `apps/openengage` using `npm ci`, `npm run types:check`, `npm run test:unit` and `npm run build`. The deterministic smoke baseline lives in `bench/v0.1/`, and `scripts/check-dependencies.sh` enforces crate ownership boundaries, cycle checks and test-helper isolation.
 
 ## License
 

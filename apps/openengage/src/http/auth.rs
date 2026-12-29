@@ -292,6 +292,98 @@ pub fn effective_scopes(role: Role, key_scopes: &[String]) -> Vec<Scope> {
         .collect()
 }
 
+/// Apply stored per-role capability overrides (`app.role_permissions`) to a
+/// scope set. Owners are uneditable and keep the full ceiling. The three
+/// Admin-family capabilities (author / dlq_retry / admin) share the Admin
+/// scope: it is removed only when all three are explicitly disabled, and
+/// granted when any is explicitly enabled. Finer DLQ gating lives in the
+/// DLQ handlers via `role_capability`.
+pub fn apply_role_overrides(
+    role: Role,
+    scopes: Vec<Scope>,
+    row: Option<&serde_json::Value>,
+) -> Vec<Scope> {
+    if role == Role::Owner {
+        return scopes;
+    }
+    let Some(row) = row else {
+        return scopes;
+    };
+    let cap = |key: &str| row.get(key).and_then(serde_json::Value::as_bool);
+    let mut out = scopes;
+    let apply = |out: &mut Vec<Scope>, scope: Scope, value: Option<bool>| match value {
+        Some(true) => {
+            if !out.contains(&scope) {
+                out.push(scope);
+            }
+        }
+        Some(false) => out.retain(|s| *s != scope),
+        None => {}
+    };
+    apply(&mut out, Scope::Read, cap("can_read"));
+    apply(&mut out, Scope::ImportManage, cap("can_import"));
+    apply(&mut out, Scope::PrivacyErase, cap("can_privacy_erase"));
+    let author = cap("can_author");
+    let dlq = cap("can_dlq_retry");
+    let admin = cap("can_admin");
+    if author == Some(false) && dlq == Some(false) && admin == Some(false) {
+        out.retain(|s| *s != Scope::Admin);
+    } else if author == Some(true) || dlq == Some(true) || admin == Some(true) {
+        if !out.contains(&Scope::Admin) {
+            out.push(Scope::Admin);
+        }
+    }
+    out
+}
+
+/// Effective scopes for a console session user (role ceiling + overrides).
+pub async fn effective_role_scopes(pool: &sqlx::PgPool, role: Role) -> Vec<Scope> {
+    if role == Role::Owner {
+        return role.scopes();
+    }
+    let rows = open_engage_storage::workflows::list_role_permissions(pool)
+        .await
+        .unwrap_or_default();
+    let row = rows
+        .iter()
+        .find(|r| r.get("role").and_then(serde_json::Value::as_str) == Some(role.as_str()));
+    apply_role_overrides(role, role.scopes(), row)
+}
+
+/// Effective scopes for an API key (key scopes ∩ role ceiling + overrides
+/// of the creator's current role).
+pub async fn effective_key_scopes(
+    pool: &sqlx::PgPool,
+    role: Role,
+    key_scopes: &[String],
+) -> Vec<Scope> {
+    if role == Role::Owner {
+        return effective_scopes(role, key_scopes);
+    }
+    let rows = open_engage_storage::workflows::list_role_permissions(pool)
+        .await
+        .unwrap_or_default();
+    let row = rows
+        .iter()
+        .find(|r| r.get("role").and_then(serde_json::Value::as_str) == Some(role.as_str()));
+    apply_role_overrides(role, effective_scopes(role, key_scopes), row)
+}
+
+/// Whether a stored role capability is explicitly disabled by an override.
+pub async fn role_capability_denied(pool: &sqlx::PgPool, role: Role, key: &str) -> bool {
+    if role == Role::Owner {
+        return false;
+    }
+    let rows = open_engage_storage::workflows::list_role_permissions(pool)
+        .await
+        .unwrap_or_default();
+    rows.iter()
+        .find(|r| r.get("role").and_then(serde_json::Value::as_str) == Some(role.as_str()))
+        .and_then(|r| r.get(key))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+}
+
 pub async fn authenticate_raw(raw: &str) -> Result<Principal, AuthError> {
     if !valid_api_key_format(raw) {
         return Err(AuthError::invalid_api_key());
@@ -354,7 +446,7 @@ pub async fn authenticate_raw(raw: &str) -> Result<Principal, AuthError> {
     Ok(Principal {
         api_key_id: id,
         actor: format!("api_key:{id}"),
-        scopes: effective_scopes(role, &scopes),
+        scopes: effective_key_scopes(&svc.pool, role, &scopes).await,
     })
 }
 
@@ -414,7 +506,7 @@ async fn authenticate_session(request: &Request) -> Result<Option<Principal>, Au
     Ok(Some(Principal {
         api_key_id: Uuid::nil(),
         actor: format!("user:{}", session.user_id),
-        scopes: role.scopes(),
+        scopes: effective_role_scopes(&svc.pool, role).await,
     }))
 }
 
@@ -491,7 +583,7 @@ pub async fn authorize_raw_headers(
     let principal = Principal {
         api_key_id: Uuid::nil(),
         actor: format!("user:{}", session.user_id),
-        scopes: role.scopes(),
+        scopes: effective_role_scopes(&svc.pool, role).await,
     };
     require_scope(&principal, scope)?;
     Ok(principal)

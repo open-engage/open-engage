@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::postgres::PgConnection;
+use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -603,20 +603,61 @@ pub async fn merge_group(conn: &mut PgConnection, user_id: &str) -> Result<Vec<S
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
-// ---------------------------------------------------------------- dirty queue
-
-pub async fn insert_dirty_user(conn: &mut PgConnection, user_id: &str, reason: &str) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO segments.segment_dirty_users (user_id, reason) VALUES ($1, $2) \
-         ON CONFLICT (user_id) DO UPDATE SET \
-           reason = EXCLUDED.reason, due_at = clock_timestamp(), \
-           lease_id = NULL, lease_until = NULL",
+/// Additive deduplicated tag update; atomic per profile and audit-logged in
+/// the same transaction. Erasure deletes the profile row (and tags with it).
+pub async fn add_profile_tags(
+    pool: &PgPool,
+    user_id: &str,
+    tags: &[String],
+    actor: &str,
+) -> Result<Vec<String>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, Vec<String>)> = sqlx::query_as(
+        "UPDATE identity.profiles SET \
+           tags = ARRAY(SELECT DISTINCT unnest(tags || $2::text[]) ORDER BY 1), \
+           updated_at = clock_timestamp() \
+         WHERE user_id = $1 AND status = 'active' \
+         RETURNING status, tags",
     )
     .bind(user_id)
-    .bind(reason)
-    .execute(conn)
+    .bind(tags)
+    .fetch_optional(&mut *tx)
     .await?;
-    Ok(())
+    let Some((_, merged)) = row else {
+        let current: Option<(String,)> =
+            sqlx::query_as("SELECT status FROM identity.profiles WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        tx.rollback().await?;
+        return match current {
+            Some((status,)) if status == "erased" => {
+                Err(crate::StorageError::Conflict("user_erased".into()))
+            }
+            Some(_) => Err(crate::StorageError::Conflict("profile_not_active".into())),
+            None => Err(crate::StorageError::NotFound("profile_not_found".into())),
+        };
+    };
+    crate::security::append_audit(
+        &mut tx,
+        &crate::security::NewAudit {
+            event_type: "profile.tagged".to_string(),
+            actor_type: if actor.starts_with("user:") {
+                "user".to_string()
+            } else if actor.starts_with("api_key:") {
+                "api_key".to_string()
+            } else {
+                "system".to_string()
+            },
+            actor_id: Some(actor.to_string()),
+            subject_type: Some("profile".to_string()),
+            subject_id: Some(user_id.to_string()),
+            payload: serde_json::json!({"added": tags, "tags": merged}),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(merged)
 }
 
 // ---------------------------------------------------------------- consents

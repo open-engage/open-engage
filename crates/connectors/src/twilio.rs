@@ -49,6 +49,7 @@ pub struct TwilioSendRequest {
 #[derive(Debug, Clone)]
 pub struct TwilioOutcome {
     pub provider_message_id: String,
+    pub response: crate::ProviderResponseCapture,
 }
 
 #[derive(Debug, Clone)]
@@ -141,12 +142,14 @@ impl TwilioAdapter {
             }
         };
         let status = response.status().as_u16();
+        let resp_headers = response.headers().clone();
         let retry_after = response
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok());
         let text = response.text().await.unwrap_or_default();
+        let capture = crate::capture_response(status, &resp_headers, &text);
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
         let code = parsed.get("code").and_then(|c| c.as_i64());
         let err_message = parsed
@@ -166,6 +169,7 @@ impl TwilioAdapter {
                 }
                 Ok(TwilioOutcome {
                     provider_message_id: sid,
+                    response: capture,
                 })
             }
             429 => Err(TwilioError::Retryable {

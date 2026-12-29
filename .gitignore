@@ -9,3 +9,33 @@
 apps/openengage/.env
 apps/openengage/public/build/
 data/exports/
+
+sdks/ios/.build/
+sdks/android/.gradle/
+sdks/android/build/
+sdks/android/local.properties
+
+# Generated application data (exports, uploads)
+apps/openengage/data/exports/
+
+# Environment files (secrets); examples stay tracked
+.env
+.env.*
+!.env.example
+
+# Logs and coverage
+*.log
+coverage/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Tool caches
+.turbo/
+.vite/
+__pycache__/
+
+# Editors
+.vscode/
+.idea/

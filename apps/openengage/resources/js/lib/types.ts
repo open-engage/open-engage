@@ -124,6 +124,24 @@ export interface Profile {
     [key: string]: unknown;
 }
 
+export interface ProfileDirectoryRow {
+    user_id: string;
+    status: string;
+    attributes?: JsonObject | null;
+    tags?: string[];
+    contacts?: { email?: string | null; phone?: string | null } | null;
+    segment_names?: string[];
+    last_event?: { type?: string | null; occurred_at?: string | null } | null;
+    merged_into?: string | null;
+    erased_at?: string | null;
+    first_seen_at?: string | null;
+    last_seen_at?: string | null;
+    event_count?: number;
+    identifier_types?: string[];
+    consents?: Record<string, unknown>;
+    [key: string]: unknown;
+}
+
 export interface ProfileEvent {
     event_id: string;
     user_id?: string;
@@ -211,13 +229,46 @@ export interface Destination {
     [key: string]: unknown;
 }
 
+export interface RequestPreview {
+    available?: boolean;
+    fields?: unknown;
+    omitted_keys?: number;
+    note?: string;
+    [key: string]: unknown;
+}
+
+export interface ResponsePreview {
+    status_code?: number | null;
+    error?: string | null;
+    body_captured?: boolean;
+    headers?: Record<string, string> | null;
+    body?: string | null;
+    truncated?: boolean;
+    note?: string;
+    [key: string]: unknown;
+}
+
 export interface OutboundDelivery {
-    webhook_event_id: string;
-    delivery_id?: string;
-    destination_id?: string;
+    source: string;
+    record_id: string;
+    webhook_event_id?: string | null;
+    delivery_id?: string | null;
+    message_id?: string | null;
+    destination_id?: string | null;
+    destination_name?: string | null;
+    channel?: string;
+    endpoint?: string | null;
+    endpoint_url?: string | null;
+    max_attempts?: number | null;
+    replayable?: boolean;
+    discardable?: boolean;
+    retryable?: boolean;
+    retry_class?: string;
     event_type: string;
+    subject_id?: string | null;
     status: string;
     attempts?: number;
+    response_code?: number | null;
     due_at?: string | null;
     last_status_code?: number | null;
     last_error?: string | null;
@@ -225,7 +276,10 @@ export interface OutboundDelivery {
     dead_lettered_at?: string | null;
     replay_of?: string | null;
     created_at?: string | null;
-    payload?: unknown;
+    updated_at?: string | null;
+    request_preview?: RequestPreview | null;
+    response?: ResponsePreview | null;
+    disposition?: { reason?: string; actor?: string; created_at?: string | null } | null;
     [key: string]: unknown;
 }
 
@@ -272,6 +326,7 @@ export interface ImportJob {
     source_type?: string | null;
     provider?: string | null;
     backfill?: boolean;
+    suppress_triggers?: boolean;
     file_count?: number;
     rows_read?: number;
     rows_ok?: number;
@@ -302,6 +357,7 @@ export interface ImportErrorRow {
     error_id: string;
     file_name?: string | null;
     row_number?: number | null;
+    external_id?: string | null;
     error_code?: string | null;
     field?: string | null;
     message?: string | null;
@@ -325,6 +381,67 @@ export interface Usage {
     profiles_total: number;
     events_total: number;
     [key: string]: unknown;
+}
+
+export interface TeamMember {
+    user_id: string;
+    email: string;
+    display_name?: string | null;
+    status: string;
+    role?: string | null;
+    mfa?: { totp_enabled?: boolean; webauthn_count?: number; method?: string; last_verified_at?: string | null } | null;
+    last_login_at?: string | null;
+    created_at?: string | null;
+    [key: string]: unknown;
+}
+
+export interface ApiKeyRecord {
+    api_key_id: string;
+    name: string;
+    key_prefix: string;
+    scopes: string[];
+    status: string;
+    effective_status?: string | null;
+    created_by?: string | null;
+    created_by_email?: string | null;
+    created_by_display_name?: string | null;
+    created_by_role?: string | null;
+    created_at?: string | null;
+    last_used_at?: string | null;
+    revoked_at?: string | null;
+    expires_at?: string | null;
+    [key: string]: unknown;
+}
+
+export interface ApiKeyPolicy {
+    default_ttl_days: number;
+    max_ttl_days: number;
+    default_grace_hours: number;
+    max_grace_hours: number;
+}
+
+export interface CreatedApiKeyResult {
+    api_key_id: string;
+    name: string;
+    key_prefix: string;
+    api_key: string;
+    scopes: string[];
+    expires_at: string;
+    created_by?: string | null;
+    created_by_email?: string | null;
+    rotated_from?: string;
+    old_expires_at?: string | null;
+    [key: string]: unknown;
+}
+
+export interface AuditVerifyResult {
+    ok: boolean;
+    checked: number;
+    first_invalid?: {
+        seq: number;
+        entry_id: string;
+        reason: string;
+    } | null;
 }
 
 export interface AuditRow {

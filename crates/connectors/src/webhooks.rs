@@ -550,6 +550,7 @@ pub struct DeliverOutcome {
     pub status: u16,
     pub body_preview: Vec<u8>,
     pub retry_after_secs: Option<u64>,
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -635,6 +636,7 @@ pub async fn deliver(
             return Err(DeliverError::Permanent("non_redirect_3xx".into()));
         }
         let retry_after = parse_retry_after(response.headers().get(reqwest::header::RETRY_AFTER));
+        let resp_headers = response.headers().clone();
         let mut body: Vec<u8> = Vec::new();
         // Read at most 64 KiB, then close without draining further.
         loop {
@@ -650,10 +652,12 @@ pub async fn deliver(
                 Err(_) => break,
             }
         }
+        let header_map = crate::capture_response(status, &resp_headers, "").headers;
         return Ok(DeliverOutcome {
             status,
             body_preview: body,
             retry_after_secs: retry_after,
+            headers: header_map,
         });
     }
     Err(DeliverError::Permanent("too_many_redirects".into()))

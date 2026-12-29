@@ -39,7 +39,7 @@ public struct Problem: Codable, Equatable {
     }
 }
 
-public struct BatchErrorEntry: Equatable {
+public struct BatchErrorEntry: Equatable, Decodable {
     public var index: Int
     public var messageId: String?
     public var field: String = ""

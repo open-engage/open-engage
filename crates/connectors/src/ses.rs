@@ -50,6 +50,7 @@ pub struct SesSendRequest {
 #[derive(Debug, Clone)]
 pub struct SesOutcome {
     pub provider_message_id: String,
+    pub response: crate::ProviderResponseCapture,
 }
 
 #[derive(Debug, Clone)]
@@ -204,12 +205,14 @@ impl SesAdapter {
             }
         };
         let status = response.status().as_u16();
+        let resp_headers = response.headers().clone();
         let retry_after = response
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(parse_retry_after);
         let text = response.text().await.unwrap_or_default();
+        let capture = crate::capture_response(status, &resp_headers, &text);
         match status {
             200 => {
                 let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -225,6 +228,7 @@ impl SesAdapter {
                 }
                 Ok(SesOutcome {
                     provider_message_id: id,
+                    response: capture,
                 })
             }
             429 => Err(SesError::Retryable {

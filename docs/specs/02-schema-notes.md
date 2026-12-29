@@ -2188,3 +2188,14 @@ and `deletion_requests` partial unique on `user_id` (one open saga). No FK delet
 `app.audit_log` or the ledger as a side effect (`merge_log` self-FK and replay FK are
 `ON DELETE NO ACTION`; identifiers CASCADE fires only at explicit step-3 profile deletion,
 after step-2 destruction).
+
+## Dashboard parity additions (2026-12-29)
+
+- `identity.profiles.tags text[]` (default `{}`, max 50 entries, no NULL
+  entries) stores the additive deduplicated operator tag set; erasure deletes
+  the profile row and therefore its tags.
+- `app.limits.version integer` (`>= 1`) provides optimistic concurrency for
+  owner-console ingestion limit overrides audited as `limit.updated`.
+- `delivery.operator_dispositions` keyed by `(source, record_id)` records the
+  bounded nonblank reason, actor, original status and timestamp for discarded
+  webhook/send terminal items without mutating original history.

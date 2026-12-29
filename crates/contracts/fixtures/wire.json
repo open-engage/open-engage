@@ -1,0 +1,63 @@
+{
+  "scopes": ["ingest:write", "admin", "import:manage", "privacy:erase", "read"],
+  "error_codes": [
+    "invalid_payload",
+    "missing_identity",
+    "duplicate_event",
+    "profile_not_found",
+    "user_erased",
+    "export_not_found",
+    "export_not_ready",
+    "export_failed",
+    "export_expired",
+    "segment_not_found",
+    "journey_not_found",
+    "journey_not_active",
+    "invalid_rule",
+    "consent_required",
+    "payload_too_large",
+    "rate_limited",
+    "schema_violation",
+    "import_duplicate_file",
+    "service_unavailable",
+    "not_found",
+    "method_not_allowed",
+    "invalid_cursor",
+    "insufficient_scope",
+    "unauthorized",
+    "missing_credentials",
+    "invalid_api_key",
+    "forbidden",
+    "conflict"
+  ],
+  "timestamps": {
+    "iso_utc": "2026-12-28T10:00:00Z",
+    "offset": "2026-12-28T13:00:00+03:00"
+  },
+  "receipts": {
+    "partial": {
+      "request_id": "req-partial",
+      "received": 3,
+      "accepted": 1,
+      "duplicates": 1,
+      "rejected": 1,
+      "errors": [
+        {
+          "index": 2,
+          "messageId": "p2",
+          "code": "schema_violation",
+          "field": "event",
+          "message": "unknown event"
+        }
+      ]
+    },
+    "invalid_total": {
+      "request_id": "req-invalid",
+      "received": 2,
+      "accepted": 1,
+      "duplicates": 0,
+      "rejected": 0,
+      "errors": []
+    }
+  }
+}

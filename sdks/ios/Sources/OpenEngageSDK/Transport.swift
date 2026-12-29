@@ -13,6 +13,16 @@ public struct RawResponse {
 /// background URLSession configuration for the single in-flight drain batch.
 public protocol HTTPTransport: Sendable {
     func post(path: String, body: Data, useBackground: Bool) async throws -> RawResponse
+    func request(method: String, path: String, body: Data?, useBackground: Bool) async throws -> RawResponse
+}
+
+public extension HTTPTransport {
+    func request(method: String, path: String, body: Data?, useBackground: Bool) async throws -> RawResponse {
+        guard method.uppercased() == "POST", let body else {
+            throw URLError(.badURL)
+        }
+        return try await post(path: path, body: body, useBackground: useBackground)
+    }
 }
 
 /// URLSession transport: default session for foreground drains, a
@@ -42,11 +52,15 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     }
 
     public func post(path: String, body: Data, useBackground: Bool) async throws -> RawResponse {
+        try await request(method: "POST", path: path, body: body, useBackground: useBackground)
+    }
+
+    public func request(method: String, path: String, body: Data?, useBackground: Bool) async throws -> RawResponse {
         guard let url = URL(string: apiHost + path) else {
             throw URLError(.badURL)
         }
         var request = URLRequest(url: url, timeoutInterval: 10)
-        request.httpMethod = "POST"
+        request.httpMethod = method.uppercased()
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(writeKey)", forHTTPHeaderField: "Authorization")

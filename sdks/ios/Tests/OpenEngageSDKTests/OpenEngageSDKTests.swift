@@ -6,17 +6,20 @@ struct OfflineError: Error {}
 final class FakeTransport: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var script: [Result<RawResponse, Error>]
-    private(set) var requests: [(path: String, body: Data, useBackground: Bool)] = []
+    typealias Request = (path: String, body: Data, useBackground: Bool)
+    private var recorded: [Request] = []
+    var requests: [Request] { lock.withLock { recorded } }
 
     init(script: [Result<RawResponse, Error>]) { self.script = script }
 
     func post(path: String, body: Data, useBackground: Bool) async throws -> RawResponse {
-        lock.lock(); defer { lock.unlock() }
-        requests.append((path, body, useBackground))
-        if script.isEmpty {
-            return RawResponse(status: 202, bodyText: #"{"accepted":1,"duplicates":0,"rejected":0,"errors":[]}"#)
+        try lock.withLock {
+            recorded.append((path, body, useBackground))
+            if script.isEmpty {
+                return batch202(accepted: 1)
+            }
+            return try script.removeFirst().get()
         }
-        return try script.removeFirst().get()
     }
 
     func bodyJSON(_ index: Int) -> [String: Any] {
@@ -131,6 +134,22 @@ final class OpenEngageSDKTests: XCTestCase {
         XCTAssertEqual(aliasAck, .queued(messageId: "al1"))
     }
 
+    func testMissingReceiptKeepsEventForRetry() async {
+        let t = FakeTransport(script: [
+            .success(RawResponse(status: 202, bodyText: "{}")),
+            .success(batch202(accepted: 1)),
+        ])
+        let c = makeClient(transport: t)
+        _ = await c.track(event: "pending", options: CallOptions(messageId: "pending1"))
+        let first = await c.flush()
+        XCTAssertEqual(first.sent, 0)
+        clock = clock.addingTimeInterval(10)
+        let second = await c.flush()
+        XCTAssertEqual(second.sent, 1)
+        let batch = t.bodyJSON(1)["batch"] as? [[String: Any]]
+        XCTAssertEqual(batch?.first?["messageId"] as? String, "pending1")
+    }
+
     func testIdentityAckOrdering() async {
         let t = FakeTransport(script: [
             .success(RawResponse(status: 500, bodyText: #"{"code":"internal_error","status":500,"title":"x","detail":"","type":"t","instance":"","request_id":"","errors":[]}"#)),
@@ -152,7 +171,7 @@ final class OpenEngageSDKTests: XCTestCase {
     }
 
     func testEnvelopeShapes() async {
-        let t = FakeTransport(script: [.success(batch202(accepted: 2)), .success(batch202(accepted: 1))])
+        let t = FakeTransport(script: [.success(batch202(accepted: 1)), .success(batch202(accepted: 2))])
         let c = makeClient(transport: t)
         _ = await c.identify(userId: "u_1", traits: ["plan": "pro"], options: CallOptions(messageId: "m1"))
         _ = await c.group(groupId: "g_1", traits: ["name": "Initech"], options: CallOptions(messageId: "m2"))
@@ -168,4 +187,27 @@ final class OpenEngageSDKTests: XCTestCase {
         XCTAssertEqual(byId["m3"]?["userId"] as? String, "u_1")
         XCTAssertEqual(byId["m3"]?["previousId"] as? String, "anon_old")
     }
+    func testSharedWireFixtureReceiptTotals() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("crates/contracts/fixtures/wire.json"))
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual((fixture["scopes"] as? [String])?.count, 5)
+        let errorCodes = try XCTUnwrap(fixture["error_codes"] as? [String])
+        XCTAssertTrue(errorCodes.contains("schema_violation"))
+        let receipts = try XCTUnwrap(fixture["receipts"] as? [String: Any])
+        let partial = try XCTUnwrap(receipts["partial"] as? [String: Any])
+        let accepted = partial["accepted"] as? Int ?? -1
+        let duplicates = partial["duplicates"] as? Int ?? -1
+        let rejected = partial["rejected"] as? Int ?? -1
+        XCTAssertEqual(partial["received"] as? Int, accepted + duplicates + rejected)
+        let invalid = try XCTUnwrap(receipts["invalid_total"] as? [String: Any])
+        let invalidTotal = (invalid["accepted"] as? Int ?? 0) + (invalid["duplicates"] as? Int ?? 0) + (invalid["rejected"] as? Int ?? 0)
+        XCTAssertNotEqual(invalid["received"] as? Int, invalidTotal)
+    }
+
 }

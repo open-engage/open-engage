@@ -39,23 +39,35 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
     Ok(pool)
 }
 
-pub async fn ping(pool: &PgPool) -> Result<()> {
-    sqlx::query("SELECT 1").execute(pool).await?;
-    Ok(())
-}
-
-/// True when the v0.1 schema has been applied (`app.api_keys` exists).
-pub async fn migrated(pool: &PgPool) -> Result<bool> {
-    let row: (bool,) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = 'app' AND table_name = 'api_keys')",
-    )
-    .fetch_one(pool)
-    .await?;
-    Ok(row.0)
+/// One round trip for the connection and the latest required schema change.
+pub async fn schema_ready(pool: &PgPool) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT to_regclass('app.api_keys') IS NOT NULL
+            AND to_regclass('segments.sweep_cursor') IS NOT NULL \
+            AND to_regclass('journeys.waiting_sweep_cursor') IS NOT NULL \
+            AND to_regclass('journeys.schedule_fanout_members') IS NOT NULL \
+            AND to_regclass('delivery.operator_dispositions') IS NOT NULL \
+            AND to_regclass('app.role_permissions') IS NOT NULL \
+            AND to_regclass('app.invitations') IS NOT NULL \
+            AND to_regclass('identity.devices') IS NOT NULL \
+            AND to_regclass('delivery.channel_limits') IS NOT NULL \
+            AND to_regclass('delivery.in_app_messages') IS NOT NULL \
+            AND to_regclass('analytics.engagement_events') IS NOT NULL \
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema='identity' AND table_name='profiles' AND column_name='tags') \
+            AND EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema='app' AND table_name='limits' AND column_name='version') \
+            AND EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('delivery.outbound_webhook_events')
+            AND conname='outbound_webhook_events_event_type_check'
+            AND position('journey.webhook' in pg_get_constraintdef(oid))>0)"
+    ).fetch_one(pool).await?)
 }
 
 pub mod accounts;
+pub mod dashboard;
 pub mod delivery;
 pub mod identity;
 pub mod imports;
@@ -65,3 +77,4 @@ pub mod maintenance;
 pub mod metrics;
 pub mod security;
 pub mod segments;
+pub mod workflows;
