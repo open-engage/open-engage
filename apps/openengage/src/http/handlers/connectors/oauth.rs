@@ -122,7 +122,7 @@ async fn callback_inner(request: &Request) -> Result<Response, Response> {
         let raw = q
             .get("error_description")
             .filter(|s| !s.trim().is_empty())
-            .map_or_else(|| err_code.as_str(), String::as_str);
+            .map_or(err_code.as_str(), String::as_str);
         let capped: String = raw.chars().take(160).collect();
         let message = format!("OAuth authorization declined: {capped}");
         return Ok(redirect302(setup_redirect(
