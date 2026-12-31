@@ -10,6 +10,7 @@ THRESHOLDS = {
     "narrow_transfer_ratio": 4.0,
     "material_latency_reduction_factor": 1.25,  # chunked p50 >= 20% lower
 }
+NARROW_QUERY_CLASSES = ("narrow_projection", "narrow_filtered_aggregate")
 
 
 def nearest_rank_percentile(values: list[float], pct: float) -> float:
@@ -96,11 +97,16 @@ def compute_decision(variants: list[dict]) -> dict:
         if per_query:
             ratios[dataset] = per_query
 
-    narrow_ratios = [
-        per_query["narrow_projection"]
-        for per_query in ratios.values()
-        if "narrow_projection" in per_query
-    ]
+    narrow_ratios: list[dict] = []
+    complete = bool(datasets)
+    for dataset in datasets:
+        per_query = ratios.get(dataset, {})
+        for qclass in NARROW_QUERY_CLASSES:
+            ratio = per_query.get(qclass)
+            if ratio is None:
+                complete = False
+                continue
+            narrow_ratios.append(ratio)
     lat = [
         r["latency_whole_over_chunked_p50"]
         for r in narrow_ratios
@@ -111,9 +117,14 @@ def compute_decision(variants: list[dict]) -> dict:
         for r in narrow_ratios
         if r["bytes_whole_over_chunked"] is not None
     ]
-    narrow_latency_gt_2x = any(v > THRESHOLDS["narrow_latency_slowdown_factor"] for v in lat)
-    narrow_transfer_gt_4x = any(v > THRESHOLDS["narrow_transfer_ratio"] for v in xfer)
-    chunked_materially_lower = any(
+    complete = complete and len(lat) == len(narrow_ratios) and len(xfer) == len(narrow_ratios)
+    narrow_latency_gt_2x = complete and all(
+        v > THRESHOLDS["narrow_latency_slowdown_factor"] for v in lat
+    )
+    narrow_transfer_gt_4x = complete and all(
+        v > THRESHOLDS["narrow_transfer_ratio"] for v in xfer
+    )
+    chunked_materially_lower = complete and all(
         v >= THRESHOLDS["material_latency_reduction_factor"] for v in lat
     )
     condition_met = chunked_materially_lower and (
@@ -131,6 +142,8 @@ def compute_decision(variants: list[dict]) -> dict:
         )
     return {
         "thresholds": dict(THRESHOLDS),
+        "narrow_query_classes": list(NARROW_QUERY_CLASSES),
+        "datasets_evaluated": datasets,
         "ratios": ratios,
         "narrow_latency_gt_2x": bool(narrow_latency_gt_2x),
         "narrow_transfer_gt_4x": bool(narrow_transfer_gt_4x),

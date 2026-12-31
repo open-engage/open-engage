@@ -342,6 +342,10 @@ class StatsTest(unittest.TestCase):
             variant("column_chunks", "reference", "wide_projection", 110.0, 19000000),
             variant("whole_block", "reference", "narrow_filtered_aggregate", 32.0, 18000000),
             variant("column_chunks", "reference", "narrow_filtered_aggregate", 12.0, 500000),
+            variant("whole_block", "typical", "narrow_projection", 40.0, 30000000),
+            variant("column_chunks", "typical", "narrow_projection", 10.0, 500000),
+            variant("whole_block", "typical", "narrow_filtered_aggregate", 42.0, 30000000),
+            variant("column_chunks", "typical", "narrow_filtered_aggregate", 12.0, 500000),
         ]
         decision = stats.compute_decision(variants)
         ratio = decision["ratios"]["reference"]["narrow_projection"]
@@ -357,6 +361,8 @@ class StatsTest(unittest.TestCase):
         variants2 = [
             variant("whole_block", "reference", "narrow_projection", 11.0, 18000000),
             variant("column_chunks", "reference", "narrow_projection", 10.0, 500000),
+            variant("whole_block", "reference", "narrow_filtered_aggregate", 11.0, 18000000),
+            variant("column_chunks", "reference", "narrow_filtered_aggregate", 10.0, 500000),
             variant("whole_block", "reference", "wide_projection", 100.0, 18000000),
             variant("column_chunks", "reference", "wide_projection", 110.0, 19000000),
         ]
@@ -365,6 +371,49 @@ class StatsTest(unittest.TestCase):
         self.assertFalse(decision2["chunked_latency_materially_lower"])
         self.assertFalse(decision2["chunking_condition_met"])
         self.assertIn("whole-block", decision2["recommendation"].lower())
+
+    def test_decision_rule_requires_all_datasets_and_narrow_classes(self):
+        def variant(layout, dataset, qclass, median_ms, bytes_fetched):
+            return {
+                "layout": layout,
+                "dataset": dataset,
+                "query_class": qclass,
+                "bytes_fetched": bytes_fetched,
+                "total_ms": {
+                    "median_of_run_medians": median_ms,
+                    "p50": median_ms,
+                    "p95": median_ms,
+                },
+            }
+
+        def narrow_pair(dataset, projection_whole, aggregate_whole, chunked_bytes, whole_bytes):
+            return [
+                variant("whole_block", dataset, "narrow_projection", projection_whole, whole_bytes),
+                variant("column_chunks", dataset, "narrow_projection", 10.0, chunked_bytes),
+                variant("whole_block", dataset, "narrow_filtered_aggregate", aggregate_whole, whole_bytes),
+                variant("column_chunks", dataset, "narrow_filtered_aggregate", 12.0, chunked_bytes),
+            ]
+
+        # One dataset meets the rule, the other does not: must not pass on `any`.
+        variants = narrow_pair("reference", 30.0, 32.0, 500000, 18000000) + narrow_pair(
+            "typical", 11.0, 13.0, 500000, 1000000
+        )
+        decision = stats.compute_decision(variants)
+        self.assertTrue(decision["ratios"]["reference"]["narrow_projection"]["bytes_whole_over_chunked"] > 4.0)
+        self.assertFalse(decision["narrow_latency_gt_2x"])
+        self.assertFalse(decision["narrow_transfer_gt_4x"])
+        self.assertFalse(decision["chunked_latency_materially_lower"])
+        self.assertFalse(decision["chunking_condition_met"])
+        self.assertIn("whole-block", decision["recommendation"].lower())
+
+        # Both datasets pass projection, but one aggregate narrow class does not: must not pass.
+        variants = narrow_pair("reference", 30.0, 32.0, 500000, 18000000) + narrow_pair(
+            "typical", 40.0, 12.0, 500000, 18000000
+        )
+        decision = stats.compute_decision(variants)
+        self.assertFalse(decision["narrow_latency_gt_2x"])
+        self.assertFalse(decision["chunked_latency_materially_lower"])
+        self.assertFalse(decision["chunking_condition_met"])
 
 
 class BuildTest(unittest.TestCase):
@@ -462,6 +511,13 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Measured (this goal)", rendered)
         self.assertIn("keep whole-block BYTEA per measured rule", rendered)
         self.assertIn("narrow_projection", rendered)
+        table = [line for line in rendered.splitlines() if line.startswith("| Layout | Dataset |")]
+        self.assertEqual(len(table), 1)
+        headers = [cell.strip() for cell in table[0].strip("|").split("|")]
+        self.assertEqual(len(headers), len(set(headers)))
+        self.assertIn("Total median (ms)", headers)
+        self.assertNotIn("Total (ms)", headers)
+        self.assertNotIn("Median (ms)", headers)
         readme = report.render_readme(summary)
         self.assertIn("Measured (this goal)", readme)
         self.assertIn("Reproduce", readme)

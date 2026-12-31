@@ -1,0 +1,34 @@
+$ EXP003_PG_CONTAINER=oe-pg18-exp003 EXP003_PG_PORT=55455 python3 -W error::ResourceWarning -m unittest discover -s experiments/EXP-003/tests -v
+test_correctness_checks_pass_and_detect_bad_manifest_digest (test_exp003_pg.PostgresIntegrationTest.test_correctness_checks_pass_and_detect_bad_manifest_digest) ... ok
+test_corrupt_data_fails_checksum_in_both_layouts (test_exp003_pg.PostgresIntegrationTest.test_corrupt_data_fails_checksum_in_both_layouts) ... ok
+test_missing_chunk_fails_loudly_and_rolls_back (test_exp003_pg.PostgresIntegrationTest.test_missing_chunk_fails_loudly_and_rolls_back) ... ok
+test_query_plans_and_cleanup (test_exp003_pg.PostgresIntegrationTest.test_query_plans_and_cleanup) ... ok
+test_storage_external_and_stats (test_exp003_pg.PostgresIntegrationTest.test_storage_external_and_stats) ... ok
+test_whole_and_chunked_narrow_wide_aggregate_parity (test_exp003_pg.PostgresIntegrationTest.test_whole_and_chunked_narrow_wide_aggregate_parity) ... ok
+test_build_fixture_manifest_files_and_determinism (test_exp003_unit.BuildTest.test_build_fixture_manifest_files_and_determinism) ... ok
+test_checksum_and_corruption_fail_loudly (test_exp003_unit.CodecTest.test_checksum_and_corruption_fail_loudly) ... ok
+test_column_chunks_are_valid_parquet_and_reassemble (test_exp003_unit.CodecTest.test_column_chunks_are_valid_parquet_and_reassemble) ... ok
+test_tampered_chunk_fails_checksum (test_exp003_unit.CodecTest.test_tampered_chunk_fails_checksum) ... ok
+test_whole_block_roundtrip_determinism_and_metadata (test_exp003_unit.CodecTest.test_whole_block_roundtrip_determinism_and_metadata) ... ok
+test_canonical_event_values_and_promoted_extraction (test_exp003_unit.FixtureTest.test_canonical_event_values_and_promoted_extraction) ... ok
+test_canonical_json_profile (test_exp003_unit.FixtureTest.test_canonical_json_profile) ... ok
+test_distributions_cover_reference_and_typical_payload_sizes (test_exp003_unit.FixtureTest.test_distributions_cover_reference_and_typical_payload_sizes) ... ok
+test_fixture_deterministic_across_batch_sizes_and_start_index (test_exp003_unit.FixtureTest.test_fixture_deterministic_across_batch_sizes_and_start_index) ... ok
+test_schema_matches_fmt002_v1_shape (test_exp003_unit.FixtureTest.test_schema_matches_fmt002_v1_shape) ... ok
+test_binary_copy_roundtrip_and_types (test_exp003_unit.PgwireBinaryCopyTest.test_binary_copy_roundtrip_and_types) ... ok
+test_malformed_copy_stream_raises (test_exp003_unit.PgwireBinaryCopyTest.test_malformed_copy_stream_raises) ... ok
+test_sql_literal_escaping (test_exp003_unit.PgwireBinaryCopyTest.test_sql_literal_escaping) ... ok
+test_filter_spec_and_aggregate_semantics (test_exp003_unit.QueryTest.test_filter_spec_and_aggregate_semantics) ... ok
+test_query_column_sets (test_exp003_unit.QueryTest.test_query_column_sets) ... ok
+test_render_summary_and_checksums (test_exp003_unit.ReportTest.test_render_summary_and_checksums) ... ok
+test_decision_rule_requires_all_datasets_and_narrow_classes (test_exp003_unit.StatsTest.test_decision_rule_requires_all_datasets_and_narrow_classes) ... ok
+test_decision_rule_thresholds (test_exp003_unit.StatsTest.test_decision_rule_thresholds) ... ok
+test_nearest_rank_percentiles (test_exp003_unit.StatsTest.test_nearest_rank_percentiles) ... ok
+test_summarize_metric_and_variance (test_exp003_unit.StatsTest.test_summarize_metric_and_variance) ... ok
+
+----------------------------------------------------------------------
+Ran 26 tests in 1.439s
+
+OK
+
+exit_code=0

@@ -261,7 +261,7 @@ def run_memory_probes(args, schema: str, manifest: dict, manifest_path: Path, ra
     baseline_rss = int(baseline["rss_bytes"])
     write_jsonl(
         raw_dir / "memory.jsonl",
-        {"run": 1, "kind": "baseline", "rss_bytes": baseline_rss, "detail": baseline},
+        {"run": "post_timing", "kind": "baseline", "rss_bytes": baseline_rss, "detail": baseline},
     )
     probes = {}
     for layout in ("whole_block", "column_chunks"):
@@ -288,7 +288,7 @@ def run_memory_probes(args, schema: str, manifest: dict, manifest_path: Path, ra
                 probe = json.loads(proc.stdout.strip().splitlines()[-1])
                 rss = int(probe["rss_bytes"])
                 record = {
-                    "run": 1,
+                    "run": "post_timing",
                     "kind": "variant",
                     "layout": layout,
                     "dataset": dataset,
@@ -471,9 +471,9 @@ def build_summary(
         "Single host and loopback TCP against a disposable PostgreSQL 18.7 container (shared_buffers=128MB); warm-cache only after one warmup per variant; connection setup excluded; no network/storage latency, cold cache or concurrency measurements; EXPLAIN BUFFERS plans record shared hit/read.",
         "Chunked layout stores each column as a valid single-column Parquet file (own footer/schema metadata/row groups), not raw Parquet column-chunk byte ranges; per-file overhead is included and may disadvantage chunking versus a single-file chunk-splitting format.",
         "PyArrow 24.0.0 Parquet writer/reader used, not the Rust parquet 60.3.0 FMT-002 codec; PyArrow schema fingerprint is SHA-256 of PyArrow schema serialization (not byte-equal to the Rust Arrow fingerprint); page checksum writer/reader support differs from the Rust 60.3.0 page-CRC writer limitation.",
-        "No FMT-003 manifest or STO-003/STO-004 store implementation; tables/SQL are experiment-only; custom minimal Python PostgreSQL v3 wire client over loopback is used because the host has no psql/libpq packages and docker exec psql startup (~60-80 ms) would dominate narrow queries; run 1 cross-checked server-side sha256 via psql.sh.",
+        "No FMT-003 manifest or STO-002/STO-003/STO-004 store implementation; tables/SQL are experiment-only; custom minimal Python PostgreSQL v3 wire client over loopback is used because the host has no psql/libpq packages and docker exec psql startup (~60-80 ms) would dominate narrow queries; run 1 cross-checked server-side sha256 via psql.sh.",
         "STORAGE EXTERNAL avoids double TOAST compression; table/TOAST/index/manifest bytes are reported; WAL, compaction and rewrite amplification of chunked rows are not measured here (EXP-004 scope).",
-        "5 independent runs x 5 samples per variant (one warmup each); nearest-rank percentiles; p95 is coarse at n=25 samples; memory probe runs in fresh subprocesses on run 1 only and measures peak RSS including Python/PyArrow baseline.",
+        f"{args.runs} independent runs x {args.samples} samples per variant (one untimed warmup per variant); nearest-rank percentiles over n={args.runs * args.samples} pooled samples (p99 equals max below n=100); memory probes run post-timing in fresh subprocesses and measure peak RSS including Python/PyArrow baseline.",
         "Fixture is encoded once deterministically to a temp cache (hashes verified on every fresh-schema binary COPY load); each run reloads both layouts and drops its schema; temp directory and disposable container are removed after the run; no production data/secrets.",
         "The filtered aggregate is a client-side window filter/sum after fetching the required columns/blocks; no server-side aggregate or row-group pruning is applied beyond selecting needed chunk rows.",
     ]
@@ -513,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="EXP-003 whole-block vs column chunks benchmark")
     parser.add_argument("--out-dir", default=None, help="Artifact directory (repo-relative)")
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--samples", type=int, default=11)
     parser.add_argument("--block-rows", type=int, default=100_000)
     parser.add_argument("--blocks-per-dataset", type=int, default=2)
     parser.add_argument("--row-group-size", type=int, default=65536)
@@ -680,6 +680,14 @@ def main(argv: list[str] | None = None) -> int:
                 "samples_per_run": args.samples,
                 "layout_order": "alternated per run (run 1 whole then chunks; run 2 chunks then whole)",
                 "warmup_per_variant": 1,
+                "cache_state": "warm after one untimed warmup call per variant; shared_buffers=128MB; fresh connection per run, no pool",
+                "noise_mitigations": [
+                    "one untimed warmup per variant before timed samples",
+                    "fresh schema and reloaded fixture per run",
+                    "layout order alternated across runs",
+                    f"{args.samples} timed samples per run to stabilize per-run medians against transient host/co-tenant noise",
+                    "query-plan and peak-RSS diagnostics run only after all timed runs in a separate schema, not before run 1 timing",
+                ],
                 "phases_ms": [
                     "transport_ms (PG wire COPY OUT receive)",
                     "parse_ms (binary COPY stream parse)",
@@ -689,9 +697,11 @@ def main(argv: list[str] | None = None) -> int:
                 "percentiles": "nearest-rank; diagnostic p95/p99 coarse at n=samples*runs",
                 "decision_rule": stats.THRESHOLDS,
                 "decision_rule_text": (
-                    "keep whole-block BYTEA unless narrow p50 latency whole/chunked >2x OR "
-                    "narrow transfer ratio >4x AND chunked narrow p50 >=20% lower "
-                    "(whole/chunked >=1.25), while format/compaction complexity is acceptable"
+                    "keep whole-block BYTEA unless for ALL datasets and BOTH narrow query "
+                    "classes (narrow_projection, narrow_filtered_aggregate) chunked narrow "
+                    "p50 is >=20% lower (whole/chunked >=1.25) AND (narrow p50 latency "
+                    "whole/chunked >2x OR narrow transfer ratio >4x), while format/compaction "
+                    "complexity is acceptable"
                 ),
             },
             "storage": {
@@ -770,9 +780,6 @@ def main(argv: list[str] | None = None) -> int:
                         f"run {run} correctness failures: "
                         + ", ".join(c["name"] for c in failed)
                     )
-                if run == 1:
-                    write_query_plans(conn, schema, manifest, raw_dir)
-                    memory_summary = run_memory_probes(args, schema, manifest, manifest_path, raw_dir)
                 layout_order = (
                     ("whole_block", "column_chunks")
                     if run % 2 == 1
@@ -819,6 +826,26 @@ def main(argv: list[str] | None = None) -> int:
                     store.drop_schema(conn, schema)
                 finally:
                     conn.close()
+        diag_schema = f"exp003_diag_{run_token}"
+        diag_conn = PgConnection(
+            host=args.pg_host,
+            port=args.pg_port,
+            user=args.pg_user,
+            password=args.pg_password,
+            database=args.pg_database,
+        ).connect()
+        try:
+            store.create_schema(diag_conn, diag_schema)
+            store.load_fixture(diag_conn, diag_schema, manifest, whole_paths, chunk_paths)
+            write_query_plans(diag_conn, diag_schema, manifest, raw_dir)
+            memory_summary = run_memory_probes(
+                args, diag_schema, manifest, manifest_path, raw_dir
+            )
+        finally:
+            try:
+                store.drop_schema(diag_conn, diag_schema)
+            finally:
+                diag_conn.close()
         (raw_dir / "commands.log").write_text("\n".join(commands_log) + "\n", encoding="utf-8")
         summary = build_summary(
             args=args,

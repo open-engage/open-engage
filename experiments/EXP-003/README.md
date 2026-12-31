@@ -78,15 +78,18 @@ Query classes:
 
 ## Decision rule
 
-`stats.compute_decision` keeps whole-block `BYTEA` unless **all** hold for narrow queries:
+`stats.compute_decision` keeps whole-block `BYTEA` unless **all** hold for **every
+dataset** and **both narrow query classes** (`narrow_projection` and
+`narrow_filtered_aggregate`):
 
 1. Chunked narrow p50 is materially lower: `whole_p50 / chunked_p50 >= 1.25` (≥20% lower),
    and
 2. Narrow latency ratio `whole_p50 / chunked_p50 > 2.0` **or** narrow transfer ratio
    `whole_bytes / chunked_bytes > 4.0`.
 
-The rule is evaluated per dataset; `summary.json` records ratios and the resulting
-recommendation.
+The rule requires every dataset and both narrow classes to satisfy the thresholds; a
+missing ratio or any failing dataset/class keeps whole-block. `summary.json` records all
+ratios and the resulting recommendation.
 
 ## Running
 
@@ -98,7 +101,7 @@ OPENENGAGE_PG18_CONTAINER=oe-pg18-exp003 OPENENGAGE_PG18_PORT=55455 \
   bash bench/postgres18/disposable.sh up
 
 python3 experiments/EXP-003/run.py \
-  --runs 5 --samples 5 \
+  --runs 5 --samples 11 \
   --block-rows 100000 --blocks-per-dataset 2 --row-group-size 65536 \
   --payload-classes reference,typical \
   --pg-container oe-pg18-exp003 --pg-port 55455
@@ -110,7 +113,9 @@ OPENENGAGE_PG18_CONTAINER=oe-pg18-exp003 OPENENGAGE_PG18_PORT=55455 \
 The harness writes to `benchmarks/results/EXP-003/<UTC-run-id>/` unless `--out-dir` is
 given. Each run creates a fresh schema, verifies fixture hashes on reload, runs correctness
 and failure-injection checks (including rolled-back tamper/missing-chunk cases), warms up
-once per variant, then records 5 timed samples. Layout order alternates between runs.
+once per variant, then records 11 timed samples by default (`--samples`). Layout order
+alternates between runs. Query plans and peak-RSS probes run after all timed runs in a
+separate diagnostic schema so they do not perturb run 1 timings.
 
 For a quick smoke run use small values, e.g.
 `--runs 1 --samples 2 --block-rows 100 --blocks-per-dataset 1 --row-group-size 64`.
@@ -138,16 +143,20 @@ of `run.py` when a container is supplied; the log is saved to `raw/unit-tests.lo
 - Synthetic deterministic fixture; JSON templates compress well (R-19). Absolute timings
   and sizes are not production capacity guarantees.
 - Single host, loopback TCP, disposable PG 18.7 (`shared_buffers=128MB`), warm cache after
-  one warmup per variant, connection setup excluded; no network/storage latency, cold cache
-  or concurrency measurements.
+  one untimed warmup per variant, connection setup excluded; no network/storage latency,
+  cold cache or concurrency measurements; co-tenant containers on the same Docker VM are
+  recorded in `environment.txt` and add unverified host noise.
 - Chunked layout uses valid single-column Parquet files (own footer/schema metadata/row
   groups), not raw Parquet column-chunk byte ranges; this per-file overhead may disadvantage
   chunking versus a single-file chunk-splitting format.
 - PyArrow 24.0.0 writer/reader, not the Rust `parquet` 60.3.0 FMT-002 codec; schema
   fingerprint is PyArrow schema serialization SHA-256, and page-checksum writer support
   differs from the Rust 60.3.0 page-CRC writer limitation.
-- No FMT-003 manifest or STO-003/STO-004 store implementation; tables/SQL are experiment-only.
+- No FMT-003 manifest or STO-002/STO-003/STO-004 store implementation; tables/SQL are experiment-only.
 - `STORAGE EXTERNAL` avoids double TOAST compression; WAL, compaction and rewrite
   amplification of chunked rows are not measured here (EXP-004 scope).
 - The filtered aggregate is a client-side window filter/sum after fetching the required
   columns/blocks; no server-side aggregate or row-group pruning is applied.
+- Five independent runs × 11 samples per variant by default; nearest-rank percentiles over
+  n=55 pooled samples (p99 equals max below n=100); memory probes are post-timing
+  fresh-subprocess peak RSS including Python/PyArrow baseline.

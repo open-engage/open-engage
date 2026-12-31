@@ -57,8 +57,8 @@ def render_summary_md(summary: dict) -> str:
         "",
         "## Measured variants",
         "",
-        "| Layout | Dataset | Query class | Bytes fetched | Wire bytes | p50 (ms) | p95 (ms) | Median (ms) | Min–max (ms) | Variance % | Transport (ms) | Checksum (ms) | Decode (ms) | Total (ms) |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+        "| Layout | Dataset | Query class | Bytes fetched | Wire bytes | p50 (ms) | p95 (ms) | Total median (ms) | Total run-median min–max (ms) | Variance % | Transport median (ms) | Checksum median (ms) | Decode median (ms) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |",
     ]
     for v in summary.get("variants", []):
         total = v.get("total_ms", {})
@@ -74,8 +74,7 @@ def render_summary_md(summary: dict) -> str:
             f"{_fmt(v.get('variance_range_pct'))} | "
             f"{_fmt(transport.get('median_of_run_medians'))} | "
             f"{_fmt(checksum.get('median_of_run_medians'))} | "
-            f"{_fmt(decode.get('median_of_run_medians'))} | "
-            f"{_fmt(total.get('median_of_run_medians'))} |"
+            f"{_fmt(decode.get('median_of_run_medians'))} |"
         )
     decision = summary.get("decision", {})
     lines += ["", "## Decision facts", ""]
