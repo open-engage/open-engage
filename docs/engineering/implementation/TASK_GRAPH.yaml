@@ -1,7 +1,7 @@
 schema_version: 1
 generated_at: '2026-12-31'
 goal: Foundation-first infrastructure reconstruction (GOAL 02 implementation active)
-status_note: GOV-001, BASE-001, CORE-001, and FMT-001 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. BASE-001 disposable PostgreSQL 18 baseline artifacts under benchmarks/results/BASE-001/20261231T094230Z/. CORE-004 integrated onto the goal branch at 9c508a0 and independently reviewed; graph status in-review because acceptance criterion 2 is partially met (73 legacy SQL sites pinned via ADR-016/ADR-022 allowlist baseline; full confinement tracked by LEG-*/STO-*). Remaining tasks pending until executed and verified.
+status_note: GOV-001, BASE-001, CORE-001, FMT-001, and MIG-002 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. BASE-001 disposable PostgreSQL 18 baseline artifacts under benchmarks/results/BASE-001/20261231T094230Z/. MIG-002 integrated onto the goal branch at 3ea4605 and independently approved (single checksummed SQL migration chain, adoption hardening, ledger-derived readiness). CORE-004 integrated at 9c508a0 and independently reviewed; graph status in-review because acceptance criterion 2 is partially met (73 legacy SQL sites pinned via ADR-016/ADR-022 allowlist baseline; SQL-drain follow-up in flight). Remaining tasks pending until executed and verified.
 milestones:
   M00: Repository safety, reproducible baseline and parity harness
   M01: Decisions, canonical contracts, migration foundation and experiments
@@ -143,7 +143,7 @@ tasks:
   milestone: M01
   owner: database-engineer
   priority: critical
-  status: pending
+  status: completed
   depends_on:
   - BASE-001
   specification: migration/database-migration.md

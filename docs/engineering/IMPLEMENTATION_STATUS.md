@@ -1,6 +1,6 @@
 # Implementation status and quality gates
 
-Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `9c508a0`,
+Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `3ea4605`,
 baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
@@ -9,16 +9,17 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 4 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec) |
-| In review | 1 | `CORE-004` integrated at `9c508a0` and independently approved; criterion 2 partially met via ADR-016/ADR-022 legacy allowlist baseline |
-| Pending | 75 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 5 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain) |
+| In review | 1 | `CORE-004` integrated at `9c508a0` and independently approved; criterion 2 partially met via ADR-016/ADR-022 legacy allowlist baseline (SQL-drain follow-up in flight) |
+| Pending | 74 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | CORE-004's acceptance residual is explicitly tracked, not waived; dependents remain gated |
 
 **Validated:** 80 tasks, no missing dependencies, no cycles, max depth 17. Next ready tasks:
-`BASE-002` (parity corpus/oracle, critical; in flight), `MIG-002` (migration chain,
-critical; in flight), and experiment-gated `EXP-001…EXP-008`. `CORE-004` is in review, so its
-dependents (`STO-001`, `ING-001`, `DUR-001`, `SRCH-001`) remain gated.
+`BASE-002` (parity corpus/oracle, critical; in flight), SQL-drain follow-up for `CORE-004`, and
+experiment-gated `EXP-001…EXP-008`. `MIG-002` is completed and integrated at `3ea4605`, so
+`FMT-005` is ready. `CORE-004` is in review, so its dependents (`STO-001`, `ING-001`, `DUR-001`,
+`SRCH-001`) remain gated until the SQL-drain follow-up completes.
 
 ## In-review tasks and evidence
 
@@ -57,6 +58,15 @@ dependents (`STO-001`, `ING-001`, `DUR-001`, `SRCH-001`) remain gated.
   bounded serializer) and tenant-field rejection; 10 RED→GREEN contract/property tests including
   unicode, extreme floats and 200 generated envelopes.
   Legacy `content_hash v1` incompatibility explicitly versioned/deferred per spec §15.
+- **MIG-002** — Single versioned migration chain. Evidence:
+  [`evidence/MIG-002.md`](evidence/MIG-002.md). Replaced the embedded 2,769-line DDL and duplicate
+  framework migration files with 15 immutable checksummed SQL migrations under
+  `crates/migrators/migrations/`, a dedicated-connection advisory-lock runner with bounded
+  timeouts and transactional/nontransactional modes, fail-closed legacy/framework adoption with
+  frozen pre-MIG-002 fixtures, ledger-derived `/readyz` readiness, and CLI exit-code/disabled
+  command hardening. Integrated onto the goal branch at `3ea4605`; independent review approved
+  after fixing the 10-row `governance_roles` adoption prefix regression and adding the
+  `migrators` dependency guard.
 
 ## Quality gate results
 
@@ -66,7 +76,7 @@ dependents (`STO-001`, `ING-001`, `DUR-001`, `SRCH-001`) remain gated.
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001` and `BASE-001` complete; `CORE-004` integrated/in review; `BASE-002`, `MIG-002` in flight |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001` and `MIG-002` complete; `CORE-004` integrated/in review with SQL-drain follow-up in flight; `BASE-002` in review |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
 | Experiments EXP-001…008 | **NOT EXECUTED** | Headless/disposable PostgreSQL 18 runs required; defaults stay provisional |
@@ -93,9 +103,9 @@ dependents (`STO-001`, `ING-001`, `DUR-001`, `SRCH-001`) remain gated.
 
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
-3. Resolve `CORE-004`'s criterion-2 residual (drain legacy SQL or record an explicit owner
-   decision on the ADR-016 allowlist baseline), then integrate reviewed `MIG-002`/`BASE-002`
-   work and update evidence files and this status after each completed task.
+3. Finish `CORE-004` criterion 2 by draining the 73 allowlisted legacy SQL sites into
+   `crates/storage`/`crates/migrators` (worker in flight), integrate reviewed `BASE-002` work,
+   and update evidence files and this status after each completed task.
 
 ## Stop condition
 
