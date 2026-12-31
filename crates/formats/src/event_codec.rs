@@ -74,6 +74,28 @@ pub enum CodecError {
     TooLarge { max: usize },
     #[error("invalid event envelope ({code}): {detail}")]
     InvalidEnvelope { code: &'static str, detail: String },
+    #[error("corrupt block metadata: {0}")]
+    CorruptMetadata(&'static str),
+    #[error("invalid schema: {0}")]
+    InvalidSchema(&'static str),
+    #[error("corrupt block data: {0}")]
+    CorruptBlock(&'static str),
+    #[error("missing column `{column}`")]
+    MissingColumn { column: String },
+    #[error("invalid codec options: {0}")]
+    InvalidOptions(&'static str),
+    #[error("block exceeds memory limit of {limit} bytes")]
+    MemoryLimitExceeded { limit: usize },
+    #[error("block exceeds row limit of {max} rows")]
+    RowLimitExceeded { max: usize },
+    #[error("operation cancelled")]
+    Cancelled,
+    #[error("block contains no events")]
+    EmptyBlock,
+    #[error("invalid event ({code}): {detail}")]
+    InvalidEvent { code: &'static str, detail: String },
+    #[error("block encoding failed")]
+    EncodeFailed,
 }
 
 impl CodecError {
@@ -84,7 +106,19 @@ impl CodecError {
             CodecError::CorruptEncoding(_) => "validation_failed",
             CodecError::ChecksumMismatch => "checksum_mismatch",
             CodecError::TooLarge { .. } => "payload_too_large",
-            CodecError::InvalidEnvelope { code, .. } => code,
+            CodecError::InvalidEnvelope { code, .. } | CodecError::InvalidEvent { code, .. } => {
+                code
+            }
+            CodecError::CorruptMetadata(_) => "corrupt_metadata",
+            CodecError::InvalidSchema(_) => "invalid_schema",
+            CodecError::CorruptBlock(_) => "corrupt_block",
+            CodecError::MissingColumn { .. } => "missing_column",
+            CodecError::InvalidOptions(_) => "invalid_options",
+            CodecError::MemoryLimitExceeded { .. } => "memory_limit_exceeded",
+            CodecError::RowLimitExceeded { .. } => "row_limit_exceeded",
+            CodecError::Cancelled => "cancelled",
+            CodecError::EmptyBlock => "empty_block",
+            CodecError::EncodeFailed => "encode_failed",
         }
     }
 }
