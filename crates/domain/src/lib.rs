@@ -13,6 +13,7 @@ pub mod channel;
 mod validated_str;
 
 pub mod event;
+pub mod plan;
 pub mod rule;
 
 pub use canonical::{canonicalize, parse_strict_json, CanonicalError, CanonicalJson};
@@ -21,6 +22,11 @@ pub use event::{
     content_hash, CustomerId, EventDraft, EventEnvelope, EventId, EventSource, EventType,
     IngestSeq, MessageId, ProducerSubject, SchemaVersion, ServerFields, SubjectRef,
     EVENT_FORMAT_VERSION_V1,
+};
+pub use plan::{
+    EventFilter, EventPredicate, LogicalPlan, PhysicalPlan, PhysicalStrategy, PlanError, PlanStats,
+    PlannedStep, Planner, RuleCompiler, BITMAP_MIN_CANDIDATES, BOUNDED_CANDIDATE_LIMIT,
+    HOT_LOG_WINDOW_SECS,
 };
 pub use rule::{
     AttributeOp, AttributePath, ConsentChannel, ConsentPurpose, ConsentStatus, EventCountOp,

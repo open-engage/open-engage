@@ -9,6 +9,7 @@ mod exports;
 mod jobs;
 mod membership;
 mod model;
+mod planner;
 mod runs;
 
 pub use capture::*;
@@ -19,4 +20,5 @@ pub use exports::*;
 pub use jobs::*;
 pub use membership::*;
 pub use model::*;
+pub use planner::*;
 pub use runs::*;

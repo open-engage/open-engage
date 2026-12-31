@@ -135,15 +135,36 @@ pub(super) fn consents_for(
 
 /// Read attributes, window counts and effective consent from one snapshot.
 pub async fn evaluate_profile(pool: &PgPool, user: &str, rule: &Value) -> Result<bool> {
-    let preds = collect_event_preds(rule);
-    let consent_preds = collect_consent_preds(rule);
-    let row = load_input(pool, user, &preds, &consent_preds).await?;
-    let counts = counts_for(&preds, row.counts);
-    let consents = consents_for(&consent_preds, &row.consents);
-    Ok(row
-        .attributes
-        .as_ref()
-        .is_some_and(|a| eval_rule(rule, a, &counts, &consents)))
+    evaluate_profile_with_mode(pool, user, rule, super::evaluator_mode()).await
+}
+
+pub async fn evaluate_profile_with_mode(
+    pool: &PgPool,
+    user: &str,
+    rule: &Value,
+    mode: super::EvaluatorMode,
+) -> Result<bool> {
+    match mode {
+        super::EvaluatorMode::Legacy => {
+            let preds = collect_event_preds(rule);
+            let consent_preds = collect_consent_preds(rule);
+            let row = load_input(pool, user, &preds, &consent_preds).await?;
+            let counts = counts_for(&preds, row.counts);
+            let consents = consents_for(&consent_preds, &row.consents);
+            Ok(row
+                .attributes
+                .as_ref()
+                .is_some_and(|a| eval_rule(rule, a, &counts, &consents)))
+        }
+        super::EvaluatorMode::Planned => {
+            let plan = super::planned::logical_plan_for_rule(rule)?;
+            let rows = store::evaluate_plans(pool, store::Candidates::User(user), &[&plan]).await?;
+            Ok(rows
+                .first()
+                .and_then(|row| row.matched.first().copied())
+                .unwrap_or(false))
+        }
+    }
 }
 
 pub(super) async fn load_input(
@@ -158,6 +179,25 @@ pub(super) async fn load_input(
         .ok_or_else(|| EngineError::NotFound("evaluation input missing".into()))
 }
 
+const MAX_PREVIEW_PROFILES: usize = 500;
+
+struct MatchedProfile {
+    user_id: String,
+    email_hash: Option<Vec<u8>>,
+    phone_hash: Option<Vec<u8>>,
+    marketing_consents: [Option<String>; 5],
+    has_active_device: bool,
+}
+
+struct PreviewSummary {
+    evaluated: usize,
+    profile_total: i64,
+    exact: bool,
+    count: usize,
+    sample: Vec<Value>,
+    matched: Vec<MatchedProfile>,
+}
+
 /// A bounded, deterministic slice. Never extrapolate a population estimate
 /// from the first page or persist changes while previewing an unsaved rule.
 pub async fn preview_rule(
@@ -166,24 +206,48 @@ pub async fn preview_rule(
     rule: &Value,
     limit: usize,
 ) -> Result<Value> {
-    const MAX_PROFILES: usize = 500;
+    preview_rule_with_mode(pool, keys, rule, limit, super::evaluator_mode()).await
+}
+
+pub async fn preview_rule_with_mode(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    rule: &Value,
+    limit: usize,
+    mode: super::EvaluatorMode,
+) -> Result<Value> {
     let started = Instant::now();
+    match mode {
+        super::EvaluatorMode::Legacy => preview_rule_legacy(pool, keys, rule, limit, started).await,
+        super::EvaluatorMode::Planned => {
+            preview_rule_planned(pool, keys, rule, limit, started).await
+        }
+    }
+}
+
+async fn preview_rule_legacy(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    rule: &Value,
+    limit: usize,
+    started: Instant,
+) -> Result<Value> {
     let preds = collect_event_preds(rule);
     let consent_preds = collect_consent_preds(rule);
     let mut rows = store::evaluation_inputs(
         pool,
-        store::Candidates::Preview((MAX_PROFILES + 1) as i64),
+        store::Candidates::Preview((MAX_PREVIEW_PROFILES + 1) as i64),
         &preds,
         &consent_preds,
     )
     .await?;
-    let exact = rows.len() <= MAX_PROFILES;
-    rows.truncate(MAX_PROFILES);
+    let exact = rows.len() <= MAX_PREVIEW_PROFILES;
+    rows.truncate(MAX_PREVIEW_PROFILES);
     let evaluated = rows.len();
     let profile_total = store::active_profile_count(pool).await?;
     let mut count = 0usize;
     let mut sample = Vec::new();
-    let mut matched: Vec<&store::EvaluationInput> = Vec::new();
+    let mut matched = Vec::new();
     for row in &rows {
         let Some(attrs) = row.attributes.as_ref() else {
             continue;
@@ -192,7 +256,6 @@ pub async fn preview_rule(
         let consents = consents_for(&consent_preds, &row.consents);
         if eval_rule(rule, attrs, &counts, &consents) {
             count += 1;
-            matched.push(row);
             if sample.len() < limit {
                 sample.push(serde_json::json!({
                     "user_id": row.user_id,
@@ -200,8 +263,101 @@ pub async fn preview_rule(
                     "matched_at": null
                 }));
             }
+            matched.push(MatchedProfile {
+                user_id: row.user_id.clone(),
+                email_hash: row.email_hash.clone(),
+                phone_hash: row.phone_hash.clone(),
+                marketing_consents: row.marketing_consents.clone(),
+                has_active_device: row.has_active_device,
+            });
         }
     }
+    preview_response(
+        pool,
+        keys,
+        started,
+        PreviewSummary {
+            evaluated,
+            profile_total,
+            exact,
+            count,
+            sample,
+            matched,
+        },
+    )
+    .await
+}
+
+async fn preview_rule_planned(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    rule: &Value,
+    limit: usize,
+    started: Instant,
+) -> Result<Value> {
+    let plan = super::planned::logical_plan_for_rule(rule)?;
+    let mut rows =
+        store::preview_plan_inputs(pool, &plan, (MAX_PREVIEW_PROFILES + 1) as i64).await?;
+    let exact = rows.len() <= MAX_PREVIEW_PROFILES;
+    rows.truncate(MAX_PREVIEW_PROFILES);
+    let evaluated = rows.len();
+    let profile_total = store::active_profile_count(pool).await?;
+    let mut count = 0usize;
+    let mut sample = Vec::new();
+    let mut matched = Vec::new();
+    for row in rows {
+        if !row.matched {
+            continue;
+        }
+        let Some(attrs) = row.attributes else {
+            continue;
+        };
+        count += 1;
+        if sample.len() < limit {
+            sample.push(serde_json::json!({
+                "user_id": &row.user_id,
+                "attributes": &attrs,
+                "matched_at": null
+            }));
+        }
+        matched.push(MatchedProfile {
+            user_id: row.user_id,
+            email_hash: row.email_hash,
+            phone_hash: row.phone_hash,
+            marketing_consents: row.marketing_consents,
+            has_active_device: row.has_active_device,
+        });
+    }
+    preview_response(
+        pool,
+        keys,
+        started,
+        PreviewSummary {
+            evaluated,
+            profile_total,
+            exact,
+            count,
+            sample,
+            matched,
+        },
+    )
+    .await
+}
+
+async fn preview_response(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    started: Instant,
+    summary: PreviewSummary,
+) -> Result<Value> {
+    let PreviewSummary {
+        evaluated,
+        profile_total,
+        exact,
+        count,
+        sample,
+        matched,
+    } = summary;
     let reachability = matched_reachability(pool, keys, &matched).await?;
     Ok(serde_json::json!({
         "count": count,
@@ -226,7 +382,7 @@ fn identity_hash(keys: &IdentityKeys, label: &str) -> Vec<u8> {
 async fn matched_reachability(
     pool: &PgPool,
     keys: &IdentityKeys,
-    matched: &[&store::EvaluationInput],
+    matched: &[MatchedProfile],
 ) -> Result<Value> {
     let mut all_hashes: Vec<Vec<u8>> = Vec::new();
     for row in matched {

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use open_engage_contracts::Config;
+use open_engage_domain::LogicalPlan;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -8,6 +9,7 @@ use uuid::Uuid;
 use crate::{EngineError, Result};
 use open_engage_storage::segments as store;
 
+use super::planned::logical_plan_for_rule;
 use super::*;
 
 use super::evaluation::{consents_for, counts_for, load_input};
@@ -147,14 +149,165 @@ async fn process_ordinary_dirty_chunk(
     Ok(())
 }
 
-async fn process_dirty_batch(
+fn compile_planned<'a>(
+    affected: &[(&'a store::Segment, &Value)],
+) -> Result<Vec<(&'a store::Segment, LogicalPlan)>> {
+    let mut out = Vec::with_capacity(affected.len());
+    for (segment, rule) in affected {
+        out.push((*segment, logical_plan_for_rule(rule)?));
+    }
+    Ok(out)
+}
+
+async fn process_dirty_user_planned(
+    pool: &PgPool,
+    dirty: &store::DirtyUser,
+    segments: &[store::Segment],
+    lease: Uuid,
+) -> Result<()> {
+    let affected = affected_segments(dirty, segments);
+    let mut evaluations = Vec::with_capacity(affected.len());
+    if !affected.is_empty() {
+        let compiled = compile_planned(&affected)?;
+        let plans: Vec<&LogicalPlan> = compiled.iter().map(|(_, plan)| plan).collect();
+        let rows =
+            store::evaluate_plans(pool, store::Candidates::User(&dirty.user_id), &plans).await?;
+        let row = rows
+            .first()
+            .ok_or_else(|| EngineError::NotFound("evaluation input missing".into()))?;
+        for ((segment, _), matched) in compiled.iter().zip(row.matched.iter()) {
+            evaluations.push(store::Evaluation {
+                segment_id: segment.segment_id,
+                user_id: &dirty.user_id,
+                rule_version: segment.rule_version,
+                matched: *matched,
+                expected_epoch: (dirty.reason != "absence_sweep").then_some(row.epoch),
+            });
+        }
+    }
+    store::apply_evaluations(pool, &evaluations, Some((&dirty.user_id, lease))).await?;
+    Ok(())
+}
+
+async fn process_ordinary_dirty_chunk_planned(
+    pool: &PgPool,
+    chunk: &[store::DirtyUser],
+    segments: &[store::Segment],
+    lease: Uuid,
+) -> Result<()> {
+    let affected: Vec<_> = segments
+        .iter()
+        .filter(|s| s.membership_origin == "dynamic")
+        .filter_map(|s| s.rule.as_ref().map(|r| (s, r)))
+        .collect();
+    let compiled = match compile_planned(&affected) {
+        Ok(compiled) => compiled,
+        Err(error) => {
+            tracing::warn!(%error, "segment planned compilation failed");
+            let message = error.to_string();
+            for dirty in chunk {
+                store::release_dirty(pool, &dirty.user_id, lease, &message).await?;
+            }
+            return Ok(());
+        }
+    };
+    if compiled.is_empty() {
+        for dirty in chunk {
+            if let Err(error) =
+                store::apply_evaluations(pool, &[], Some((&dirty.user_id, lease))).await
+            {
+                tracing::warn!(%error, "segment evaluation failed");
+                store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+            }
+        }
+        return Ok(());
+    }
+    let users: Vec<String> = chunk.iter().map(|d| d.user_id.clone()).collect();
+    let plans: Vec<&LogicalPlan> = compiled.iter().map(|(_, plan)| plan).collect();
+    let rows = match store::evaluate_plans(pool, store::Candidates::Users(&users), &plans).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "segment planned batch evaluation failed");
+            let message = error.to_string();
+            for dirty in chunk {
+                store::release_dirty(pool, &dirty.user_id, lease, &message).await?;
+            }
+            return Ok(());
+        }
+    };
+    let mut by_user: HashMap<String, store::PlannedEvaluation> = rows
+        .into_iter()
+        .map(|row| (row.user_id.clone(), row))
+        .collect();
+    for dirty in chunk {
+        let Some(row) = by_user.remove(&dirty.user_id) else {
+            tracing::warn!(user_id=%dirty.user_id, "segment evaluation input missing");
+            store::release_dirty(pool, &dirty.user_id, lease, "evaluation input missing").await?;
+            continue;
+        };
+        let evaluations: Vec<store::Evaluation<'_>> = compiled
+            .iter()
+            .enumerate()
+            .map(|(index, (segment, _))| store::Evaluation {
+                segment_id: segment.segment_id,
+                user_id: &dirty.user_id,
+                rule_version: segment.rule_version,
+                matched: row.matched.get(index).copied().unwrap_or(false),
+                expected_epoch: (dirty.reason != "absence_sweep").then_some(row.epoch),
+            })
+            .collect();
+        if let Err(error) =
+            store::apply_evaluations(pool, &evaluations, Some((&dirty.user_id, lease))).await
+        {
+            tracing::warn!(%error, "segment evaluation failed");
+            store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn process_dirty_batch_planned(
     pool: &PgPool,
     dirty_batch: &[store::DirtyUser],
     segments: &[store::Segment],
     lease: Uuid,
 ) -> Result<()> {
+    let mut i = 0;
+    while i < dirty_batch.len() {
+        if !dirty_batch[i].segment_ids.is_empty() {
+            let dirty = &dirty_batch[i];
+            if let Err(error) = process_dirty_user_planned(pool, dirty, segments, lease).await {
+                tracing::warn!(%error, "segment planned evaluation failed");
+                store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+            }
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < dirty_batch.len()
+            && end - i < DIRTY_EVAL_CHUNK
+            && dirty_batch[end].segment_ids.is_empty()
+        {
+            end += 1;
+        }
+        process_ordinary_dirty_chunk_planned(pool, &dirty_batch[i..end], segments, lease).await?;
+        i = end;
+    }
+    Ok(())
+}
+
+async fn process_dirty_batch(
+    pool: &PgPool,
+    dirty_batch: &[store::DirtyUser],
+    segments: &[store::Segment],
+    lease: Uuid,
+    mode: EvaluatorMode,
+) -> Result<()> {
     if dirty_batch.is_empty() {
         return Ok(());
+    }
+    if mode == EvaluatorMode::Planned {
+        return process_dirty_batch_planned(pool, dirty_batch, segments, lease).await;
     }
     let (all_affected, preds, consent_preds) =
         if dirty_batch.iter().any(|d| d.segment_ids.is_empty()) {
@@ -214,6 +367,7 @@ async fn reconcile_with_claim(
     segment_id: Uuid,
     run_id: Option<Uuid>,
     claim: Option<store::JobClaim>,
+    mode: EvaluatorMode,
 ) -> Result<ReconcileRunOutcome> {
     let seg = store::get_segment(pool, segment_id)
         .await?
@@ -231,6 +385,10 @@ async fn reconcile_with_claim(
         .rule
         .as_ref()
         .ok_or_else(|| EngineError::InvalidInput("dynamic rule missing".into()))?;
+    let planned = match mode {
+        EvaluatorMode::Legacy => None,
+        EvaluatorMode::Planned => Some(logical_plan_for_rule(rule)?),
+    };
     let preds = collect_event_preds(rule);
     let consent_preds = collect_consent_preds(rule);
     let (mut evaluated, mut added, mut removed) = (0i32, 0i32, 0i32);
@@ -247,34 +405,58 @@ async fn reconcile_with_claim(
                 });
             }
         }
-        let batch = store::evaluation_inputs(
-            pool,
-            store::Candidates::Reconcile {
-                segment: segment_id,
-                after: after.as_deref(),
-                limit: 500,
-            },
-            &preds,
-            &consent_preds,
-        )
-        .await?;
-        let last = batch.len() < 500;
-        after = batch.last().map(|row| row.user_id.clone());
-        let mut evaluations = Vec::with_capacity(batch.len());
-        for row in &batch {
-            let counts = counts_for(&preds, row.counts.clone());
-            let consents = consents_for(&consent_preds, &row.consents);
-            evaluations.push(store::Evaluation {
-                segment_id,
-                user_id: &row.user_id,
-                rule_version: seg.rule_version,
-                matched: row
+        let batch: Vec<(String, i64, bool)> = match &planned {
+            Some(plan) => store::evaluate_plans(
+                pool,
+                store::Candidates::Reconcile {
+                    segment: segment_id,
+                    after: after.as_deref(),
+                    limit: 500,
+                },
+                &[plan],
+            )
+            .await?
+            .into_iter()
+            .map(|row| {
+                let matched = row.matched.first().copied().unwrap_or(false);
+                (row.user_id, row.epoch, matched)
+            })
+            .collect(),
+            None => store::evaluation_inputs(
+                pool,
+                store::Candidates::Reconcile {
+                    segment: segment_id,
+                    after: after.as_deref(),
+                    limit: 500,
+                },
+                &preds,
+                &consent_preds,
+            )
+            .await?
+            .into_iter()
+            .map(|row| {
+                let counts = counts_for(&preds, row.counts.clone());
+                let consents = consents_for(&consent_preds, &row.consents);
+                let matched = row
                     .attributes
                     .as_ref()
-                    .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents)),
-                expected_epoch: Some(row.epoch),
-            });
-        }
+                    .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents));
+                (row.user_id, row.epoch, matched)
+            })
+            .collect(),
+        };
+        let last = batch.len() < 500;
+        after = batch.last().map(|(user_id, _, _)| user_id.clone());
+        let evaluations: Vec<store::Evaluation<'_>> = batch
+            .iter()
+            .map(|(user_id, epoch, matched)| store::Evaluation {
+                segment_id,
+                user_id,
+                rule_version: seg.rule_version,
+                matched: *matched,
+                expected_epoch: Some(*epoch),
+            })
+            .collect();
         let applied = if let Some(claim) = claim {
             match store::apply_evaluations_for_job(pool, &evaluations, claim).await? {
                 Some(result) => result,
@@ -330,7 +512,16 @@ pub async fn reconcile_segment(
     segment_id: Uuid,
     run_id: Option<Uuid>,
 ) -> Result<(i32, i32, i32, i64)> {
-    let outcome = reconcile_with_claim(pool, segment_id, run_id, None).await?;
+    reconcile_segment_with_mode(pool, segment_id, run_id, super::evaluator_mode()).await
+}
+
+pub async fn reconcile_segment_with_mode(
+    pool: &PgPool,
+    segment_id: Uuid,
+    run_id: Option<Uuid>,
+    mode: EvaluatorMode,
+) -> Result<(i32, i32, i32, i64)> {
+    let outcome = reconcile_with_claim(pool, segment_id, run_id, None, mode).await?;
     Ok((
         outcome.evaluated,
         outcome.added,
@@ -339,7 +530,7 @@ pub async fn reconcile_segment(
     ))
 }
 
-async fn process_reconcile_jobs(pool: &PgPool) -> Result<()> {
+async fn process_reconcile_jobs(pool: &PgPool, mode: EvaluatorMode) -> Result<()> {
     let lease = Uuid::now_v7();
     let jobs = store::claim_jobs(pool, "segment.reconcile", lease, 5).await?;
     for job in jobs {
@@ -420,7 +611,7 @@ async fn process_reconcile_jobs(pool: &PgPool) -> Result<()> {
             continue;
         }
         let _ = store::settle_orphan_reconcile_runs(pool, segment_id, version, run_id).await?;
-        match reconcile_with_claim(pool, segment_id, run_id, Some(claim)).await {
+        match reconcile_with_claim(pool, segment_id, run_id, Some(claim), mode).await {
             Ok(outcome) => match outcome.finish {
                 store::ReconcileFinish::Completed { .. } => {}
                 store::ReconcileFinish::Superseded => {}
@@ -450,6 +641,10 @@ async fn process_reconcile_jobs(pool: &PgPool) -> Result<()> {
 /// One worker pass: absence sweep enqueue, dirty-user claim+evaluate,
 /// reconcile jobs, export jobs.
 pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
+    tick_with_mode(pool, cfg, super::evaluator_mode()).await
+}
+
+pub async fn tick_with_mode(pool: &PgPool, cfg: &Config, mode: EvaluatorMode) -> Result<()> {
     let segments = store::list_dynamic_segments(pool).await?;
     if segments
         .iter()
@@ -460,9 +655,9 @@ pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
     }
     let lease = Uuid::now_v7();
     let dirty_batch = store::claim_dirty_batch(pool, lease, 100).await?;
-    process_dirty_batch(pool, &dirty_batch, &segments, lease).await?;
-    process_reconcile_jobs(pool).await?;
-    super::capture::process_snapshot_jobs(pool).await?;
+    process_dirty_batch(pool, &dirty_batch, &segments, lease, mode).await?;
+    process_reconcile_jobs(pool, mode).await?;
+    super::capture::process_snapshot_jobs(pool, mode).await?;
     process_export_jobs(pool, cfg).await?;
     Ok(())
 }

@@ -64,7 +64,10 @@ pub enum Candidates<'a> {
 /// Append one validated property predicate against `properties` (the events
 /// row in scope for the aggregate). Paths and values are bound parameters;
 /// the operator is selected from a fixed whitelist, never interpolated.
-fn push_property_filter(q: &mut sqlx::QueryBuilder<sqlx::Postgres>, filter: &PropertyFilter) {
+pub(super) fn push_property_filter(
+    q: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+    filter: &PropertyFilter,
+) {
     let path: Vec<String> = filter.property.split('.').map(str::to_string).collect();
     if path.iter().any(|s| s.is_empty()) {
         q.push("false");
@@ -126,18 +129,11 @@ fn push_property_filter(q: &mut sqlx::QueryBuilder<sqlx::Postgres>, filter: &Pro
     }
 }
 
-pub async fn evaluation_inputs<'e, E>(
-    exec: E,
-    candidates: Candidates<'_>,
-    predicates: &[EventPredicate],
-    consent_preds: &[(String, String, String)],
-) -> Result<Vec<EvaluationInput>>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    use sqlx::QueryBuilder;
-    let preview = matches!(candidates, Candidates::Preview(_));
-    let mut q = QueryBuilder::new("WITH RECURSIVE candidates AS (");
+pub(super) fn push_candidates_cte<'a>(
+    q: &mut sqlx::QueryBuilder<'a, sqlx::Postgres>,
+    candidates: Candidates<'a>,
+) {
+    q.push("WITH RECURSIVE candidates AS (");
     match candidates {
         Candidates::User(user) => {
             q.push("SELECT ").push_bind(user).push("::text AS user_id");
@@ -185,22 +181,78 @@ where
     // Root plus every profile transitively merged into it (deduplicated by
     // UNION). Descendants contribute events only; the active-profile join
     // below keeps merged profiles from becoming members themselves.
-    q.push("), grp AS (SELECT c.user_id AS root_id, c.user_id AS member_id FROM candidates c UNION SELECT g.root_id, p.user_id FROM grp g JOIN identity.profiles p ON p.merged_into = g.member_id WHERE p.status = 'merged') SELECT c.user_id, p.attributes, p.email_hash, p.phone_hash");
+    q.push("), grp AS (SELECT c.user_id AS root_id, c.user_id AS member_id FROM candidates c UNION SELECT g.root_id, p.user_id FROM grp g JOIN identity.profiles p ON p.merged_into = g.member_id WHERE p.status = 'merged')");
+}
+
+/// Correlated latest-consent status expression from the sole source of truth,
+/// `identity.consents`, ordered deterministically by occurrence/recording/id.
+pub(super) fn push_consent_status_expr(
+    q: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+    user_expr: &str,
+    channel: &str,
+    purpose: &str,
+) {
+    q.push("(SELECT ic.status FROM identity.consents ic WHERE ic.user_id=")
+        .push(user_expr)
+        .push(" AND ic.channel=")
+        .push_bind(channel.to_string())
+        .push(" AND ic.purpose=")
+        .push_bind(purpose.to_string())
+        .push(" ORDER BY ic.occurred_at DESC, ic.recorded_at DESC, ic.consent_id DESC LIMIT 1)");
+}
+
+/// Shared completed-window aggregate over the candidate's merged tree at one
+/// fixed statement timestamp.
+pub(super) fn push_counts_lateral(
+    q: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+    predicates: &[EventPredicate],
+    max_window: i64,
+) {
+    q.push(" CROSS JOIN LATERAL (SELECT ARRAY[");
+    for (i, pred) in predicates.iter().enumerate() {
+        if i > 0 {
+            q.push(",");
+        }
+        q.push("count(*) FILTER (WHERE e.type=")
+            .push_bind(pred.event.clone())
+            .push(" AND e.occurred_at > transaction_timestamp() - ")
+            .push_bind(pred.window_secs)
+            .push("::bigint * interval '1 second'");
+        for filter in &pred.filters {
+            q.push(" AND ");
+            push_property_filter(q, filter);
+        }
+        q.push(")");
+    }
+    q.push("] AS values FROM grp g JOIN events.events e ON e.user_id = g.member_id WHERE g.root_id = c.user_id AND e.occurred_at <= transaction_timestamp() AND e.occurred_at > transaction_timestamp() - ")
+        .push_bind(max_window).push("::bigint * interval '1 second') counts");
+}
+
+pub async fn evaluation_inputs<'e, E>(
+    exec: E,
+    candidates: Candidates<'_>,
+    predicates: &[EventPredicate],
+    consent_preds: &[(String, String, String)],
+) -> Result<Vec<EvaluationInput>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    use sqlx::QueryBuilder;
+    let preview = matches!(candidates, Candidates::Preview(_));
+    let mut q = QueryBuilder::new("");
+    push_candidates_cte(&mut q, candidates);
+    q.push(" SELECT c.user_id, p.attributes, p.email_hash, p.phone_hash");
     if !predicates.is_empty() {
         q.push(", counts.values");
     }
     for (channel, purpose, _) in consent_preds {
-        q.push(", (SELECT ic.status FROM identity.consents ic WHERE ic.user_id=c.user_id AND ic.channel=")
-            .push_bind(channel.clone())
-            .push(" AND ic.purpose=")
-            .push_bind(purpose.clone())
-            .push(" ORDER BY ic.occurred_at DESC, ic.recorded_at DESC, ic.consent_id DESC LIMIT 1)");
+        q.push(", ");
+        push_consent_status_expr(&mut q, "c.user_id", channel, purpose);
     }
     if preview {
         for channel in ["email", "sms", "webhook", "push", "in_app"] {
-            q.push(", (SELECT ic.status FROM identity.consents ic WHERE ic.user_id=c.user_id AND ic.channel=")
-                .push_bind(channel.to_string())
-                .push(" AND ic.purpose='marketing' ORDER BY ic.occurred_at DESC, ic.recorded_at DESC, ic.consent_id DESC LIMIT 1)");
+            q.push(", ");
+            push_consent_status_expr(&mut q, "c.user_id", channel, "marketing");
         }
         q.push(", EXISTS (SELECT 1 FROM identity.devices d WHERE d.user_id=c.user_id AND d.status='active')");
     }
@@ -208,24 +260,7 @@ where
     q.push(" FROM candidates c LEFT JOIN identity.profiles p ON p.user_id=c.user_id AND p.status='active' AND p.erased_at IS NULL");
     q.push(" LEFT JOIN segments.segment_user_epochs ue ON ue.user_key=sha256(convert_to(c.user_id,'UTF8'))");
     if let Some(max_window) = predicates.iter().map(|p| p.window_secs).max() {
-        q.push(" CROSS JOIN LATERAL (SELECT ARRAY[");
-        for (i, pred) in predicates.iter().enumerate() {
-            if i > 0 {
-                q.push(",");
-            }
-            q.push("count(*) FILTER (WHERE e.type=")
-                .push_bind(pred.event.clone())
-                .push(" AND e.occurred_at > transaction_timestamp() - ")
-                .push_bind(pred.window_secs)
-                .push("::bigint * interval '1 second'");
-            for filter in &pred.filters {
-                q.push(" AND ");
-                push_property_filter(&mut q, filter);
-            }
-            q.push(")");
-        }
-        q.push("] AS values FROM grp g JOIN events.events e ON e.user_id = g.member_id WHERE g.root_id = c.user_id AND e.occurred_at <= transaction_timestamp() AND e.occurred_at > transaction_timestamp() - ")
-            .push_bind(max_window).push("::bigint * interval '1 second') counts");
+        push_counts_lateral(&mut q, predicates, max_window);
     }
     q.push(" ORDER BY c.user_id");
     let rows = q.build().fetch_all(exec).await?;
