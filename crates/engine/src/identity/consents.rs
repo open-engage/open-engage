@@ -26,7 +26,12 @@ pub fn validate_purpose(purpose: &str) -> Result<()> {
     }
 }
 
-fn validate_consent_fields(channel: &str, purpose: &str, status: &str, source: &str) -> Result<()> {
+pub fn validate_consent_fields(
+    channel: &str,
+    purpose: &str,
+    status: &str,
+    source: &str,
+) -> Result<()> {
     if !["email", "sms", "webhook", "push", "in_app"].contains(&channel) {
         return Err(IdentityError::Invalid(format!(
             "unknown channel: {channel}"

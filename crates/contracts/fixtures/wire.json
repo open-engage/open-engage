@@ -1,5 +1,11 @@
 {
-  "scopes": ["ingest:write", "admin", "import:manage", "privacy:erase", "read"],
+  "scopes": [
+    "ingest:write",
+    "admin",
+    "import:manage",
+    "privacy:erase",
+    "read"
+  ],
   "error_codes": [
     "invalid_payload",
     "missing_identity",
@@ -63,7 +69,12 @@
     }
   },
   "receipts_v2": {
-    "message_ids": ["m-100", "m-101", "m-100", "m-103"],
+    "message_ids": [
+      "m-100",
+      "m-101",
+      "m-100",
+      "m-103"
+    ],
     "partial": {
       "request_id": "req-v2-partial",
       "received": 4,
@@ -72,10 +83,30 @@
       "rejected": 1,
       "receipt_version": 2,
       "results": [
-        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
-        { "index": 1, "messageId": "m-101", "status": "accepted", "code": "identity_quarantined" },
-        { "index": 2, "messageId": "m-100", "status": "duplicate", "code": "duplicate_event" },
-        { "index": 3, "messageId": "m-103", "status": "rejected", "code": "schema_violation" }
+        {
+          "index": 0,
+          "messageId": "m-100",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 1,
+          "messageId": "m-101",
+          "status": "accepted",
+          "code": "identity_quarantined"
+        },
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "status": "duplicate",
+          "code": "duplicate_event"
+        },
+        {
+          "index": 3,
+          "messageId": "m-103",
+          "status": "rejected",
+          "code": "schema_violation"
+        }
       ],
       "errors": [
         {
@@ -109,9 +140,24 @@
       "rejected": 1,
       "receipt_version": 2,
       "results": [
-        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
-        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
-        { "index": 2, "messageId": "m-100", "status": "rejected", "code": "schema_violation" }
+        {
+          "index": 0,
+          "messageId": "m-100",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 0,
+          "messageId": "m-100",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "status": "rejected",
+          "code": "schema_violation"
+        }
       ],
       "errors": [
         {
@@ -131,9 +177,24 @@
       "rejected": 1,
       "receipt_version": 2,
       "results": [
-        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
-        { "index": 1, "messageId": "m-999", "status": "accepted", "code": null },
-        { "index": 2, "messageId": "m-100", "status": "rejected", "code": "schema_violation" }
+        {
+          "index": 0,
+          "messageId": "m-100",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 1,
+          "messageId": "m-999",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "status": "rejected",
+          "code": "schema_violation"
+        }
       ],
       "errors": [
         {
@@ -153,10 +214,30 @@
       "rejected": 1,
       "receipt_version": 2,
       "results": [
-        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
-        { "index": 1, "messageId": "m-101", "status": "accepted", "code": null },
-        { "index": 2, "messageId": "m-100", "status": "duplicate", "code": "duplicate_event" },
-        { "index": 3, "messageId": "m-103", "status": "rejected", "code": "id_conflict" }
+        {
+          "index": 0,
+          "messageId": "m-100",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 1,
+          "messageId": "m-101",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "status": "duplicate",
+          "code": "duplicate_event"
+        },
+        {
+          "index": 3,
+          "messageId": "m-103",
+          "status": "rejected",
+          "code": "id_conflict"
+        }
       ],
       "errors": [
         {
@@ -183,10 +264,30 @@
       "rejected": 1,
       "receipt_version": 2,
       "results": [
-        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
-        { "index": 1, "messageId": "m-101", "status": "accepted", "code": null },
-        { "index": 2, "messageId": "m-100", "status": "duplicate", "code": "duplicate_event" },
-        { "index": 3, "messageId": "m-103", "status": "rejected", "code": "schema_violation" }
+        {
+          "index": 0,
+          "messageId": "m-100",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 1,
+          "messageId": "m-101",
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "status": "duplicate",
+          "code": "duplicate_event"
+        },
+        {
+          "index": 3,
+          "messageId": "m-103",
+          "status": "rejected",
+          "code": "schema_violation"
+        }
       ],
       "errors": [
         {
@@ -212,8 +313,7 @@
         }
       ]
     }
-  }
-,
+  },
   "v1_endpoint_groups": {
     "ingest": {
       "prefix": "/v1",
@@ -1594,8 +1694,96 @@
             "updated_at": "2026-12-28T10:00:00Z",
             "steps": [
               {
-                "step_name": "record_request",
+                "step_name": "block_sends",
                 "step_order": 1,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "destroy_dek",
+                "step_order": 2,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_identity_rows",
+                "step_order": 3,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_events",
+                "step_order": 4,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_delivery_rows",
+                "step_order": 5,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_analytics_rows",
+                "step_order": 6,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "destination_delete",
+                "step_order": 7,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "canary_reads",
+                "step_order": 8,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "audit_bundle",
+                "step_order": 9,
                 "status": "pending",
                 "attempts": 0,
                 "result": null,
@@ -1667,8 +1855,96 @@
             "updated_at": "2026-12-28T10:00:00Z",
             "steps": [
               {
-                "step_name": "record_request",
+                "step_name": "block_sends",
                 "step_order": 1,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "destroy_dek",
+                "step_order": 2,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_identity_rows",
+                "step_order": 3,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_events",
+                "step_order": 4,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_delivery_rows",
+                "step_order": 5,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_analytics_rows",
+                "step_order": 6,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "destination_delete",
+                "step_order": 7,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "canary_reads",
+                "step_order": 8,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "audit_bundle",
+                "step_order": 9,
                 "status": "pending",
                 "attempts": 0,
                 "result": null,
@@ -1701,8 +1977,96 @@
             "updated_at": "2026-12-28T10:00:00Z",
             "steps": [
               {
-                "step_name": "record_request",
+                "step_name": "block_sends",
                 "step_order": 1,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "destroy_dek",
+                "step_order": 2,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_identity_rows",
+                "step_order": 3,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_events",
+                "step_order": 4,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_delivery_rows",
+                "step_order": 5,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "delete_analytics_rows",
+                "step_order": 6,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "destination_delete",
+                "step_order": 7,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "canary_reads",
+                "step_order": 8,
+                "status": "pending",
+                "attempts": 0,
+                "result": null,
+                "error": null,
+                "started_at": null,
+                "completed_at": null,
+                "updated_at": "2026-12-28T10:00:00Z"
+              },
+              {
+                "step_name": "audit_bundle",
+                "step_order": 9,
                 "status": "pending",
                 "attempts": 0,
                 "result": null,
@@ -1895,7 +2259,7 @@
             "provider": "apns",
             "status": "active",
             "token_prefix": "abcd1234",
-            "token_redacted": "abcd1234\u2022\u2022\u2022\u2022"
+            "token_redacted": "abcd1234••••"
           }
         },
         {
@@ -1986,8 +2350,409 @@
               {
                 "id": "meta",
                 "name": "Meta",
+                "provider_label": "Meta (Facebook & Instagram)",
+                "category": "Ads & audiences",
+                "accent": "#60A5FA",
+                "short": "M",
+                "capabilities": [
+                  {
+                    "kind": "audience_sync",
+                    "label": "Custom Audience sync",
+                    "description": "Sync segment membership to Meta Custom Audiences with SHA-256 hashed identifiers."
+                  },
+                  {
+                    "kind": "event_forward",
+                    "label": "Conversions API",
+                    "description": "Forward events to a Meta Pixel with event_id deduplication."
+                  }
+                ],
                 "supports_oauth": true,
-                "oauth_configured": false
+                "oauth_configured": false,
+                "auth_fields": [
+                  {
+                    "key": "access_token",
+                    "label": "Access token (system user or OAuth)",
+                    "secret": true,
+                    "required": true,
+                    "placeholder": "EAA...",
+                    "help": "Needs ads_management (and business_management for ad accounts) scope."
+                  }
+                ],
+                "config_fields": [
+                  {
+                    "key": "ad_account_id",
+                    "label": "Ad account ID",
+                    "secret": false,
+                    "required": false,
+                    "placeholder": "act_123456789",
+                    "help": "Digits or act_ prefix. Required before audience sync test."
+                  },
+                  {
+                    "key": "pixel_id",
+                    "label": "Pixel ID",
+                    "secret": false,
+                    "required": false,
+                    "placeholder": "118920441772",
+                    "help": "Used by Conversions API flows (can override per flow)."
+                  },
+                  {
+                    "key": "graph_api_version",
+                    "label": "Graph API version",
+                    "secret": false,
+                    "required": false,
+                    "placeholder": "v25.0",
+                    "help": "Defaults to v25.0."
+                  }
+                ],
+                "data_exchanged": [
+                  "Hashed email, phone and external ID from segment members (SHA-256, never raw identifiers)",
+                  "Server conversion events (event name, value, currency) for Conversions API flows"
+                ],
+                "prerequisites": [
+                  "Meta app with ads_management scope; business_management for ad account access.",
+                  "Pixel ID required for Conversions API flows (set on the connection or per flow).",
+                  "Ad account ID required before audience sync can create or update a Custom Audience.",
+                  "Users must have consented to Meta data sharing under your privacy policy."
+                ],
+                "instructions": [
+                  "Create a Meta system user or connect with OAuth, then paste the access token.",
+                  "Set the Ad account ID (and Pixel ID if you use Conversions API) on the connection.",
+                  "Run Test connection, then choose the segment and sync settings on the flow.",
+                  "Run the flow test, then activate the flow."
+                ],
+                "keywords": "meta facebook instagram ads custom audiences conversions capi pixel"
+              },
+              {
+                "id": "google_ads",
+                "name": "Google Ads",
+                "provider_label": "Google Ads",
+                "category": "Ads & audiences",
+                "accent": "#60A5FA",
+                "short": "G",
+                "capabilities": [
+                  {
+                    "kind": "audience_sync",
+                    "label": "Customer Match",
+                    "description": "Sync hashed emails/phones to Google Ads Customer Match lists via Offline User Data Jobs."
+                  }
+                ],
+                "supports_oauth": true,
+                "oauth_configured": false,
+                "auth_fields": [
+                  {
+                    "key": "refresh_token",
+                    "label": "OAuth refresh token",
+                    "secret": true,
+                    "required": false,
+                    "placeholder": "1//...",
+                    "help": "Recommended for long-lived access. Provide refresh_token or access_token."
+                  },
+                  {
+                    "key": "access_token",
+                    "label": "OAuth access token",
+                    "secret": true,
+                    "required": false,
+                    "placeholder": "ya29...",
+                    "help": "Short-lived alternative to refresh_token."
+                  },
+                  {
+                    "key": "developer_token",
+                    "label": "Google Ads developer token",
+                    "secret": true,
+                    "required": false,
+                    "placeholder": "...",
+                    "help": "Optional override — defaults to OPENENGAGE_GOOGLE_ADS_DEVELOPER_TOKEN on server."
+                  }
+                ],
+                "config_fields": [
+                  {
+                    "key": "customer_id",
+                    "label": "Customer ID",
+                    "secret": false,
+                    "required": false,
+                    "placeholder": "1234567890",
+                    "help": "10-digit Google Ads customer ID (hyphens ok). Required before syncing."
+                  },
+                  {
+                    "key": "login_customer_id",
+                    "label": "Manager (MCC) login-customer-id",
+                    "secret": false,
+                    "required": false,
+                    "placeholder": "1002218890",
+                    "help": "Optional — manager account ID when accessing via MCC."
+                  }
+                ],
+                "data_exchanged": [
+                  "SHA-256 hashed email and phone numbers for Customer Match lists",
+                  "User list names and membership life span settings"
+                ],
+                "prerequisites": [
+                  "Google Ads developer token (env OPENENGAGE_GOOGLE_ADS_DEVELOPER_TOKEN) with Customer Match access.",
+                  "OAuth user must have access to the ad customer (and MCC login customer ID if applicable).",
+                  "Confirm segment members consented to Google Ads user data use (GRANTED)."
+                ],
+                "instructions": [
+                  "Connect with OAuth or paste a refresh token from a user with access to the ad account.",
+                  "Ensure the server has a Google Ads developer token configured.",
+                  "Set the Customer ID (and manager ID via MCC if needed), then run Test connection.",
+                  "Create the flow, run the flow test, then activate."
+                ],
+                "keywords": "google ads customer match remarketing audiences offline jobs"
+              },
+              {
+                "id": "tiktok",
+                "name": "TikTok",
+                "provider_label": "TikTok Ads",
+                "category": "Ads & audiences",
+                "accent": "#FAFAFA",
+                "short": "♪",
+                "capabilities": [
+                  {
+                    "kind": "audience_sync",
+                    "label": "Custom Audience sync",
+                    "description": "Upload hashed identifier files to TikTok DMP custom audiences."
+                  },
+                  {
+                    "kind": "event_forward",
+                    "label": "Events API",
+                    "description": "Forward server conversion events to a TikTok Pixel via Events API."
+                  }
+                ],
+                "supports_oauth": true,
+                "oauth_configured": false,
+                "auth_fields": [
+                  {
+                    "key": "access_token",
+                    "label": "TikTok advertiser access token",
+                    "secret": true,
+                    "required": true,
+                    "placeholder": "...",
+                    "help": "Sent in Access-Token header. Long-term token from Business Center app or OAuth."
+                  }
+                ],
+                "config_fields": [
+                  {
+                    "key": "advertiser_id",
+                    "label": "Advertiser ID",
+                    "secret": false,
+                    "required": true,
+                    "placeholder": "7291840012",
+                    "help": "Required — TikTok API calls and tests scope to this advertiser."
+                  },
+                  {
+                    "key": "pixel_code",
+                    "label": "Pixel code",
+                    "secret": false,
+                    "required": false,
+                    "placeholder": "C7X9...",
+                    "help": "Required for Events API flows (can also set per flow)."
+                  }
+                ],
+                "data_exchanged": [
+                  "SHA-256 hashed email or phone identifier files for custom audiences",
+                  "Server conversion events forwarded to the TikTok Pixel"
+                ],
+                "prerequisites": [
+                  "TikTok rejects audience updates that leave fewer than 1,000 users.",
+                  "Advertiser ID is required — API calls and tests scope to this advertiser.",
+                  "Pixel code required for Events API flows."
+                ],
+                "instructions": [
+                  "Create a TikTok app in Business Center or connect with OAuth, then paste the access token.",
+                  "Set the Advertiser ID (and Pixel code for Events API flows), then run Test connection.",
+                  "Create the flow for a segment, run the flow test, then activate."
+                ],
+                "keywords": "tiktok ads custom audiences events api pixel dmp advertiser"
+              },
+              {
+                "id": "google_analytics",
+                "name": "Google Analytics 4",
+                "provider_label": "Google Analytics (GA4)",
+                "category": "Analytics",
+                "accent": "#FBBF24",
+                "short": "G4",
+                "capabilities": [
+                  {
+                    "kind": "event_forward",
+                    "label": "Measurement Protocol",
+                    "description": "Forward mapped server events to a GA4 property."
+                  }
+                ],
+                "supports_oauth": false,
+                "oauth_configured": false,
+                "auth_fields": [
+                  {
+                    "key": "api_secret",
+                    "label": "Measurement Protocol API secret",
+                    "secret": true,
+                    "required": true,
+                    "placeholder": "...",
+                    "help": "Created in GA4 Admin → Data Streams → Measurement Protocol API secrets."
+                  }
+                ],
+                "config_fields": [
+                  {
+                    "key": "measurement_id",
+                    "label": "Measurement ID",
+                    "secret": false,
+                    "required": true,
+                    "placeholder": "G-XXXXXXXXXX",
+                    "help": "GA4 data stream Measurement ID."
+                  }
+                ],
+                "data_exchanged": [
+                  "Mapped server events (event name and non-personal properties) sent to GA4"
+                ],
+                "prerequisites": [
+                  "GA4 property with a web data stream and a Measurement Protocol API secret.",
+                  "Measurement ID (G-…) for the data stream."
+                ],
+                "instructions": [
+                  "In GA4 Admin, open the data stream and create a Measurement Protocol API secret.",
+                  "Paste the secret and set the Measurement ID, then run Test connection.",
+                  "Map your events on the flow, run the flow test, then activate."
+                ],
+                "keywords": "google analytics ga4 measurement protocol events forwarding"
+              },
+              {
+                "id": "hubspot",
+                "name": "HubSpot",
+                "provider_label": "HubSpot CRM",
+                "category": "CRM",
+                "accent": "#FB923C",
+                "short": "H",
+                "capabilities": [
+                  {
+                    "kind": "record_sync",
+                    "label": "Contact sync",
+                    "description": "Upsert HubSpot contacts from segment profiles with field mapping."
+                  }
+                ],
+                "supports_oauth": false,
+                "oauth_configured": false,
+                "auth_fields": [
+                  {
+                    "key": "access_token",
+                    "label": "Private App token",
+                    "secret": true,
+                    "required": true,
+                    "placeholder": "pat-...",
+                    "help": "Needs crm.objects.contacts read and write scopes."
+                  }
+                ],
+                "config_fields": [
+                  {
+                    "key": "api_version",
+                    "label": "CRM API version path",
+                    "secret": false,
+                    "required": false,
+                    "placeholder": "v3",
+                    "help": "Default v3 (e.g. v3 or dated version like 2026-09)."
+                  }
+                ],
+                "data_exchanged": [
+                  "Contact properties mapped from segment profiles (email, phone and mapped traits)"
+                ],
+                "prerequisites": [
+                  "HubSpot Private App token with crm.objects.contacts read and write scopes."
+                ],
+                "instructions": [
+                  "In HubSpot, create a Private App with contacts read/write scopes and copy its token.",
+                  "Paste the token, run Test connection, then create a contact sync flow for a segment.",
+                  "Map profile fields to HubSpot properties, run the flow test, then activate."
+                ],
+                "keywords": "hubspot crm contacts sync records private app"
+              },
+              {
+                "id": "mailchimp",
+                "name": "Mailchimp",
+                "provider_label": "Mailchimp",
+                "category": "Messaging & email",
+                "accent": "#FDE047",
+                "short": "Mc",
+                "capabilities": [
+                  {
+                    "kind": "audience_sync",
+                    "label": "List sync",
+                    "description": "Sync segment members into a Mailchimp audience and unsubscribe on exit."
+                  }
+                ],
+                "supports_oauth": false,
+                "oauth_configured": false,
+                "auth_fields": [
+                  {
+                    "key": "api_key",
+                    "label": "API key (key-usXX)",
+                    "secret": true,
+                    "required": true,
+                    "placeholder": "abcd1234-us21",
+                    "help": "Datacenter (us21 etc.) is inferred from the suffix after -."
+                  }
+                ],
+                "config_fields": [
+                  {
+                    "key": "server_prefix",
+                    "label": "Server prefix (datacenter)",
+                    "secret": false,
+                    "required": false,
+                    "placeholder": "us21",
+                    "help": "Inferred from API key suffix when blank."
+                  }
+                ],
+                "data_exchanged": [
+                  "Subscriber email address and mapped merge fields for the target audience"
+                ],
+                "prerequisites": [
+                  "Mailchimp API key for the account that owns the target audience.",
+                  "List (audience) ID required on the flow."
+                ],
+                "instructions": [
+                  "Copy an API key from Mailchimp account settings and paste it here.",
+                  "Run Test connection, then create a list sync flow with the target List ID.",
+                  "Run the flow test, then activate."
+                ],
+                "keywords": "mailchimp email list audience sync subscribers"
+              },
+              {
+                "id": "slack",
+                "name": "Slack",
+                "provider_label": "Slack",
+                "category": "Messaging & email",
+                "accent": "#F472B6",
+                "short": "S",
+                "capabilities": [
+                  {
+                    "kind": "notification",
+                    "label": "Channel alerts",
+                    "description": "Post a Slack message when users enter a segment or matching lifecycle events fire."
+                  }
+                ],
+                "supports_oauth": false,
+                "oauth_configured": false,
+                "auth_fields": [
+                  {
+                    "key": "access_token",
+                    "label": "Bot User OAuth Token (xoxb-…)",
+                    "secret": true,
+                    "required": true,
+                    "placeholder": "xoxb-...",
+                    "help": "Needs chat:write scope; invite the bot to target channels."
+                  }
+                ],
+                "config_fields": [],
+                "data_exchanged": [
+                  "Alert message text rendered from the flow template (event type and user ID)"
+                ],
+                "prerequisites": [
+                  "Slack bot token with chat:write scope.",
+                  "Invite the bot to the target channel before sending alerts."
+                ],
+                "instructions": [
+                  "Create a Slack app with the chat:write bot scope and install it to your workspace.",
+                  "Paste the Bot User OAuth Token, run Test connection, then invite the bot to the channel.",
+                  "Create a notification flow with the channel and message template, test, then activate."
+                ],
+                "keywords": "slack notifications alerts channel messaging bot"
               }
             ],
             "env": {
@@ -2444,14 +3209,175 @@
           "path": "/channels",
           "status": 200,
           "response": {
-            "data": [],
+            "data": [
+              {
+                "channel": "email",
+                "label": "Email",
+                "status": "not_configured",
+                "connected": false,
+                "configured": false,
+                "verified": false,
+                "test_passed": false,
+                "builtin": false,
+                "detail": "Not configured",
+                "connected_providers": 0,
+                "active_connections": 0,
+                "pending_connections": 0,
+                "needs_attention": 0,
+                "unverified_connections": 0,
+                "total_connections": 0,
+                "enabled_route_count": 0,
+                "fallback_count": 0,
+                "default_connection_id": null,
+                "default_connection_name": null,
+                "default_provider": null,
+                "default_credential_source": null,
+                "default_is_environment": false,
+                "default_last_test_status": null,
+                "default_last_tested_at": null,
+                "default_health_status": null,
+                "builtin_status": null,
+                "webhook_bridge": null
+              },
+              {
+                "channel": "sms",
+                "label": "SMS",
+                "status": "not_configured",
+                "connected": false,
+                "configured": false,
+                "verified": false,
+                "test_passed": false,
+                "builtin": false,
+                "detail": "Not configured",
+                "connected_providers": 0,
+                "active_connections": 0,
+                "pending_connections": 0,
+                "needs_attention": 0,
+                "unverified_connections": 0,
+                "total_connections": 0,
+                "enabled_route_count": 0,
+                "fallback_count": 0,
+                "default_connection_id": null,
+                "default_connection_name": null,
+                "default_provider": null,
+                "default_credential_source": null,
+                "default_is_environment": false,
+                "default_last_test_status": null,
+                "default_last_tested_at": null,
+                "default_health_status": null,
+                "builtin_status": null,
+                "webhook_bridge": null
+              },
+              {
+                "channel": "push",
+                "label": "Push",
+                "status": "not_configured",
+                "connected": false,
+                "configured": false,
+                "verified": false,
+                "test_passed": false,
+                "builtin": false,
+                "detail": "Not configured",
+                "connected_providers": 0,
+                "active_connections": 0,
+                "pending_connections": 0,
+                "needs_attention": 0,
+                "unverified_connections": 0,
+                "total_connections": 0,
+                "enabled_route_count": 0,
+                "fallback_count": 0,
+                "default_connection_id": null,
+                "default_connection_name": null,
+                "default_provider": null,
+                "default_credential_source": null,
+                "default_is_environment": false,
+                "default_last_test_status": null,
+                "default_last_tested_at": null,
+                "default_health_status": null,
+                "builtin_status": null,
+                "webhook_bridge": null
+              },
+              {
+                "channel": "in_app",
+                "label": "In-app messages",
+                "status": "builtin",
+                "connected": true,
+                "configured": true,
+                "verified": true,
+                "test_passed": true,
+                "builtin": true,
+                "detail": "Built in — stored and served by Open-Engage",
+                "connected_providers": 1,
+                "active_connections": 0,
+                "pending_connections": 0,
+                "needs_attention": 0,
+                "unverified_connections": 0,
+                "total_connections": 0,
+                "enabled_route_count": 0,
+                "fallback_count": 0,
+                "default_connection_id": null,
+                "default_connection_name": null,
+                "default_provider": {
+                  "provider_key": "openengage_in_app",
+                  "name": "Open-Engage In-App",
+                  "logo": {
+                    "key": "openengage_in_app",
+                    "src": "/provider-logos/openengage_in_app.svg",
+                    "alt": "Open-Engage In-App"
+                  }
+                },
+                "default_credential_source": null,
+                "default_is_environment": false,
+                "default_last_test_status": null,
+                "default_last_tested_at": null,
+                "default_health_status": null,
+                "builtin_status": "available",
+                "webhook_bridge": null
+              },
+              {
+                "channel": "webhook",
+                "label": "Webhook",
+                "status": "not_configured",
+                "connected": false,
+                "configured": false,
+                "verified": false,
+                "test_passed": false,
+                "builtin": false,
+                "detail": "Not configured",
+                "connected_providers": 0,
+                "active_connections": 0,
+                "pending_connections": 0,
+                "needs_attention": 0,
+                "unverified_connections": 0,
+                "total_connections": 0,
+                "enabled_route_count": 0,
+                "fallback_count": 0,
+                "default_connection_id": null,
+                "default_connection_name": null,
+                "default_provider": null,
+                "default_credential_source": null,
+                "default_is_environment": false,
+                "default_last_test_status": null,
+                "default_last_tested_at": null,
+                "default_health_status": null,
+                "builtin_status": null,
+                "webhook_bridge": {
+                  "active_destinations": 0,
+                  "total_destinations": 0,
+                  "tested_destinations": 0,
+                  "passed_destinations": 0,
+                  "last_tested_at": null,
+                  "last_test_status": null
+                }
+              }
+            ],
             "summary": {
               "channels_total": 5,
-              "channels_connected": 0,
+              "channels_connected": 1,
               "channels_needs_attention": 0,
-              "channels_configured": 0,
+              "channels_configured": 1,
               "channels_unverified": 0,
-              "provider_channels_total": 0,
+              "provider_channels_total": 4,
               "provider_channels_configured": 0,
               "provider_channels_verified": 0
             }
@@ -2891,12 +3817,829 @@
           "response": {
             "channel": "email",
             "channel_label": "Email",
-            "count": 1,
+            "count": 5,
             "data": [
               {
+                "provider_key": "mailgun",
+                "channel": "email",
+                "name": "Mailgun",
+                "provider_label": "Mailgun",
+                "description": "Send email through your Mailgun sending domain.",
+                "source": "builtin",
+                "logo": {
+                  "key": "mailgun",
+                  "src": "/provider-logos/mailgun.svg",
+                  "alt": "Mailgun",
+                  "background": "light"
+                },
+                "accent": "#F06A6A",
+                "short": "MG",
+                "auth_types": [
+                  "basic"
+                ],
+                "oauth": {
+                  "supported": false,
+                  "configured": false
+                },
+                "setup_fields": [
+                  {
+                    "key": "api_key",
+                    "label": "API key",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "webhook_signing_key",
+                    "label": "Webhook signing key",
+                    "kind": "secret",
+                    "required": false,
+                    "secret": true
+                  },
+                  {
+                    "key": "domain",
+                    "label": "Sending domain",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "region",
+                    "label": "Region",
+                    "kind": "select",
+                    "required": false,
+                    "secret": false,
+                    "default": "us",
+                    "options": [
+                      {
+                        "value": "us",
+                        "label": "us"
+                      },
+                      {
+                        "value": "eu",
+                        "label": "eu"
+                      },
+                      {
+                        "value": "au",
+                        "label": "au"
+                      }
+                    ]
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "test_mode",
+                    "label": "Test mode",
+                    "kind": "boolean",
+                    "required": false,
+                    "secret": false,
+                    "default": false
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "config_schema": [
+                  {
+                    "key": "api_key",
+                    "label": "API key",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "webhook_signing_key",
+                    "label": "Webhook signing key",
+                    "kind": "secret",
+                    "required": false,
+                    "secret": true
+                  },
+                  {
+                    "key": "domain",
+                    "label": "Sending domain",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "region",
+                    "label": "Region",
+                    "kind": "select",
+                    "required": false,
+                    "secret": false,
+                    "default": "us",
+                    "options": [
+                      {
+                        "value": "us",
+                        "label": "us"
+                      },
+                      {
+                        "value": "eu",
+                        "label": "eu"
+                      },
+                      {
+                        "value": "au",
+                        "label": "au"
+                      }
+                    ]
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "test_mode",
+                    "label": "Test mode",
+                    "kind": "boolean",
+                    "required": false,
+                    "secret": false,
+                    "default": false
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "capabilities": {
+                  "direct_send": true,
+                  "event_webhook": true,
+                  "inbound_callbacks": true,
+                  "delivery_receipts": true,
+                  "opt_out_keywords": false,
+                  "token_refresh": false,
+                  "non_destructive_test": "api_probe",
+                  "test_send": true,
+                  "attachments": false,
+                  "batch": false,
+                  "device_providers": [],
+                  "custom_request_mapping": false,
+                  "max_body_bytes": 26214400
+                },
+                "docs_url": "https://documentation.mailgun.com/docs/mailgun/api-reference/send/mailgun/messages",
+                "legacy": false,
+                "deprecated": false,
+                "oauth_configured": false
+              },
+              {
+                "provider_key": "postmark",
+                "channel": "email",
+                "name": "Postmark",
+                "provider_label": "Postmark",
+                "description": "Send transactional email through Postmark.",
+                "source": "builtin",
+                "logo": {
+                  "key": "postmark",
+                  "src": "/provider-logos/postmark.svg",
+                  "alt": "Postmark",
+                  "background": "light"
+                },
+                "accent": "#FFD24A",
+                "short": "PM",
+                "auth_types": [
+                  "api_key"
+                ],
+                "oauth": {
+                  "supported": false,
+                  "configured": false
+                },
+                "setup_fields": [
+                  {
+                    "key": "server_token",
+                    "label": "Server token",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "from_name",
+                    "label": "From name",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "message_stream",
+                    "label": "Message stream",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false,
+                    "default": "outbound"
+                  },
+                  {
+                    "key": "webhook_username",
+                    "label": "Webhook Basic Auth username",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "webhook_password",
+                    "label": "Webhook Basic Auth password",
+                    "kind": "secret",
+                    "required": false,
+                    "secret": true
+                  },
+                  {
+                    "key": "webhook_ip_allowlist",
+                    "label": "Webhook IP allowlist",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false,
+                    "help": "Comma-separated Postmark IP ranges for reverse-proxy enforcement; callbacks do not expose a client IP to the adapter."
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "config_schema": [
+                  {
+                    "key": "server_token",
+                    "label": "Server token",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "from_name",
+                    "label": "From name",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "message_stream",
+                    "label": "Message stream",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false,
+                    "default": "outbound"
+                  },
+                  {
+                    "key": "webhook_username",
+                    "label": "Webhook Basic Auth username",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "webhook_password",
+                    "label": "Webhook Basic Auth password",
+                    "kind": "secret",
+                    "required": false,
+                    "secret": true
+                  },
+                  {
+                    "key": "webhook_ip_allowlist",
+                    "label": "Webhook IP allowlist",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false,
+                    "help": "Comma-separated Postmark IP ranges for reverse-proxy enforcement; callbacks do not expose a client IP to the adapter."
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "capabilities": {
+                  "direct_send": true,
+                  "event_webhook": true,
+                  "inbound_callbacks": true,
+                  "delivery_receipts": true,
+                  "opt_out_keywords": false,
+                  "token_refresh": false,
+                  "non_destructive_test": "api_probe",
+                  "test_send": true,
+                  "attachments": false,
+                  "batch": false,
+                  "device_providers": [],
+                  "custom_request_mapping": false,
+                  "max_body_bytes": 10485760
+                },
+                "docs_url": "https://postmarkapp.com/developer/api/email-api",
+                "legacy": false,
+                "deprecated": false,
+                "oauth_configured": false
+              },
+              {
+                "provider_key": "resend",
+                "channel": "email",
+                "name": "Resend",
+                "provider_label": "Resend",
+                "description": "Send email through Resend.",
+                "source": "builtin",
+                "logo": {
+                  "key": "resend",
+                  "src": "/provider-logos/resend.svg",
+                  "alt": "Resend",
+                  "background": "light"
+                },
+                "accent": "#000000",
+                "short": "RE",
+                "auth_types": [
+                  "api_key"
+                ],
+                "oauth": {
+                  "supported": false,
+                  "configured": false
+                },
+                "setup_fields": [
+                  {
+                    "key": "api_key",
+                    "label": "API key",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "reply_to",
+                    "label": "Reply-to email",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "domain",
+                    "label": "Sending domain (optional)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "webhook_signing_secret",
+                    "label": "Webhook signing secret",
+                    "kind": "secret",
+                    "required": false,
+                    "secret": true
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "config_schema": [
+                  {
+                    "key": "api_key",
+                    "label": "API key",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "reply_to",
+                    "label": "Reply-to email",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "domain",
+                    "label": "Sending domain (optional)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "webhook_signing_secret",
+                    "label": "Webhook signing secret",
+                    "kind": "secret",
+                    "required": false,
+                    "secret": true
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "capabilities": {
+                  "direct_send": true,
+                  "event_webhook": true,
+                  "inbound_callbacks": true,
+                  "delivery_receipts": true,
+                  "opt_out_keywords": false,
+                  "token_refresh": false,
+                  "non_destructive_test": "api_probe",
+                  "test_send": true,
+                  "attachments": false,
+                  "batch": false,
+                  "device_providers": [],
+                  "custom_request_mapping": false,
+                  "max_body_bytes": 41943040
+                },
+                "docs_url": "https://resend.com/docs/api-reference/emails/send-email",
+                "legacy": false,
+                "deprecated": false,
+                "oauth_configured": false
+              },
+              {
+                "provider_key": "sendgrid",
+                "channel": "email",
+                "name": "SendGrid",
+                "provider_label": "Twilio SendGrid",
+                "description": "Send email through your Twilio SendGrid account.",
+                "source": "builtin",
+                "logo": {
+                  "key": "sendgrid",
+                  "src": "/provider-logos/sendgrid.svg",
+                  "alt": "SendGrid",
+                  "background": "light"
+                },
+                "accent": "#1A82E2",
+                "short": "SG",
+                "auth_types": [
+                  "api_key"
+                ],
+                "oauth": {
+                  "supported": false,
+                  "configured": false
+                },
+                "setup_fields": [
+                  {
+                    "key": "api_key",
+                    "label": "API key",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "from_name",
+                    "label": "From name",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "region",
+                    "label": "Region",
+                    "kind": "select",
+                    "required": false,
+                    "secret": false,
+                    "default": "global",
+                    "options": [
+                      {
+                        "value": "global",
+                        "label": "global"
+                      },
+                      {
+                        "value": "eu",
+                        "label": "eu"
+                      }
+                    ]
+                  },
+                  {
+                    "key": "sandbox_mode",
+                    "label": "Sandbox mode",
+                    "kind": "boolean",
+                    "required": false,
+                    "secret": false,
+                    "default": false
+                  },
+                  {
+                    "key": "webhook_verification_key",
+                    "label": "Event webhook verification key",
+                    "kind": "textarea",
+                    "required": false,
+                    "secret": false,
+                    "help": "SendGrid Event Webhook public ECDSA P-256 key (PEM or base64 DER)."
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "config_schema": [
+                  {
+                    "key": "api_key",
+                    "label": "API key",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "from_name",
+                    "label": "From name",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "region",
+                    "label": "Region",
+                    "kind": "select",
+                    "required": false,
+                    "secret": false,
+                    "default": "global",
+                    "options": [
+                      {
+                        "value": "global",
+                        "label": "global"
+                      },
+                      {
+                        "value": "eu",
+                        "label": "eu"
+                      }
+                    ]
+                  },
+                  {
+                    "key": "sandbox_mode",
+                    "label": "Sandbox mode",
+                    "kind": "boolean",
+                    "required": false,
+                    "secret": false,
+                    "default": false
+                  },
+                  {
+                    "key": "webhook_verification_key",
+                    "label": "Event webhook verification key",
+                    "kind": "textarea",
+                    "required": false,
+                    "secret": false,
+                    "help": "SendGrid Event Webhook public ECDSA P-256 key (PEM or base64 DER)."
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "capabilities": {
+                  "direct_send": true,
+                  "event_webhook": true,
+                  "inbound_callbacks": true,
+                  "delivery_receipts": true,
+                  "opt_out_keywords": false,
+                  "token_refresh": false,
+                  "non_destructive_test": "api_probe",
+                  "test_send": true,
+                  "attachments": false,
+                  "batch": false,
+                  "device_providers": [],
+                  "custom_request_mapping": false,
+                  "max_body_bytes": 31457280
+                },
+                "docs_url": "https://docs.sendgrid.com/api-reference/mail-send/mail-send",
+                "legacy": false,
+                "deprecated": false,
+                "oauth_configured": false
+              },
+              {
                 "provider_key": "ses",
+                "channel": "email",
                 "name": "Amazon SES",
-                "logo": null
+                "provider_label": "Amazon Web Services",
+                "description": "Send email through your own AWS SES identity.",
+                "source": "builtin",
+                "logo": {
+                  "key": "ses",
+                  "src": "/provider-logos/ses.svg",
+                  "alt": "Amazon SES",
+                  "background": "#FF9900"
+                },
+                "accent": "#FF9900",
+                "short": "SES",
+                "auth_types": [
+                  "api_key"
+                ],
+                "oauth": {
+                  "supported": false,
+                  "configured": false
+                },
+                "setup_fields": [
+                  {
+                    "key": "access_key_id",
+                    "label": "Access key ID",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "secret_access_key",
+                    "label": "Secret access key",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "region",
+                    "label": "Region",
+                    "kind": "select",
+                    "required": true,
+                    "secret": false,
+                    "default": "us-east-1",
+                    "options": [
+                      {
+                        "value": "us-east-1",
+                        "label": "us-east-1"
+                      },
+                      {
+                        "value": "us-west-2",
+                        "label": "us-west-2"
+                      },
+                      {
+                        "value": "eu-west-1",
+                        "label": "eu-west-1"
+                      },
+                      {
+                        "value": "eu-central-1",
+                        "label": "eu-central-1"
+                      },
+                      {
+                        "value": "ap-southeast-1",
+                        "label": "ap-southeast-1"
+                      },
+                      {
+                        "value": "ap-northeast-1",
+                        "label": "ap-northeast-1"
+                      }
+                    ]
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "sns_topic_arn",
+                    "label": "SNS topic ARN for event callbacks",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "config_schema": [
+                  {
+                    "key": "access_key_id",
+                    "label": "Access key ID",
+                    "kind": "text",
+                    "required": true,
+                    "secret": false
+                  },
+                  {
+                    "key": "secret_access_key",
+                    "label": "Secret access key",
+                    "kind": "secret",
+                    "required": true,
+                    "secret": true
+                  },
+                  {
+                    "key": "region",
+                    "label": "Region",
+                    "kind": "select",
+                    "required": true,
+                    "secret": false,
+                    "default": "us-east-1",
+                    "options": [
+                      {
+                        "value": "us-east-1",
+                        "label": "us-east-1"
+                      },
+                      {
+                        "value": "us-west-2",
+                        "label": "us-west-2"
+                      },
+                      {
+                        "value": "eu-west-1",
+                        "label": "eu-west-1"
+                      },
+                      {
+                        "value": "eu-central-1",
+                        "label": "eu-central-1"
+                      },
+                      {
+                        "value": "ap-southeast-1",
+                        "label": "ap-southeast-1"
+                      },
+                      {
+                        "value": "ap-northeast-1",
+                        "label": "ap-northeast-1"
+                      }
+                    ]
+                  },
+                  {
+                    "key": "from_email",
+                    "label": "From email",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "endpoint_url",
+                    "label": "Endpoint URL override (testing)",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  },
+                  {
+                    "key": "sns_topic_arn",
+                    "label": "SNS topic ARN for event callbacks",
+                    "kind": "text",
+                    "required": false,
+                    "secret": false
+                  }
+                ],
+                "capabilities": {
+                  "direct_send": true,
+                  "event_webhook": true,
+                  "inbound_callbacks": true,
+                  "delivery_receipts": true,
+                  "opt_out_keywords": false,
+                  "token_refresh": false,
+                  "non_destructive_test": "api_probe",
+                  "test_send": true,
+                  "attachments": false,
+                  "batch": false,
+                  "device_providers": [],
+                  "custom_request_mapping": false,
+                  "max_body_bytes": 10485760
+                },
+                "docs_url": "https://docs.aws.amazon.com/ses/latest/dg/send-email-api.html",
+                "legacy": false,
+                "deprecated": false,
+                "oauth_configured": false
               }
             ]
           }
@@ -3137,11 +4880,243 @@
           "path": "/imports/presets",
           "status": 200,
           "response": {
-            "presets": [],
             "groups": [
               {
+                "label": "Generic formats",
+                "provider": "generic"
+              }
+            ],
+            "presets": [
+              {
+                "attributes": [
+                  {
+                    "from": "$.country",
+                    "name": "country",
+                    "pii": false,
+                    "target": "attributes.country",
+                    "type": "string"
+                  },
+                  {
+                    "from": "$.first_name",
+                    "name": "first_name",
+                    "pii": true,
+                    "target": "attributes.first_name",
+                    "type": "string"
+                  },
+                  {
+                    "from": "$.last_name",
+                    "name": "last_name",
+                    "pii": true,
+                    "target": "attributes.last_name",
+                    "type": "string"
+                  },
+                  {
+                    "from": "$.signup_at",
+                    "name": "source_created_at",
+                    "pii": false,
+                    "target": "attributes.source_created_at",
+                    "type": "datetime"
+                  }
+                ],
+                "entity": "csv_profiles_events",
+                "events": {
+                  "enabled": true,
+                  "mode": "row",
+                  "name_from": "$.event_name",
+                  "occurred_at_from": "$.event_at",
+                  "properties_from": "$"
+                },
+                "identifiers": [
+                  {
+                    "from": "$.external_id",
+                    "required": true,
+                    "target": "profile.external_id",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "external_id"
+                  },
+                  {
+                    "from": "$.email",
+                    "required": false,
+                    "target": "profile.email",
+                    "transforms": [
+                      "trim",
+                      "lowercase"
+                    ],
+                    "type": "email"
+                  },
+                  {
+                    "from": "$.phone",
+                    "required": false,
+                    "target": "profile.phone",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "phone"
+                  }
+                ],
+                "key": "generic.csv_profiles_events",
+                "name": "csv-profiles-and-events",
                 "provider": "generic",
-                "label": "Generic formats"
+                "provider_label": "Generic formats",
+                "required_ids": [
+                  {
+                    "from": "$.external_id",
+                    "required": true,
+                    "target": "profile.external_id",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "external_id"
+                  }
+                ],
+                "source_format": "csv",
+                "yaml": "dsl_version: 1\nname: csv-profiles-and-events\nprovider: generic\n\nsource:\n  format: csv\n  encoding: utf-8\n  max_row_bytes: 262144\n  csv:\n    delimiter: \",\"\n    quote: \"\\\"\"\n    header: true\n    skip_rows: 0\n    null_values: [\"\", \"NULL\", \"null\"]\n    trim_headers: true\n    strict_columns: false\n\nprofile:\n  enabled: true\n  identifiers:\n    - type: external_id\n      from: \"$.external_id\"\n      required: true\n      transforms: [trim]\n    - type: email\n      from: \"$.email\"\n      transforms: [trim, lowercase]\n    - type: phone\n      from: \"$.phone\"\n      transforms: [trim]\n  attributes:\n    first_name:\n      from: \"$.first_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n    last_name:\n      from: \"$.last_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n    country:\n      from: \"$.country\"\n      type: string\n      transforms: [trim, uppercase]\n    source_created_at:\n      from: \"$.signup_at\"\n      type: datetime\n      transforms: ['parse_date(\"iso8601\")']\n  pii_paths: [\"$.email\", \"$.phone\", \"$.first_name\", \"$.last_name\"]\n\nevents:\n  enabled: true\n  mode: row\n  name:\n    from: \"$.event_name\"\n    map:\n      order_completed: order_completed\n      product_viewed: product_viewed\n    on_unmapped: error\n  filter:\n    include: [\"*\"]\n    exclude: [\"internal_*\"]\n  occurred_at:\n    from: \"$.event_at\"\n    formats: [\"auto\"]\n  properties:\n    from: \"$\"\n    include: [\"sku\"]\n    exclude: []\n    rename: {}\n    map:\n      price:\n        from: \"$.price\"\n        type: number\n        transforms: [parse_number]\n  on_error: quarantine\n\ndedupe:\n  mode: hash\n  fields: [\"$__file_sha256\", \"$__row_number\"]\n  namespace: \"csv-profiles-and-events\"\n\nchunking:\n  rows_per_batch: 500\n  rows_per_chunk: 5000\n\nerror_handling:\n  on_error: quarantine\n  max_errors: 10000\n  max_error_rate: 0.5\n  quarantine_raw_truncate_bytes: 512\n\nparity:\n  sample_size: 100\n  expected:\n    rows: 8\n    events: 4\n"
+              },
+              {
+                "attributes": [
+                  {
+                    "from": "$.traits.first_name",
+                    "name": "first_name",
+                    "pii": true,
+                    "target": "attributes.first_name",
+                    "type": "string"
+                  },
+                  {
+                    "from": "$.traits.last_name",
+                    "name": "last_name",
+                    "pii": true,
+                    "target": "attributes.last_name",
+                    "type": "string"
+                  }
+                ],
+                "entity": "ndjson_track",
+                "events": {
+                  "enabled": true,
+                  "mode": "row",
+                  "name_from": "$.event",
+                  "occurred_at_from": "$.timestamp",
+                  "properties_from": "$.properties"
+                },
+                "identifiers": [
+                  {
+                    "from": "$.userId",
+                    "required": false,
+                    "target": "profile.external_id",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "external_id"
+                  },
+                  {
+                    "from": "$.anonymousId",
+                    "required": false,
+                    "target": "profile.anonymous_id",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "anonymous_id"
+                  },
+                  {
+                    "from": "$.traits.email",
+                    "required": false,
+                    "target": "profile.email",
+                    "transforms": [
+                      "trim",
+                      "lowercase"
+                    ],
+                    "type": "email"
+                  },
+                  {
+                    "from": "$.traits.phone",
+                    "required": false,
+                    "target": "profile.phone",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "phone"
+                  }
+                ],
+                "key": "generic.ndjson_track",
+                "name": "ndjson-segment-track",
+                "provider": "generic",
+                "provider_label": "Generic formats",
+                "required_ids": [],
+                "source_format": "ndjson",
+                "yaml": "dsl_version: 1\nname: ndjson-segment-track\nprovider: generic\n\nsource:\n  format: ndjson\n  ndjson:\n    max_line_bytes: 1048576\n\nprofile:\n  enabled: true\n  identifiers:\n    - type: external_id\n      from: \"$.userId\"\n      transforms: [trim]\n    - type: anonymous_id\n      from: \"$.anonymousId\"\n      transforms: [trim]\n    - type: email\n      from: \"$.traits.email\"\n      transforms: [trim, lowercase]\n    - type: phone\n      from: \"$.traits.phone\"\n      transforms: [trim]\n  attributes:\n    first_name:\n      from: \"$.traits.first_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n    last_name:\n      from: \"$.traits.last_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n  pii_paths: [\"$.traits.email\", \"$.traits.phone\", \"$.traits.first_name\", \"$.traits.last_name\"]\n  on_error: quarantine\n\nevents:\n  enabled: true\n  mode: row\n  name:\n    from: \"$.event\"\n  occurred_at:\n    from: \"$.timestamp\"\n    formats: [\"auto\"]\n  properties:\n    from: \"$.properties\"\n    include: [\"*\"]\n    exclude: []\n  on_error: quarantine\n\ndedupe:\n  mode: source_id\n  from: \"$.messageId\"\n  namespace: \"segment.ndjson\"\n\nchunking:\n  rows_per_batch: 500\n  rows_per_chunk: 5000\n\nerror_handling:\n  on_error: quarantine\n  max_errors: 10000\n  max_error_rate: 0.05\n  quarantine_raw_truncate_bytes: 512\n\nparity:\n  sample_size: 100\n"
+              },
+              {
+                "attributes": [
+                  {
+                    "from": "$.traits.first_name",
+                    "name": "first_name",
+                    "pii": true,
+                    "target": "attributes.first_name",
+                    "type": "string"
+                  },
+                  {
+                    "from": "$.traits.last_name",
+                    "name": "last_name",
+                    "pii": true,
+                    "target": "attributes.last_name",
+                    "type": "string"
+                  }
+                ],
+                "entity": "ndjson_identify",
+                "events": {
+                  "enabled": false,
+                  "mode": null,
+                  "name_from": null,
+                  "occurred_at_from": null,
+                  "properties_from": null
+                },
+                "identifiers": [
+                  {
+                    "from": "$.userId",
+                    "required": false,
+                    "target": "profile.external_id",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "external_id"
+                  },
+                  {
+                    "from": "$.anonymousId",
+                    "required": false,
+                    "target": "profile.anonymous_id",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "anonymous_id"
+                  },
+                  {
+                    "from": "$.traits.email",
+                    "required": false,
+                    "target": "profile.email",
+                    "transforms": [
+                      "trim",
+                      "lowercase"
+                    ],
+                    "type": "email"
+                  },
+                  {
+                    "from": "$.traits.phone",
+                    "required": false,
+                    "target": "profile.phone",
+                    "transforms": [
+                      "trim"
+                    ],
+                    "type": "phone"
+                  }
+                ],
+                "key": "generic.ndjson_identify",
+                "name": "ndjson-segment-identify",
+                "provider": "generic",
+                "provider_label": "Generic formats",
+                "required_ids": [],
+                "source_format": "ndjson",
+                "yaml": "dsl_version: 1\nname: ndjson-segment-identify\nprovider: generic\n\nsource:\n  format: ndjson\n  ndjson:\n    max_line_bytes: 1048576\n\nprofile:\n  enabled: true\n  identifiers:\n    - type: external_id\n      from: \"$.userId\"\n      transforms: [trim]\n    - type: anonymous_id\n      from: \"$.anonymousId\"\n      transforms: [trim]\n    - type: email\n      from: \"$.traits.email\"\n      transforms: [trim, lowercase]\n    - type: phone\n      from: \"$.traits.phone\"\n      transforms: [trim]\n  attributes:\n    first_name:\n      from: \"$.traits.first_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n    last_name:\n      from: \"$.traits.last_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n  pii_paths: [\"$.traits.email\", \"$.traits.phone\", \"$.traits.first_name\", \"$.traits.last_name\"]\n  on_error: quarantine\n\nevents:\n  enabled: false\n\nerror_handling:\n  on_error: quarantine\n  max_errors: 10000\n  max_error_rate: 0.05\n  quarantine_raw_truncate_bytes: 512\n\nparity:\n  sample_size: 100\n"
               }
             ]
           }

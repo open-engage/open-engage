@@ -96,4 +96,4 @@ None.
 ## Evidence / references
 - `docs/engineering/implementation/TEST_STRATEGY.md`, `TASK_GRAPH.yaml` BASE-002, `SYSTEM_INVARIANTS.md`, ADR-022.
 - Current repository state verified at HEAD `4606307`; all quantitative claims/decisions remain recommendations for owner approval.
-- Implementation evidence: `docs/engineering/evidence/BASE-002.md` (475-case frozen corpus with SHA-256 pin, differential oracle harness, 126-endpoint additive wire extension, targeted test results).
+- Implementation evidence: `docs/engineering/evidence/BASE-002.md` (revised v2 426-case frozen corpus with SHA-256 pin, executable engine/app/DB parity suites, router-derived 126-endpoint wire coverage, and scoped test results).

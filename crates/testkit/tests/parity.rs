@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 /// `crates/testkit/fixtures/parity/README.md`). Any addition or edit requires
 /// review and an intentional update to this pin.
 const FROZEN_CORPUS_SHA256: &str =
-    "c38f76928faf0cb88a6ec30497d1fba81b91da66d46fce6d4438562a8b9eb43b";
+    "596d372e6978a3e8003c0f0394bde10cbba1a75f5b18fd231331cb7a44a4ce03";
 
 fn case(id: &str, expected: Value) -> ParityCase {
     ParityCase {
@@ -153,7 +153,7 @@ fn frozen_corpus_is_valid_and_hash_is_pinned() {
     );
     let corpus = frozen_corpus();
     corpus.validate().expect("frozen corpus structurally valid");
-    assert_eq!(corpus.corpus_version, 1);
+    assert_eq!(corpus.corpus_version, 2);
     assert!(!corpus.frozen_at.is_empty());
     assert!(!corpus.cases.is_empty());
 

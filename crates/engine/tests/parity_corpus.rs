@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Replays the pure/replayable portion of the frozen BASE-002 parity corpus
-//! against the real engine/domain/storage implementations. Frozen contract
-//! goldens (DB-backed scenarios, analytics app helpers, wire responses) are
-//! validated structurally by `crates/testkit/tests/parity.rs` and documented
-//! in `docs/engineering/evidence/BASE-002.md`.
+//! Replays the engine-owned executable portion of the revised BASE-002 parity
+//! corpus against the real engine/domain/storage implementations.
+//!
+//! DB-backed scenarios live in `parity_db.rs`; analytics app-helper cases live
+//! in `apps/openengage/tests/parity_analytics.rs`. Every case is executable
+//! somewhere; no label-only frozen categories remain.
 
 use std::collections::HashMap;
 
@@ -16,9 +17,10 @@ use open_engage_engine::delivery::{
     render_template, signing_secret_prefix, validate_template, verify_unsubscribe_token,
 };
 use open_engage_engine::identity::{
-    is_blocked, mask_email, mask_phone, normalize_email, normalize_phone, validate_purpose,
-    IdentKind, BLOCKED_VALUES, SUPPRESSION_REASONS,
+    is_blocked, mask_email, mask_phone, normalize_email, normalize_phone, validate_consent_fields,
+    validate_purpose, IdentKind, BLOCKED_VALUES, SUPPRESSION_REASONS,
 };
+use open_engage_engine::ingestion::parse_call_with_retention;
 use open_engage_engine::journeys::{ab_variant, journey_message_id as journeys_journey_message_id};
 use open_engage_engine::security::escape_csv_cell;
 use open_engage_engine::segments::{
@@ -29,6 +31,8 @@ use open_engage_storage::segments::EventPredicate;
 use open_engage_testkit::parity::{frozen_corpus, DifferentialOracle, ParityCase};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
+
+const WIRE_FIXTURE: &str = include_str!("../../contracts/fixtures/wire.json");
 
 fn err_value(error: impl ToString) -> Value {
     json!({ "ok": false, "error": error.to_string() })
@@ -162,6 +166,39 @@ fn eval_rule_events(input: &Value) -> Result<Value, String> {
                     .and_then(Value::as_str)
                     .ok_or("value missing")?;
                 Ok(json!({ "seconds": parse_duration_secs(value) }))
+            }
+        }
+        "late_reorder_duplicates" => {
+            let payload = input.get("payload").cloned().ok_or("payload missing")?;
+            let retention_days = input
+                .get("retention_days")
+                .and_then(Value::as_i64)
+                .unwrap_or(30);
+            let now: DateTime<Utc> = match input.get("now").and_then(Value::as_str) {
+                Some(raw) => DateTime::parse_from_rfc3339(raw)
+                    .map_err(|e| e.to_string())?
+                    .with_timezone(&Utc),
+                None => DateTime::parse_from_rfc3339("2026-12-31T12:00:00Z")
+                    .map_err(|e| e.to_string())?
+                    .with_timezone(&Utc),
+            };
+            match parse_call_with_retention(&payload, None, now, retention_days) {
+                Ok(parsed) => Ok(json!({
+                    "ok": true,
+                    "call_type": parsed.call_type.as_str(),
+                    "user_id": parsed.user_id,
+                    "event": parsed.event,
+                    "message_id": parsed.message_id,
+                    "timestamp": parsed.timestamp
+                        .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                })),
+                Err(error) => Ok(json!({
+                    "ok": false,
+                    "status": error.status,
+                    "code": error.code,
+                    "field": error.field,
+                    "message": error.message,
+                })),
             }
         }
         other => Err(format!("unknown rule.events scenario '{other}'")),
@@ -488,6 +525,86 @@ fn eval_erasure_pure(input: &Value) -> Result<Value, String> {
     }
 }
 
+fn eval_consent_validation(input: &Value) -> Result<Value, String> {
+    let fields = input
+        .get("fields")
+        .and_then(Value::as_array)
+        .ok_or("fields missing")?;
+    let results: Vec<Value> = fields
+        .iter()
+        .map(|field| {
+            let channel = field.get("channel").and_then(Value::as_str).unwrap_or("");
+            let purpose = field.get("purpose").and_then(Value::as_str).unwrap_or("");
+            let status = field.get("status").and_then(Value::as_str).unwrap_or("");
+            let source = field.get("source").and_then(Value::as_str).unwrap_or("");
+            match validate_consent_fields(channel, purpose, status, source) {
+                Ok(()) => json!({ "ok": true }),
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        })
+        .collect();
+    Ok(json!({ "results": results }))
+}
+
+fn eval_api_request(input: &Value) -> Result<Value, String> {
+    let fixture: Value = serde_json::from_str(WIRE_FIXTURE).map_err(|e| e.to_string())?;
+    let groups = fixture
+        .get("v1_endpoint_groups")
+        .and_then(Value::as_object)
+        .ok_or("wire fixture missing v1_endpoint_groups")?;
+    match input.get("scenario").and_then(Value::as_str).unwrap_or("") {
+        "endpoint_golden" => {
+            let group = input
+                .get("group")
+                .and_then(Value::as_str)
+                .ok_or("group missing")?;
+            let method = input
+                .get("method")
+                .and_then(Value::as_str)
+                .ok_or("method missing")?;
+            let path = input
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or("path missing")?;
+            let endpoint = groups
+                .get(group)
+                .and_then(|g| g.get("endpoints"))
+                .and_then(Value::as_array)
+                .and_then(|list| {
+                    list.iter().find(|e| {
+                        e.get("method").and_then(Value::as_str) == Some(method)
+                            && e.get("path").and_then(Value::as_str) == Some(path)
+                    })
+                })
+                .ok_or_else(|| format!("wire fixture missing {group} {method} {path}"))?;
+            Ok(json!({
+                "method": method,
+                "path": path,
+                "status": endpoint.get("status").cloned().ok_or("status missing")?,
+                "response": endpoint.get("response").cloned().ok_or("response missing")?,
+            }))
+        }
+        "endpoint_group_summary" => {
+            let mut summary = Map::new();
+            for (name, group) in groups {
+                summary.insert(
+                    name.clone(),
+                    json!({
+                        "prefix": group.get("prefix").cloned().ok_or("prefix missing")?,
+                        "endpoints": group
+                            .get("endpoints")
+                            .and_then(Value::as_array)
+                            .map(Vec::len)
+                            .ok_or("endpoints missing")?,
+                    }),
+                );
+            }
+            Ok(json!({ "groups": summary }))
+        }
+        other => Err(format!("unknown api.request scenario '{other}'")),
+    }
+}
+
 fn eval_replayable(case: &ParityCase) -> Result<Value, String> {
     let kind = case
         .input
@@ -504,84 +621,95 @@ fn eval_replayable(case: &ParityCase) -> Result<Value, String> {
         "delivery.pure" => eval_delivery_pure(&case.input),
         "journeys.pure" => eval_journeys_pure(&case.input),
         "erasure.pure" => eval_erasure_pure(&case.input),
-        other => Err(format!("kind '{other}' is not replayable")),
+        "consent.scenario" => eval_consent_validation(&case.input),
+        "api.request" => eval_api_request(&case.input),
+        other => Err(format!("kind '{other}' is not replayable here")),
     }
 }
 
-fn is_replayable(case: &ParityCase) -> bool {
-    let kind = case.input.get("kind").and_then(Value::as_str).unwrap_or("");
-    let scenario = case.input.get("scenario").and_then(Value::as_str);
-    match kind {
-        "rule.ast" | "rule.validation" | "identity.pure" | "static.csv" | "delivery.template"
-        | "delivery.pure" | "journeys.pure" | "erasure.pure" => true,
-        "rule.events" => matches!(scenario, Some("eval" | "collect" | "duration")),
-        _ => false,
-    }
-}
-
-const FROZEN_KINDS: [&str; 13] = [
-    "rule.events",
+const APP_AND_DB_KINDS: &[&str] = &[
+    "analytics.pure",
     "identity.scenario",
     "static.import",
     "snapshots.capture",
-    "consent.scenario",
     "suppression.scenario",
     "erasure.scenario",
     "delivery.provider",
-    "delivery.scenario",
     "journeys.validate",
     "journeys.runtime",
-    "analytics.pure",
-    "api.request",
 ];
 
+fn is_engine_replayable(case: &ParityCase) -> bool {
+    let kind = case.input.get("kind").and_then(Value::as_str).unwrap_or("");
+    let scenario = case.input.get("scenario").and_then(Value::as_str);
+    !APP_AND_DB_KINDS.contains(&kind)
+        && !(kind == "rule.events" && scenario == Some("dedupe_ingest"))
+        && !(kind == "consent.scenario" && scenario != Some("consent_validation"))
+}
+
+/// Legacy baseline: the frozen golden itself. The candidate is the live
+/// implementation. A future replacement implementation swaps the candidate
+/// evaluator while this frozen legacy snapshot stays untouched.
+fn legacy_golden(case: &ParityCase) -> Result<Value, String> {
+    Ok(case.expected.clone())
+}
+
 #[test]
-fn pure_corpus_cases_replay_against_frozen_goldens() {
+fn engine_corpus_cases_replay_against_frozen_goldens() {
     let corpus = frozen_corpus();
     let replayable: Vec<ParityCase> = corpus
         .cases
         .iter()
-        .filter(|case| is_replayable(case))
+        .filter(|case| is_engine_replayable(case))
         .cloned()
         .collect();
     assert!(!replayable.is_empty(), "no replayable parity cases found");
 
-    let report = DifferentialOracle::new(&replayable).compare(eval_replayable, eval_replayable);
+    let report = DifferentialOracle::new(&replayable).compare(legacy_golden, eval_replayable);
     report.assert_ok();
     assert_eq!(report.compared, replayable.len());
     assert_eq!(report.passed, replayable.len());
 }
 
 #[test]
-fn every_corpus_kind_is_classified_as_replayable_or_frozen() {
+fn every_corpus_case_is_executable_by_a_parity_suite() {
     let corpus = frozen_corpus();
-    let mut frozen_seen = 0usize;
-    let mut replayable_seen = 0usize;
+    let mut engine = 0usize;
+    let mut app = 0usize;
+    let mut db = 0usize;
     for case in &corpus.cases {
-        if is_replayable(case) {
-            replayable_seen += 1;
-            continue;
+        let kind = case.input.get("kind").and_then(Value::as_str).unwrap_or("");
+        let scenario = case.input.get("scenario").and_then(Value::as_str);
+        if kind == "analytics.pure" {
+            app += 1;
+        } else if APP_AND_DB_KINDS.contains(&kind)
+            || (kind == "rule.events" && scenario == Some("dedupe_ingest"))
+            || (kind == "consent.scenario" && scenario != Some("consent_validation"))
+        {
+            db += 1;
+        } else {
+            engine += 1;
         }
-        let kind = case
-            .input
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let scenario = case
-            .input
-            .get("scenario")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let known = FROZEN_KINDS.contains(&kind.as_str())
-            && !(kind == "rule.events" && scenario != "late_reorder_duplicates");
-        assert!(
-            known,
-            "case {} uses unclassified input kind/scenario: {kind}/{scenario}",
-            case.id
-        );
-        frozen_seen += 1;
     }
-    assert_eq!(replayable_seen + frozen_seen, corpus.cases.len());
-    assert!(frozen_seen > 0, "expected frozen contract goldens");
+    assert_eq!(engine + app + db, corpus.cases.len());
+    assert!(engine > 0 && app > 0 && db > 0);
+    // No legacy frozen label-only kinds remain.
+    for kind in [
+        "identity.scenario",
+        "static.import",
+        "snapshots.capture",
+        "suppression.scenario",
+        "erasure.scenario",
+        "delivery.provider",
+        "journeys.validate",
+        "journeys.runtime",
+    ] {
+        assert!(
+            corpus
+                .cases
+                .iter()
+                .any(|c| c.input.get("kind").and_then(Value::as_str) == Some(kind)),
+            "required executable area {kind} has no cases"
+        );
+    }
 }

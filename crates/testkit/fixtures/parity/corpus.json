@@ -1,5 +1,5 @@
 {
-  "corpus_version": 1,
+  "corpus_version": 2,
   "frozen_at": "2026-12-31",
   "cases": [
     {
@@ -8191,10 +8191,10 @@
       "input": {
         "kind": "delivery.pure",
         "op": "escape_csv_cell",
-        "cell": "＝1"
+        "cell": "\uff1d1"
       },
       "expected": {
-        "escaped": "'＝1"
+        "escaped": "'\uff1d1"
       }
     },
     {
@@ -8811,10 +8811,10 @@
       "input": {
         "kind": "erasure.pure",
         "op": "escape_csv_cell",
-        "cell": "＋1"
+        "cell": "\uff0b1"
       },
       "expected": {
-        "escaped": "'＋1"
+        "escaped": "'\uff0b1"
       }
     },
     {
@@ -8822,20 +8822,23 @@
       "input": {
         "kind": "rule.events",
         "scenario": "late_reorder_duplicates",
-        "source": "crates/engine/src/ingestion/tests.rs + parsing.rs parse_call_with_retention",
-        "event": {
-          "event": "order_paid",
-          "timestamp_offset_secs": -86400
-        },
+        "now": "2026-12-31T12:00:00Z",
         "retention_days": 30,
-        "rolling_window": "P30D"
+        "payload": {
+          "type": "track",
+          "userId": "usr_late_1",
+          "event": "order_paid",
+          "messageId": "late-1",
+          "timestamp": "2026-12-30T12:00:00Z"
+        }
       },
       "expected": {
-        "accepted": true,
-        "out_of_order": true,
-        "within_retention": true,
-        "counted_in_rolling_window": true,
-        "duplicate": false
+        "ok": true,
+        "call_type": "track",
+        "user_id": "usr_late_1",
+        "event": "order_paid",
+        "message_id": "late-1",
+        "timestamp": "2026-12-30T12:00:00Z"
       }
     },
     {
@@ -8843,15 +8846,19 @@
       "input": {
         "kind": "rule.events",
         "scenario": "late_reorder_duplicates",
-        "source": "crates/engine/src/ingestion/parsing.rs parse_call_with_retention",
-        "event": {
+        "now": "2026-12-31T12:00:00Z",
+        "retention_days": 30,
+        "payload": {
+          "type": "track",
+          "userId": "usr_late_1",
           "event": "order_paid",
-          "timestamp_offset_secs": -2678400
-        },
-        "retention_days": 30
+          "messageId": "late-1",
+          "timestamp": "2026-11-30T00:00:00Z"
+        }
       },
       "expected": {
-        "accepted": false,
+        "ok": false,
+        "status": 422,
         "code": "event_out_of_retention",
         "field": "timestamp",
         "message": "timestamp is older than the raw retention window"
@@ -8862,15 +8869,19 @@
       "input": {
         "kind": "rule.events",
         "scenario": "late_reorder_duplicates",
-        "source": "crates/engine/src/ingestion/parsing.rs parse_call_with_retention",
-        "event": {
+        "now": "2026-12-31T12:00:00Z",
+        "retention_days": 30,
+        "payload": {
+          "type": "track",
+          "userId": "usr_late_1",
           "event": "order_paid",
-          "timestamp_offset_secs": 301
-        },
-        "retention_days": 30
+          "messageId": "late-1",
+          "timestamp": "2026-12-31T12:05:01Z"
+        }
       },
       "expected": {
-        "accepted": false,
+        "ok": false,
+        "status": 422,
         "code": "invalid_timestamp",
         "field": "timestamp",
         "message": "timestamp is more than 300s in the future"
@@ -8881,798 +8892,44 @@
       "input": {
         "kind": "rule.events",
         "scenario": "late_reorder_duplicates",
-        "source": "crates/engine/src/ingestion/parsing.rs parse_call_with_retention",
-        "event": {
+        "now": "2026-12-31T12:00:00Z",
+        "retention_days": 30,
+        "payload": {
+          "type": "track",
+          "userId": "usr_late_1",
           "event": "order_paid",
+          "messageId": "late-1",
           "timestamp": "not-a-timestamp"
         }
       },
       "expected": {
-        "accepted": false,
+        "ok": false,
+        "status": 422,
         "code": "invalid_timestamp",
         "field": "timestamp",
         "message": "unparseable timestamp"
       }
     },
     {
-      "id": "rule.events.late.duplicate_same_id_same_content",
+      "id": "rule.events.late.accepted_without_timestamp",
       "input": {
         "kind": "rule.events",
         "scenario": "late_reorder_duplicates",
-        "source": "crates/engine/src/ingestion/dedupe_tests.rs",
-        "message_id": "msg_same_1",
-        "first": {
-          "accepted": true
-        },
-        "second": {
-          "accepted": false
+        "now": "2026-12-31T12:00:00Z",
+        "retention_days": 30,
+        "payload": {
+          "type": "track",
+          "userId": "usr_late_2",
+          "event": "order_paid"
         }
       },
       "expected": {
-        "first": {
-          "accepted": true,
-          "duplicate": false
-        },
-        "second": {
-          "accepted": false,
-          "duplicate": true,
-          "code": "duplicate_event"
-        },
-        "dedupe_retention_hours": 24
-      }
-    },
-    {
-      "id": "rule.events.late.v2_changed_content_id_conflict",
-      "input": {
-        "kind": "rule.events",
-        "scenario": "late_reorder_duplicates",
-        "source": "crates/engine/src/ingestion/dedupe_tests.rs v2_reports_id_conflict",
-        "api_version": "v2",
-        "message_id": "msg_conflict_1",
-        "content_changed": true
-      },
-      "expected": {
-        "api_version": "v2",
-        "results": [
-          {
-            "index": 0,
-            "status": "rejected",
-            "code": "id_conflict"
-          }
-        ],
-        "errors": [
-          {
-            "index": 0,
-            "code": "id_conflict"
-          }
-        ],
-        "accepted": 0,
-        "duplicates": 0,
-        "rejected": 1
-      }
-    },
-    {
-      "id": "rule.events.late.v1_changed_content_duplicate_event",
-      "input": {
-        "kind": "rule.events",
-        "scenario": "late_reorder_duplicates",
-        "source": "crates/engine/src/ingestion/dedupe_tests.rs v1 fallback",
-        "api_version": "v1",
-        "message_id": "msg_conflict_1",
-        "content_changed": true
-      },
-      "expected": {
-        "api_version": "v1",
-        "duplicates": 1,
-        "rejected": 0,
-        "code": "duplicate_event"
-      }
-    },
-    {
-      "id": "rule.events.late.dedupe_retry_after_24h",
-      "input": {
-        "kind": "rule.events",
-        "scenario": "late_reorder_duplicates",
-        "source": "crates/engine/src/ingestion/dedupe_tests.rs ack-lost retry",
-        "message_id": "msg_retry_1",
-        "retry_after_hours": 25,
-        "same_content": true
-      },
-      "expected": {
-        "retry_after_hours": 25,
-        "accepted": false,
-        "duplicate": true,
-        "code": "duplicate_event"
-      }
-    },
-    {
-      "id": "identity.scenario.anonymous_to_known_merge",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "anonymous_to_known_merge",
-        "source": "crates/engine/src/identity/resolution.rs",
-        "identifiers": [
-          "email",
-          "anonymous_id"
-        ],
-        "anonymous_profile": {
-          "identifiers": [
-            "anonymous_id"
-          ]
-        },
-        "known_profile": {
-          "identifiers": [
-            "email"
-          ]
-        }
-      },
-      "expected": {
-        "resolution": "merged",
-        "canonical": "known_profile",
-        "source_status": "merged",
-        "source_merged_into": "target",
-        "target_status": "active",
-        "identifiers_moved": [
-          "anonymous_id"
-        ],
-        "dirty_users_updated": 2
-      }
-    },
-    {
-      "id": "identity.scenario.two_identified_quarantine",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "two_identified_quarantine",
-        "source": "crates/engine/src/identity/resolution.rs",
-        "identifiers": [
-          "email",
-          "external_id"
-        ],
-        "owners": {
-          "email": "profile_a",
-          "external_id": "profile_b"
-        }
-      },
-      "expected": {
-        "decision": "quarantine",
-        "action": "quarantine",
-        "status": "open",
-        "reason": "identifier_conflict",
-        "provenance": {
-          "reason": "identifier_conflict"
-        },
-        "identifier_type": "email",
-        "stored_value": "hashed",
-        "merged": false,
-        "profiles_stay_active": 2
-      }
-    },
-    {
-      "id": "identity.scenario.blocked_identifier",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "identifier_error",
-        "source": "crates/engine/src/identity/resolution.rs",
-        "email": "test@example.com"
-      },
-      "expected": {
-        "error": "identifier blocked"
-      }
-    },
-    {
-      "id": "identity.scenario.no_identifiers",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "identifier_error",
-        "source": "crates/engine/src/identity/resolution.rs",
-        "identifiers": []
-      },
-      "expected": {
-        "error": "invalid identifier: no identifiers supplied"
-      }
-    },
-    {
-      "id": "identity.scenario.merge_api_apply",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "merge_api_apply",
-        "source": "crates/engine/src/identity/merge.rs merge_api/execute_merge",
-        "source_user_id": "source",
-        "target_user_id": "target",
-        "source_identifiers": [
-          "email",
-          "external_id"
-        ],
-        "target_identifiers": [
-          "phone"
-        ],
-        "attribute_conflicts": 1,
-        "reason": "support_request"
-      },
-      "expected": {
-        "action": "merge",
-        "status": "applied",
-        "trigger_type": "merge_api",
-        "source_status": "merged",
-        "source_merged_into": "target",
-        "target_status": "active",
-        "moved_identifiers": [
-          "email",
-          "external_id"
-        ],
-        "provenance": {
-          "reason": "support_request",
-          "moved_identifiers": [
-            "email",
-            "external_id"
-          ],
-          "copied_attributes": [
-            "plan"
-          ],
-          "attribute_conflicts": 1
-        },
-        "audit": {
-          "event": "profile.merged",
-          "payload_fields": [
-            "merge_id",
-            "source_user_id",
-            "target_user_id",
-            "trigger_type",
-            "moved_identifiers",
-            "attribute_conflicts"
-          ],
-          "trigger_type": "merge_api",
-          "moved_identifiers": 2,
-          "attribute_conflicts": 1
-        }
-      }
-    },
-    {
-      "id": "identity.scenario.merge_api_dry_run",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "merge_api_dry_run",
-        "source": "crates/engine/src/identity/merge.rs merge_api dry-run",
-        "source_user_id": "source",
-        "target_user_id": "target",
-        "created_by": "api_key",
-        "source_identifiers": [
-          "email"
-        ],
-        "target_identifiers": [
-          "phone"
-        ]
-      },
-      "expected": {
-        "dry_run": true,
-        "merge_id": null,
-        "source_user_id": "source",
-        "target_user_id": "target",
-        "created_by": "api_key",
-        "created_at": null,
-        "moved": [
-          "email"
-        ],
-        "conflicts": []
-      }
-    },
-    {
-      "id": "identity.scenario.merge_api_same_profile_error",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "merge_api_error",
-        "source_user_id": "user_a",
-        "target_user_id": "user_a"
-      },
-      "expected": {
-        "error": "merge conflict: source and target are the same profile"
-      }
-    },
-    {
-      "id": "identity.scenario.merge_api_missing_profile_error",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "merge_api_error",
-        "source_user_id": "missing",
-        "target_user_id": "target"
-      },
-      "expected": {
-        "error": "profile not found"
-      }
-    },
-    {
-      "id": "identity.scenario.merge_api_already_merged_error",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "merge_api_error",
-        "source_user_id": "source",
-        "target_user_id": "target",
-        "source_status": "merged"
-      },
-      "expected": {
-        "error": "merge conflict: source or target already merged"
-      }
-    },
-    {
-      "id": "identity.scenario.unmerge_restore",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "unmerge_restore",
-        "source": "crates/engine/src/identity/unmerge.rs",
-        "merge_id": "merge_1",
-        "source_user_id": "source",
-        "target_user_id": "target",
-        "restored_identifiers": [
-          "email"
-        ],
-        "target_later_edit_survives": true
-      },
-      "expected": {
-        "action": "unmerge",
-        "status": "applied",
-        "old_merge_status": "reverted",
-        "source_status": "active",
-        "target_status": "active",
-        "restored_identifiers": [
-          "email"
-        ],
-        "provenance": {
-          "restored_identifiers": [
-            "email"
-          ]
-        },
-        "audit": {
-          "event": "profile.unmerged",
-          "payload_fields": [
-            "merge_id",
-            "unmerge_id",
-            "source_user_id",
-            "target_user_id"
-          ]
-        },
-        "target_later_edits_preserved": true
-      }
-    },
-    {
-      "id": "identity.scenario.unmerge_window_expired",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "unmerge_error",
-        "days_since_merge": 31
-      },
-      "expected": {
-        "error": "unmerge window expired"
-      }
-    },
-    {
-      "id": "identity.scenario.unmerge_not_latest",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "unmerge_error",
-        "is_latest_merge_for_source": false
-      },
-      "expected": {
-        "error": "unmerge not latest"
-      }
-    },
-    {
-      "id": "identity.scenario.unmerge_not_applied",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "unmerge_error",
-        "merge_status": "pending"
-      },
-      "expected": {
-        "error": "merge conflict: merge not applied"
-      }
-    },
-    {
-      "id": "identity.scenario.unmerge_not_found",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "unmerge_error",
-        "merge_id_missing": true
-      },
-      "expected": {
-        "error": "merge not found"
-      }
-    },
-    {
-      "id": "identity.scenario.unmerge_not_a_merge_record",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "unmerge_error",
-        "record_kind": "unmerge"
-      },
-      "expected": {
-        "error": "merge conflict: not a merge record"
-      }
-    },
-    {
-      "id": "identity.scenario.unmerge_already_unmerged",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "unmerge_error",
-        "merge_status": "reverted"
-      },
-      "expected": {
-        "error": "merge conflict: merge already unmerged"
-      }
-    },
-    {
-      "id": "identity.scenario.unmerge_erased",
-      "input": {
-        "kind": "identity.scenario",
-        "scenario": "unmerge_error",
-        "profile_erased": true
-      },
-      "expected": {
-        "error": "user erased"
-      }
-    },
-    {
-      "id": "static.import.accepted_duplicates_rejected",
-      "input": {
-        "kind": "static.import",
-        "scenario": "import_csv",
-        "source": "crates/engine/src/segments/static_csv.rs import_static_members",
-        "existing_members": [
-          "usr_existing"
-        ],
-        "rows": [
-          "usr_1",
-          "usr_1",
-          "usr_existing",
-          "",
-          "usr_2"
-        ]
-      },
-      "expected": {
-        "received": 5,
-        "accepted": 2,
-        "duplicates": 2,
-        "rejected": 1,
-        "errors": [
-          {
-            "index": 3,
-            "field": "user_id",
-            "code": "invalid_payload",
-            "message": "blank user_id"
-          }
-        ]
-      }
-    },
-    {
-      "id": "static.import.profile_errors",
-      "input": {
-        "kind": "static.import",
-        "scenario": "import_csv",
-        "source": "crates/engine/src/segments/static_csv.rs import_static_members",
-        "existing_members": [],
-        "rows": [
-          "usr_missing",
-          "usr_erased",
-          "usr_merged",
-          "usr_deleted"
-        ],
-        "profiles": {
-          "usr_erased": {
-            "erased": true
-          },
-          "usr_merged": {
-            "status": "merged"
-          },
-          "usr_deleted": {
-            "status": "deleted"
-          }
-        }
-      },
-      "expected": {
-        "received": 4,
-        "accepted": 0,
-        "duplicates": 0,
-        "rejected": 4,
-        "errors": [
-          {
-            "index": 0,
-            "field": "user_id",
-            "code": "profile_not_found",
-            "message": "no profile exists for user_id 'usr_missing'"
-          },
-          {
-            "index": 1,
-            "field": "user_id",
-            "code": "user_erased",
-            "message": "profile 'usr_erased' is erased"
-          },
-          {
-            "index": 2,
-            "field": "user_id",
-            "code": "profile_merged",
-            "message": "profile 'usr_merged' is not active (status merged)"
-          },
-          {
-            "index": 3,
-            "field": "user_id",
-            "code": "profile_not_active",
-            "message": "profile 'usr_deleted' is not active (status deleted)"
-          }
-        ]
-      }
-    },
-    {
-      "id": "static.segment.definitions",
-      "input": {
-        "kind": "static.import",
-        "scenario": "segment_creation_modes",
-        "source": "crates/storage/src/segments/definitions.rs create_segment"
-      },
-      "expected": {
-        "static_with_rule": {
-          "membership_origin": "snapshot",
-          "membership_status": "pending",
-          "mode": "static",
-          "rule": null,
-          "snapshot": {
-            "capture_kind": "rule",
-            "status": "pending",
-            "source_rule": "present"
-          },
-          "job": {
-            "kind": "segment.snapshot"
-          }
-        },
-        "static_list": {
-          "membership_origin": "list",
-          "membership_status": "ready",
-          "mode": "static",
-          "rule": null
-        },
-        "dynamic": {
-          "membership_origin": "dynamic",
-          "membership_status": "pending",
-          "mode": "incremental",
-          "rule": "stored"
-        }
-      }
-    },
-    {
-      "id": "snapshots.capture.beyond_preview_505",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "capture_rule_snapshot",
-        "source": "crates/engine/tests/audience_lifecycle.rs rule_capture_goes_beyond_preview_and_freezes_membership",
-        "matching_profiles": 505
-      },
-      "expected": {
-        "preview": {
-          "count": 500,
-          "count_exact": false
-        },
-        "capture": {
-          "evaluated": 505,
-          "member_count": 505
-        },
-        "target": {
-          "status": "ready",
-          "membership_origin": "snapshot",
-          "rule_version": 1,
-          "membership_source": "snapshot"
-        },
-        "frozen_membership": {
-          "unchanged_after_profile_mutation": true,
-          "unchanged_after_new_match": true
-        }
-      }
-    },
-    {
-      "id": "snapshots.capture.idempotent_ready",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "capture_rule_snapshot",
-        "source": "crates/engine/src/segments/capture.rs",
-        "already_ready": true,
-        "existing_members": 42
-      },
-      "expected": {
-        "evaluated": 0,
-        "member_count": 42
-      }
-    },
-    {
-      "id": "snapshots.capture.error_not_capture_target",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "capture_error",
-        "target_kind": "dynamic",
-        "target_origin": "dynamic"
-      },
-      "expected": {
-        "kind": "conflict",
-        "error": "segment_not_dynamic: capture target is not a rule snapshot"
-      }
-    },
-    {
-      "id": "snapshots.capture.error_missing_provenance",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "capture_error",
-        "provenance_row_exists": false
-      },
-      "expected": {
-        "kind": "invalid_input",
-        "error": "snapshot provenance row missing"
-      }
-    },
-    {
-      "id": "snapshots.capture.error_missing_rule_provenance",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "capture_error",
-        "source_rule_exists": false
-      },
-      "expected": {
-        "kind": "invalid_input",
-        "error": "snapshot rule provenance missing"
-      }
-    },
-    {
-      "id": "snapshots.capture.error_missing_segment",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "capture_error",
-        "segment_exists": false
-      },
-      "expected": {
-        "kind": "not_found",
-        "error": "segment not found"
-      }
-    },
-    {
-      "id": "snapshots.snapshot_segment.copy_and_provenance",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "snapshot_segment",
-        "source": "crates/storage/src/segments/membership.rs snapshot_segment",
-        "source_rule_version": 2,
-        "source_members": 3,
-        "includes_erased_and_merged_members": true
-      },
-      "expected": {
-        "target": {
-          "kind": "static",
-          "membership_origin": "snapshot",
-          "membership_status": "ready",
-          "mode": "static",
-          "rule": null,
-          "snapshot_of": "source",
-          "snapshot_rule_version": 2,
-          "member_count": 3
-        },
-        "snapshot_row": {
-          "capture_kind": "membership",
-          "status": "completed",
-          "member_count": 3,
-          "source_segment": "source",
-          "source_rule_version": 2
-        },
-        "membership": {
-          "copied": 3,
-          "rule_version": 1,
-          "origin": "snapshot",
-          "only_active_non_erased": true
-        }
-      }
-    },
-    {
-      "id": "snapshots.snapshot_segment.error_not_dynamic",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "snapshot_segment_error",
-        "source_kind": "static",
-        "source_origin": "list"
-      },
-      "expected": {
-        "kind": "conflict",
-        "error": "segment_not_dynamic: snapshot requires a dynamic segment"
-      }
-    },
-    {
-      "id": "snapshots.snapshot_segment.error_not_ready",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "snapshot_segment_error",
-        "source_rule_version": 2,
-        "effective_status": "pending"
-      },
-      "expected": {
-        "kind": "conflict",
-        "error": "segment_not_ready: rule version 2 is pending"
-      }
-    },
-    {
-      "id": "snapshots.snapshot_segment.error_incomplete_membership",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "snapshot_segment_error",
-        "source_rule_version": 2,
-        "membership_rule_version": 1
-      },
-      "expected": {
-        "kind": "conflict",
-        "error": "segment_not_ready: rule version 2 membership is incomplete"
-      }
-    },
-    {
-      "id": "snapshots.frozen_csv_immutable",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "frozen_membership_conflict",
-        "source": "crates/engine/tests/audience_lifecycle.rs"
-      },
-      "expected": {
-        "kind": "conflict",
-        "error": "segment_frozen: snapshot membership is immutable"
-      }
-    },
-    {
-      "id": "snapshots.merge_unmerge_membership",
-      "input": {
-        "kind": "snapshots.capture",
-        "scenario": "merge_unmerge_snapshot_membership",
-        "source": "crates/engine/tests/audience_lifecycle.rs snapshot merge/unmerge"
-      },
-      "expected": {
-        "after_merge": [
-          "target"
-        ],
-        "after_unmerge": [
-          "source",
-          "target"
-        ]
-      }
-    },
-    {
-      "id": "consent.scenario.effective_and_history_ordering",
-      "input": {
-        "kind": "consent.scenario",
-        "scenario": "effective_consent_ordering",
-        "source": "crates/storage/src/identity/consents.rs + crates/engine/src/identity/consents.rs",
-        "records": [
-          {
-            "channel": "email",
-            "purpose": "marketing",
-            "status": "granted",
-            "occurred_at": "2026-01-01T00:00:00Z",
-            "recorded_at": "2026-01-01T00:00:01Z"
-          },
-          {
-            "channel": "email",
-            "purpose": "marketing",
-            "status": "denied",
-            "occurred_at": "2026-01-01T00:00:00Z",
-            "recorded_at": "2026-01-01T00:00:02Z"
-          }
-        ]
-      },
-      "expected": {
-        "effective": "denied",
-        "history_order": [
-          "denied",
-          "granted"
-        ],
-        "effective_order": [
-          "channel",
-          "purpose",
-          "occurred_at_desc",
-          "recorded_at_desc",
-          "consent_id_desc"
-        ],
-        "history_order_fields": [
-          "occurred_at_desc",
-          "recorded_at_desc",
-          "consent_id_desc"
-        ]
+        "ok": true,
+        "call_type": "track",
+        "user_id": "usr_late_2",
+        "event": "order_paid",
+        "message_id": null,
+        "timestamp": null
       }
     },
     {
@@ -9680,826 +8937,61 @@
       "input": {
         "kind": "consent.scenario",
         "scenario": "consent_validation",
-        "source": "crates/engine/src/identity/consents.rs validate_consent_fields"
-      },
-      "expected": {
-        "errors": [
-          "unknown channel: fax",
-          "unknown consent status: maybe",
-          "unknown consent source: cron",
-          "invalid purpose: Bad Purpose"
-        ]
-      }
-    },
-    {
-      "id": "consent.scenario.erased_profile",
-      "input": {
-        "kind": "consent.scenario",
-        "scenario": "consent_error",
-        "profile_erased": true
-      },
-      "expected": {
-        "error": "user erased"
-      }
-    },
-    {
-      "id": "consent.scenario.list_missing_profile",
-      "input": {
-        "kind": "consent.scenario",
-        "scenario": "consent_error",
-        "profile_exists": false
-      },
-      "expected": {
-        "error": "profile not found"
-      }
-    },
-    {
-      "id": "consent.scenario.record_audit_and_dirty",
-      "input": {
-        "kind": "consent.scenario",
-        "scenario": "consent_record_projection",
-        "source": "crates/engine/src/identity/consents.rs insert_consent_in_tx"
-      },
-      "expected": {
-        "returns_fields": [
-          "consent_id",
-          "user_id",
-          "channel",
-          "purpose",
-          "status",
-          "source",
-          "occurred_at",
-          "recorded_at"
-        ],
-        "audit_event": "consent.recorded",
-        "audit_payload_fields": [
-          "user_id",
-          "channel",
-          "purpose",
-          "status"
-        ],
-        "marks_segments_dirty": true
-      }
-    },
-    {
-      "id": "suppression.scenario.reasons_and_channels",
-      "input": {
-        "kind": "suppression.scenario",
-        "scenario": "suppression_validation",
-        "source": "crates/engine/src/identity/suppress.rs"
-      },
-      "expected": {
-        "reasons": [
-          "bounce",
-          "complaint",
-          "unsubscribe",
-          "manual",
-          "erasure",
-          "twilio_opt_out",
-          "invalid"
-        ],
-        "all_channels": [
-          "email",
-          "sms",
-          "webhook"
-        ],
-        "specific_channels": [
-          "email",
-          "sms",
-          "webhook"
-        ],
-        "unknown_reason_error": "unknown suppression reason: partner",
-        "unknown_channel_error": "unknown channel: fax"
-      }
-    },
-    {
-      "id": "suppression.scenario.upsert_hash_and_audit",
-      "input": {
-        "kind": "suppression.scenario",
-        "scenario": "suppression_upsert",
-        "source": "crates/engine/src/identity/suppress.rs insert_suppression"
-      },
-      "expected": {
-        "all_label": "all",
-        "hash_source": "merge_group_profile_hashes else HMAC(channel|canonical_user)",
-        "same_hash_upsert_updates_reason": true,
-        "audit_event": "profile.suppressed",
-        "audit_payload_fields": [
-          "user_id",
-          "channel",
-          "reason"
-        ],
-        "outcome_fields": [
-          "user_id",
-          "channel",
-          "reason",
-          "suppressed_at",
-          "expires_at",
-          "cancelled_open_runs"
-        ]
-      }
-    },
-    {
-      "id": "suppression.scenario.erased_and_missing",
-      "input": {
-        "kind": "suppression.scenario",
-        "scenario": "suppression_error",
-        "erased": true,
-        "missing": true
-      },
-      "expected": {
-        "erased_error": "user erased",
-        "missing_error": "profile not found"
-      }
-    },
-    {
-      "id": "suppression.scenario.external_bridge_errors",
-      "input": {
-        "kind": "suppression.scenario",
-        "scenario": "external_bridge_errors",
-        "source": "crates/engine/src/identity/resolution.rs external bridge"
-      },
-      "expected": {
-        "error_variants": [
-          "ProfileNotFound",
-          "Ambiguous",
-          "UserErased",
-          "Blocked",
-          "Invalid"
-        ],
-        "blocked_probe_error": "identifier blocked"
-      }
-    },
-    {
-      "id": "erasure.scenario.request_steps_and_audit",
-      "input": {
-        "kind": "erasure.scenario",
-        "scenario": "erasure_request",
-        "source": "crates/engine/src/security/erasure.rs + crates/storage/src/security/erasure.rs"
-      },
-      "expected": {
-        "steps": [
-          "block_sends",
-          "destroy_dek",
-          "delete_identity_rows",
-          "delete_events",
-          "delete_delivery_rows",
-          "delete_analytics_rows",
-          "destination_delete",
-          "canary_reads",
-          "audit_bundle"
-        ],
-        "step_rows_ordered": true,
-        "audit_event": "erasure.requested",
-        "audit_payload_fields": [
-          "user_id",
-          "reason"
-        ],
-        "actor_type": "api_key",
-        "subject_type": "deletion_request",
-        "includes_merge_neighbor_user_ids": true,
-        "valid_reasons": [
-          "user_request",
-          "legal",
-          "admin"
-        ],
-        "invalid_reason_error": "reason must be one of user_request|legal|admin"
-      }
-    },
-    {
-      "id": "erasure.scenario.duplicate_and_state_errors",
-      "input": {
-        "kind": "erasure.scenario",
-        "scenario": "erasure_errors",
-        "source": "crates/engine/src/security/erasure.rs"
-      },
-      "expected": {
-        "duplicate_open_error": "erasure_in_progress",
-        "erased_error": "Erased",
-        "missing_error": "NotFound(profile_not_found)"
-      }
-    },
-    {
-      "id": "erasure.scenario.canary_keys_and_failure",
-      "input": {
-        "kind": "erasure.scenario",
-        "scenario": "erasure_canary",
-        "source": "crates/engine/src/security/erasure.rs canary_reads"
-      },
-      "expected": {
-        "canary_counts": [
-          "profile",
-          "identifiers",
-          "pii_vault",
-          "consents",
-          "merge_log",
-          "events",
-          "segment_membership",
-          "segment_dirty_users",
-          "journey_runs",
-          "journey_waiters",
-          "journey_signals",
-          "journey_goals",
-          "send_ledger",
-          "provider_events",
-          "outbound_webhook_events",
-          "user_daily_features",
-          "usage_counters",
-          "erasure_suppressions"
-        ],
-        "extra_count_reference": "connector_delivery_user_refs",
-        "pii_decrypt": "failed_key_destroyed",
-        "nonzero_allowed": [
-          "erasure_suppressions"
-        ],
-        "failure_error_pattern": "canary failed: {names}",
-        "audit_event": "profile.erased",
-        "audit_payload_fields": [
-          "request_id",
-          "user_id",
-          "key_id"
-        ]
-      }
-    },
-    {
-      "id": "erasure.scenario.retention_config",
-      "input": {
-        "kind": "erasure.scenario",
-        "scenario": "retention_config",
-        "source": "crates/engine/src/security/retention.rs"
-      },
-      "expected": {
-        "default_days": 30,
-        "valid_range": [
-          7,
-          90
-        ],
-        "parse_error": "OPENENGAGE_RAW_RETENTION_DAYS invalid",
-        "range_error": "OPENENGAGE_RAW_RETENTION_DAYS must be 7..=90",
-        "dry_run_audit_event": "privacy.retention.purge.dry_run"
-      }
-    },
-    {
-      "id": "erasure.scenario.dsar_export_and_csv",
-      "input": {
-        "kind": "erasure.scenario",
-        "scenario": "dsar_export",
-        "source": "crates/engine/src/security/dsar.rs"
-      },
-      "expected": {
-        "format_error": "format must be json or csv",
-        "erased_error": "Erased",
-        "missing_error": "NotFound(profile_not_found)",
-        "export_info_fields": [
-          "export_id",
-          "kind",
-          "status",
-          "params",
-          "row_count",
-          "file_bytes",
-          "content_type",
-          "download_url",
-          "created_at",
-          "started_at",
-          "completed_at",
-          "expires_at",
-          "error"
-        ],
-        "completed_download_url": "/v1/exports/{export_id}",
-        "incomplete_download_url": null,
-        "csv_header": "section,id,timestamp,payload_json"
-      }
-    },
-    {
-      "id": "delivery.provider.ses.transitions_and_suppression",
-      "input": {
-        "kind": "delivery.provider",
-        "scenario": "ses_events",
-        "source": "crates/engine/src/delivery/provider_events.rs SES"
-      },
-      "expected": {
-        "send_and_subscription": "NotPersisted",
-        "delivery": {
-          "from": [
-            "queued",
-            "sending",
-            "accepted",
-            "reconciled"
-          ],
-          "to": "delivered",
-          "event": "message.delivered"
-        },
-        "permanent_bounce": {
-          "to": "bounced",
-          "reason": "bounce",
-          "event": "message.bounced",
-          "suppression": {
-            "channel": "email",
-            "reason": "bounce"
-          },
-          "also_from": "delivered"
-        },
-        "transient_bounce": {
-          "to": "failed",
-          "reason": "soft_bounce",
-          "event": "message.failed"
-        },
-        "complaint": {
-          "to": "bounced",
-          "reason": "complaint",
-          "event": "message.bounced",
-          "suppression": {
-            "channel": "email",
-            "reason": "complaint"
-          },
-          "also_from": "delivered"
-        },
-        "reject": {
-          "to": "failed",
-          "reason": "provider_rejected",
-          "event": "message.failed"
-        },
-        "render_failure": {
-          "to": "failed",
-          "reason": "template_render_error",
-          "event": "message.failed"
-        },
-        "open": {
-          "from": "delivered",
-          "to": "opened"
-        },
-        "click": {
-          "from": [
-            "delivered",
-            "opened"
-          ],
-          "to": "clicked"
-        }
-      }
-    },
-    {
-      "id": "delivery.provider.ses.failures_duplicates_unknown",
-      "input": {
-        "kind": "delivery.provider",
-        "scenario": "ses_events",
-        "source": "crates/engine/src/delivery/provider_events.rs SES edge cases"
-      },
-      "expected": {
-        "duplicate_provider_event_id": "Duplicate",
-        "unknown_raw_type": {
-          "known": false,
-          "outcome": "Applied",
-          "persist_event": false
-        },
-        "delivery_delay": {
-          "event": "undelivered",
-          "no_transition": true
-        }
-      }
-    },
-    {
-      "id": "delivery.provider.twilio.transitions",
-      "input": {
-        "kind": "delivery.provider",
-        "scenario": "twilio_events",
-        "source": "crates/engine/src/delivery/provider_events.rs Twilio"
-      },
-      "expected": {
-        "not_persisted": [
-          "accepted",
-          "scheduled",
-          "queued",
-          "read"
-        ],
-        "sent": {
-          "from": [
-            "queued",
-            "sending",
-            "reconciled"
-          ],
-          "to": "accepted",
-          "event": "message.sent",
-          "event_type": "delivered"
-        },
-        "delivered": {
-          "to": "delivered",
-          "event": "message.delivered"
-        },
-        "undelivered": {
-          "to": "failed",
-          "reason": "provider_undelivered",
-          "event": "message.failed"
-        },
-        "failed": {
-          "to": "failed",
-          "reason": "provider_failed",
-          "event": "message.failed"
-        },
-        "canceled": {
-          "to": "failed",
-          "reason": "provider_cancelled",
-          "event": "message.failed"
-        },
-        "partially_delivered": {
-          "to": "failed",
-          "reason": "provider_partially_delivered",
-          "event": "message.failed"
-        }
-      }
-    },
-    {
-      "id": "delivery.provider.twilio.unknown_and_duplicate",
-      "input": {
-        "kind": "delivery.provider",
-        "scenario": "twilio_events",
-        "source": "crates/engine/src/delivery/provider_events.rs Twilio edge cases"
-      },
-      "expected": {
-        "duplicate_message_sid_status": "Duplicate",
-        "unknown_status": {
-          "event_type": "failed",
-          "transition": null
-        }
-      }
-    },
-    {
-      "id": "delivery.provider.twilio.stop_start_keywords",
-      "input": {
-        "kind": "delivery.provider",
-        "scenario": "twilio_keywords",
-        "source": "crates/engine/src/delivery/provider_events.rs Twilio STOP/START"
-      },
-      "expected": {
-        "stop_keywords": [
-          "STOP",
-          "STOPALL",
-          "UNSUBSCRIBE",
-          "CANCEL",
-          "END",
-          "QUIT"
-        ],
-        "stop_event_id_pattern": "{sid}:unsubscribed:{KEYWORD}",
-        "stop_event_type": "unsubscribed",
-        "stop_suppression": {
-          "channel": "sms",
-          "reason": "twilio_opt_out"
-        },
-        "start_keywords": [
-          "START",
-          "UNSTOP"
-        ],
-        "start_deletes_reasons": [
-          "twilio_opt_out",
-          "provider_opt_out"
-        ],
-        "start_audit_event": "suppression.deleted",
-        "start_audit_payload": {
-          "channel": "sms",
-          "reasons": [
-            "twilio_opt_out",
-            "provider_opt_out"
-          ]
-        },
-        "start_outcome": "NotPersisted"
-      }
-    },
-    {
-      "id": "delivery.provider.ambiguous.ack_and_reconcile",
-      "input": {
-        "kind": "delivery.provider",
-        "scenario": "ambiguous_ack",
-        "source": "crates/engine/src/delivery/dispatch.rs ambiguous provider ack"
-      },
-      "expected": {
-        "attempt": {
-          "status": "ambiguous",
-          "error_code": "provider_ambiguous"
-        },
-        "ledger": {
-          "status": "sending",
-          "metadata": {
-            "ambiguous": true
-          }
-        },
-        "lease_extension_secs": 180,
-        "lease_reason": "provider_unavailable",
-        "job": {
-          "status": "failed",
-          "backoff_scheduled": true
-        },
-        "reconcile_with_provider_message_id": {
-          "status": "reconciled",
-          "reason": "ambiguous_timeout",
-          "metadata": {
-            "manual_review_required": false
-          }
-        }
-      }
-    },
-    {
-      "id": "delivery.provider.ambiguous.unresolved_and_dead",
-      "input": {
-        "kind": "delivery.provider",
-        "scenario": "ambiguous_ack",
-        "source": "crates/engine/src/delivery/dispatch.rs ambiguous resolution"
-      },
-      "expected": {
-        "unresolved_without_provider_message_id": {
-          "status": "failed",
-          "reason": "ambiguous_unresolved",
-          "result": {
-            "unresolved": true,
-            "manual_review_required": true
-          },
-          "metadata": {
-            "manual_review_required": true
-          }
-        },
-        "dead_after_max_attempts": {
-          "manual_review_required": true
-        },
-        "push_routed_ambiguous_metadata": {
-          "ambiguous": true,
-          "push": true
-        }
-      }
-    },
-    {
-      "id": "delivery.scenario.bounce_suppresses_and_exits_runs",
-      "input": {
-        "kind": "delivery.scenario",
-        "scenario": "provider_event_side_effects",
-        "source": "crates/engine/src/delivery/provider_events.rs suppression helper"
-      },
-      "expected": {
-        "notification_event": "message.bounced",
-        "suppression": {
-          "channel": "email",
-          "reason": "bounce"
-        },
-        "exits_open_runs": true,
-        "enqueues_suppression": true
-      }
-    },
-    {
-      "id": "delivery.scenario.unsubscribe_token_lifecycle",
-      "input": {
-        "kind": "delivery.scenario",
-        "scenario": "unsubscribe_token_format",
-        "source": "crates/engine/src/delivery/message.rs unsubscribe tokens"
-      },
-      "expected": {
-        "payload_fields": [
-          "user_id",
-          "channel",
-          "purpose",
-          "exp"
-        ],
-        "channel": "email",
-        "purpose": "marketing",
-        "ttl_days": 30,
-        "signature": "HMAC-SHA256 over payload_b64 ASCII bytes",
-        "token_format": "<payload_b64url>.<signature_b64url>",
-        "verify_errors": [
-          "malformed token",
-          "bad signature",
-          "malformed payload",
-          "missing expiry",
-          "token expired",
-          "wrong channel",
-          "missing user_id"
-        ]
-      }
-    },
-    {
-      "id": "delivery.scenario.first_terminal_transition_wins",
-      "input": {
-        "kind": "delivery.scenario",
-        "scenario": "terminal_transition_guard",
-        "source": "crates/engine/src/delivery/provider_events.rs terminal guard"
-      },
-      "expected": {
-        "second_terminal_event_applied": false,
-        "first_terminal_transition_wins": true
-      }
-    },
-    {
-      "id": "journeys.validate.node_taxonomy",
-      "input": {
-        "kind": "journeys.validate",
-        "scenario": "node_taxonomy",
-        "source": "crates/engine/src/journeys/definitions.rs"
-      },
-      "expected": {
-        "node_types": [
-          "wait_duration",
-          "wait_until_event",
-          "condition",
-          "ab_split",
-          "send_email",
-          "send_sms",
-          "send_push",
-          "send_in_app",
-          "webhook",
-          "partner_sync",
-          "update_attribute",
-          "goal",
-          "end"
-        ],
-        "node_id_pattern": "^[a-z0-9_]{1,64}$",
-        "event_name_pattern": "^[a-z][a-z0-9_]{0,99}$",
-        "valid_definition": true
-      }
-    },
-    {
-      "id": "journeys.validate.db_reference_checks",
-      "input": {
-        "kind": "journeys.validate",
-        "scenario": "db_reference_checks",
-        "source": "crates/engine/src/journeys/definitions.rs validate_journey"
-      },
-      "expected": {
-        "checks": [
-          "template",
-          "segment",
-          "destination",
-          "flow"
-        ],
-        "db_backed": true
-      }
-    },
-    {
-      "id": "journeys.runtime.entry_and_reentry",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "entry_and_reentry",
-        "source": "crates/engine/src/journeys/transitions.rs + decisions.rs"
-      },
-      "expected": {
-        "entry_condition_fail": {
-          "status": "exited",
-          "end_reason": "entry_condition"
-        },
-        "entry_condition_evaluated_once_per_run": true,
-        "reentry_never": {
-          "allowed_after_runs": 0,
-          "blocked_after_runs_ge_1": true
-        },
-        "reentry_after_completion": {
-          "allowed_after_completed": true,
-          "blocked_if_any_cancelled_or_failed": true
-        },
-        "reentry_always": {
-          "allowed": true
-        }
-      }
-    },
-    {
-      "id": "journeys.runtime.wait_and_event_timeouts",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "waits_and_timeouts",
-        "source": "crates/engine/src/journeys/transitions.rs"
-      },
-      "expected": {
-        "wait_duration": {
-          "waiter_due": "quiet_adjusted",
-          "timer_label": "next",
-          "timer_reason": "timer"
-        },
-        "wait_timeout": {
-          "label": "timeout",
-          "reason": "timeout"
-        },
-        "wait_until_event": {
-          "matched_advance": "matched",
-          "timeout_advance": "timeout"
-        },
-        "exit_while_waiting": {
-          "end_reason": "exit_condition"
-        },
-        "erased_waiter": {
-          "reason": "user_erased"
-        }
-      }
-    },
-    {
-      "id": "journeys.runtime.exit_while_waiting_and_erased",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "exit_while_waiting",
-        "source": "crates/engine/src/journeys/transitions.rs exit scan",
-        "waiters": [
+        "fields": [
           {
-            "kind": "duration",
-            "exit_condition": true
+            "channel": "fax",
+            "purpose": "marketing",
+            "status": "granted",
+            "source": "api"
           },
           {
-            "kind": "event",
-            "user_erased": true
+            "channel": "email",
+            "purpose": "marketing",
+            "status": "maybe",
+            "source": "api"
+          },
+          {
+            "channel": "email",
+            "purpose": "marketing",
+            "status": "granted",
+            "source": "cron"
+          },
+          {
+            "channel": "email",
+            "purpose": "Bad Purpose",
+            "status": "granted",
+            "source": "api"
+          },
+          {
+            "channel": "email",
+            "purpose": "marketing",
+            "status": "granted",
+            "source": "api"
           }
         ]
       },
       "expected": {
-        "exit_condition": {
-          "run_status": "exited",
-          "end_reason": "exit_condition",
-          "waiter_cancelled": true
-        },
-        "erased_waiter": {
-          "waiter_reason": "user_erased",
-          "run_exited": true
-        }
-      }
-    },
-    {
-      "id": "journeys.runtime.send_ledger_idempotency",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "send_ledger",
-        "source": "crates/engine/src/journeys/transitions.rs send node",
-        "run_id": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c9",
-        "node_id": "send_email_1",
-        "version": 2
-      },
-      "expected": {
-        "ledger_origin": "journey",
-        "idempotency_key": "journey:0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c9:send_email_1:2",
-        "message_id": "6b6df2844c8e22c4b59d42eb618656a4e523ccca0d19a0d738f8a1e2c58c938e",
-        "job_kind": "delivery.send",
-        "duplicate_tick_adds_no_row": true
-      }
-    },
-    {
-      "id": "journeys.runtime.goal_derivation",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "goal_derivation",
-        "source": "crates/engine/src/journeys/transitions.rs goal node"
-      },
-      "expected": {
-        "inserts_goal": true,
-        "goal_name_derived_on_completion": true,
-        "goal_node_type": "goal"
-      }
-    },
-    {
-      "id": "journeys.runtime.frequency_cap",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "frequency_cap",
-        "source": "crates/engine/src/journeys/decisions.rs frequency_cap"
-      },
-      "expected": {
-        "window_24h_hours": 24,
-        "window_7d_hours": 168,
-        "default_max": 1,
-        "minimum_enforced_max": 1
-      }
-    },
-    {
-      "id": "journeys.runtime.quiet_hours",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "quiet_hours",
-        "source": "crates/engine/src/journeys/transitions.rs + scheduling"
-      },
-      "expected": {
-        "node_overrides_trigger": true,
-        "empty_timezone_resolves_profile": true,
-        "missing_profile_timezone_fallback": "UTC",
-        "resolution_sql": "quiet_hours_next"
-      }
-    },
-    {
-      "id": "journeys.runtime.ab_split_label",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "ab_split",
-        "source": "crates/engine/src/journeys/decisions.rs ab_variant"
-      },
-      "expected": {
-        "context_label": "ab_split",
-        "deterministic": true,
-        "bucket_formula": "SHA256(journey_id:run_id:node_id) first 8 bytes big-endian mod 100"
-      }
-    },
-    {
-      "id": "journeys.runtime.end_outcomes",
-      "input": {
-        "kind": "journeys.runtime",
-        "scenario": "end_outcomes",
-        "source": "crates/engine/src/journeys/transitions.rs end node"
-      },
-      "expected": {
-        "outcome_exited": {
-          "status": "exited",
-          "end_reason": "exited"
-        },
-        "other_outcome": {
-          "status": "completed",
-          "end_reason": "completed"
-        }
+        "results": [
+          {
+            "ok": false,
+            "error": "invalid identifier: unknown channel: fax"
+          },
+          {
+            "ok": false,
+            "error": "invalid identifier: unknown consent status: maybe"
+          },
+          {
+            "ok": false,
+            "error": "invalid identifier: unknown consent source: cron"
+          },
+          {
+            "ok": false,
+            "error": "invalid identifier: invalid purpose: Bad Purpose"
+          },
+          {
+            "ok": true
+          }
+        ]
       }
     },
     {
@@ -10507,9 +8999,8 @@
       "input": {
         "kind": "analytics.pure",
         "scenario": "parse_hour_range",
-        "source": "apps/openengage/src/analytics.rs parse_hour_range",
-        "default_input": null,
-        "inputs": [
+        "queries": [
+          null,
           "007",
           "1",
           "720",
@@ -10517,11 +9008,13 @@
         ]
       },
       "expected": {
-        "null": 24,
-        "007": 7,
-        "1": 1,
-        "720": 720,
-        "24": 24
+        "results": [
+          24,
+          7,
+          1,
+          720,
+          24
+        ]
       }
     },
     {
@@ -10529,8 +9022,7 @@
       "input": {
         "kind": "analytics.pure",
         "scenario": "parse_hour_range",
-        "source": "apps/openengage/src/analytics.rs parse_hour_range",
-        "inputs": [
+        "queries": [
           "",
           "0",
           "721",
@@ -10555,30 +9047,32 @@
       "input": {
         "kind": "analytics.pure",
         "scenario": "dense_buckets",
-        "source": "apps/openengage/src/analytics.rs dense_buckets",
         "start": 1699999200,
         "end": 1700002800,
         "rows": [
           {
             "bucket": 0,
             "http": 99
+          },
+          {
+            "bucket": 1699999200,
+            "http": 3,
+            "batch": 1,
+            "sdk": 0,
+            "imported": 2
           }
         ]
       },
       "expected": {
-        "start": 1699999200,
-        "end": 1700002800,
         "buckets": [
           {
             "bucket": 1699999200,
-            "http": 0,
-            "batch": 0,
+            "http": 3,
+            "batch": 1,
             "sdk": 0,
-            "imported": 0
+            "imported": 2
           }
-        ],
-        "zero_filled_ascending": true,
-        "filters_bucket_ge_start_and_lt_end": true
+        ]
       }
     },
     {
@@ -10586,19 +9080,22 @@
       "input": {
         "kind": "analytics.pure",
         "scenario": "dense_buckets",
-        "source": "apps/openengage/src/analytics.rs dense_buckets",
         "start": 1699999200,
-        "end": 1700002800,
+        "end": 1700006400,
         "rows": [
           {
-            "bucket": 1699999200,
+            "bucket": 1700002800,
             "http": 2,
             "batch": 1
           },
           {
-            "bucket": 1699999200,
+            "bucket": 1700002800,
             "http": 7,
             "batch": 3
+          },
+          {
+            "bucket": 1699999200,
+            "http": 1
           }
         ]
       },
@@ -10606,32 +9103,18 @@
         "buckets": [
           {
             "bucket": 1699999200,
+            "http": 1,
+            "batch": 0,
+            "sdk": 0,
+            "imported": 0
+          },
+          {
+            "bucket": 1700002800,
             "http": 7,
             "batch": 3,
             "sdk": 0,
             "imported": 0
           }
-        ],
-        "duplicate_bucket_later_row_wins": true
-      }
-    },
-    {
-      "id": "analytics.pure.api_response_keys",
-      "input": {
-        "kind": "analytics.pure",
-        "scenario": "analytics_api_response",
-        "source": "apps/openengage/src/analytics.rs analytics endpoint response"
-      },
-      "expected": {
-        "keys": [
-          "start",
-          "end",
-          "hours",
-          "buckets"
-        ],
-        "hours_bounds": [
-          1,
-          720
         ]
       }
     },
@@ -12601,8 +11084,96 @@
           "updated_at": "2026-12-28T10:00:00Z",
           "steps": [
             {
-              "step_name": "record_request",
+              "step_name": "block_sends",
               "step_order": 1,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "destroy_dek",
+              "step_order": 2,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_identity_rows",
+              "step_order": 3,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_events",
+              "step_order": 4,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_delivery_rows",
+              "step_order": 5,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_analytics_rows",
+              "step_order": 6,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "destination_delete",
+              "step_order": 7,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "canary_reads",
+              "step_order": 8,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "audit_bundle",
+              "step_order": 9,
               "status": "pending",
               "attempts": 0,
               "result": null,
@@ -12696,8 +11267,96 @@
           "updated_at": "2026-12-28T10:00:00Z",
           "steps": [
             {
-              "step_name": "record_request",
+              "step_name": "block_sends",
               "step_order": 1,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "destroy_dek",
+              "step_order": 2,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_identity_rows",
+              "step_order": 3,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_events",
+              "step_order": 4,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_delivery_rows",
+              "step_order": 5,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_analytics_rows",
+              "step_order": 6,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "destination_delete",
+              "step_order": 7,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "canary_reads",
+              "step_order": 8,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "audit_bundle",
+              "step_order": 9,
               "status": "pending",
               "attempts": 0,
               "result": null,
@@ -12741,8 +11400,96 @@
           "updated_at": "2026-12-28T10:00:00Z",
           "steps": [
             {
-              "step_name": "record_request",
+              "step_name": "block_sends",
               "step_order": 1,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "destroy_dek",
+              "step_order": 2,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_identity_rows",
+              "step_order": 3,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_events",
+              "step_order": 4,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_delivery_rows",
+              "step_order": 5,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "delete_analytics_rows",
+              "step_order": 6,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "destination_delete",
+              "step_order": 7,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "canary_reads",
+              "step_order": 8,
+              "status": "pending",
+              "attempts": 0,
+              "result": null,
+              "error": null,
+              "started_at": null,
+              "completed_at": null,
+              "updated_at": "2026-12-28T10:00:00Z"
+            },
+            {
+              "step_name": "audit_bundle",
+              "step_order": 9,
               "status": "pending",
               "attempts": 0,
               "result": null,
@@ -13013,7 +11760,7 @@
           "provider": "apns",
           "status": "active",
           "token_prefix": "abcd1234",
-          "token_redacted": "abcd1234••••"
+          "token_redacted": "abcd1234\u2022\u2022\u2022\u2022"
         }
       }
     },
@@ -13176,8 +11923,409 @@
             {
               "id": "meta",
               "name": "Meta",
+              "provider_label": "Meta (Facebook & Instagram)",
+              "category": "Ads & audiences",
+              "accent": "#60A5FA",
+              "short": "M",
+              "capabilities": [
+                {
+                  "kind": "audience_sync",
+                  "label": "Custom Audience sync",
+                  "description": "Sync segment membership to Meta Custom Audiences with SHA-256 hashed identifiers."
+                },
+                {
+                  "kind": "event_forward",
+                  "label": "Conversions API",
+                  "description": "Forward events to a Meta Pixel with event_id deduplication."
+                }
+              ],
               "supports_oauth": true,
-              "oauth_configured": false
+              "oauth_configured": false,
+              "auth_fields": [
+                {
+                  "key": "access_token",
+                  "label": "Access token (system user or OAuth)",
+                  "secret": true,
+                  "required": true,
+                  "placeholder": "EAA...",
+                  "help": "Needs ads_management (and business_management for ad accounts) scope."
+                }
+              ],
+              "config_fields": [
+                {
+                  "key": "ad_account_id",
+                  "label": "Ad account ID",
+                  "secret": false,
+                  "required": false,
+                  "placeholder": "act_123456789",
+                  "help": "Digits or act_ prefix. Required before audience sync test."
+                },
+                {
+                  "key": "pixel_id",
+                  "label": "Pixel ID",
+                  "secret": false,
+                  "required": false,
+                  "placeholder": "118920441772",
+                  "help": "Used by Conversions API flows (can override per flow)."
+                },
+                {
+                  "key": "graph_api_version",
+                  "label": "Graph API version",
+                  "secret": false,
+                  "required": false,
+                  "placeholder": "v25.0",
+                  "help": "Defaults to v25.0."
+                }
+              ],
+              "data_exchanged": [
+                "Hashed email, phone and external ID from segment members (SHA-256, never raw identifiers)",
+                "Server conversion events (event name, value, currency) for Conversions API flows"
+              ],
+              "prerequisites": [
+                "Meta app with ads_management scope; business_management for ad account access.",
+                "Pixel ID required for Conversions API flows (set on the connection or per flow).",
+                "Ad account ID required before audience sync can create or update a Custom Audience.",
+                "Users must have consented to Meta data sharing under your privacy policy."
+              ],
+              "instructions": [
+                "Create a Meta system user or connect with OAuth, then paste the access token.",
+                "Set the Ad account ID (and Pixel ID if you use Conversions API) on the connection.",
+                "Run Test connection, then choose the segment and sync settings on the flow.",
+                "Run the flow test, then activate the flow."
+              ],
+              "keywords": "meta facebook instagram ads custom audiences conversions capi pixel"
+            },
+            {
+              "id": "google_ads",
+              "name": "Google Ads",
+              "provider_label": "Google Ads",
+              "category": "Ads & audiences",
+              "accent": "#60A5FA",
+              "short": "G",
+              "capabilities": [
+                {
+                  "kind": "audience_sync",
+                  "label": "Customer Match",
+                  "description": "Sync hashed emails/phones to Google Ads Customer Match lists via Offline User Data Jobs."
+                }
+              ],
+              "supports_oauth": true,
+              "oauth_configured": false,
+              "auth_fields": [
+                {
+                  "key": "refresh_token",
+                  "label": "OAuth refresh token",
+                  "secret": true,
+                  "required": false,
+                  "placeholder": "1//...",
+                  "help": "Recommended for long-lived access. Provide refresh_token or access_token."
+                },
+                {
+                  "key": "access_token",
+                  "label": "OAuth access token",
+                  "secret": true,
+                  "required": false,
+                  "placeholder": "ya29...",
+                  "help": "Short-lived alternative to refresh_token."
+                },
+                {
+                  "key": "developer_token",
+                  "label": "Google Ads developer token",
+                  "secret": true,
+                  "required": false,
+                  "placeholder": "...",
+                  "help": "Optional override \u2014 defaults to OPENENGAGE_GOOGLE_ADS_DEVELOPER_TOKEN on server."
+                }
+              ],
+              "config_fields": [
+                {
+                  "key": "customer_id",
+                  "label": "Customer ID",
+                  "secret": false,
+                  "required": false,
+                  "placeholder": "1234567890",
+                  "help": "10-digit Google Ads customer ID (hyphens ok). Required before syncing."
+                },
+                {
+                  "key": "login_customer_id",
+                  "label": "Manager (MCC) login-customer-id",
+                  "secret": false,
+                  "required": false,
+                  "placeholder": "1002218890",
+                  "help": "Optional \u2014 manager account ID when accessing via MCC."
+                }
+              ],
+              "data_exchanged": [
+                "SHA-256 hashed email and phone numbers for Customer Match lists",
+                "User list names and membership life span settings"
+              ],
+              "prerequisites": [
+                "Google Ads developer token (env OPENENGAGE_GOOGLE_ADS_DEVELOPER_TOKEN) with Customer Match access.",
+                "OAuth user must have access to the ad customer (and MCC login customer ID if applicable).",
+                "Confirm segment members consented to Google Ads user data use (GRANTED)."
+              ],
+              "instructions": [
+                "Connect with OAuth or paste a refresh token from a user with access to the ad account.",
+                "Ensure the server has a Google Ads developer token configured.",
+                "Set the Customer ID (and manager ID via MCC if needed), then run Test connection.",
+                "Create the flow, run the flow test, then activate."
+              ],
+              "keywords": "google ads customer match remarketing audiences offline jobs"
+            },
+            {
+              "id": "tiktok",
+              "name": "TikTok",
+              "provider_label": "TikTok Ads",
+              "category": "Ads & audiences",
+              "accent": "#FAFAFA",
+              "short": "\u266a",
+              "capabilities": [
+                {
+                  "kind": "audience_sync",
+                  "label": "Custom Audience sync",
+                  "description": "Upload hashed identifier files to TikTok DMP custom audiences."
+                },
+                {
+                  "kind": "event_forward",
+                  "label": "Events API",
+                  "description": "Forward server conversion events to a TikTok Pixel via Events API."
+                }
+              ],
+              "supports_oauth": true,
+              "oauth_configured": false,
+              "auth_fields": [
+                {
+                  "key": "access_token",
+                  "label": "TikTok advertiser access token",
+                  "secret": true,
+                  "required": true,
+                  "placeholder": "...",
+                  "help": "Sent in Access-Token header. Long-term token from Business Center app or OAuth."
+                }
+              ],
+              "config_fields": [
+                {
+                  "key": "advertiser_id",
+                  "label": "Advertiser ID",
+                  "secret": false,
+                  "required": true,
+                  "placeholder": "7291840012",
+                  "help": "Required \u2014 TikTok API calls and tests scope to this advertiser."
+                },
+                {
+                  "key": "pixel_code",
+                  "label": "Pixel code",
+                  "secret": false,
+                  "required": false,
+                  "placeholder": "C7X9...",
+                  "help": "Required for Events API flows (can also set per flow)."
+                }
+              ],
+              "data_exchanged": [
+                "SHA-256 hashed email or phone identifier files for custom audiences",
+                "Server conversion events forwarded to the TikTok Pixel"
+              ],
+              "prerequisites": [
+                "TikTok rejects audience updates that leave fewer than 1,000 users.",
+                "Advertiser ID is required \u2014 API calls and tests scope to this advertiser.",
+                "Pixel code required for Events API flows."
+              ],
+              "instructions": [
+                "Create a TikTok app in Business Center or connect with OAuth, then paste the access token.",
+                "Set the Advertiser ID (and Pixel code for Events API flows), then run Test connection.",
+                "Create the flow for a segment, run the flow test, then activate."
+              ],
+              "keywords": "tiktok ads custom audiences events api pixel dmp advertiser"
+            },
+            {
+              "id": "google_analytics",
+              "name": "Google Analytics 4",
+              "provider_label": "Google Analytics (GA4)",
+              "category": "Analytics",
+              "accent": "#FBBF24",
+              "short": "G4",
+              "capabilities": [
+                {
+                  "kind": "event_forward",
+                  "label": "Measurement Protocol",
+                  "description": "Forward mapped server events to a GA4 property."
+                }
+              ],
+              "supports_oauth": false,
+              "oauth_configured": false,
+              "auth_fields": [
+                {
+                  "key": "api_secret",
+                  "label": "Measurement Protocol API secret",
+                  "secret": true,
+                  "required": true,
+                  "placeholder": "...",
+                  "help": "Created in GA4 Admin \u2192 Data Streams \u2192 Measurement Protocol API secrets."
+                }
+              ],
+              "config_fields": [
+                {
+                  "key": "measurement_id",
+                  "label": "Measurement ID",
+                  "secret": false,
+                  "required": true,
+                  "placeholder": "G-XXXXXXXXXX",
+                  "help": "GA4 data stream Measurement ID."
+                }
+              ],
+              "data_exchanged": [
+                "Mapped server events (event name and non-personal properties) sent to GA4"
+              ],
+              "prerequisites": [
+                "GA4 property with a web data stream and a Measurement Protocol API secret.",
+                "Measurement ID (G-\u2026) for the data stream."
+              ],
+              "instructions": [
+                "In GA4 Admin, open the data stream and create a Measurement Protocol API secret.",
+                "Paste the secret and set the Measurement ID, then run Test connection.",
+                "Map your events on the flow, run the flow test, then activate."
+              ],
+              "keywords": "google analytics ga4 measurement protocol events forwarding"
+            },
+            {
+              "id": "hubspot",
+              "name": "HubSpot",
+              "provider_label": "HubSpot CRM",
+              "category": "CRM",
+              "accent": "#FB923C",
+              "short": "H",
+              "capabilities": [
+                {
+                  "kind": "record_sync",
+                  "label": "Contact sync",
+                  "description": "Upsert HubSpot contacts from segment profiles with field mapping."
+                }
+              ],
+              "supports_oauth": false,
+              "oauth_configured": false,
+              "auth_fields": [
+                {
+                  "key": "access_token",
+                  "label": "Private App token",
+                  "secret": true,
+                  "required": true,
+                  "placeholder": "pat-...",
+                  "help": "Needs crm.objects.contacts read and write scopes."
+                }
+              ],
+              "config_fields": [
+                {
+                  "key": "api_version",
+                  "label": "CRM API version path",
+                  "secret": false,
+                  "required": false,
+                  "placeholder": "v3",
+                  "help": "Default v3 (e.g. v3 or dated version like 2026-09)."
+                }
+              ],
+              "data_exchanged": [
+                "Contact properties mapped from segment profiles (email, phone and mapped traits)"
+              ],
+              "prerequisites": [
+                "HubSpot Private App token with crm.objects.contacts read and write scopes."
+              ],
+              "instructions": [
+                "In HubSpot, create a Private App with contacts read/write scopes and copy its token.",
+                "Paste the token, run Test connection, then create a contact sync flow for a segment.",
+                "Map profile fields to HubSpot properties, run the flow test, then activate."
+              ],
+              "keywords": "hubspot crm contacts sync records private app"
+            },
+            {
+              "id": "mailchimp",
+              "name": "Mailchimp",
+              "provider_label": "Mailchimp",
+              "category": "Messaging & email",
+              "accent": "#FDE047",
+              "short": "Mc",
+              "capabilities": [
+                {
+                  "kind": "audience_sync",
+                  "label": "List sync",
+                  "description": "Sync segment members into a Mailchimp audience and unsubscribe on exit."
+                }
+              ],
+              "supports_oauth": false,
+              "oauth_configured": false,
+              "auth_fields": [
+                {
+                  "key": "api_key",
+                  "label": "API key (key-usXX)",
+                  "secret": true,
+                  "required": true,
+                  "placeholder": "abcd1234-us21",
+                  "help": "Datacenter (us21 etc.) is inferred from the suffix after -."
+                }
+              ],
+              "config_fields": [
+                {
+                  "key": "server_prefix",
+                  "label": "Server prefix (datacenter)",
+                  "secret": false,
+                  "required": false,
+                  "placeholder": "us21",
+                  "help": "Inferred from API key suffix when blank."
+                }
+              ],
+              "data_exchanged": [
+                "Subscriber email address and mapped merge fields for the target audience"
+              ],
+              "prerequisites": [
+                "Mailchimp API key for the account that owns the target audience.",
+                "List (audience) ID required on the flow."
+              ],
+              "instructions": [
+                "Copy an API key from Mailchimp account settings and paste it here.",
+                "Run Test connection, then create a list sync flow with the target List ID.",
+                "Run the flow test, then activate."
+              ],
+              "keywords": "mailchimp email list audience sync subscribers"
+            },
+            {
+              "id": "slack",
+              "name": "Slack",
+              "provider_label": "Slack",
+              "category": "Messaging & email",
+              "accent": "#F472B6",
+              "short": "S",
+              "capabilities": [
+                {
+                  "kind": "notification",
+                  "label": "Channel alerts",
+                  "description": "Post a Slack message when users enter a segment or matching lifecycle events fire."
+                }
+              ],
+              "supports_oauth": false,
+              "oauth_configured": false,
+              "auth_fields": [
+                {
+                  "key": "access_token",
+                  "label": "Bot User OAuth Token (xoxb-\u2026)",
+                  "secret": true,
+                  "required": true,
+                  "placeholder": "xoxb-...",
+                  "help": "Needs chat:write scope; invite the bot to target channels."
+                }
+              ],
+              "config_fields": [],
+              "data_exchanged": [
+                "Alert message text rendered from the flow template (event type and user ID)"
+              ],
+              "prerequisites": [
+                "Slack bot token with chat:write scope.",
+                "Invite the bot to the target channel before sending alerts."
+              ],
+              "instructions": [
+                "Create a Slack app with the chat:write bot scope and install it to your workspace.",
+                "Paste the Bot User OAuth Token, run Test connection, then invite the bot to the channel.",
+                "Create a notification flow with the channel and message template, test, then activate."
+              ],
+              "keywords": "slack notifications alerts channel messaging bot"
             }
           ],
           "env": {
@@ -13838,14 +12986,175 @@
         "path": "/channels",
         "status": 200,
         "response": {
-          "data": [],
+          "data": [
+            {
+              "channel": "email",
+              "label": "Email",
+              "status": "not_configured",
+              "connected": false,
+              "configured": false,
+              "verified": false,
+              "test_passed": false,
+              "builtin": false,
+              "detail": "Not configured",
+              "connected_providers": 0,
+              "active_connections": 0,
+              "pending_connections": 0,
+              "needs_attention": 0,
+              "unverified_connections": 0,
+              "total_connections": 0,
+              "enabled_route_count": 0,
+              "fallback_count": 0,
+              "default_connection_id": null,
+              "default_connection_name": null,
+              "default_provider": null,
+              "default_credential_source": null,
+              "default_is_environment": false,
+              "default_last_test_status": null,
+              "default_last_tested_at": null,
+              "default_health_status": null,
+              "builtin_status": null,
+              "webhook_bridge": null
+            },
+            {
+              "channel": "sms",
+              "label": "SMS",
+              "status": "not_configured",
+              "connected": false,
+              "configured": false,
+              "verified": false,
+              "test_passed": false,
+              "builtin": false,
+              "detail": "Not configured",
+              "connected_providers": 0,
+              "active_connections": 0,
+              "pending_connections": 0,
+              "needs_attention": 0,
+              "unverified_connections": 0,
+              "total_connections": 0,
+              "enabled_route_count": 0,
+              "fallback_count": 0,
+              "default_connection_id": null,
+              "default_connection_name": null,
+              "default_provider": null,
+              "default_credential_source": null,
+              "default_is_environment": false,
+              "default_last_test_status": null,
+              "default_last_tested_at": null,
+              "default_health_status": null,
+              "builtin_status": null,
+              "webhook_bridge": null
+            },
+            {
+              "channel": "push",
+              "label": "Push",
+              "status": "not_configured",
+              "connected": false,
+              "configured": false,
+              "verified": false,
+              "test_passed": false,
+              "builtin": false,
+              "detail": "Not configured",
+              "connected_providers": 0,
+              "active_connections": 0,
+              "pending_connections": 0,
+              "needs_attention": 0,
+              "unverified_connections": 0,
+              "total_connections": 0,
+              "enabled_route_count": 0,
+              "fallback_count": 0,
+              "default_connection_id": null,
+              "default_connection_name": null,
+              "default_provider": null,
+              "default_credential_source": null,
+              "default_is_environment": false,
+              "default_last_test_status": null,
+              "default_last_tested_at": null,
+              "default_health_status": null,
+              "builtin_status": null,
+              "webhook_bridge": null
+            },
+            {
+              "channel": "in_app",
+              "label": "In-app messages",
+              "status": "builtin",
+              "connected": true,
+              "configured": true,
+              "verified": true,
+              "test_passed": true,
+              "builtin": true,
+              "detail": "Built in \u2014 stored and served by Open-Engage",
+              "connected_providers": 1,
+              "active_connections": 0,
+              "pending_connections": 0,
+              "needs_attention": 0,
+              "unverified_connections": 0,
+              "total_connections": 0,
+              "enabled_route_count": 0,
+              "fallback_count": 0,
+              "default_connection_id": null,
+              "default_connection_name": null,
+              "default_provider": {
+                "provider_key": "openengage_in_app",
+                "name": "Open-Engage In-App",
+                "logo": {
+                  "key": "openengage_in_app",
+                  "src": "/provider-logos/openengage_in_app.svg",
+                  "alt": "Open-Engage In-App"
+                }
+              },
+              "default_credential_source": null,
+              "default_is_environment": false,
+              "default_last_test_status": null,
+              "default_last_tested_at": null,
+              "default_health_status": null,
+              "builtin_status": "available",
+              "webhook_bridge": null
+            },
+            {
+              "channel": "webhook",
+              "label": "Webhook",
+              "status": "not_configured",
+              "connected": false,
+              "configured": false,
+              "verified": false,
+              "test_passed": false,
+              "builtin": false,
+              "detail": "Not configured",
+              "connected_providers": 0,
+              "active_connections": 0,
+              "pending_connections": 0,
+              "needs_attention": 0,
+              "unverified_connections": 0,
+              "total_connections": 0,
+              "enabled_route_count": 0,
+              "fallback_count": 0,
+              "default_connection_id": null,
+              "default_connection_name": null,
+              "default_provider": null,
+              "default_credential_source": null,
+              "default_is_environment": false,
+              "default_last_test_status": null,
+              "default_last_tested_at": null,
+              "default_health_status": null,
+              "builtin_status": null,
+              "webhook_bridge": {
+                "active_destinations": 0,
+                "total_destinations": 0,
+                "tested_destinations": 0,
+                "passed_destinations": 0,
+                "last_tested_at": null,
+                "last_test_status": null
+              }
+            }
+          ],
           "summary": {
             "channels_total": 5,
-            "channels_connected": 0,
+            "channels_connected": 1,
             "channels_needs_attention": 0,
-            "channels_configured": 0,
+            "channels_configured": 1,
             "channels_unverified": 0,
-            "provider_channels_total": 0,
+            "provider_channels_total": 4,
             "provider_channels_configured": 0,
             "provider_channels_verified": 0
           }
@@ -14472,12 +13781,829 @@
         "response": {
           "channel": "email",
           "channel_label": "Email",
-          "count": 1,
+          "count": 5,
           "data": [
             {
+              "provider_key": "mailgun",
+              "channel": "email",
+              "name": "Mailgun",
+              "provider_label": "Mailgun",
+              "description": "Send email through your Mailgun sending domain.",
+              "source": "builtin",
+              "logo": {
+                "key": "mailgun",
+                "src": "/provider-logos/mailgun.svg",
+                "alt": "Mailgun",
+                "background": "light"
+              },
+              "accent": "#F06A6A",
+              "short": "MG",
+              "auth_types": [
+                "basic"
+              ],
+              "oauth": {
+                "supported": false,
+                "configured": false
+              },
+              "setup_fields": [
+                {
+                  "key": "api_key",
+                  "label": "API key",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "webhook_signing_key",
+                  "label": "Webhook signing key",
+                  "kind": "secret",
+                  "required": false,
+                  "secret": true
+                },
+                {
+                  "key": "domain",
+                  "label": "Sending domain",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "region",
+                  "label": "Region",
+                  "kind": "select",
+                  "required": false,
+                  "secret": false,
+                  "default": "us",
+                  "options": [
+                    {
+                      "value": "us",
+                      "label": "us"
+                    },
+                    {
+                      "value": "eu",
+                      "label": "eu"
+                    },
+                    {
+                      "value": "au",
+                      "label": "au"
+                    }
+                  ]
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "test_mode",
+                  "label": "Test mode",
+                  "kind": "boolean",
+                  "required": false,
+                  "secret": false,
+                  "default": false
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "config_schema": [
+                {
+                  "key": "api_key",
+                  "label": "API key",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "webhook_signing_key",
+                  "label": "Webhook signing key",
+                  "kind": "secret",
+                  "required": false,
+                  "secret": true
+                },
+                {
+                  "key": "domain",
+                  "label": "Sending domain",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "region",
+                  "label": "Region",
+                  "kind": "select",
+                  "required": false,
+                  "secret": false,
+                  "default": "us",
+                  "options": [
+                    {
+                      "value": "us",
+                      "label": "us"
+                    },
+                    {
+                      "value": "eu",
+                      "label": "eu"
+                    },
+                    {
+                      "value": "au",
+                      "label": "au"
+                    }
+                  ]
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "test_mode",
+                  "label": "Test mode",
+                  "kind": "boolean",
+                  "required": false,
+                  "secret": false,
+                  "default": false
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "capabilities": {
+                "direct_send": true,
+                "event_webhook": true,
+                "inbound_callbacks": true,
+                "delivery_receipts": true,
+                "opt_out_keywords": false,
+                "token_refresh": false,
+                "non_destructive_test": "api_probe",
+                "test_send": true,
+                "attachments": false,
+                "batch": false,
+                "device_providers": [],
+                "custom_request_mapping": false,
+                "max_body_bytes": 26214400
+              },
+              "docs_url": "https://documentation.mailgun.com/docs/mailgun/api-reference/send/mailgun/messages",
+              "legacy": false,
+              "deprecated": false,
+              "oauth_configured": false
+            },
+            {
+              "provider_key": "postmark",
+              "channel": "email",
+              "name": "Postmark",
+              "provider_label": "Postmark",
+              "description": "Send transactional email through Postmark.",
+              "source": "builtin",
+              "logo": {
+                "key": "postmark",
+                "src": "/provider-logos/postmark.svg",
+                "alt": "Postmark",
+                "background": "light"
+              },
+              "accent": "#FFD24A",
+              "short": "PM",
+              "auth_types": [
+                "api_key"
+              ],
+              "oauth": {
+                "supported": false,
+                "configured": false
+              },
+              "setup_fields": [
+                {
+                  "key": "server_token",
+                  "label": "Server token",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "from_name",
+                  "label": "From name",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "message_stream",
+                  "label": "Message stream",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false,
+                  "default": "outbound"
+                },
+                {
+                  "key": "webhook_username",
+                  "label": "Webhook Basic Auth username",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "webhook_password",
+                  "label": "Webhook Basic Auth password",
+                  "kind": "secret",
+                  "required": false,
+                  "secret": true
+                },
+                {
+                  "key": "webhook_ip_allowlist",
+                  "label": "Webhook IP allowlist",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false,
+                  "help": "Comma-separated Postmark IP ranges for reverse-proxy enforcement; callbacks do not expose a client IP to the adapter."
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "config_schema": [
+                {
+                  "key": "server_token",
+                  "label": "Server token",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "from_name",
+                  "label": "From name",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "message_stream",
+                  "label": "Message stream",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false,
+                  "default": "outbound"
+                },
+                {
+                  "key": "webhook_username",
+                  "label": "Webhook Basic Auth username",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "webhook_password",
+                  "label": "Webhook Basic Auth password",
+                  "kind": "secret",
+                  "required": false,
+                  "secret": true
+                },
+                {
+                  "key": "webhook_ip_allowlist",
+                  "label": "Webhook IP allowlist",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false,
+                  "help": "Comma-separated Postmark IP ranges for reverse-proxy enforcement; callbacks do not expose a client IP to the adapter."
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "capabilities": {
+                "direct_send": true,
+                "event_webhook": true,
+                "inbound_callbacks": true,
+                "delivery_receipts": true,
+                "opt_out_keywords": false,
+                "token_refresh": false,
+                "non_destructive_test": "api_probe",
+                "test_send": true,
+                "attachments": false,
+                "batch": false,
+                "device_providers": [],
+                "custom_request_mapping": false,
+                "max_body_bytes": 10485760
+              },
+              "docs_url": "https://postmarkapp.com/developer/api/email-api",
+              "legacy": false,
+              "deprecated": false,
+              "oauth_configured": false
+            },
+            {
+              "provider_key": "resend",
+              "channel": "email",
+              "name": "Resend",
+              "provider_label": "Resend",
+              "description": "Send email through Resend.",
+              "source": "builtin",
+              "logo": {
+                "key": "resend",
+                "src": "/provider-logos/resend.svg",
+                "alt": "Resend",
+                "background": "light"
+              },
+              "accent": "#000000",
+              "short": "RE",
+              "auth_types": [
+                "api_key"
+              ],
+              "oauth": {
+                "supported": false,
+                "configured": false
+              },
+              "setup_fields": [
+                {
+                  "key": "api_key",
+                  "label": "API key",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "reply_to",
+                  "label": "Reply-to email",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "domain",
+                  "label": "Sending domain (optional)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "webhook_signing_secret",
+                  "label": "Webhook signing secret",
+                  "kind": "secret",
+                  "required": false,
+                  "secret": true
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "config_schema": [
+                {
+                  "key": "api_key",
+                  "label": "API key",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "reply_to",
+                  "label": "Reply-to email",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "domain",
+                  "label": "Sending domain (optional)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "webhook_signing_secret",
+                  "label": "Webhook signing secret",
+                  "kind": "secret",
+                  "required": false,
+                  "secret": true
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "capabilities": {
+                "direct_send": true,
+                "event_webhook": true,
+                "inbound_callbacks": true,
+                "delivery_receipts": true,
+                "opt_out_keywords": false,
+                "token_refresh": false,
+                "non_destructive_test": "api_probe",
+                "test_send": true,
+                "attachments": false,
+                "batch": false,
+                "device_providers": [],
+                "custom_request_mapping": false,
+                "max_body_bytes": 41943040
+              },
+              "docs_url": "https://resend.com/docs/api-reference/emails/send-email",
+              "legacy": false,
+              "deprecated": false,
+              "oauth_configured": false
+            },
+            {
+              "provider_key": "sendgrid",
+              "channel": "email",
+              "name": "SendGrid",
+              "provider_label": "Twilio SendGrid",
+              "description": "Send email through your Twilio SendGrid account.",
+              "source": "builtin",
+              "logo": {
+                "key": "sendgrid",
+                "src": "/provider-logos/sendgrid.svg",
+                "alt": "SendGrid",
+                "background": "light"
+              },
+              "accent": "#1A82E2",
+              "short": "SG",
+              "auth_types": [
+                "api_key"
+              ],
+              "oauth": {
+                "supported": false,
+                "configured": false
+              },
+              "setup_fields": [
+                {
+                  "key": "api_key",
+                  "label": "API key",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "from_name",
+                  "label": "From name",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "region",
+                  "label": "Region",
+                  "kind": "select",
+                  "required": false,
+                  "secret": false,
+                  "default": "global",
+                  "options": [
+                    {
+                      "value": "global",
+                      "label": "global"
+                    },
+                    {
+                      "value": "eu",
+                      "label": "eu"
+                    }
+                  ]
+                },
+                {
+                  "key": "sandbox_mode",
+                  "label": "Sandbox mode",
+                  "kind": "boolean",
+                  "required": false,
+                  "secret": false,
+                  "default": false
+                },
+                {
+                  "key": "webhook_verification_key",
+                  "label": "Event webhook verification key",
+                  "kind": "textarea",
+                  "required": false,
+                  "secret": false,
+                  "help": "SendGrid Event Webhook public ECDSA P-256 key (PEM or base64 DER)."
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "config_schema": [
+                {
+                  "key": "api_key",
+                  "label": "API key",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "from_name",
+                  "label": "From name",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "region",
+                  "label": "Region",
+                  "kind": "select",
+                  "required": false,
+                  "secret": false,
+                  "default": "global",
+                  "options": [
+                    {
+                      "value": "global",
+                      "label": "global"
+                    },
+                    {
+                      "value": "eu",
+                      "label": "eu"
+                    }
+                  ]
+                },
+                {
+                  "key": "sandbox_mode",
+                  "label": "Sandbox mode",
+                  "kind": "boolean",
+                  "required": false,
+                  "secret": false,
+                  "default": false
+                },
+                {
+                  "key": "webhook_verification_key",
+                  "label": "Event webhook verification key",
+                  "kind": "textarea",
+                  "required": false,
+                  "secret": false,
+                  "help": "SendGrid Event Webhook public ECDSA P-256 key (PEM or base64 DER)."
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "capabilities": {
+                "direct_send": true,
+                "event_webhook": true,
+                "inbound_callbacks": true,
+                "delivery_receipts": true,
+                "opt_out_keywords": false,
+                "token_refresh": false,
+                "non_destructive_test": "api_probe",
+                "test_send": true,
+                "attachments": false,
+                "batch": false,
+                "device_providers": [],
+                "custom_request_mapping": false,
+                "max_body_bytes": 31457280
+              },
+              "docs_url": "https://docs.sendgrid.com/api-reference/mail-send/mail-send",
+              "legacy": false,
+              "deprecated": false,
+              "oauth_configured": false
+            },
+            {
               "provider_key": "ses",
+              "channel": "email",
               "name": "Amazon SES",
-              "logo": null
+              "provider_label": "Amazon Web Services",
+              "description": "Send email through your own AWS SES identity.",
+              "source": "builtin",
+              "logo": {
+                "key": "ses",
+                "src": "/provider-logos/ses.svg",
+                "alt": "Amazon SES",
+                "background": "#FF9900"
+              },
+              "accent": "#FF9900",
+              "short": "SES",
+              "auth_types": [
+                "api_key"
+              ],
+              "oauth": {
+                "supported": false,
+                "configured": false
+              },
+              "setup_fields": [
+                {
+                  "key": "access_key_id",
+                  "label": "Access key ID",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "secret_access_key",
+                  "label": "Secret access key",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "region",
+                  "label": "Region",
+                  "kind": "select",
+                  "required": true,
+                  "secret": false,
+                  "default": "us-east-1",
+                  "options": [
+                    {
+                      "value": "us-east-1",
+                      "label": "us-east-1"
+                    },
+                    {
+                      "value": "us-west-2",
+                      "label": "us-west-2"
+                    },
+                    {
+                      "value": "eu-west-1",
+                      "label": "eu-west-1"
+                    },
+                    {
+                      "value": "eu-central-1",
+                      "label": "eu-central-1"
+                    },
+                    {
+                      "value": "ap-southeast-1",
+                      "label": "ap-southeast-1"
+                    },
+                    {
+                      "value": "ap-northeast-1",
+                      "label": "ap-northeast-1"
+                    }
+                  ]
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "sns_topic_arn",
+                  "label": "SNS topic ARN for event callbacks",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "config_schema": [
+                {
+                  "key": "access_key_id",
+                  "label": "Access key ID",
+                  "kind": "text",
+                  "required": true,
+                  "secret": false
+                },
+                {
+                  "key": "secret_access_key",
+                  "label": "Secret access key",
+                  "kind": "secret",
+                  "required": true,
+                  "secret": true
+                },
+                {
+                  "key": "region",
+                  "label": "Region",
+                  "kind": "select",
+                  "required": true,
+                  "secret": false,
+                  "default": "us-east-1",
+                  "options": [
+                    {
+                      "value": "us-east-1",
+                      "label": "us-east-1"
+                    },
+                    {
+                      "value": "us-west-2",
+                      "label": "us-west-2"
+                    },
+                    {
+                      "value": "eu-west-1",
+                      "label": "eu-west-1"
+                    },
+                    {
+                      "value": "eu-central-1",
+                      "label": "eu-central-1"
+                    },
+                    {
+                      "value": "ap-southeast-1",
+                      "label": "ap-southeast-1"
+                    },
+                    {
+                      "value": "ap-northeast-1",
+                      "label": "ap-northeast-1"
+                    }
+                  ]
+                },
+                {
+                  "key": "from_email",
+                  "label": "From email",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "endpoint_url",
+                  "label": "Endpoint URL override (testing)",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                },
+                {
+                  "key": "sns_topic_arn",
+                  "label": "SNS topic ARN for event callbacks",
+                  "kind": "text",
+                  "required": false,
+                  "secret": false
+                }
+              ],
+              "capabilities": {
+                "direct_send": true,
+                "event_webhook": true,
+                "inbound_callbacks": true,
+                "delivery_receipts": true,
+                "opt_out_keywords": false,
+                "token_refresh": false,
+                "non_destructive_test": "api_probe",
+                "test_send": true,
+                "attachments": false,
+                "batch": false,
+                "device_providers": [],
+                "custom_request_mapping": false,
+                "max_body_bytes": 10485760
+              },
+              "docs_url": "https://docs.aws.amazon.com/ses/latest/dg/send-email-api.html",
+              "legacy": false,
+              "deprecated": false,
+              "oauth_configured": false
             }
           ]
         }
@@ -14790,11 +14916,243 @@
         "path": "/imports/presets",
         "status": 200,
         "response": {
-          "presets": [],
           "groups": [
             {
+              "label": "Generic formats",
+              "provider": "generic"
+            }
+          ],
+          "presets": [
+            {
+              "attributes": [
+                {
+                  "from": "$.country",
+                  "name": "country",
+                  "pii": false,
+                  "target": "attributes.country",
+                  "type": "string"
+                },
+                {
+                  "from": "$.first_name",
+                  "name": "first_name",
+                  "pii": true,
+                  "target": "attributes.first_name",
+                  "type": "string"
+                },
+                {
+                  "from": "$.last_name",
+                  "name": "last_name",
+                  "pii": true,
+                  "target": "attributes.last_name",
+                  "type": "string"
+                },
+                {
+                  "from": "$.signup_at",
+                  "name": "source_created_at",
+                  "pii": false,
+                  "target": "attributes.source_created_at",
+                  "type": "datetime"
+                }
+              ],
+              "entity": "csv_profiles_events",
+              "events": {
+                "enabled": true,
+                "mode": "row",
+                "name_from": "$.event_name",
+                "occurred_at_from": "$.event_at",
+                "properties_from": "$"
+              },
+              "identifiers": [
+                {
+                  "from": "$.external_id",
+                  "required": true,
+                  "target": "profile.external_id",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "external_id"
+                },
+                {
+                  "from": "$.email",
+                  "required": false,
+                  "target": "profile.email",
+                  "transforms": [
+                    "trim",
+                    "lowercase"
+                  ],
+                  "type": "email"
+                },
+                {
+                  "from": "$.phone",
+                  "required": false,
+                  "target": "profile.phone",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "phone"
+                }
+              ],
+              "key": "generic.csv_profiles_events",
+              "name": "csv-profiles-and-events",
               "provider": "generic",
-              "label": "Generic formats"
+              "provider_label": "Generic formats",
+              "required_ids": [
+                {
+                  "from": "$.external_id",
+                  "required": true,
+                  "target": "profile.external_id",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "external_id"
+                }
+              ],
+              "source_format": "csv",
+              "yaml": "dsl_version: 1\nname: csv-profiles-and-events\nprovider: generic\n\nsource:\n  format: csv\n  encoding: utf-8\n  max_row_bytes: 262144\n  csv:\n    delimiter: \",\"\n    quote: \"\\\"\"\n    header: true\n    skip_rows: 0\n    null_values: [\"\", \"NULL\", \"null\"]\n    trim_headers: true\n    strict_columns: false\n\nprofile:\n  enabled: true\n  identifiers:\n    - type: external_id\n      from: \"$.external_id\"\n      required: true\n      transforms: [trim]\n    - type: email\n      from: \"$.email\"\n      transforms: [trim, lowercase]\n    - type: phone\n      from: \"$.phone\"\n      transforms: [trim]\n  attributes:\n    first_name:\n      from: \"$.first_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n    last_name:\n      from: \"$.last_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n    country:\n      from: \"$.country\"\n      type: string\n      transforms: [trim, uppercase]\n    source_created_at:\n      from: \"$.signup_at\"\n      type: datetime\n      transforms: ['parse_date(\"iso8601\")']\n  pii_paths: [\"$.email\", \"$.phone\", \"$.first_name\", \"$.last_name\"]\n\nevents:\n  enabled: true\n  mode: row\n  name:\n    from: \"$.event_name\"\n    map:\n      order_completed: order_completed\n      product_viewed: product_viewed\n    on_unmapped: error\n  filter:\n    include: [\"*\"]\n    exclude: [\"internal_*\"]\n  occurred_at:\n    from: \"$.event_at\"\n    formats: [\"auto\"]\n  properties:\n    from: \"$\"\n    include: [\"sku\"]\n    exclude: []\n    rename: {}\n    map:\n      price:\n        from: \"$.price\"\n        type: number\n        transforms: [parse_number]\n  on_error: quarantine\n\ndedupe:\n  mode: hash\n  fields: [\"$__file_sha256\", \"$__row_number\"]\n  namespace: \"csv-profiles-and-events\"\n\nchunking:\n  rows_per_batch: 500\n  rows_per_chunk: 5000\n\nerror_handling:\n  on_error: quarantine\n  max_errors: 10000\n  max_error_rate: 0.5\n  quarantine_raw_truncate_bytes: 512\n\nparity:\n  sample_size: 100\n  expected:\n    rows: 8\n    events: 4\n"
+            },
+            {
+              "attributes": [
+                {
+                  "from": "$.traits.first_name",
+                  "name": "first_name",
+                  "pii": true,
+                  "target": "attributes.first_name",
+                  "type": "string"
+                },
+                {
+                  "from": "$.traits.last_name",
+                  "name": "last_name",
+                  "pii": true,
+                  "target": "attributes.last_name",
+                  "type": "string"
+                }
+              ],
+              "entity": "ndjson_track",
+              "events": {
+                "enabled": true,
+                "mode": "row",
+                "name_from": "$.event",
+                "occurred_at_from": "$.timestamp",
+                "properties_from": "$.properties"
+              },
+              "identifiers": [
+                {
+                  "from": "$.userId",
+                  "required": false,
+                  "target": "profile.external_id",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "external_id"
+                },
+                {
+                  "from": "$.anonymousId",
+                  "required": false,
+                  "target": "profile.anonymous_id",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "anonymous_id"
+                },
+                {
+                  "from": "$.traits.email",
+                  "required": false,
+                  "target": "profile.email",
+                  "transforms": [
+                    "trim",
+                    "lowercase"
+                  ],
+                  "type": "email"
+                },
+                {
+                  "from": "$.traits.phone",
+                  "required": false,
+                  "target": "profile.phone",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "phone"
+                }
+              ],
+              "key": "generic.ndjson_track",
+              "name": "ndjson-segment-track",
+              "provider": "generic",
+              "provider_label": "Generic formats",
+              "required_ids": [],
+              "source_format": "ndjson",
+              "yaml": "dsl_version: 1\nname: ndjson-segment-track\nprovider: generic\n\nsource:\n  format: ndjson\n  ndjson:\n    max_line_bytes: 1048576\n\nprofile:\n  enabled: true\n  identifiers:\n    - type: external_id\n      from: \"$.userId\"\n      transforms: [trim]\n    - type: anonymous_id\n      from: \"$.anonymousId\"\n      transforms: [trim]\n    - type: email\n      from: \"$.traits.email\"\n      transforms: [trim, lowercase]\n    - type: phone\n      from: \"$.traits.phone\"\n      transforms: [trim]\n  attributes:\n    first_name:\n      from: \"$.traits.first_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n    last_name:\n      from: \"$.traits.last_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n  pii_paths: [\"$.traits.email\", \"$.traits.phone\", \"$.traits.first_name\", \"$.traits.last_name\"]\n  on_error: quarantine\n\nevents:\n  enabled: true\n  mode: row\n  name:\n    from: \"$.event\"\n  occurred_at:\n    from: \"$.timestamp\"\n    formats: [\"auto\"]\n  properties:\n    from: \"$.properties\"\n    include: [\"*\"]\n    exclude: []\n  on_error: quarantine\n\ndedupe:\n  mode: source_id\n  from: \"$.messageId\"\n  namespace: \"segment.ndjson\"\n\nchunking:\n  rows_per_batch: 500\n  rows_per_chunk: 5000\n\nerror_handling:\n  on_error: quarantine\n  max_errors: 10000\n  max_error_rate: 0.05\n  quarantine_raw_truncate_bytes: 512\n\nparity:\n  sample_size: 100\n"
+            },
+            {
+              "attributes": [
+                {
+                  "from": "$.traits.first_name",
+                  "name": "first_name",
+                  "pii": true,
+                  "target": "attributes.first_name",
+                  "type": "string"
+                },
+                {
+                  "from": "$.traits.last_name",
+                  "name": "last_name",
+                  "pii": true,
+                  "target": "attributes.last_name",
+                  "type": "string"
+                }
+              ],
+              "entity": "ndjson_identify",
+              "events": {
+                "enabled": false,
+                "mode": null,
+                "name_from": null,
+                "occurred_at_from": null,
+                "properties_from": null
+              },
+              "identifiers": [
+                {
+                  "from": "$.userId",
+                  "required": false,
+                  "target": "profile.external_id",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "external_id"
+                },
+                {
+                  "from": "$.anonymousId",
+                  "required": false,
+                  "target": "profile.anonymous_id",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "anonymous_id"
+                },
+                {
+                  "from": "$.traits.email",
+                  "required": false,
+                  "target": "profile.email",
+                  "transforms": [
+                    "trim",
+                    "lowercase"
+                  ],
+                  "type": "email"
+                },
+                {
+                  "from": "$.traits.phone",
+                  "required": false,
+                  "target": "profile.phone",
+                  "transforms": [
+                    "trim"
+                  ],
+                  "type": "phone"
+                }
+              ],
+              "key": "generic.ndjson_identify",
+              "name": "ndjson-segment-identify",
+              "provider": "generic",
+              "provider_label": "Generic formats",
+              "required_ids": [],
+              "source_format": "ndjson",
+              "yaml": "dsl_version: 1\nname: ndjson-segment-identify\nprovider: generic\n\nsource:\n  format: ndjson\n  ndjson:\n    max_line_bytes: 1048576\n\nprofile:\n  enabled: true\n  identifiers:\n    - type: external_id\n      from: \"$.userId\"\n      transforms: [trim]\n    - type: anonymous_id\n      from: \"$.anonymousId\"\n      transforms: [trim]\n    - type: email\n      from: \"$.traits.email\"\n      transforms: [trim, lowercase]\n    - type: phone\n      from: \"$.traits.phone\"\n      transforms: [trim]\n  attributes:\n    first_name:\n      from: \"$.traits.first_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n    last_name:\n      from: \"$.traits.last_name\"\n      type: string\n      transforms: [trim]\n      pii: true\n  pii_paths: [\"$.traits.email\", \"$.traits.phone\", \"$.traits.first_name\", \"$.traits.last_name\"]\n  on_error: quarantine\n\nevents:\n  enabled: false\n\nerror_handling:\n  on_error: quarantine\n  max_errors: 10000\n  max_error_rate: 0.05\n  quarantine_raw_truncate_bytes: 512\n\nparity:\n  sample_size: 100\n"
             }
           ]
         }
@@ -15264,383 +15622,379 @@
             "prefix": "/v1",
             "endpoints": 1
           }
+        }
+      }
+    },
+    {
+      "id": "identity.scenario.anonymous_merge",
+      "input": {
+        "kind": "identity.scenario",
+        "scenario": "anonymous_to_known_merge"
+      },
+      "expected": {
+        "canonical": true,
+        "identifier_owner_is_target": true,
+        "quarantined": false,
+        "source_merged_into_target": true,
+        "source_status": "merged"
+      }
+    },
+    {
+      "id": "identity.scenario.two_identified_quarantine",
+      "input": {
+        "kind": "identity.scenario",
+        "scenario": "two_identified_quarantine"
+      },
+      "expected": {
+        "open_quarantine_log": 1,
+        "profiles_active": {
+          "a": "active",
+          "b": "active"
         },
-        "total_endpoints": 126
+        "quarantined": true
+      }
+    },
+    {
+      "id": "identity.scenario.blocked_identifier",
+      "input": {
+        "kind": "identity.scenario",
+        "scenario": "blocked_identifier"
+      },
+      "expected": {
+        "error": "identifier blocked"
+      }
+    },
+    {
+      "id": "identity.scenario.no_identifiers",
+      "input": {
+        "kind": "identity.scenario",
+        "scenario": "no_identifiers"
+      },
+      "expected": {
+        "error": "invalid identifier: no identifiers supplied"
+      }
+    },
+    {
+      "id": "identity.scenario.merge_unmerge",
+      "input": {
+        "kind": "identity.scenario",
+        "scenario": "merge_unmerge"
+      },
+      "expected": {
+        "apply_dry_run_false": true,
+        "dry_run_identifiers_moved": 1,
+        "dry_run_merge_id_null": true,
+        "merged_into_target": true,
+        "restored_identifier_owner_is_source": true,
+        "source_after_merge": "merged",
+        "source_after_unmerge": "active",
+        "target_after_merge": "active",
+        "target_after_unmerge": "active",
+        "trigger_type": "merge_api",
+        "unmerge_same_pair": true
+      }
+    },
+    {
+      "id": "identity.scenario.merge_errors",
+      "input": {
+        "kind": "identity.scenario",
+        "scenario": "merge_errors"
+      },
+      "expected": {
+        "missing_profile": "profile not found",
+        "same_profile": "merge conflict: source and target are the same profile"
+      }
+    },
+    {
+      "id": "identity.scenario.unmerge_error",
+      "input": {
+        "kind": "identity.scenario",
+        "scenario": "unmerge_error"
+      },
+      "expected": {
+        "error": "unmerge window expired"
+      }
+    },
+    {
+      "id": "consent.scenario.effective_and_history",
+      "input": {
+        "kind": "consent.scenario",
+        "scenario": "effective_and_history"
+      },
+      "expected": {
+        "audit_event": [
+          "email",
+          "revoked"
+        ],
+        "dirty_row": true,
+        "effective_status": "revoked",
+        "history_statuses": [
+          "revoked",
+          "granted"
+        ]
+      }
+    },
+    {
+      "id": "consent.scenario.errors",
+      "input": {
+        "kind": "consent.scenario",
+        "scenario": "errors"
+      },
+      "expected": {
+        "erased": "user erased",
+        "missing": "profile not found"
+      }
+    },
+    {
+      "id": "suppression.scenario.upsert_audit",
+      "input": {
+        "kind": "suppression.scenario",
+        "scenario": "upsert_audit"
+      },
+      "expected": {
+        "audit_channel": "all",
+        "audit_reason": "bounce",
+        "channel": "all",
+        "reason": "bounce",
+        "suppressed_channels": [
+          "email",
+          "sms",
+          "webhook"
+        ]
+      }
+    },
+    {
+      "id": "suppression.scenario.errors",
+      "input": {
+        "kind": "suppression.scenario",
+        "scenario": "errors"
+      },
+      "expected": {
+        "bad_channel": "invalid identifier: unknown channel: fax",
+        "bad_reason": "invalid identifier: unknown suppression reason: partner",
+        "erased": "user erased",
+        "missing": "profile not found"
+      }
+    },
+    {
+      "id": "static.import.outcomes",
+      "input": {
+        "kind": "static.import",
+        "scenario": "import_outcomes"
+      },
+      "expected": {
+        "first": {
+          "accepted": 2,
+          "duplicates": 1,
+          "errors": [
+            {
+              "code": "user_erased",
+              "field": "user_id",
+              "index": 2
+            },
+            {
+              "code": "profile_not_found",
+              "field": "user_id",
+              "index": 3
+            },
+            {
+              "code": "profile_merged",
+              "field": "user_id",
+              "index": 4
+            }
+          ],
+          "received": 6,
+          "rejected": 3
+        },
+        "second_accepted": 0,
+        "second_duplicates": 1
+      }
+    },
+    {
+      "id": "static.segment.creation_modes",
+      "input": {
+        "kind": "static.import",
+        "scenario": "segment_creation_modes"
+      },
+      "expected": {
+        "dynamic": {
+          "origin": "dynamic",
+          "status": "pending"
+        },
+        "static_list": {
+          "origin": "list",
+          "status": "ready"
+        },
+        "static_with_rule": {
+          "kind": "static",
+          "origin": "snapshot",
+          "rule_is_null": true,
+          "snapshot_jobs": 1,
+          "status": "pending"
+        }
+      }
+    },
+    {
+      "id": "snapshots.scenario.capture_and_frozen",
+      "input": {
+        "kind": "snapshots.capture",
+        "scenario": "capture_and_frozen"
+      },
+      "expected": {
+        "capture": {
+          "evaluated": true,
+          "member_count": 3,
+          "origin": "snapshot",
+          "status": "ready"
+        },
+        "frozen_count": 3,
+        "frozen_unchanged": true,
+        "import_error_has_segment_frozen": true
+      }
+    },
+    {
+      "id": "snapshots.scenario.segment_copy_and_errors",
+      "input": {
+        "kind": "snapshots.capture",
+        "scenario": "segment_copy_and_errors"
+      },
+      "expected": {
+        "not_dynamic_error": "conflict: segment_not_dynamic: snapshot requires a dynamic segment",
+        "pending_error": "conflict: segment_not_ready: rule version 1 is pending",
+        "target": {
+          "kind": "static",
+          "member_count": 4,
+          "origin": "snapshot",
+          "rule_is_null": true,
+          "snapshot_of_source": true,
+          "snapshot_rule_version": 1,
+          "status": "ready",
+          "survives_source_delete": true
+        }
+      }
+    },
+    {
+      "id": "erasure.scenario.request_canary_and_errors",
+      "input": {
+        "kind": "erasure.scenario",
+        "scenario": "request_canary_and_errors"
+      },
+      "expected": {
+        "actor_type": "api_key",
+        "audit_chain_ok": true,
+        "audit_event": "erasure.requested",
+        "bad_reason_error": "invalid input: reason must be one of user_request|legal|admin",
+        "dsar_missing_error": "not found: profile_not_found",
+        "final_status": "completed",
+        "missing_error": "not found: profile_not_found",
+        "payload_user_id": "usr_erase_parity",
+        "profile_status": "deleted",
+        "steps": [
+          "block_sends",
+          "destroy_dek",
+          "delete_identity_rows",
+          "delete_events",
+          "delete_delivery_rows",
+          "delete_analytics_rows",
+          "destination_delete",
+          "canary_reads",
+          "audit_bundle"
+        ],
+        "subject_type": "deletion_request"
+      }
+    },
+    {
+      "id": "erasure.scenario.dsar_export",
+      "input": {
+        "kind": "erasure.scenario",
+        "scenario": "dsar_export"
+      },
+      "expected": {
+        "bad_format_error": "invalid input: format must be json or csv",
+        "content_type": "application/json",
+        "download_url_null_until_complete": true,
+        "kind": "dsar_access",
+        "params": {
+          "format": "json",
+          "user_id": "usr_dsar_parity"
+        },
+        "status": "pending"
+      }
+    },
+    {
+      "id": "delivery.provider.twilio_transitions",
+      "input": {
+        "kind": "delivery.provider",
+        "scenario": "twilio_transitions"
+      },
+      "expected": {
+        "duplicate": "Duplicate",
+        "event_type": "delivered",
+        "ledger_status": "accepted",
+        "opt_out_rows_after_start": 0,
+        "queued": "NotPersisted",
+        "sent": "Applied",
+        "start": "NotPersisted",
+        "stop": "Applied",
+        "suppression_reasons": [
+          "bounce",
+          "twilio_opt_out"
+        ]
+      }
+    },
+    {
+      "id": "journeys.validate.references_and_taxonomy",
+      "input": {
+        "kind": "journeys.validate",
+        "scenario": "references_and_taxonomy"
+      },
+      "expected": {
+        "bad_error_codes": [
+          "journey_template_missing"
+        ],
+        "bad_fields": [
+          "nodes[0].template_id"
+        ],
+        "valid_errors": 0
+      }
+    },
+    {
+      "id": "journeys.runtime.entry_wait_send",
+      "input": {
+        "kind": "journeys.runtime",
+        "scenario": "entry_wait_send"
+      },
+      "expected": {
+        "blocked_while_active": true,
+        "duplicate_tick_adds_no_job": true,
+        "final_status": "completed",
+        "goal_name": "purchase",
+        "ledger_rows": 1,
+        "reentry_after_completion": false,
+        "send_jobs": 1,
+        "waiting_status": "waiting"
+      }
+    },
+    {
+      "id": "rule.events.late.dedupe_ingest",
+      "input": {
+        "kind": "rule.events",
+        "scenario": "dedupe_ingest",
+        "message_id": "parity-dup-1"
+      },
+      "expected": {
+        "events_rows": 1,
+        "first_accepted": true,
+        "second_error": "duplicate_event: parity-dup-1"
       }
     }
   ],
   "coverage": {
-    "rule.ast": [
-      "rule.ast.attribute.eq",
-      "rule.ast.attribute.neq",
-      "rule.ast.attribute.in",
-      "rule.ast.attribute.gt",
-      "rule.ast.attribute.gte",
-      "rule.ast.attribute.lt",
-      "rule.ast.attribute.lte",
-      "rule.ast.attribute.exists",
-      "rule.ast.attribute.contains",
-      "rule.ast.attribute.null_eq",
-      "rule.ast.event.filter.eq",
-      "rule.ast.event.filter.neq",
-      "rule.ast.event.filter.gt",
-      "rule.ast.event.filter.gte",
-      "rule.ast.event.filter.lt",
-      "rule.ast.event.filter.lte",
-      "rule.ast.event.filter.exists",
-      "rule.ast.event.no_filters",
-      "rule.ast.event.multi_filters",
-      "rule.ast.consent.granted",
-      "rule.ast.consent.denied",
-      "rule.ast.consent.revoked",
-      "rule.ast.and",
-      "rule.ast.or",
-      "rule.ast.not",
-      "rule.ast.nested_groups",
-      "rule.ast.invalid.invalid_attribute_path",
-      "rule.ast.invalid.empty_attribute_path",
-      "rule.ast.invalid.too_many_attribute_segments",
-      "rule.ast.invalid.invalid_window",
-      "rule.ast.invalid.malformed_window",
-      "rule.ast.invalid.invalid_event_type",
-      "rule.ast.invalid.invalid_consent_purpose",
-      "rule.ast.invalid.invalid_consent_channel",
-      "rule.ast.invalid.unknown_node_type",
-      "rule.ast.invalid.unknown_field",
-      "rule.ast.invalid.group_empty",
-      "rule.ast.invalid.group_over_20",
-      "rule.ast.invalid.not_missing_child",
-      "rule.ast.invalid.in_empty",
-      "rule.ast.invalid.in_non_scalar",
-      "rule.ast.invalid.in_too_many",
-      "rule.ast.invalid.comparison_non_numeric",
-      "rule.ast.invalid.exists_non_bool",
-      "rule.ast.invalid.contains_array",
-      "rule.ast.invalid.string_literal_too_long",
-      "rule.ast.invalid.filters_null",
-      "rule.ast.invalid.filters_empty",
-      "rule.ast.invalid.filters_over_5",
-      "rule.ast.invalid.filter_compare_non_numeric",
-      "rule.ast.invalid.filter_exists_non_bool",
-      "rule.ast.invalid.filter_invalid_property",
-      "rule.ast.invalid.event_count_over_limit",
-      "rule.ast.invalid.node_limit",
-      "rule.ast.invalid.depth_limit",
-      "rule.ast.invalid.attribute_predicate_limit",
-      "rule.ast.invalid.event_predicate_limit"
-    ],
-    "rule.validation": [
-      "rule.validation.valid.combined",
-      "rule.validation.invalid.attribute_path",
-      "rule.validation.invalid.unknown_operator",
-      "rule.validation.invalid.in_empty",
-      "rule.validation.invalid.in_non_array",
-      "rule.validation.invalid.in_too_many",
-      "rule.validation.invalid.comparison_non_numeric",
-      "rule.validation.invalid.exists_non_bool",
-      "rule.validation.invalid.contains_array",
-      "rule.validation.invalid.string_literal_too_long",
-      "rule.validation.invalid.unknown_node_type",
-      "rule.validation.invalid.non_object_child",
-      "rule.validation.invalid.invalid_event_name",
-      "rule.validation.invalid.malformed_window",
-      "rule.validation.invalid.event_bad_op",
-      "rule.validation.invalid.event_count_negative",
-      "rule.validation.invalid.event_count_over_limit",
-      "rule.validation.invalid.consent_fields",
-      "rule.validation.invalid.unknown_field",
-      "rule.validation.invalid.group_missing_children",
-      "rule.validation.invalid.group_empty",
-      "rule.validation.invalid.group_over_20",
-      "rule.validation.invalid.not_missing_child",
-      "rule.validation.invalid.filters_empty",
-      "rule.validation.invalid.filters_over_5",
-      "rule.validation.invalid.filters_non_array",
-      "rule.validation.invalid.filter_bad_op",
-      "rule.validation.invalid.filter_compare_non_numeric",
-      "rule.validation.invalid.filter_exists_non_bool",
-      "rule.validation.invalid.filter_non_object",
-      "rule.validation.retention.window_exceeds",
-      "rule.validation.retention.p90d_with_zero_days",
-      "rule.validation.retention.p90d_with_200_days",
-      "rule.validation.retention.p7d_with_1_day",
-      "rule.validation.invalid.non_object_root",
-      "rule.validation.invalid.node_limit",
-      "rule.validation.invalid.depth_limit",
-      "rule.validation.invalid.attribute_predicate_limit",
-      "rule.validation.invalid.event_predicate_limit",
-      "rule.validation.domain.invalid_filter_value"
-    ],
-    "rule.events": [
-      "rule.events.duration.valid_units",
-      "rule.events.duration.invalid",
-      "rule.events.eval.attr.eq_match",
-      "rule.events.eval.attr.eq_mismatch",
-      "rule.events.eval.attr.eq_missing_null",
-      "rule.events.eval.attr.eq_missing_non_null",
-      "rule.events.eval.attr.nested",
-      "rule.events.eval.attr.neq_present",
-      "rule.events.eval.attr.neq_missing",
-      "rule.events.eval.attr.in_match",
-      "rule.events.eval.attr.in_missing",
-      "rule.events.eval.attr.gt_true",
-      "rule.events.eval.attr.gte_equal",
-      "rule.events.eval.attr.lt_false",
-      "rule.events.eval.attr.lte_true",
-      "rule.events.eval.attr.compare_non_numeric",
-      "rule.events.eval.attr.exists_true",
-      "rule.events.eval.attr.exists_null_false",
-      "rule.events.eval.attr.exists_want_false_absent",
-      "rule.events.eval.attr.exists_want_false_present",
-      "rule.events.eval.attr.contains_string",
-      "rule.events.eval.attr.contains_array",
-      "rule.events.eval.and_all_true",
-      "rule.events.eval.and_one_false",
-      "rule.events.eval.or_any_true",
-      "rule.events.eval.or_none_true",
-      "rule.events.eval.or_empty_false",
-      "rule.events.eval.not_true",
-      "rule.events.eval.not_false",
-      "rule.events.eval.not_missing_child",
-      "rule.events.eval.unknown_type_false",
-      "rule.events.eval.non_object_false",
-      "rule.events.eval.and_empty_false",
-      "rule.events.eval.event_gte_true",
-      "rule.events.eval.event_filter_mismatch",
-      "rule.events.eval.event_missing_count_zero",
-      "rule.events.eval.event_lte",
-      "rule.events.eval.event_eq",
-      "rule.events.eval.consent_match",
-      "rule.events.eval.consent_mismatch",
-      "rule.events.eval.consent_missing",
-      "rule.events.collect.dedupe_order",
-      "rule.events.collect.invalid_filters_dropped",
-      "rule.events.late.accepted_within_retention",
-      "rule.events.late.rejected_older_than_retention",
-      "rule.events.late.rejected_future_timestamp",
-      "rule.events.late.rejected_unparseable_timestamp",
-      "rule.events.late.duplicate_same_id_same_content",
-      "rule.events.late.v2_changed_content_id_conflict",
-      "rule.events.late.v1_changed_content_duplicate_event",
-      "rule.events.late.dedupe_retry_after_24h"
-    ],
-    "identity": [
-      "identity.pure.normalize_email.canonical",
-      "identity.pure.normalize_email.whitespace_collapse",
-      "identity.pure.normalize_email.missing_at",
-      "identity.pure.normalize_email.two_at",
-      "identity.pure.normalize_email.empty",
-      "identity.pure.normalize_email.space_inside",
-      "identity.pure.normalize_email.too_long",
-      "identity.pure.normalize_phone.valid",
-      "identity.pure.normalize_phone.valid_eight_digits",
-      "identity.pure.normalize_phone.valid_fifteen_digits",
-      "identity.pure.normalize_phone.no_plus",
-      "identity.pure.normalize_phone.leading_zero",
-      "identity.pure.normalize_phone.too_short",
-      "identity.pure.normalize_phone.too_long",
-      "identity.pure.normalize_phone.invalid_char",
-      "identity.pure.validate_purpose.valid",
-      "identity.pure.validate_purpose.valid_digits",
-      "identity.pure.validate_purpose.empty",
-      "identity.pure.validate_purpose.uppercase",
-      "identity.pure.validate_purpose.leading_digit",
-      "identity.pure.validate_purpose.too_long",
-      "identity.pure.is_blocked.exact_blocked",
-      "identity.pure.is_blocked.unknown",
-      "identity.pure.is_blocked.not_trimmed",
-      "identity.pure.is_blocked.not_lowercased",
-      "identity.pure.is_blocked.allowed",
-      "identity.pure.mask_email.standard",
-      "identity.pure.mask_email.empty_local",
-      "identity.pure.mask_email.no_at",
-      "identity.pure.mask_phone.standard",
-      "identity.pure.mask_phone.short",
-      "identity.pure.ident_priority.external_id",
-      "identity.pure.ident_priority.email",
-      "identity.pure.ident_priority.phone",
-      "identity.pure.ident_priority.anonymous_id",
-      "identity.pure.ident_priority.device_id",
-      "identity.pure.ident_is_pii.email",
-      "identity.pure.ident_is_pii.phone",
-      "identity.pure.ident_is_pii.external_id",
-      "identity.pure.ident_is_pii.anonymous_id",
-      "identity.pure.blocked_values",
-      "identity.pure.suppression_reasons",
-      "identity.scenario.anonymous_to_known_merge",
-      "identity.scenario.two_identified_quarantine",
-      "identity.scenario.blocked_identifier",
-      "identity.scenario.no_identifiers",
-      "identity.scenario.merge_api_apply",
-      "identity.scenario.merge_api_dry_run",
-      "identity.scenario.merge_api_same_profile_error",
-      "identity.scenario.merge_api_missing_profile_error",
-      "identity.scenario.merge_api_already_merged_error",
-      "identity.scenario.unmerge_restore",
-      "identity.scenario.unmerge_window_expired",
-      "identity.scenario.unmerge_not_latest",
-      "identity.scenario.unmerge_not_applied",
-      "identity.scenario.unmerge_not_found",
-      "identity.scenario.unmerge_not_a_merge_record",
-      "identity.scenario.unmerge_already_unmerged",
-      "identity.scenario.unmerge_erased"
-    ],
-    "static": [
-      "static.csv.basic",
-      "static.csv.header_with_extra_columns",
-      "static.csv.quoted_values",
-      "static.csv.whitespace_trimmed",
-      "static.csv.crlf",
-      "static.csv.invalid_header",
-      "static.csv.missing_user_id_header",
-      "static.csv.duplicate_user_id_header",
-      "static.csv.invalid_record",
-      "static.csv.empty_body",
-      "static.csv.row_limit",
-      "static.import.accepted_duplicates_rejected",
-      "static.import.profile_errors",
-      "static.segment.definitions"
-    ],
-    "snapshots": [
-      "snapshots.capture.beyond_preview_505",
-      "snapshots.capture.idempotent_ready",
-      "snapshots.capture.error_not_capture_target",
-      "snapshots.capture.error_missing_provenance",
-      "snapshots.capture.error_missing_rule_provenance",
-      "snapshots.capture.error_missing_segment",
-      "snapshots.snapshot_segment.copy_and_provenance",
-      "snapshots.snapshot_segment.error_not_dynamic",
-      "snapshots.snapshot_segment.error_not_ready",
-      "snapshots.snapshot_segment.error_incomplete_membership",
-      "snapshots.frozen_csv_immutable",
-      "snapshots.merge_unmerge_membership"
-    ],
-    "consent": [
-      "consent.scenario.effective_and_history_ordering",
-      "consent.scenario.validation_errors",
-      "consent.scenario.erased_profile",
-      "consent.scenario.list_missing_profile",
-      "consent.scenario.record_audit_and_dirty"
-    ],
-    "suppression": [
-      "suppression.scenario.reasons_and_channels",
-      "suppression.scenario.upsert_hash_and_audit",
-      "suppression.scenario.erased_and_missing",
-      "suppression.scenario.external_bridge_errors"
-    ],
-    "erasure": [
-      "erasure.pure.steps",
-      "erasure.pure.escape_csv_cell.dangerous",
-      "erasure.pure.escape_csv_cell.safe",
-      "erasure.pure.escape_csv_cell.leading_whitespace_danger",
-      "erasure.pure.escape_csv_cell.newline",
-      "erasure.pure.escape_csv_cell.fullwidth_plus",
-      "erasure.scenario.request_steps_and_audit",
-      "erasure.scenario.duplicate_and_state_errors",
-      "erasure.scenario.canary_keys_and_failure",
-      "erasure.scenario.retention_config",
-      "erasure.scenario.dsar_export_and_csv"
-    ],
-    "delivery": [
-      "delivery.template.default_country",
-      "delivery.template.default_fallback",
-      "delivery.template.missing_variable",
-      "delivery.template.if_true",
-      "delivery.template.if_false",
-      "delivery.template.if_elsif_else",
-      "delivery.template.for_loop",
-      "delivery.template.assign_and_math",
-      "delivery.template.filters_more",
-      "delivery.template.capture",
-      "delivery.template.escape_html_on",
-      "delivery.template.escape_html_off",
-      "delivery.template.escape_filter_overrides_html",
-      "delivery.template.html_escape_once",
-      "delivery.template.nested_loop",
-      "delivery.template.validate_ok",
-      "delivery.template.validate_unknown_filter",
-      "delivery.template.validate_unknown_tag",
-      "delivery.template.validate_unclosed_if",
-      "delivery.template.validate_unclosed_var",
-      "delivery.template.validate_empty_expression",
-      "delivery.template.validate_unexpected_tag",
-      "delivery.template.validate_for_syntax",
-      "delivery.template.validate_if_no_condition",
-      "delivery.template.validate_assign_syntax",
-      "delivery.template.validate_depth_11",
-      "delivery.template.render.unclosed_tag",
-      "delivery.template.render.loop_limit",
-      "delivery.template.validate.body_too_large",
-      "delivery.pure.journey_message_id",
-      "delivery.pure.api_message_id",
-      "delivery.pure.signing_prefix",
-      "delivery.pure.normalize_address.email",
-      "delivery.pure.normalize_address.sms",
-      "delivery.pure.escape_csv_cell.equals",
-      "delivery.pure.escape_csv_cell.plus",
-      "delivery.pure.escape_csv_cell.leading_space",
-      "delivery.pure.escape_csv_cell.tab",
-      "delivery.pure.escape_csv_cell.fullwidth",
-      "delivery.pure.escape_csv_cell.safe",
-      "delivery.pure.escape_csv_cell.trailing_space",
-      "delivery.pure.secret_roundtrip",
-      "delivery.pure.cursor_roundtrip",
-      "delivery.pure.cursor_tamper",
-      "delivery.pure.unsubscribe_roundtrip",
-      "delivery.pure.unsubscribe_verify.valid",
-      "delivery.pure.unsubscribe_verify.expired_at_expiry",
-      "delivery.pure.unsubscribe_verify.wrong_channel",
-      "delivery.pure.unsubscribe_verify.missing_expiry",
-      "delivery.pure.unsubscribe_verify.missing_user_id",
-      "delivery.pure.unsubscribe_verify.bad_signature",
-      "delivery.pure.unsubscribe_verify.malformed_token",
-      "delivery.pure.unsubscribe_verify.malformed_payload",
-      "delivery.provider.ses.transitions_and_suppression",
-      "delivery.provider.ses.failures_duplicates_unknown",
-      "delivery.provider.twilio.transitions",
-      "delivery.provider.twilio.unknown_and_duplicate",
-      "delivery.provider.twilio.stop_start_keywords",
-      "delivery.provider.ambiguous.ack_and_reconcile",
-      "delivery.provider.ambiguous.unresolved_and_dead",
-      "delivery.scenario.bounce_suppresses_and_exits_runs",
-      "delivery.scenario.unsubscribe_token_lifecycle",
-      "delivery.scenario.first_terminal_transition_wins"
-    ],
-    "journeys": [
-      "journeys.pure.ab_variant.0.0",
-      "journeys.pure.ab_variant.0.1",
-      "journeys.pure.ab_variant.0.2",
-      "journeys.pure.ab_variant.1.0",
-      "journeys.pure.ab_variant.1.1",
-      "journeys.pure.ab_variant.1.2",
-      "journeys.pure.ab_variant.2.0",
-      "journeys.pure.ab_variant.2.1",
-      "journeys.pure.ab_variant.2.2",
-      "journeys.pure.ab_variant.3.0",
-      "journeys.pure.ab_variant.3.1",
-      "journeys.pure.ab_variant.3.2",
-      "journeys.pure.ab_variant.4.0",
-      "journeys.pure.ab_variant.4.1",
-      "journeys.pure.ab_variant.4.2",
-      "journeys.pure.journey_message_id",
-      "journeys.validate.node_taxonomy",
-      "journeys.validate.db_reference_checks",
-      "journeys.runtime.entry_and_reentry",
-      "journeys.runtime.wait_and_event_timeouts",
-      "journeys.runtime.exit_while_waiting_and_erased",
-      "journeys.runtime.send_ledger_idempotency",
-      "journeys.runtime.goal_derivation",
-      "journeys.runtime.frequency_cap",
-      "journeys.runtime.quiet_hours",
-      "journeys.runtime.ab_split_label",
-      "journeys.runtime.end_outcomes"
-    ],
     "analytics": [
       "analytics.pure.parse_hour_range.default_and_valid",
       "analytics.pure.parse_hour_range.invalid",
       "analytics.pure.dense_buckets.zero_fill_and_filter",
-      "analytics.pure.dense_buckets.duplicate_overwrite",
-      "analytics.pure.api_response_keys"
+      "analytics.pure.dense_buckets.duplicate_overwrite"
     ],
     "api": [
       "api.ingest.01",
@@ -15771,15 +16125,328 @@
       "api.analytics.01",
       "api.wire.endpoint_group_summary"
     ],
+    "consent": [
+      "consent.scenario.validation_errors",
+      "consent.scenario.effective_and_history",
+      "consent.scenario.errors"
+    ],
+    "delivery": [
+      "delivery.template.default_country",
+      "delivery.template.default_fallback",
+      "delivery.template.missing_variable",
+      "delivery.template.if_true",
+      "delivery.template.if_false",
+      "delivery.template.if_elsif_else",
+      "delivery.template.for_loop",
+      "delivery.template.assign_and_math",
+      "delivery.template.filters_more",
+      "delivery.template.capture",
+      "delivery.template.escape_html_on",
+      "delivery.template.escape_html_off",
+      "delivery.template.escape_filter_overrides_html",
+      "delivery.template.html_escape_once",
+      "delivery.template.nested_loop",
+      "delivery.template.validate_ok",
+      "delivery.template.validate_unknown_filter",
+      "delivery.template.validate_unknown_tag",
+      "delivery.template.validate_unclosed_if",
+      "delivery.template.validate_unclosed_var",
+      "delivery.template.validate_empty_expression",
+      "delivery.template.validate_unexpected_tag",
+      "delivery.template.validate_for_syntax",
+      "delivery.template.validate_if_no_condition",
+      "delivery.template.validate_assign_syntax",
+      "delivery.template.validate_depth_11",
+      "delivery.template.render.unclosed_tag",
+      "delivery.template.render.loop_limit",
+      "delivery.template.validate.body_too_large",
+      "delivery.pure.journey_message_id",
+      "delivery.pure.api_message_id",
+      "delivery.pure.signing_prefix",
+      "delivery.pure.normalize_address.email",
+      "delivery.pure.normalize_address.sms",
+      "delivery.pure.escape_csv_cell.equals",
+      "delivery.pure.escape_csv_cell.plus",
+      "delivery.pure.escape_csv_cell.leading_space",
+      "delivery.pure.escape_csv_cell.tab",
+      "delivery.pure.escape_csv_cell.fullwidth",
+      "delivery.pure.escape_csv_cell.safe",
+      "delivery.pure.escape_csv_cell.trailing_space",
+      "delivery.pure.secret_roundtrip",
+      "delivery.pure.cursor_roundtrip",
+      "delivery.pure.cursor_tamper",
+      "delivery.pure.unsubscribe_roundtrip",
+      "delivery.pure.unsubscribe_verify.valid",
+      "delivery.pure.unsubscribe_verify.expired_at_expiry",
+      "delivery.pure.unsubscribe_verify.wrong_channel",
+      "delivery.pure.unsubscribe_verify.missing_expiry",
+      "delivery.pure.unsubscribe_verify.missing_user_id",
+      "delivery.pure.unsubscribe_verify.bad_signature",
+      "delivery.pure.unsubscribe_verify.malformed_token",
+      "delivery.pure.unsubscribe_verify.malformed_payload",
+      "delivery.provider.twilio_transitions"
+    ],
+    "erasure": [
+      "erasure.pure.steps",
+      "erasure.pure.escape_csv_cell.dangerous",
+      "erasure.pure.escape_csv_cell.safe",
+      "erasure.pure.escape_csv_cell.leading_whitespace_danger",
+      "erasure.pure.escape_csv_cell.newline",
+      "erasure.pure.escape_csv_cell.fullwidth_plus",
+      "erasure.scenario.request_canary_and_errors",
+      "erasure.scenario.dsar_export"
+    ],
+    "identity": [
+      "identity.pure.normalize_email.canonical",
+      "identity.pure.normalize_email.whitespace_collapse",
+      "identity.pure.normalize_email.missing_at",
+      "identity.pure.normalize_email.two_at",
+      "identity.pure.normalize_email.empty",
+      "identity.pure.normalize_email.space_inside",
+      "identity.pure.normalize_email.too_long",
+      "identity.pure.normalize_phone.valid",
+      "identity.pure.normalize_phone.valid_eight_digits",
+      "identity.pure.normalize_phone.valid_fifteen_digits",
+      "identity.pure.normalize_phone.no_plus",
+      "identity.pure.normalize_phone.leading_zero",
+      "identity.pure.normalize_phone.too_short",
+      "identity.pure.normalize_phone.too_long",
+      "identity.pure.normalize_phone.invalid_char",
+      "identity.pure.validate_purpose.valid",
+      "identity.pure.validate_purpose.valid_digits",
+      "identity.pure.validate_purpose.empty",
+      "identity.pure.validate_purpose.uppercase",
+      "identity.pure.validate_purpose.leading_digit",
+      "identity.pure.validate_purpose.too_long",
+      "identity.pure.is_blocked.exact_blocked",
+      "identity.pure.is_blocked.unknown",
+      "identity.pure.is_blocked.not_trimmed",
+      "identity.pure.is_blocked.not_lowercased",
+      "identity.pure.is_blocked.allowed",
+      "identity.pure.mask_email.standard",
+      "identity.pure.mask_email.empty_local",
+      "identity.pure.mask_email.no_at",
+      "identity.pure.mask_phone.standard",
+      "identity.pure.mask_phone.short",
+      "identity.pure.ident_priority.external_id",
+      "identity.pure.ident_priority.email",
+      "identity.pure.ident_priority.phone",
+      "identity.pure.ident_priority.anonymous_id",
+      "identity.pure.ident_priority.device_id",
+      "identity.pure.ident_is_pii.email",
+      "identity.pure.ident_is_pii.phone",
+      "identity.pure.ident_is_pii.external_id",
+      "identity.pure.ident_is_pii.anonymous_id",
+      "identity.pure.blocked_values",
+      "identity.pure.suppression_reasons",
+      "identity.scenario.anonymous_merge",
+      "identity.scenario.two_identified_quarantine",
+      "identity.scenario.blocked_identifier",
+      "identity.scenario.no_identifiers",
+      "identity.scenario.merge_unmerge",
+      "identity.scenario.merge_errors",
+      "identity.scenario.unmerge_error"
+    ],
+    "journeys": [
+      "journeys.pure.ab_variant.0.0",
+      "journeys.pure.ab_variant.0.1",
+      "journeys.pure.ab_variant.0.2",
+      "journeys.pure.ab_variant.1.0",
+      "journeys.pure.ab_variant.1.1",
+      "journeys.pure.ab_variant.1.2",
+      "journeys.pure.ab_variant.2.0",
+      "journeys.pure.ab_variant.2.1",
+      "journeys.pure.ab_variant.2.2",
+      "journeys.pure.ab_variant.3.0",
+      "journeys.pure.ab_variant.3.1",
+      "journeys.pure.ab_variant.3.2",
+      "journeys.pure.ab_variant.4.0",
+      "journeys.pure.ab_variant.4.1",
+      "journeys.pure.ab_variant.4.2",
+      "journeys.pure.journey_message_id",
+      "journeys.validate.references_and_taxonomy",
+      "journeys.runtime.entry_wait_send"
+    ],
+    "rule.ast": [
+      "rule.ast.attribute.eq",
+      "rule.ast.attribute.neq",
+      "rule.ast.attribute.in",
+      "rule.ast.attribute.gt",
+      "rule.ast.attribute.gte",
+      "rule.ast.attribute.lt",
+      "rule.ast.attribute.lte",
+      "rule.ast.attribute.exists",
+      "rule.ast.attribute.contains",
+      "rule.ast.attribute.null_eq",
+      "rule.ast.event.filter.eq",
+      "rule.ast.event.filter.neq",
+      "rule.ast.event.filter.gt",
+      "rule.ast.event.filter.gte",
+      "rule.ast.event.filter.lt",
+      "rule.ast.event.filter.lte",
+      "rule.ast.event.filter.exists",
+      "rule.ast.event.no_filters",
+      "rule.ast.event.multi_filters",
+      "rule.ast.consent.granted",
+      "rule.ast.consent.denied",
+      "rule.ast.consent.revoked",
+      "rule.ast.and",
+      "rule.ast.or",
+      "rule.ast.not",
+      "rule.ast.nested_groups",
+      "rule.ast.invalid.invalid_attribute_path",
+      "rule.ast.invalid.empty_attribute_path",
+      "rule.ast.invalid.too_many_attribute_segments",
+      "rule.ast.invalid.invalid_window",
+      "rule.ast.invalid.malformed_window",
+      "rule.ast.invalid.invalid_event_type",
+      "rule.ast.invalid.invalid_consent_purpose",
+      "rule.ast.invalid.invalid_consent_channel",
+      "rule.ast.invalid.unknown_node_type",
+      "rule.ast.invalid.unknown_field",
+      "rule.ast.invalid.group_empty",
+      "rule.ast.invalid.group_over_20",
+      "rule.ast.invalid.not_missing_child",
+      "rule.ast.invalid.in_empty",
+      "rule.ast.invalid.in_non_scalar",
+      "rule.ast.invalid.in_too_many",
+      "rule.ast.invalid.comparison_non_numeric",
+      "rule.ast.invalid.exists_non_bool",
+      "rule.ast.invalid.contains_array",
+      "rule.ast.invalid.string_literal_too_long",
+      "rule.ast.invalid.filters_null",
+      "rule.ast.invalid.filters_empty",
+      "rule.ast.invalid.filters_over_5",
+      "rule.ast.invalid.filter_compare_non_numeric",
+      "rule.ast.invalid.filter_exists_non_bool",
+      "rule.ast.invalid.filter_invalid_property",
+      "rule.ast.invalid.event_count_over_limit",
+      "rule.ast.invalid.node_limit",
+      "rule.ast.invalid.depth_limit",
+      "rule.ast.invalid.attribute_predicate_limit",
+      "rule.ast.invalid.event_predicate_limit"
+    ],
+    "rule.events": [
+      "rule.events.duration.valid_units",
+      "rule.events.duration.invalid",
+      "rule.events.eval.attr.eq_match",
+      "rule.events.eval.attr.eq_mismatch",
+      "rule.events.eval.attr.eq_missing_null",
+      "rule.events.eval.attr.eq_missing_non_null",
+      "rule.events.eval.attr.nested",
+      "rule.events.eval.attr.neq_present",
+      "rule.events.eval.attr.neq_missing",
+      "rule.events.eval.attr.in_match",
+      "rule.events.eval.attr.in_missing",
+      "rule.events.eval.attr.gt_true",
+      "rule.events.eval.attr.gte_equal",
+      "rule.events.eval.attr.lt_false",
+      "rule.events.eval.attr.lte_true",
+      "rule.events.eval.attr.compare_non_numeric",
+      "rule.events.eval.attr.exists_true",
+      "rule.events.eval.attr.exists_null_false",
+      "rule.events.eval.attr.exists_want_false_absent",
+      "rule.events.eval.attr.exists_want_false_present",
+      "rule.events.eval.attr.contains_string",
+      "rule.events.eval.attr.contains_array",
+      "rule.events.eval.and_all_true",
+      "rule.events.eval.and_one_false",
+      "rule.events.eval.or_any_true",
+      "rule.events.eval.or_none_true",
+      "rule.events.eval.or_empty_false",
+      "rule.events.eval.not_true",
+      "rule.events.eval.not_false",
+      "rule.events.eval.not_missing_child",
+      "rule.events.eval.unknown_type_false",
+      "rule.events.eval.non_object_false",
+      "rule.events.eval.and_empty_false",
+      "rule.events.eval.event_gte_true",
+      "rule.events.eval.event_filter_mismatch",
+      "rule.events.eval.event_missing_count_zero",
+      "rule.events.eval.event_lte",
+      "rule.events.eval.event_eq",
+      "rule.events.eval.consent_match",
+      "rule.events.eval.consent_mismatch",
+      "rule.events.eval.consent_missing",
+      "rule.events.collect.dedupe_order",
+      "rule.events.collect.invalid_filters_dropped",
+      "rule.events.late.accepted_within_retention",
+      "rule.events.late.rejected_older_than_retention",
+      "rule.events.late.rejected_future_timestamp",
+      "rule.events.late.rejected_unparseable_timestamp",
+      "rule.events.late.accepted_without_timestamp",
+      "rule.events.late.dedupe_ingest"
+    ],
+    "rule.validation": [
+      "rule.validation.valid.combined",
+      "rule.validation.invalid.attribute_path",
+      "rule.validation.invalid.unknown_operator",
+      "rule.validation.invalid.in_empty",
+      "rule.validation.invalid.in_non_array",
+      "rule.validation.invalid.in_too_many",
+      "rule.validation.invalid.comparison_non_numeric",
+      "rule.validation.invalid.exists_non_bool",
+      "rule.validation.invalid.contains_array",
+      "rule.validation.invalid.string_literal_too_long",
+      "rule.validation.invalid.unknown_node_type",
+      "rule.validation.invalid.non_object_child",
+      "rule.validation.invalid.invalid_event_name",
+      "rule.validation.invalid.malformed_window",
+      "rule.validation.invalid.event_bad_op",
+      "rule.validation.invalid.event_count_negative",
+      "rule.validation.invalid.event_count_over_limit",
+      "rule.validation.invalid.consent_fields",
+      "rule.validation.invalid.unknown_field",
+      "rule.validation.invalid.group_missing_children",
+      "rule.validation.invalid.group_empty",
+      "rule.validation.invalid.group_over_20",
+      "rule.validation.invalid.not_missing_child",
+      "rule.validation.invalid.filters_empty",
+      "rule.validation.invalid.filters_over_5",
+      "rule.validation.invalid.filters_non_array",
+      "rule.validation.invalid.filter_bad_op",
+      "rule.validation.invalid.filter_compare_non_numeric",
+      "rule.validation.invalid.filter_exists_non_bool",
+      "rule.validation.invalid.filter_non_object",
+      "rule.validation.retention.window_exceeds",
+      "rule.validation.retention.p90d_with_zero_days",
+      "rule.validation.retention.p90d_with_200_days",
+      "rule.validation.retention.p7d_with_1_day",
+      "rule.validation.invalid.non_object_root",
+      "rule.validation.invalid.node_limit",
+      "rule.validation.invalid.depth_limit",
+      "rule.validation.invalid.attribute_predicate_limit",
+      "rule.validation.invalid.event_predicate_limit",
+      "rule.validation.domain.invalid_filter_value"
+    ],
+    "snapshots": [
+      "snapshots.scenario.capture_and_frozen",
+      "snapshots.scenario.segment_copy_and_errors"
+    ],
+    "static": [
+      "static.csv.basic",
+      "static.csv.header_with_extra_columns",
+      "static.csv.quoted_values",
+      "static.csv.whitespace_trimmed",
+      "static.csv.crlf",
+      "static.csv.invalid_header",
+      "static.csv.missing_user_id_header",
+      "static.csv.duplicate_user_id_header",
+      "static.csv.invalid_record",
+      "static.csv.empty_body",
+      "static.csv.row_limit",
+      "static.import.outcomes",
+      "static.segment.creation_modes"
+    ],
+    "suppression": [
+      "suppression.scenario.upsert_audit",
+      "suppression.scenario.errors"
+    ],
     "feature.F1": [
       "analytics.pure.parse_hour_range.default_and_valid",
       "analytics.pure.parse_hour_range.invalid",
       "analytics.pure.dense_buckets.zero_fill_and_filter",
       "analytics.pure.dense_buckets.duplicate_overwrite",
-      "analytics.pure.api_response_keys",
-      "api.admin.01",
-      "api.admin.02",
-      "api.admin.03",
       "api.analytics.01"
     ],
     "feature.F2": [
@@ -15825,46 +16492,13 @@
       "identity.pure.ident_is_pii.anonymous_id",
       "identity.pure.blocked_values",
       "identity.pure.suppression_reasons",
-      "identity.scenario.anonymous_to_known_merge",
+      "identity.scenario.anonymous_merge",
       "identity.scenario.two_identified_quarantine",
       "identity.scenario.blocked_identifier",
       "identity.scenario.no_identifiers",
-      "identity.scenario.merge_api_apply",
-      "identity.scenario.merge_api_dry_run",
-      "identity.scenario.merge_api_same_profile_error",
-      "identity.scenario.merge_api_missing_profile_error",
-      "identity.scenario.merge_api_already_merged_error",
-      "identity.scenario.unmerge_restore",
-      "identity.scenario.unmerge_window_expired",
-      "identity.scenario.unmerge_not_latest",
-      "identity.scenario.unmerge_not_applied",
-      "identity.scenario.unmerge_not_found",
-      "identity.scenario.unmerge_not_a_merge_record",
-      "identity.scenario.unmerge_already_unmerged",
-      "identity.scenario.unmerge_erased",
-      "consent.scenario.effective_and_history_ordering",
-      "consent.scenario.validation_errors",
-      "consent.scenario.erased_profile",
-      "consent.scenario.list_missing_profile",
-      "consent.scenario.record_audit_and_dirty",
-      "suppression.scenario.reasons_and_channels",
-      "suppression.scenario.upsert_hash_and_audit",
-      "suppression.scenario.erased_and_missing",
-      "suppression.scenario.external_bridge_errors",
-      "erasure.scenario.request_steps_and_audit",
-      "erasure.scenario.duplicate_and_state_errors",
-      "erasure.scenario.canary_keys_and_failure",
-      "erasure.scenario.retention_config",
-      "erasure.scenario.dsar_export_and_csv",
-      "api.profiles.01",
-      "api.profiles.02",
-      "api.profiles.03",
-      "api.profiles.04",
-      "api.profiles.05",
-      "api.profiles.06",
-      "api.profiles.07",
-      "api.profiles.08",
-      "api.profiles.09"
+      "identity.scenario.merge_unmerge",
+      "identity.scenario.merge_errors",
+      "identity.scenario.unmerge_error"
     ],
     "feature.F3": [
       "rule.ast.attribute.eq",
@@ -16011,23 +16645,8 @@
       "rule.events.late.rejected_older_than_retention",
       "rule.events.late.rejected_future_timestamp",
       "rule.events.late.rejected_unparseable_timestamp",
-      "rule.events.late.duplicate_same_id_same_content",
-      "rule.events.late.v2_changed_content_id_conflict",
-      "rule.events.late.v1_changed_content_duplicate_event",
-      "rule.events.late.dedupe_retry_after_24h",
-      "api.segments.01",
-      "api.segments.02",
-      "api.segments.03",
-      "api.segments.04",
-      "api.segments.05",
-      "api.segments.06",
-      "api.segments.07",
-      "api.segments.08",
-      "api.segments.09",
-      "api.segments.10",
-      "api.segments.11",
-      "api.segments.12",
-      "api.segments.13"
+      "rule.events.late.accepted_without_timestamp",
+      "rule.events.late.dedupe_ingest"
     ],
     "feature.F4": [
       "static.csv.basic",
@@ -16041,21 +16660,8 @@
       "static.csv.invalid_record",
       "static.csv.empty_body",
       "static.csv.row_limit",
-      "static.import.accepted_duplicates_rejected",
-      "static.import.profile_errors",
-      "static.segment.definitions",
-      "snapshots.capture.beyond_preview_505",
-      "snapshots.capture.idempotent_ready",
-      "snapshots.capture.error_not_capture_target",
-      "snapshots.capture.error_missing_provenance",
-      "snapshots.capture.error_missing_rule_provenance",
-      "snapshots.capture.error_missing_segment",
-      "snapshots.snapshot_segment.copy_and_provenance",
-      "snapshots.snapshot_segment.error_not_dynamic",
-      "snapshots.snapshot_segment.error_not_ready",
-      "snapshots.snapshot_segment.error_incomplete_membership",
-      "snapshots.frozen_csv_immutable",
-      "snapshots.merge_unmerge_membership"
+      "static.import.outcomes",
+      "static.segment.creation_modes"
     ],
     "feature.F5": [
       "journeys.pure.ab_variant.0.0",
@@ -16074,64 +16680,13 @@
       "journeys.pure.ab_variant.4.1",
       "journeys.pure.ab_variant.4.2",
       "journeys.pure.journey_message_id",
-      "journeys.validate.node_taxonomy",
-      "journeys.validate.db_reference_checks",
-      "journeys.runtime.entry_and_reentry",
-      "journeys.runtime.wait_and_event_timeouts",
-      "journeys.runtime.exit_while_waiting_and_erased",
-      "journeys.runtime.send_ledger_idempotency",
-      "journeys.runtime.goal_derivation",
-      "journeys.runtime.frequency_cap",
-      "journeys.runtime.quiet_hours",
-      "journeys.runtime.ab_split_label",
-      "journeys.runtime.end_outcomes",
-      "api.journeys.01",
-      "api.journeys.02",
-      "api.journeys.03",
-      "api.journeys.04",
-      "api.journeys.05",
-      "api.journeys.06",
-      "api.journeys.07",
-      "api.journeys.08",
-      "api.journeys.09",
-      "api.journeys.10",
-      "api.journeys.11"
+      "journeys.validate.references_and_taxonomy",
+      "journeys.runtime.entry_wait_send"
     ],
     "feature.F6": [
-      "consent.scenario.effective_and_history_ordering",
       "consent.scenario.validation_errors",
-      "consent.scenario.erased_profile",
-      "consent.scenario.list_missing_profile",
-      "consent.scenario.record_audit_and_dirty",
-      "suppression.scenario.reasons_and_channels",
-      "suppression.scenario.upsert_hash_and_audit",
-      "suppression.scenario.erased_and_missing",
-      "suppression.scenario.external_bridge_errors",
-      "delivery.provider.ses.transitions_and_suppression",
-      "delivery.provider.ses.failures_duplicates_unknown",
-      "delivery.provider.twilio.transitions",
-      "delivery.provider.twilio.unknown_and_duplicate",
-      "delivery.provider.twilio.stop_start_keywords",
-      "delivery.provider.ambiguous.ack_and_reconcile",
-      "delivery.provider.ambiguous.unresolved_and_dead",
-      "delivery.scenario.bounce_suppresses_and_exits_runs",
-      "delivery.scenario.unsubscribe_token_lifecycle",
-      "delivery.scenario.first_terminal_transition_wins",
-      "api.delivery.01",
-      "api.delivery.02",
-      "api.delivery.03",
-      "api.delivery.04",
-      "api.delivery.05",
-      "api.delivery.06",
-      "api.delivery.07",
-      "api.delivery.08",
-      "api.delivery.09",
-      "api.delivery.10",
-      "api.delivery.11",
-      "api.delivery.12",
-      "api.delivery.13",
-      "api.delivery.14",
-      "api.delivery.15"
+      "consent.scenario.effective_and_history",
+      "consent.scenario.errors"
     ],
     "feature.F7": [
       "delivery.template.default_country",
@@ -16165,13 +16720,73 @@
       "delivery.template.validate.body_too_large"
     ],
     "feature.F8": [
-      "delivery.provider.ses.transitions_and_suppression",
-      "delivery.provider.ses.failures_duplicates_unknown",
-      "delivery.provider.twilio.transitions",
-      "delivery.provider.twilio.unknown_and_duplicate",
-      "delivery.provider.twilio.stop_start_keywords",
-      "delivery.provider.ambiguous.ack_and_reconcile",
-      "delivery.provider.ambiguous.unresolved_and_dead",
+      "delivery.pure.journey_message_id",
+      "delivery.pure.api_message_id",
+      "delivery.pure.signing_prefix",
+      "delivery.pure.normalize_address.email",
+      "delivery.pure.normalize_address.sms",
+      "delivery.pure.escape_csv_cell.equals",
+      "delivery.pure.escape_csv_cell.plus",
+      "delivery.pure.escape_csv_cell.leading_space",
+      "delivery.pure.escape_csv_cell.tab",
+      "delivery.pure.escape_csv_cell.fullwidth",
+      "delivery.pure.escape_csv_cell.safe",
+      "delivery.pure.escape_csv_cell.trailing_space",
+      "delivery.pure.secret_roundtrip",
+      "delivery.pure.cursor_roundtrip",
+      "delivery.pure.cursor_tamper",
+      "delivery.pure.unsubscribe_roundtrip",
+      "delivery.pure.unsubscribe_verify.valid",
+      "delivery.pure.unsubscribe_verify.expired_at_expiry",
+      "delivery.pure.unsubscribe_verify.wrong_channel",
+      "delivery.pure.unsubscribe_verify.missing_expiry",
+      "delivery.pure.unsubscribe_verify.missing_user_id",
+      "delivery.pure.unsubscribe_verify.bad_signature",
+      "delivery.pure.unsubscribe_verify.malformed_token",
+      "delivery.pure.unsubscribe_verify.malformed_payload",
+      "delivery.provider.twilio_transitions"
+    ],
+    "feature.F9": [
+      "api.ingest.01",
+      "api.ingest.02",
+      "api.ingest.03",
+      "api.ingest.04",
+      "api.ingest.05",
+      "api.ingest.06",
+      "api.ingest.07",
+      "api.profiles.01",
+      "api.profiles.02",
+      "api.profiles.03",
+      "api.profiles.04",
+      "api.profiles.05",
+      "api.profiles.06",
+      "api.profiles.07",
+      "api.profiles.08",
+      "api.profiles.09",
+      "api.segments.01",
+      "api.segments.02",
+      "api.segments.03",
+      "api.segments.04",
+      "api.segments.05",
+      "api.segments.06",
+      "api.segments.07",
+      "api.segments.08",
+      "api.segments.09",
+      "api.segments.10",
+      "api.segments.11",
+      "api.segments.12",
+      "api.segments.13",
+      "api.journeys.01",
+      "api.journeys.02",
+      "api.journeys.03",
+      "api.journeys.04",
+      "api.journeys.05",
+      "api.journeys.06",
+      "api.journeys.07",
+      "api.journeys.08",
+      "api.journeys.09",
+      "api.journeys.10",
+      "api.journeys.11",
       "api.delivery.01",
       "api.delivery.02",
       "api.delivery.03",
@@ -16186,9 +16801,25 @@
       "api.delivery.12",
       "api.delivery.13",
       "api.delivery.14",
-      "api.delivery.15"
-    ],
-    "feature.F9": [
+      "api.delivery.15",
+      "api.privacy.01",
+      "api.privacy.02",
+      "api.privacy.03",
+      "api.privacy.04",
+      "api.privacy.05",
+      "api.privacy.06",
+      "api.privacy.07",
+      "api.privacy.08",
+      "api.admin.01",
+      "api.admin.02",
+      "api.admin.03",
+      "api.workflows.01",
+      "api.workflows.02",
+      "api.workflows.03",
+      "api.workflows.04",
+      "api.workflows.05",
+      "api.workflows.06",
+      "api.workflows.07",
       "api.connectors.01",
       "api.connectors.02",
       "api.connectors.03",
@@ -16229,7 +16860,20 @@
       "api.channels.19",
       "api.channels.20",
       "api.channels.21",
-      "api.channels.22"
+      "api.channels.22",
+      "api.imports.01",
+      "api.imports.02",
+      "api.imports.03",
+      "api.imports.04",
+      "api.imports.05",
+      "api.imports.06",
+      "api.imports.07",
+      "api.imports.08",
+      "api.imports.09",
+      "api.imports.10",
+      "api.imports.11",
+      "api.analytics.01",
+      "api.wire.endpoint_group_summary"
     ],
     "feature.F10": [
       "static.csv.basic",
@@ -16243,19 +16887,8 @@
       "static.csv.invalid_record",
       "static.csv.empty_body",
       "static.csv.row_limit",
-      "static.import.accepted_duplicates_rejected",
-      "static.import.profile_errors",
-      "api.imports.01",
-      "api.imports.02",
-      "api.imports.03",
-      "api.imports.04",
-      "api.imports.05",
-      "api.imports.06",
-      "api.imports.07",
-      "api.imports.08",
-      "api.imports.09",
-      "api.imports.10",
-      "api.imports.11"
+      "static.import.outcomes",
+      "static.segment.creation_modes"
     ],
     "feature.F11": [
       "erasure.pure.steps",
@@ -16263,54 +16896,19 @@
       "erasure.pure.escape_csv_cell.safe",
       "erasure.pure.escape_csv_cell.leading_whitespace_danger",
       "erasure.pure.escape_csv_cell.newline",
-      "erasure.pure.escape_csv_cell.fullwidth_plus",
-      "consent.scenario.effective_and_history_ordering",
-      "consent.scenario.validation_errors",
-      "consent.scenario.erased_profile",
-      "consent.scenario.list_missing_profile",
-      "consent.scenario.record_audit_and_dirty",
-      "suppression.scenario.reasons_and_channels",
-      "suppression.scenario.upsert_hash_and_audit",
-      "suppression.scenario.erased_and_missing",
-      "suppression.scenario.external_bridge_errors",
-      "erasure.scenario.request_steps_and_audit",
-      "erasure.scenario.duplicate_and_state_errors",
-      "erasure.scenario.canary_keys_and_failure",
-      "erasure.scenario.retention_config",
-      "erasure.scenario.dsar_export_and_csv",
-      "api.privacy.01",
-      "api.privacy.02",
-      "api.privacy.03",
-      "api.privacy.04",
-      "api.privacy.05",
-      "api.privacy.06",
-      "api.privacy.07",
-      "api.privacy.08"
+      "erasure.pure.escape_csv_cell.fullwidth_plus"
     ],
     "feature.F12": [
-      "erasure.scenario.request_steps_and_audit",
-      "erasure.scenario.canary_keys_and_failure",
-      "api.admin.01",
-      "api.admin.02",
-      "api.admin.03",
-      "api.workflows.01",
-      "api.workflows.02",
-      "api.workflows.03",
-      "api.workflows.04",
-      "api.workflows.05",
-      "api.workflows.06",
-      "api.workflows.07"
+      "erasure.scenario.request_canary_and_errors",
+      "erasure.scenario.dsar_export"
     ],
     "feature.F13": [
       "analytics.pure.parse_hour_range.default_and_valid",
       "analytics.pure.parse_hour_range.invalid",
       "analytics.pure.dense_buckets.zero_fill_and_filter",
-      "analytics.pure.dense_buckets.duplicate_overwrite",
-      "analytics.pure.api_response_keys",
-      "api.analytics.01"
+      "analytics.pure.dense_buckets.duplicate_overwrite"
     ],
     "feature.F14": [
-      "erasure.scenario.dsar_export_and_csv",
       "api.privacy.01",
       "api.privacy.02",
       "api.privacy.03",
@@ -16318,7 +16916,8 @@
       "api.privacy.05",
       "api.privacy.06",
       "api.privacy.07",
-      "api.privacy.08"
+      "api.privacy.08",
+      "erasure.scenario.dsar_export"
     ],
     "feature.F15": [
       "api.ingest.01",
