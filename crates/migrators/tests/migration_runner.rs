@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 15;
+const HEAD: i64 = 16;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -993,7 +993,7 @@ async fn old_embedded_fresh_install_matches_fresh_chain_catalog() -> TestResult 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
         assert_eq!(status.adopted, (1..=14).collect::<Vec<_>>());
-        assert_eq!(status.applied_now, vec![HEAD]);
+        assert_eq!(status.applied_now, (15..=HEAD).collect::<Vec<_>>());
         assert_catalog_parity(&catalog(&pool).await?, &fresh);
         Ok(())
     })
@@ -1009,7 +1009,7 @@ async fn old_full_legacy_upgrade_matches_fresh_chain_catalog() -> TestResult {
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
         assert_eq!(status.adopted, (1..=14).collect::<Vec<_>>());
-        assert_eq!(status.applied_now, vec![HEAD]);
+        assert_eq!(status.applied_now, (15..=HEAD).collect::<Vec<_>>());
         assert_catalog_parity(&catalog(&pool).await?, &fresh);
 
         let tags_constraints: Vec<String> = sqlx::query_scalar(
@@ -1101,7 +1101,7 @@ async fn framework_history_adoption_matches_fresh_and_drops_history_at_head() ->
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
         assert_eq!(status.adopted, (1..=14).collect::<Vec<_>>());
-        assert_eq!(status.applied_now, vec![HEAD]);
+        assert_eq!(status.applied_now, (15..=HEAD).collect::<Vec<_>>());
         let framework_table: Option<String> =
             sqlx::query_scalar("SELECT to_regclass('public.migrations')::text")
                 .fetch_one(&pool)
@@ -1151,7 +1151,7 @@ async fn framework_history_stopping_at_governance_roles_adopts_and_reruns_0011_i
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
         assert_eq!(status.adopted, (1..=10).collect::<Vec<_>>());
-        assert_eq!(status.applied_now, (11..=15).collect::<Vec<_>>());
+        assert_eq!(status.applied_now, (11..=HEAD).collect::<Vec<_>>());
         let governance_after: (bool, bool, i32) = sqlx::query_as(
             "SELECT can_admin, can_author, version
                FROM app.role_permissions WHERE role = 'growth'",
@@ -1218,7 +1218,7 @@ async fn framework_history_is_preserved_until_0015_succeeds() -> TestResult {
         .await?;
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![HEAD]);
+        assert_eq!(status.applied_now, (15..=HEAD).collect::<Vec<_>>());
         let framework_table: Option<String> =
             sqlx::query_scalar("SELECT to_regclass('public.migrations')::text")
                 .fetch_one(&pool)
@@ -1339,6 +1339,113 @@ async fn adoption_verifies_baseline_prerequisites_and_fails_without_partial_ledg
             .fetch_one(&pool)
             .await?;
         assert_eq!(legacy_rows, 1, "failed adoption must not drop framework history");
+        Ok(())
+    })
+    .await
+}
+
+async fn event_partition_children(pool: &PgPool) -> std::result::Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT c.relname
+           FROM pg_inherits i
+           JOIN pg_class c ON c.oid = i.inhrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE i.inhparent = 'events.events'::regclass
+            AND n.nspname = 'events'
+          ORDER BY c.relname",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+async fn event_primary_key(pool: &PgPool) -> std::result::Result<String, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(con.oid)
+           FROM pg_constraint con
+          WHERE con.conrelid = 'events.events'::regclass AND contype = 'p'",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+async fn event_trigger_count(pool: &PgPool) -> std::result::Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*)::bigint
+           FROM pg_trigger t
+          WHERE t.tgrelid = 'events.events'::regclass AND NOT t.tgisinternal",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+#[tokio::test]
+async fn migration_0016_preserves_partitions_pk_data_and_adds_policy_metadata() -> TestResult {
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0016 = chain
+            .iter()
+            .position(|migration| migration.version == 16)
+            .ok_or("migration 16 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0016]).await?;
+
+        let partitions_before = event_partition_children(&pool).await?;
+        assert!(
+            partitions_before
+                .iter()
+                .any(|name| name == "events_default"),
+            "legacy default partition must exist before 0016"
+        );
+        let pk_before = event_primary_key(&pool).await?;
+        assert!(
+            pk_before.contains("occurred_at") && pk_before.contains("event_id"),
+            "unexpected primary key before 0016: {pk_before}"
+        );
+        let triggers_before = event_trigger_count(&pool).await?;
+
+        let event_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO events.events (occurred_at, event_id, user_id, type) \
+             VALUES (now(), $1, 'usr_upgrade', 'page_viewed')",
+        )
+        .bind(event_id)
+        .execute(&pool)
+        .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(
+            status.state,
+            MigrationState::Ready { version: HEAD },
+            "0016 applies on an existing 0015 installation"
+        );
+        assert_eq!(status.applied_now, vec![16]);
+
+        assert_eq!(event_partition_children(&pool).await?, partitions_before);
+        assert_eq!(event_primary_key(&pool).await?, pk_before);
+        assert_eq!(
+            event_trigger_count(&pool).await?,
+            triggers_before,
+            "0016 must not add rollup triggers"
+        );
+        let preserved: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events.events WHERE event_id = $1 AND user_id = 'usr_upgrade'",
+        )
+        .bind(event_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved, 1, "existing event rows must survive 0016");
+
+        let policy: (i32, i32, i32, bool) = sqlx::query_as(
+            "SELECT horizon_days, max_default_moves, max_drops, cutover_enabled
+               FROM events.partition_policy WHERE table_name = 'events.events'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(policy, (7, 7, 7, false));
+        let audit_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('events.partition_maintenance_log')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert!(audit_table.is_some());
         Ok(())
     })
     .await

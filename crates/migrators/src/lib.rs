@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 15] = [
+static MIGRATIONS: [Migration; 16] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -136,6 +136,12 @@ static MIGRATIONS: [Migration; 15] = [
         version: 15,
         name: "head_reconciliation",
         sql: include_str!("../migrations/0015_head_reconciliation.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 16,
+        name: "row_log_partition_policy",
+        sql: include_str!("../migrations/0016_row_log_partition_policy.sql"),
         transactional: true,
     },
 ];

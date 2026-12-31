@@ -70,6 +70,14 @@ pub async fn event_partition_sizes(pool: &PgPool) -> Result<Vec<(String, i64)>> 
     Ok(rows)
 }
 
+/// Rows currently stranded in the `events_default` safety partition (alert > 0).
+pub async fn default_partition_rows(pool: &PgPool) -> Result<i64> {
+    let (rows,): (i64,) = sqlx::query_as("SELECT count(*)::bigint FROM events.events_default")
+        .fetch_one(pool)
+        .await?;
+    Ok(rows)
+}
+
 /// Dead tuples per user table in the application schemas.
 pub async fn dead_tuples(pool: &PgPool) -> Result<Vec<(String, i64)>> {
     let rows: Vec<(String, i64)> = sqlx::query_as(

@@ -136,13 +136,31 @@ async fn maintain_partitions(svc: &crate::services::Services) {
         return;
     }
     LAST_PARTITION_MAINTENANCE.store(now, Ordering::Relaxed);
-    if let Err(e) = open_engage_engine::maintenance::ensure_event_partitions(&svc.pool).await {
-        tracing::warn!(error = %e, "partition maintenance failed");
-        // Retry after a minute instead of on every tick.
-        LAST_PARTITION_MAINTENANCE.store(
-            now - PARTITION_MAINTENANCE_INTERVAL_SECS + 60,
-            Ordering::Relaxed,
-        );
+    match open_engage_engine::maintenance::maintain_event_partitions(&svc.pool).await {
+        Ok(report) => {
+            if let Some(alert) = report.default_alert {
+                tracing::warn!(
+                    detected_rows = alert.detected_rows,
+                    remaining_rows = alert.remaining_rows,
+                    "events DEFAULT partition rows require attention"
+                );
+            }
+            for skipped in report.skipped {
+                tracing::warn!(
+                    partition = %skipped.partition,
+                    reason = ?skipped.reason,
+                    "skipped expired partition drop"
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "partition maintenance failed");
+            // Retry after a minute instead of on every tick.
+            LAST_PARTITION_MAINTENANCE.store(
+                now - PARTITION_MAINTENANCE_INTERVAL_SECS + 60,
+                Ordering::Relaxed,
+            );
+        }
     }
 }
 

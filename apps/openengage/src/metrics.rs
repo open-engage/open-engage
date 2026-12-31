@@ -255,6 +255,7 @@ struct DbSnapshot {
     jobs: Vec<(String, i64, i64)>,
     outbox_lag: f64,
     partitions: Vec<(String, i64)>,
+    default_partition_rows: i64,
     dead_tuples: Vec<(String, i64)>,
     webhooks: Vec<(String, String, i64)>,
     send_ledger: Vec<(String, String, String, i64)>,
@@ -271,6 +272,7 @@ async fn db_snapshot(pool: &PgPool) -> Option<DbSnapshot> {
     let jobs = db::job_counts(pool).await.ok()?;
     let outbox_lag = db::outbox_lag_seconds(pool).await.ok()?;
     let partitions = db::event_partition_sizes(pool).await.ok()?;
+    let default_partition_rows = db::default_partition_rows(pool).await.ok()?;
     let dead_tuples = db::dead_tuples(pool).await.ok()?;
     let webhooks = db::webhook_outcomes(pool).await.ok()?;
     let send_ledger = db::send_ledger_outcomes(pool).await.ok()?;
@@ -287,6 +289,7 @@ async fn db_snapshot(pool: &PgPool) -> Option<DbSnapshot> {
         jobs,
         outbox_lag,
         partitions,
+        default_partition_rows,
         dead_tuples,
         webhooks,
         send_ledger,
@@ -566,6 +569,18 @@ fn render_with(snapshot: &DbSnapshot) -> String {
             *bytes as f64,
         );
     }
+    header(
+        &mut out,
+        "openengage_events_default_partition_rows",
+        "Rows stranded in the events DEFAULT partition (alert when > 0)",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_events_default_partition_rows",
+        &[],
+        snapshot.default_partition_rows as f64,
+    );
     // Estimate bytes/day from the most recent partition (dated by UTC day).
     let today = chrono::Utc::now().format("%Y%m%d").to_string();
     let yesterday = (chrono::Utc::now() - chrono::Duration::days(1))
@@ -831,6 +846,7 @@ mod tests {
         };
         snap.jobs.push(("delivery.send".into(), 2, 1));
         snap.partitions.push(("events_p20261228".into(), 4096));
+        snap.default_partition_rows = 2;
         snap.send_ledger
             .push(("email".into(), "delivered".into(), String::new(), 5));
 
@@ -846,6 +862,7 @@ mod tests {
         assert!(
             text.contains("openengage_events_partition_bytes{partition=\"events_p20261228\"} 4096")
         );
+        assert!(text.contains("openengage_events_default_partition_rows 2"));
         assert!(text.contains("openengage_send_ledger_total{channel=\"email\",status=\"delivered\",status_reason=\"\"} 5"));
         assert!(text.contains("openengage_erasure_duration_seconds_count{phase=\"full_saga\"} 0"));
         assert!(text.contains("openengage_import_active_jobs 0"));
