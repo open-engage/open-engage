@@ -26,9 +26,11 @@ docker info >/dev/null 2>&1 || fail "docker daemon is required for this test"
 docker image inspect postgres:18 >/dev/null 2>&1 || fail "postgres:18 image is required"
 
 name="oe-bench-pg18-test-$$"
+unowned="${name}-unowned"
 port=55434
 cleanup() {
     OPENENGAGE_PG18_CONTAINER="$name" OPENENGAGE_PG18_PORT="$port" "$script" down >/dev/null 2>&1 || true
+    docker rm -f "$unowned" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -54,5 +56,16 @@ if docker container inspect "$name" >/dev/null 2>&1; then
     fail "down did not remove container"
 fi
 OPENENGAGE_PG18_CONTAINER="$name" OPENENGAGE_PG18_PORT="$port" "$script" down >/dev/null
+
+docker create --name "$unowned" postgres:18 >/dev/null
+status=0
+out="$(OPENENGAGE_PG18_CONTAINER="$unowned" OPENENGAGE_PG18_PORT="$port" "$script" down 2>&1)" || status=$?
+[[ "$status" -ne 0 && "$out" == *"refusing to remove"* ]] \
+    || fail "down must refuse an unowned container: $out"
+status=0
+out="$(OPENENGAGE_PG18_CONTAINER="$unowned" OPENENGAGE_PG18_PORT="$port" "$psql" -X -q -At -c 'SELECT 1' 2>&1)" || status=$?
+[[ "$status" -ne 0 && "$out" == *"refusing to run psql"* ]] \
+    || fail "psql must refuse an unowned container: $out"
+docker rm -f "$unowned" >/dev/null
 
 echo "PASS: disposable PostgreSQL 18 helper"

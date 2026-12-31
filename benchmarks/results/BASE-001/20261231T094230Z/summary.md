@@ -72,16 +72,16 @@ Build: `cargo build --release -p open-engage-engine --example engagement_scale` 
 | Check | Command | Result |
 | --- | --- | --- |
 | `check-dependencies.sh` | via `check-quality.sh required` | **PASS** — 9 workspace packages, 44 reviewed duplicate versions |
-| `testkit` lifecycle | `cargo test -p open-engage-testkit --test lifecycle` | **PASS** — 2 tests in `raw/quality-gate.log` |
+| `testkit` lifecycle | `cargo test -p open-engage-testkit --test lifecycle` | **PASS** — 4 tests in `raw/quality-gate.log` (lines 154–162) |
 | `cargo fmt --check` | `cargo fmt --all -- --check` | **FAIL (pre-existing)** — exit 1, 12 diffs in `crates/storage` under rustfmt 1.11.0; `raw/fmt-check.log` |
 | Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** — exit 0; `raw/clippy.log` |
 | Workspace tests | `cargo test --workspace` with `OPENENGAGE_PSQL=bench/postgres18/psql.sh` | **PASS** — exit 0, 64 test binaries, 570 passed, 0 failed, 2 ignored; `raw/workspace-tests.log` |
-| Dashboard npm checks | skipped by script | `apps/openengage/node_modules` absent |
+| Dashboard npm checks | not reached (script exited at fmt stage) | not run because `apps/openengage/node_modules` is absent |
 | First workspace test attempt (no psql) | `cargo test --workspace` | **FAIL** — only `sdks/server-rust/tests/outbox_pg.rs` 5 tests panicked because host lacks `psql`; resolved with container wrapper; `raw/workspace-tests-no-psql.log` |
 
 ## Historical 2026-12-30 classification
 
-Tolerance: **±30%** per `docs/engineering/benchmarks/baseline.md` §6.3 (applied to numeric measurements; hardware/PG settings are the same class). **Environment delta shared by all rows:** historical = Apple M1, Docker 8 CPUs / 7.85 GiB, PostgreSQL 18.7, `fsync` and `synchronous_commit` on, loopback Docker port, shared dev machine; this run = same class (Apple M1, Docker 8 CPUs / 7.85 GiB, PostgreSQL 18.7, `fsync`/`synchronous_commit` on, loopback port), with environment deltas: macOS 26.6.2, Docker 29.10.2, rustc/cargo 1.100.1 (not recorded historically), two co-tenant containers active on the Docker VM, host disk 9.3 GiB free at capture. Full per-row notes are in `summary.json`. Scope note: the 2026-12-30 plan's calculated workload-sizing tables (arrival rates, 30-day bytes, admission defaults) are **Calculated/Verified**, not benchmark measurements, and are not reclassified here; all **Measured (historical)** values from baseline §4.1–§4.4 are covered below.
+Tolerance: **±30%** per `docs/engineering/benchmarks/baseline.md` §6 step 3 (applied to numeric measurements; hardware/PG settings are the same class). **Environment delta shared by all rows:** historical = Apple M1, Docker 8 CPUs / 7.85 GiB, PostgreSQL 18.7, `fsync` and `synchronous_commit` on, loopback Docker port, shared dev machine; this run = same class (Apple M1, Docker 8 CPUs / 7.85 GiB, PostgreSQL 18.7, `fsync`/`synchronous_commit` on, loopback port), with environment deltas: macOS 26.6.2, Docker 29.10.2, rustc/cargo 1.100.1 (not recorded historically), two co-tenant containers active on the Docker VM, host disk 9.3 GiB free at capture. Full per-row notes are in `summary.json`. Scope note: the 2026-12-30 plan's calculated workload-sizing tables (arrival rates, 30-day bytes, admission defaults) are **Calculated/Verified**, not benchmark measurements, and are not reclassified here; all **Measured (historical)** values from baseline §4.1–§4.4 are covered below.
 
 | ID | Metric | Historical (H) | Measured (this goal) | Delta | Verdict | Note |
 | --- | --- | ---: | ---: | ---: | --- | --- |

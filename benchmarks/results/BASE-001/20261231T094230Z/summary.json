@@ -1166,7 +1166,7 @@
       "command": "./scripts/check-quality.sh required",
       "status": "failed_pre_existing_fmt_drift",
       "check_dependencies": "passed",
-      "testkit_lifecycle": "passed (2 tests, log lines 157-158 of quality-gate.log)",
+      "testkit_lifecycle": "passed (4 tests, log lines 154-162 of quality-gate.log)",
       "fmt_check": {
         "exit_code": 1,
         "diff_hunks": 12,
@@ -1185,7 +1185,7 @@
         "command": "cargo test --workspace",
         "psql_note": "host lacked psql; OPENENGAGE_PSQL=bench/postgres18/psql.sh used; first attempt without wrapper failed only sdks/server-rust/tests/outbox_pg.rs (5 tests, logged in raw/workspace-tests-no-psql.log)"
       },
-      "dashboard_checks": "skipped by script because apps/openengage/node_modules is absent"
+      "dashboard_checks": "not run: check-quality.sh exited at the fmt stage before npm checks; apps/openengage/node_modules is also absent"
     }
   },
   "historical_classification": [

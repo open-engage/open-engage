@@ -44,7 +44,7 @@ Full historical-vs-measured table with verdicts, deltas and environment deltas i
 Requirements: Docker daemon with local `postgres:18` image, Rust toolchain, Node for `--ignored` SDK tests. The host does not need `psql` (the container wrapper is used).
 
 ```sh
-# From repository root at commit 9887bf8 (product code 4606307)
+# From repository root at commit b72a63c (measured product code 9887bf8/4606307)
 export OPENENGAGE_TEST_DATABASE_URL="$(bench/postgres18/disposable.sh up)"
 export OPENENGAGE_PSQL="$PWD/bench/postgres18/psql.sh"
 

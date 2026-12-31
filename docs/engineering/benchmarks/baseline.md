@@ -236,7 +236,7 @@ dependency checks passed. `./scripts/check-quality.sh required` stopped at pre-e
 reformatted); dashboard npm checks were skipped because `apps/openengage/node_modules`
 was absent.
 
-**Classification tolerance:** ±30% per §6.3 (applied to all numeric measurements;
+**Classification tolerance:** ±30% per §6 step 3 (applied to all numeric measurements;
 hardware/PG settings are the same class). **Shared environment delta:** historical =
 Apple M1, Docker 8 CPUs / 7.85 GiB, PostgreSQL 18.7, `fsync`/`synchronous_commit` on,
 loopback Docker port, shared development machine. This run is the same hardware/PG class;

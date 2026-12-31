@@ -22,7 +22,7 @@
      - configured 1M run (`OPENENGAGE_SCALE_INGEST_EVENTS=1000000 OPENENGAGE_SCALE_USERS=10000 OPENENGAGE_SCALE_BULK_EVENTS=1000000`) passed in 171.90 s wall: 1,000,000 accepted, 0 duplicates, 0 rejected; **7,301.3 events/s** engine (7,125.2 wall); batch p50 32.81 / p95 41.52 / p99 61.85 ms (min 25.86, max 177.29); verified `events=1,000,000 dedupe=1,000,000 track_message_ids=1,000,000 orders=100,000 profiles=10,000 external_ids=10,000 journey_signals=1,000,000 dirty_users=10,000`; DB growth **1,153,794,048 B** (1,154 B/event); cluster WAL delta **3,375,169,568 B**; bulk SQL seed 19.043 s; reads: `dashboard_overview` p50 6.36 / p95 8.98 ms, `dashboard_profiles` p50 22.11 / p95 25.17 ms, `event_browser_profile_timeline` p50 0.70 / p95 1.15 ms, `profile_order_stats` p50 0.58 / p95 0.85 ms, `segment_catalog` p50 1.15 / p95 1.43 ms, `segment_evaluation_preview` p50 92.04 / p95 109.31 ms, `aggregate_sql` p50 533.44 / p95 854.57 ms, `pg_event_volume_24h` p50 0.75 / p95 1.36 ms.
      - Fixture-only quota override `app.limits=1,000,000,000` inside the disposable ingestion DB; deployment defaults unchanged.
 3. **Historical 2026-12-30 numbers either reproduced or explicitly marked unreproduced** — **met**.
-   - All 33 `Measured (historical)` numbers from `docs/engineering/benchmarks/baseline.md` §4.1–§4.4 classified in [baseline.md §7](../benchmarks/baseline.md#7-base-001-reproduction-results-measured-this-goal) and `summary.json`/`summary.md`, using the ±30% tolerance from §6.3 (same hardware/PG class): **25 reproduced**, **8 unreproduced**.
+   - All 33 `Measured (historical)` numbers from `docs/engineering/benchmarks/baseline.md` §4.1–§4.4 classified in [baseline.md §7](../benchmarks/baseline.md#7-base-001-reproduction-results-measured-this-goal) and `summary.json`/`summary.md`, using the ±30% tolerance from §6 step 3 (same hardware/PG class): **25 reproduced**, **8 unreproduced**.
    - Unreproduced: 4 historical short-batch "before" numbers (uncommitted pre-set-based-ingestion worktree absent from `9887bf8`/`4606307`; reverting product code is out of BASE-001 scope); `segment_catalog` p95 1.43 vs 3.08 ms (−53.57%) and `aggregate_sql` p95 854.57 vs 634.69 ms (+34.64%) — both n=10 p95 equals the max sample; their p50s reproduced (+0.88% / +5.00%); 2 reporting `overview_metrics` numbers (1,043.0 / 327.2 ms) with no committed reporting harness/fixture.
    - Historical figures were preserved unchanged and remain labelled Measured (historical). Calculated/Verified workload-sizing tables were not reclassified.
 
@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | Helper self-test | `bash bench/postgres18/test.sh` | **PASS** — starts/removes uniquely named test container, checks label/PG 18/version/`psql.sh` wrapper/idempotent teardown |
 | Dependency checks | via `./scripts/check-quality.sh required` | **PASS** — 9 packages, 44 reviewed duplicate versions |
-| Testkit lifecycle | via `./scripts/check-quality.sh required` | **PASS** — 2 tests |
+| Testkit lifecycle | via `./scripts/check-quality.sh required` | **PASS** — 4 tests (`raw/quality-gate.log` lines 154–162) |
 | `cargo fmt --check` | `cargo fmt --all -- --check` | **FAIL (pre-existing)** — exit 1, 12 formatting diffs in `crates/storage` under rustfmt 1.11.0 / rustc 1.100.1; preserved in `raw/fmt-check.log`; no source reformatted |
 | Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** — exit 0 (`raw/clippy.log`) |
 | Workspace tests | `OPENENGAGE_PSQL=$PWD/bench/postgres18/psql.sh cargo test --workspace` | **PASS** — exit 0; 64 test binaries, 570 passed, 0 failed, 2 ignored (`raw/workspace-tests.log`) |
@@ -47,7 +47,7 @@
 ## Review
 
 - **Self-review:** performed on the final diff; scope limited to `bench/postgres18/`, `benchmarks/results/BASE-001/20261231T094230Z/`, and BASE-001 docs (`docs/engineering/evidence/BASE-001.md`, `docs/engineering/benchmarks/baseline.md`, `docs/engineering/implementation/tasks/BASE-001.md`, `docs/engineering/implementation/TASK_GRAPH.yaml`, `docs/engineering/IMPLEMENTATION_STATUS.md`). No production files touched; no secrets/PII in artifacts (test-only credentials redacted in `raw/commands.log`; disposable test DB only).
-- **Independent reliability/architecture review:** not performed in this session; required reviewers listed in the task doc. No production behavior/interface changed, so review is documentation/evidence-level.
+- **Independent reliability/architecture review:** read-only general subagent review verified all 48 artifact SHA-256 hashes, all 247 measure values against raw logs, commit scope, and helper safety; verdict *needs changes* for documentation-only corrections (testkit count 4 not 2, README commit pointer `b72a63c`, §6 step 3 citation, dashboard-check wording, `psql.sh` ownership guard). All findings fixed in follow-up: evidence/summary/README/baseline corrected, `SHA256SUMS` regenerated for edited artifacts, `psql.sh` now refuses unowned containers, and `test.sh` exercises the refusal path. No production code/schema/dependency changes, so review is documentation/evidence-level.
 
 ## Remaining limitations / unverified
 
