@@ -1,0 +1,658 @@
+//! ING-001 unified ingestion engine: bounded chunk planning, transactional
+//! chunk commits through `EventLogRepo`, explicit fast-path predicate with
+//! fallback, and per-record receipt v2 results. Routing is flag-controlled
+//! (`OPENENGAGE_INGEST_UNIFIED_ENDPOINTS`); the legacy path stays retained
+//! until ING-004/LEG-002 cut over and remove it.
+
+use std::collections::{BTreeSet, HashSet};
+
+use chrono::{DateTime, Utc};
+use open_engage_storage::event_log::{AppendLimits, PgEventLogRepo};
+use open_engage_storage::ingestion as gdb;
+use open_engage_storage::BoxFuture;
+use serde_json::Value;
+use sqlx::postgres::PgConnection;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::identity::IdentityKeys;
+
+use super::batch::{
+    fast_path_eligible, raw_message_id, try_fast_ingest_chunk_with_results, BatchItemResult,
+    BatchOutcome, BatchRecordError,
+};
+use super::parsing::{event_retention_days, validate_parsed_record};
+use super::records::{
+    process_record_via_repo, release_savepoint, rollback_savepoint, savepoint, set_tx_timeouts,
+    stored_properties_for, RecordOutcome,
+};
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocolVersion {
+    V1,
+    V2,
+}
+
+#[derive(Debug, Clone)]
+pub struct IngestBatch {
+    pub records: Vec<Value>,
+    pub protocol: ProtocolVersion,
+}
+
+impl IngestBatch {
+    pub fn new(records: Vec<Value>, protocol: ProtocolVersion) -> Self {
+        Self { records, protocol }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RequestCtx {
+    pub now: DateTime<Utc>,
+    pub retention_days: i64,
+}
+
+impl RequestCtx {
+    pub fn new() -> Self {
+        Self {
+            now: Utc::now(),
+            retention_days: event_retention_days(),
+        }
+    }
+}
+
+impl Default for RequestCtx {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordStatus {
+    Accepted,
+    Duplicate,
+    Rejected,
+}
+
+impl RecordStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecordStatus::Accepted => "accepted",
+            RecordStatus::Duplicate => "duplicate",
+            RecordStatus::Rejected => "rejected",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordErrorDetail {
+    pub field: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordResult {
+    pub index: usize,
+    pub message_id: Option<String>,
+    pub status: RecordStatus,
+    pub code: Option<String>,
+    pub event_id: Option<Uuid>,
+    pub errors: Vec<RecordErrorDetail>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReceiptV2 {
+    pub results: Vec<RecordResult>,
+    pub committed: u32,
+    pub duplicates: u32,
+    pub rejected: u32,
+    pub rate: RateInfo,
+}
+
+impl ReceiptV2 {
+    /// Convert to the frozen batch wire outcome without exposing event ids.
+    pub fn into_batch_outcome(self) -> BatchOutcome {
+        let ReceiptV2 {
+            results: raw_results,
+            committed,
+            duplicates,
+            rejected,
+            rate,
+        } = self;
+        let received = raw_results.len();
+        let mut errors = Vec::new();
+        let mut results = Vec::with_capacity(received);
+        for result in raw_results {
+            for detail in &result.errors {
+                errors.push(BatchRecordError {
+                    index: result.index,
+                    message_id: result.message_id.clone(),
+                    field: detail.field.clone(),
+                    code: detail.code.clone(),
+                    message: detail.message.clone(),
+                });
+            }
+            results.push(BatchItemResult {
+                index: result.index,
+                message_id: result.message_id,
+                status: result.status.as_str().to_string(),
+                code: result.code,
+            });
+        }
+        BatchOutcome {
+            received,
+            accepted: committed as usize,
+            duplicates: duplicates as usize,
+            rejected: rejected as usize,
+            errors,
+            results,
+            rate,
+        }
+    }
+}
+
+/// Bounded chunk plan over the caller's original record indexes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkPlan {
+    pub chunks: Vec<Vec<usize>>,
+    pub max_records: usize,
+    pub max_bytes: usize,
+}
+
+impl ChunkPlan {
+    pub fn plan(records: &[Value], limits: AppendLimits) -> Self {
+        let max_records = limits.max_rows();
+        let max_bytes = limits.max_bytes();
+        let mut chunks: Vec<Vec<usize>> = Vec::new();
+        let mut current: Vec<usize> = Vec::new();
+        let mut current_bytes = 0usize;
+        for (index, record) in records.iter().enumerate() {
+            let bytes = serde_json::to_vec(record)
+                .map(|encoded| encoded.len())
+                .unwrap_or(0)
+                .saturating_add(128);
+            if !current.is_empty()
+                && (current.len() >= max_records || current_bytes.saturating_add(bytes) > max_bytes)
+            {
+                chunks.push(std::mem::take(&mut current));
+                current_bytes = 0;
+            }
+            current.push(index);
+            current_bytes = current_bytes.saturating_add(bytes);
+        }
+        if !current.is_empty() {
+            chunks.push(current);
+        }
+        Self {
+            chunks,
+            max_records,
+            max_bytes,
+        }
+    }
+}
+
+/// Unified ingestion entry point. Object-safe so handlers can switch paths
+/// behind a flag without leaking implementation types.
+pub trait Ingestor: Send + Sync {
+    fn ingest<'a>(
+        &'a self,
+        ctx: &'a RequestCtx,
+        batch: IngestBatch,
+    ) -> BoxFuture<'a, Result<ReceiptV2>>;
+}
+
+pub struct PgIngestor {
+    pool: PgPool,
+    keys: IdentityKeys,
+    repo: PgEventLogRepo,
+    limits: AppendLimits,
+}
+
+impl PgIngestor {
+    pub fn new(pool: PgPool, keys: IdentityKeys) -> Self {
+        Self::with_limits(pool, keys, AppendLimits::default())
+    }
+
+    pub fn with_limits(pool: PgPool, keys: IdentityKeys, limits: AppendLimits) -> Self {
+        Self {
+            pool,
+            keys,
+            repo: PgEventLogRepo::new(),
+            limits,
+        }
+    }
+
+    async fn ingest_batch_inner(&self, ctx: &RequestCtx, batch: IngestBatch) -> Result<ReceiptV2> {
+        let rate = admit(&self.pool, batch.records.len() as i64, true).await?;
+        let received = batch.records.len();
+        let mut results: Vec<Option<RecordResult>> = (0..received).map(|_| None).collect();
+        let mut prepared: Vec<ReadyRecord> = Vec::new();
+
+        for (index, item) in batch.records.iter().enumerate() {
+            let item_message_id = raw_message_id(item);
+            let size = serde_json::to_vec(item).map(|b| b.len()).unwrap_or(0);
+            if size > SINGLE_MAX_BYTES {
+                results[index] = Some(rejected_payload_too_large(
+                    index,
+                    item_message_id,
+                    String::new(),
+                    format!("item exceeds {SINGLE_MAX_BYTES} bytes"),
+                ));
+                continue;
+            }
+            let parsed = match parse_call_with_retention(item, None, ctx.now, ctx.retention_days) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    results[index] = Some(rejected_record_error(index, item_message_id, error));
+                    continue;
+                }
+            };
+            if let Err(error) = validate_parsed_record(&parsed, "batch", ctx) {
+                results[index] = Some(rejected_record_error(index, item_message_id, error));
+                continue;
+            }
+            prepared.push(ReadyRecord {
+                index,
+                message_id: item_message_id,
+                parsed,
+            });
+        }
+
+        // Exact jsonb column size check before chunking so an oversized event
+        // property payload rejects only its own record.
+        let event_indices: Vec<(usize, Value)> = prepared
+            .iter()
+            .enumerate()
+            .filter_map(|(position, record)| {
+                if record.parsed.call_type.writes_event() {
+                    Some((
+                        position,
+                        Value::Object(stored_properties_for(&record.parsed)),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !event_indices.is_empty() {
+            let values: Vec<Value> = event_indices
+                .iter()
+                .map(|(_, properties)| properties.clone())
+                .collect();
+            let mut conn = self.pool.acquire().await?;
+            let sizes = gdb::jsonb_column_size_batch(&mut conn, &values).await?;
+            if sizes.len() != values.len() {
+                return Err(IngestError::Internal {
+                    message: "property size result count mismatch".to_string(),
+                    retryable: false,
+                });
+            }
+            let mut oversized: HashSet<usize> = HashSet::new();
+            for ((position, _), size) in event_indices.iter().zip(sizes) {
+                if size > SINGLE_MAX_BYTES as i32 {
+                    let record = &prepared[*position];
+                    results[record.index] = Some(rejected_payload_too_large(
+                        record.index,
+                        record.message_id.clone(),
+                        "properties".to_string(),
+                        format!("properties exceed {SINGLE_MAX_BYTES} bytes"),
+                    ));
+                    oversized.insert(*position);
+                }
+            }
+            if !oversized.is_empty() {
+                prepared = prepared
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(position, _)| !oversized.contains(position))
+                    .map(|(_, record)| record)
+                    .collect();
+            }
+        }
+
+        let plan = ChunkPlan::plan(&batch.records, self.limits);
+        for chunk in &plan.chunks {
+            let chunk_indices: BTreeSet<usize> = chunk.iter().copied().collect();
+            let chunk_items: Vec<&ReadyRecord> = prepared
+                .iter()
+                .filter(|record| chunk_indices.contains(&record.index))
+                .collect();
+            if chunk_items.is_empty() {
+                continue;
+            }
+            if chunk_items.len() == chunk.len()
+                && chunk_items
+                    .iter()
+                    .all(|record| fast_path_eligible(&record.parsed))
+            {
+                let parsed_refs: Vec<&ParsedCall> =
+                    chunk_items.iter().map(|record| &record.parsed).collect();
+                // Concurrent identity creation can deadlock on profile and
+                // identifier row locks; a fresh transaction is safe because
+                // dedupe makes replay idempotent and quota is already charged.
+                let mut attempt: u32 = 0;
+                let fast = loop {
+                    attempt += 1;
+                    match try_fast_ingest_chunk_with_results(&self.pool, &self.keys, &parsed_refs)
+                        .await
+                    {
+                        Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
+                            super::single::backoff(attempt).await;
+                        }
+                        other => break other?,
+                    }
+                };
+                if let Some(ids) = fast {
+                    if ids.len() != chunk_items.len() {
+                        return Err(IngestError::Internal {
+                            message: "fast ingest chunk count mismatch".to_string(),
+                            retryable: false,
+                        });
+                    }
+                    for (record, event_id) in chunk_items.iter().zip(ids) {
+                        results[record.index] = Some(RecordResult {
+                            index: record.index,
+                            message_id: record.message_id.clone(),
+                            status: RecordStatus::Accepted,
+                            code: None,
+                            event_id: Some(event_id),
+                            errors: Vec::new(),
+                        });
+                    }
+                    continue;
+                }
+            }
+            let mut attempt: u32 = 0;
+            let processed = loop {
+                attempt += 1;
+                match self
+                    .run_ordinary_chunk(ctx, batch.protocol, &chunk_items)
+                    .await
+                {
+                    Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
+                        super::single::backoff(attempt).await;
+                    }
+                    other => break other?,
+                }
+            };
+            for result in processed {
+                let index = result.index;
+                results[index] = Some(result);
+            }
+        }
+
+        let mut final_results = Vec::with_capacity(received);
+        for slot in results {
+            let Some(result) = slot else {
+                return Err(IngestError::Internal {
+                    message: "ingest result missing".to_string(),
+                    retryable: false,
+                });
+            };
+            final_results.push(result);
+        }
+        let committed = final_results
+            .iter()
+            .filter(|result| result.status == RecordStatus::Accepted)
+            .count() as u32;
+        let duplicates = final_results
+            .iter()
+            .filter(|result| result.status == RecordStatus::Duplicate)
+            .count() as u32;
+        let rejected = final_results
+            .iter()
+            .filter(|result| result.status == RecordStatus::Rejected)
+            .count() as u32;
+        Ok(ReceiptV2 {
+            results: final_results,
+            committed,
+            duplicates,
+            rejected,
+            rate,
+        })
+    }
+
+    async fn run_ordinary_chunk(
+        &self,
+        ctx: &RequestCtx,
+        protocol: ProtocolVersion,
+        chunk: &[&ReadyRecord],
+    ) -> Result<Vec<RecordResult>> {
+        let mut tx = self.pool.begin().await?;
+        set_tx_timeouts(&mut tx).await;
+        let buffered = match self
+            .ordinary_chunk_body(&mut tx, ctx, protocol, chunk)
+            .await
+        {
+            Ok(buffered) => buffered,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return Err(error);
+            }
+        };
+        tx.commit().await.map_err(IngestError::from)?;
+        Ok(buffered)
+    }
+
+    async fn ordinary_chunk_body(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ctx: &RequestCtx,
+        protocol: ProtocolVersion,
+        chunk: &[&ReadyRecord],
+    ) -> Result<Vec<RecordResult>> {
+        let mut chunk_results = Vec::with_capacity(chunk.len());
+        let mut sp_counter = 0usize;
+        for item in chunk {
+            let item = *item;
+            sp_counter += 1;
+            let sp_name = format!("sp_{sp_counter}");
+            let conn: &mut PgConnection = tx;
+            savepoint(conn, &sp_name).await?;
+            let result =
+                process_record_via_repo(conn, &self.keys, &item.parsed, "batch", &self.repo, ctx)
+                    .await;
+            let (outcome, event_id, _rec_message_id) = match result {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = rollback_savepoint(conn, &sp_name).await;
+                    return Err(error);
+                }
+            };
+            let rollback = matches!(
+                outcome,
+                RecordOutcome::Duplicate { .. }
+                    | RecordOutcome::Conflict { .. }
+                    | RecordOutcome::Invalid(_)
+            );
+            if rollback {
+                rollback_savepoint(conn, &sp_name).await?;
+            } else {
+                release_savepoint(conn, &sp_name).await?;
+            }
+            chunk_results.push(outcome_result(item, protocol, outcome, event_id));
+        }
+        Ok(chunk_results)
+    }
+}
+
+impl Ingestor for PgIngestor {
+    fn ingest<'a>(
+        &'a self,
+        ctx: &'a RequestCtx,
+        batch: IngestBatch,
+    ) -> BoxFuture<'a, Result<ReceiptV2>> {
+        Box::pin(async move { self.ingest_batch_inner(ctx, batch).await })
+    }
+}
+
+struct ReadyRecord {
+    index: usize,
+    message_id: Option<String>,
+    parsed: ParsedCall,
+}
+
+fn rejected_record_error(
+    index: usize,
+    message_id: Option<String>,
+    error: RecordError,
+) -> RecordResult {
+    RecordResult {
+        index,
+        message_id,
+        status: RecordStatus::Rejected,
+        code: Some(error.code.clone()),
+        event_id: None,
+        errors: vec![RecordErrorDetail {
+            field: error.field,
+            code: error.code,
+            message: error.message,
+        }],
+    }
+}
+
+fn rejected_payload_too_large(
+    index: usize,
+    message_id: Option<String>,
+    field: String,
+    message: String,
+) -> RecordResult {
+    RecordResult {
+        index,
+        message_id,
+        status: RecordStatus::Rejected,
+        code: Some("payload_too_large".to_string()),
+        event_id: None,
+        errors: vec![RecordErrorDetail {
+            field,
+            code: "payload_too_large".to_string(),
+            message,
+        }],
+    }
+}
+
+fn outcome_result(
+    item: &ReadyRecord,
+    protocol: ProtocolVersion,
+    outcome: RecordOutcome,
+    event_id: Uuid,
+) -> RecordResult {
+    let duplicate_error = || RecordErrorDetail {
+        field: "messageId".to_string(),
+        code: "duplicate_event".to_string(),
+        message: "event already accepted within the dedupe window".to_string(),
+    };
+    match outcome {
+        RecordOutcome::Accepted {
+            quarantined_identity,
+            ..
+        } => RecordResult {
+            index: item.index,
+            message_id: item.message_id.clone(),
+            status: RecordStatus::Accepted,
+            code: quarantined_identity.then(|| "identity_quarantined".to_string()),
+            event_id: Some(event_id),
+            errors: if quarantined_identity {
+                vec![RecordErrorDetail {
+                    field: String::new(),
+                    code: "identity_quarantined".to_string(),
+                    message:
+                        "identifier conflict quarantined; record accepted under its own profile"
+                            .to_string(),
+                }]
+            } else {
+                Vec::new()
+            },
+        },
+        RecordOutcome::Duplicate { event_id: winner } => RecordResult {
+            index: item.index,
+            message_id: item.message_id.clone(),
+            status: RecordStatus::Duplicate,
+            code: Some("duplicate_event".to_string()),
+            event_id: Some(winner),
+            errors: vec![duplicate_error()],
+        },
+        RecordOutcome::Conflict { event_id: winner } if protocol == ProtocolVersion::V2 => {
+            RecordResult {
+                index: item.index,
+                message_id: item.message_id.clone(),
+                status: RecordStatus::Rejected,
+                code: Some("id_conflict".to_string()),
+                event_id: Some(winner),
+                errors: vec![RecordErrorDetail {
+                    field: "messageId".to_string(),
+                    code: "id_conflict".to_string(),
+                    message: "messageId already accepted with different content".to_string(),
+                }],
+            }
+        }
+        RecordOutcome::Conflict { event_id: winner } => RecordResult {
+            index: item.index,
+            message_id: item.message_id.clone(),
+            status: RecordStatus::Duplicate,
+            code: Some("duplicate_event".to_string()),
+            event_id: Some(winner),
+            errors: vec![duplicate_error()],
+        },
+        RecordOutcome::SchemaViolation { errors, .. } => {
+            let mut details: Vec<RecordErrorDetail> = errors
+                .into_iter()
+                .map(|(field, message)| RecordErrorDetail {
+                    field,
+                    code: "schema_violation".to_string(),
+                    message,
+                })
+                .collect();
+            if details.is_empty() {
+                details.push(RecordErrorDetail {
+                    field: String::new(),
+                    code: "schema_violation".to_string(),
+                    message: "strict schema violation".to_string(),
+                });
+            }
+            RecordResult {
+                index: item.index,
+                message_id: item.message_id.clone(),
+                status: RecordStatus::Rejected,
+                code: Some("schema_violation".to_string()),
+                event_id: None,
+                errors: details,
+            }
+        }
+        RecordOutcome::Invalid(error) => RecordResult {
+            index: item.index,
+            message_id: item.message_id.clone(),
+            status: RecordStatus::Rejected,
+            code: Some(error.code.clone()),
+            event_id: None,
+            errors: vec![RecordErrorDetail {
+                field: error.field,
+                code: error.code,
+                message: error.message,
+            }],
+        },
+    }
+}
+
+// ---------------------------------------------------------------- routing flag
+
+/// Parse the comma-separated endpoint allowlist for the unified engine.
+pub fn parse_endpoint_flags(raw: &str) -> BTreeSet<String> {
+    raw.split(',')
+        .map(|endpoint| endpoint.trim().to_ascii_lowercase())
+        .filter(|endpoint| !endpoint.is_empty())
+        .collect()
+}
+
+pub fn endpoint_enabled_in(raw: &str, endpoint: &str) -> bool {
+    let endpoint = endpoint.trim().to_ascii_lowercase();
+    !endpoint.is_empty() && parse_endpoint_flags(raw).contains(&endpoint)
+}
+
+/// True when `OPENENGAGE_INGEST_UNIFIED_ENDPOINTS` lists `endpoint`.
+/// Default (unset/blank) keeps the legacy path.
+pub fn unified_endpoint_enabled(endpoint: &str) -> bool {
+    let raw = std::env::var("OPENENGAGE_INGEST_UNIFIED_ENDPOINTS").unwrap_or_default();
+    endpoint_enabled_in(&raw, endpoint)
+}

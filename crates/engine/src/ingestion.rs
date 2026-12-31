@@ -23,12 +23,14 @@ mod parsing;
 mod records;
 mod single;
 mod types;
+mod unified;
 
 pub use admission::*;
 pub use batch::*;
 pub use parsing::*;
 pub use single::*;
 pub use types::*;
+pub use unified::*;
 
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]

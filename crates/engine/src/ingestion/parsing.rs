@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use super::types::PII_KEYS;
 use super::*;
 
+#[derive(Debug, Clone)]
 pub struct ParsedCall {
     pub call_type: CallType,
     pub user_id: Option<String>,
@@ -62,7 +63,7 @@ fn get_obj(
     }
 }
 
-fn snake_ok(s: &str) -> bool {
+pub(super) fn snake_ok(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
         Some(c) if c.is_ascii_lowercase() => {}
@@ -280,6 +281,137 @@ pub fn parse_call_with_retention(
         traits,
         context,
     })
+}
+
+const ALLOWED_SOURCES: [&str; 4] = ["http", "batch", "sdk", "import"];
+
+fn valid_source(source: &str) -> bool {
+    ALLOWED_SOURCES.contains(&source)
+}
+
+fn validate_timestamp_bounds(
+    timestamp: DateTime<Utc>,
+    now: DateTime<Utc>,
+    retention_days: i64,
+) -> std::result::Result<(), RecordError> {
+    if timestamp > now + Duration::seconds(FUTURE_SKEW_SECONDS) {
+        return Err(RecordError::new(
+            422,
+            "invalid_timestamp",
+            "timestamp",
+            "timestamp is more than 300s in the future",
+        ));
+    }
+    if timestamp < now - Duration::days(retention_days) {
+        return Err(RecordError::new(
+            422,
+            "event_out_of_retention",
+            "timestamp",
+            "timestamp is older than the raw retention window",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_identifier_bound(value: &str, field: &str) -> std::result::Result<(), RecordError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(RecordError::invalid(field, "must not be blank"));
+    }
+    if trimmed.chars().count() > 255 {
+        return Err(RecordError::invalid(field, "exceeds 255 characters"));
+    }
+    Ok(())
+}
+
+/// Pre-validate parsed record fields against the database bounds so a bad
+/// record is rejected per record instead of failing its whole chunk.
+pub fn validate_parsed_record(
+    parsed: &ParsedCall,
+    source: &str,
+    ctx: &RequestCtx,
+) -> std::result::Result<(), RecordError> {
+    if !valid_source(source) {
+        return Err(RecordError::invalid("source", "unsupported source"));
+    }
+    if let Some(user_id) = &parsed.user_id {
+        validate_identifier_bound(user_id, "userId")?;
+    }
+    if let Some(anonymous_id) = &parsed.anonymous_id {
+        validate_identifier_bound(anonymous_id, "anonymousId")?;
+    }
+    if let Some(message_id) = &parsed.message_id {
+        if message_id.is_empty() {
+            return Err(RecordError::invalid("messageId", "must not be empty"));
+        }
+        if message_id.chars().count() > MESSAGE_ID_MAX_CHARS {
+            return Err(RecordError::invalid("messageId", "exceeds 100 characters"));
+        }
+    }
+    if parsed.call_type == CallType::Track {
+        match parsed.event.as_deref() {
+            Some(event) if snake_ok(event) => {}
+            Some(_) => {
+                return Err(RecordError::invalid(
+                    "event",
+                    "event must match ^[a-z][a-z0-9_]*$",
+                ))
+            }
+            None => return Err(RecordError::invalid("event", "event is required for track")),
+        }
+    }
+    if let Some(timestamp) = parsed.timestamp {
+        validate_timestamp_bounds(timestamp, ctx.now, ctx.retention_days)?;
+    }
+    Ok(())
+}
+
+/// Pre-validate a prepared event against the `events.events` constraints
+/// before it reaches the event-log repository.
+pub fn validate_prepared_event(
+    event: &open_engage_storage::event_log::PreparedEvent,
+    ctx: &RequestCtx,
+) -> std::result::Result<(), RecordError> {
+    if event.user_id.is_empty()
+        || event.user_id.chars().count() > 128
+        || event.user_id.chars().any(char::is_whitespace)
+    {
+        return Err(RecordError::invalid(
+            "userId",
+            "must be 1..=128 characters without whitespace",
+        ));
+    }
+    if !snake_ok(&event.event_type) {
+        return Err(RecordError::invalid(
+            "event",
+            "event must match ^[a-z][a-z0-9_]*$",
+        ));
+    }
+    if !event.properties.is_object() {
+        return Err(RecordError::invalid("properties", "must be an object"));
+    }
+    if event
+        .message_id
+        .as_deref()
+        .is_some_and(|m| m.chars().count() > MESSAGE_ID_MAX_CHARS)
+    {
+        return Err(RecordError::invalid("messageId", "exceeds 100 characters"));
+    }
+    if event
+        .anonymous_id
+        .as_deref()
+        .is_some_and(|a| a.chars().count() > 255)
+    {
+        return Err(RecordError::invalid(
+            "anonymousId",
+            "exceeds 255 characters",
+        ));
+    }
+    if !valid_source(&event.source) {
+        return Err(RecordError::invalid("source", "unsupported source"));
+    }
+    validate_timestamp_bounds(event.occurred_at, ctx.now, ctx.retention_days)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- minimal JSON-schema validation

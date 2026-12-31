@@ -182,9 +182,15 @@ impl std::error::Error for IngestError {}
 
 impl From<sqlx::Error> for IngestError {
     fn from(e: sqlx::Error) -> Self {
+        let retryable = is_retryable_db_error(&e);
         IngestError::Internal {
-            retryable: is_retryable_db_error(&e),
-            message: e.to_string(),
+            retryable,
+            message: if retryable {
+                "ingest_retryable"
+            } else {
+                "ingest_database_error"
+            }
+            .to_string(),
         }
     }
 }
@@ -196,8 +202,22 @@ impl From<open_engage_storage::StorageError> for IngestError {
             _ => false,
         };
         IngestError::Internal {
-            message: e.to_string(),
             retryable,
+            message: if retryable {
+                "ingest_retryable"
+            } else {
+                "ingest_storage_error"
+            }
+            .to_string(),
+        }
+    }
+}
+
+impl From<open_engage_storage::event_log::AppendError> for IngestError {
+    fn from(e: open_engage_storage::event_log::AppendError) -> Self {
+        IngestError::Internal {
+            retryable: e.is_retryable(),
+            message: e.code().to_string(),
         }
     }
 }
@@ -212,12 +232,20 @@ impl From<IdentityError> for IngestError {
                 "identifier value is blocked",
             )),
             IdentityError::Invalid(m) => IngestError::Validation(RecordError::invalid("", &m)),
-            IdentityError::Storage(m) => IngestError::Internal {
-                retryable: is_retryable_message(&m),
-                message: m,
-            },
-            other => IngestError::Internal {
-                message: other.to_string(),
+            IdentityError::Storage(m) => {
+                let retryable = is_retryable_message(&m);
+                IngestError::Internal {
+                    retryable,
+                    message: if retryable {
+                        "identity_storage_retryable"
+                    } else {
+                        "identity_storage_error"
+                    }
+                    .to_string(),
+                }
+            }
+            _ => IngestError::Internal {
+                message: "identity_error".to_string(),
                 retryable: false,
             },
         }

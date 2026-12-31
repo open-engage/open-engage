@@ -12,7 +12,8 @@ use laravel::prelude::*;
 use open_engage_contracts::FieldError;
 use open_engage_domain::Scope;
 use open_engage_engine::ingestion::{
-    self, BATCH_MAX_BYTES, BATCH_MAX_EVENTS, CallType, IngestError, RateInfo, SINGLE_MAX_BYTES,
+    self, BATCH_MAX_BYTES, BATCH_MAX_EVENTS, CallType, IngestBatch, IngestError, Ingestor,
+    PgIngestor, ProtocolVersion, RateInfo, RequestCtx, SINGLE_MAX_BYTES,
 };
 use serde_json::Value;
 
@@ -344,14 +345,25 @@ async fn handle_batch_inner(request: Request) -> Response {
     if financial::rejects_batch(principal.api_key_id, items) {
         return financial_source_forbidden(&req_id);
     }
-    match ingestion::ingest_batch_versioned(
-        &svc.pool,
-        &identity_keys(svc).await,
-        items,
-        negotiated_v2,
-    )
-    .await
-    {
+    let keys = identity_keys(svc).await;
+    let outcome = if ingestion::unified_endpoint_enabled("batch") {
+        let protocol = if negotiated_v2 {
+            ProtocolVersion::V2
+        } else {
+            ProtocolVersion::V1
+        };
+        let ingestor = PgIngestor::new(svc.pool.clone(), keys);
+        ingestor
+            .ingest(
+                &RequestCtx::new(),
+                IngestBatch::new(items.to_vec(), protocol),
+            )
+            .await
+            .map(|receipt| receipt.into_batch_outcome())
+    } else {
+        ingestion::ingest_batch_versioned(&svc.pool, &keys, items, negotiated_v2).await
+    };
+    match outcome {
         Ok(out) => {
             crate::metrics::record_ingest_events("batch", "accepted", out.accepted as u64);
             crate::metrics::record_ingest_events("batch", "duplicate", out.duplicates as u64);

@@ -10,6 +10,9 @@ mod fast_track_tests;
 
 #[path = "dedupe_tests.rs"]
 mod dedupe_tests;
+
+#[path = "unified_tests.rs"]
+mod unified_tests;
 use crate::identity as idmod;
 use crate::identity::IdentityKeys;
 use chrono::{Duration, Utc};

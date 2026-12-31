@@ -161,11 +161,99 @@ pub async fn dedupe_status(
     content_version: i16,
     content_hash: &[u8],
 ) -> Result<Option<DedupeDecision>> {
-    Ok(stored_fingerprint(conn, event_id, message_id)
-        .await?
-        .map(|(_, version, hash)| {
-            compare_fingerprint(version, hash, content_version, content_hash)
-        }))
+    Ok(
+        dedupe_status_with_winner(conn, event_id, message_id, content_version, content_hash)
+            .await?
+            .map(|reservation| reservation.decision),
+    )
+}
+
+/// Read-only duplicate check returning the committed winner event id.
+pub async fn dedupe_status_with_winner(
+    conn: &mut PgConnection,
+    event_id: Uuid,
+    message_id: Option<&str>,
+    content_version: i16,
+    content_hash: &[u8],
+) -> Result<Option<DedupeReservation>> {
+    Ok(stored_fingerprint(conn, event_id, message_id).await?.map(
+        |(winner_event_id, version, hash)| DedupeReservation {
+            decision: compare_fingerprint(version, hash, content_version, content_hash),
+            event_id: winner_event_id,
+        },
+    ))
+}
+
+/// `pg_column_size` for each JSON value, in input order, using the same jsonb
+/// representation as the table CHECK constraints.
+pub async fn jsonb_column_size_batch(
+    conn: &mut PgConnection,
+    values: &[Value],
+) -> Result<Vec<i32>> {
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<i32> = sqlx::query_scalar(
+        "SELECT pg_column_size(t.value)::int \
+         FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS t(value, ord) \
+         ORDER BY t.ord",
+    )
+    .bind(Value::Array(values.to_vec()))
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
+}
+
+/// Transactional outbox topic for accepted event facts.
+pub const EVENT_INGESTED_TOPIC: &str = "event.ingested";
+
+#[derive(Debug, Clone, Copy)]
+pub struct EventOutboxIntent<'a> {
+    pub event_id: Uuid,
+    pub user_id: &'a str,
+    pub event_type: &'a str,
+    pub occurred_at: DateTime<Utc>,
+    pub source: &'a str,
+}
+
+/// Insert accepted-event outbox intents in the caller's transaction. Payload
+/// carries identifiers/metadata only, never properties or PII.
+pub async fn insert_event_outbox_batch(
+    conn: &mut PgConnection,
+    intents: &[EventOutboxIntent<'_>],
+) -> Result<()> {
+    if intents.is_empty() {
+        return Ok(());
+    }
+    let event_ids: Vec<Uuid> = intents.iter().map(|i| i.event_id).collect();
+    let user_ids: Vec<String> = intents.iter().map(|i| i.user_id.to_string()).collect();
+    let event_types: Vec<String> = intents.iter().map(|i| i.event_type.to_string()).collect();
+    let occurred_ats: Vec<DateTime<Utc>> = intents.iter().map(|i| i.occurred_at).collect();
+    let sources: Vec<String> = intents.iter().map(|i| i.source.to_string()).collect();
+    sqlx::query(
+        "INSERT INTO ops.outbox (topic, payload, dedupe_key) \
+         SELECT $1, \
+                jsonb_build_object( \
+                  'event_id', e.event_id::text, \
+                  'user_id', e.user_id, \
+                  'event_type', e.event_type, \
+                  'occurred_at', e.occurred_at, \
+                  'source', e.source), \
+                'event:' || e.event_id::text \
+         FROM unnest($2::uuid[], $3::text[], $4::text[], $5::timestamptz[], $6::text[]) \
+           WITH ORDINALITY AS e(event_id, user_id, event_type, occurred_at, source, ord) \
+         ORDER BY e.ord \
+         ON CONFLICT (topic, dedupe_key) DO NOTHING",
+    )
+    .bind(EVENT_INGESTED_TOPIC)
+    .bind(&event_ids)
+    .bind(&user_ids)
+    .bind(&event_types)
+    .bind(&occurred_ats)
+    .bind(&sources)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- fast track batches

@@ -199,6 +199,42 @@ async fn append_chunk_commits_events_dedupe_signals_outbox_and_dirty_atomically(
         .await?;
         assert_eq!(jobs, 2);
 
+        let outbox_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.outbox WHERE topic = 'event.ingested' \
+             AND dedupe_key = ANY($1::text[])",
+        )
+        .bind(vec![
+            format!("event:{first_id}"),
+            format!("event:{second_id}"),
+        ])
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(outbox_count, 2);
+        let outbox_payload: Value = sqlx::query_scalar(
+            "SELECT payload FROM ops.outbox WHERE topic = 'event.ingested' AND dedupe_key = $1",
+        )
+        .bind(format!("event:{first_id}"))
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(
+            outbox_payload["event_id"],
+            json!(first_id.to_string())
+        );
+        assert_eq!(outbox_payload["user_id"], json!("usr_sto001"));
+        assert_eq!(outbox_payload["event_type"], json!("order_completed"));
+        assert_eq!(outbox_payload["source"], json!("http"));
+        let outbox_occurred = DateTime::parse_from_rfc3339(
+            outbox_payload["occurred_at"]
+                .as_str()
+                .expect("outbox occurred_at string"),
+        )?
+        .with_timezone(&Utc);
+        assert_eq!(
+            outbox_occurred.timestamp_micros(),
+            base.timestamp_micros()
+        );
+        assert!(outbox_payload.get("properties").is_none());
+
         // Duplicate replay: same chunk returns Duplicate for every record and
         // writes no second event, dedupe, signal, dirty marker, outbox row or job.
         let mut replay = db.pool.begin().await?;
@@ -240,6 +276,15 @@ async fn append_chunk_commits_events_dedupe_signals_outbox_and_dirty_atomically(
             count(
                 &db.pool,
                 "SELECT count(*) FROM delivery.jobs WHERE kind = 'connector.deliver'",
+                None,
+            )
+            .await?,
+            2
+        );
+        assert_eq!(
+            count(
+                &db.pool,
+                "SELECT count(*) FROM ops.outbox WHERE topic = 'event.ingested'",
                 None,
             )
             .await?,
@@ -328,6 +373,11 @@ async fn append_chunk_failure_rolls_back_all_rows_and_sanitizes_error() -> TestR
         .fetch_one(&mut *tx)
         .await?;
         assert_eq!(jobs_inside, 0);
+        let outbox_inside: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ops.outbox WHERE topic = 'event.ingested'")
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(outbox_inside, 0);
         tx.commit().await?;
 
         sqlx::raw_sql("DROP TRIGGER sto001_fail_dirty ON segments.segment_dirty_users")
@@ -350,6 +400,13 @@ async fn append_chunk_failure_rolls_back_all_rows_and_sanitizes_error() -> TestR
         .fetch_one(&db.pool)
         .await?;
         assert_eq!(deliveries_after, 1);
+        let outbox_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.outbox WHERE topic = 'event.ingested' AND dedupe_key = $1",
+        )
+        .bind(format!("event:{}", event.event_id))
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(outbox_after, 1);
         Ok(())
     }
     .await;
@@ -385,6 +442,13 @@ async fn append_chunk_has_no_side_effects_before_commit() -> TestResult {
                 .fetch_one(&mut *tx)
                 .await?;
         assert_eq!(inside, 1);
+        let outbox_inside: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.outbox WHERE topic = 'event.ingested' AND dedupe_key = $1",
+        )
+        .bind(format!("event:{}", event.event_id))
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(outbox_inside, 1);
 
         tx.rollback().await?;
         let events_after: i64 =
@@ -408,9 +472,21 @@ async fn append_chunk_has_no_side_effects_before_commit() -> TestResult {
         .bind("usr_sto001_uncommitted")
         .fetch_one(&db.pool)
         .await?;
+        let outbox_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.outbox WHERE topic = 'event.ingested' AND dedupe_key = $1",
+        )
+        .bind(format!("event:{}", event.event_id))
+        .fetch_one(&db.pool)
+        .await?;
         assert_eq!(
-            (events_after, dedupe_after, signals_after, dirty_after),
-            (0, 0, 0, 0)
+            (
+                events_after,
+                dedupe_after,
+                signals_after,
+                dirty_after,
+                outbox_after
+            ),
+            (0, 0, 0, 0, 0)
         );
         Ok(())
     }
@@ -668,7 +744,13 @@ async fn concurrent_same_event_id_and_message_id_has_exactly_one_winner() -> Tes
             .bind(event_id)
             .fetch_one(&db.pool)
             .await?;
-            assert_eq!((events, dedupe, signals), (1, 1, 1));
+            let outbox: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM ops.outbox WHERE topic = 'event.ingested' AND dedupe_key = $1",
+            )
+            .bind(format!("event:{event_id}"))
+            .fetch_one(&db.pool)
+            .await?;
+            assert_eq!((events, dedupe, signals, outbox), (1, 1, 1, 1));
         }
         Ok(())
     }
@@ -1090,7 +1172,13 @@ async fn duplicate_and_conflict_dispositions_follow_event_id_and_message_id_dedu
         )
         .fetch_one(&db.pool)
         .await?;
-        assert_eq!((events, dedupe, signals, dirty), (1, 1, 1, 1));
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.outbox WHERE topic = 'event.ingested' \
+             AND payload->>'user_id' = 'usr_sto001_dedupe'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!((events, dedupe, signals, dirty, outbox), (1, 1, 1, 1, 1));
         let losers = vec![message_conflict_id, message_dup_id];
         let loser_events: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id = ANY($1::uuid[])")

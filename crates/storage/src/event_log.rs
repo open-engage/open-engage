@@ -351,6 +351,7 @@ async fn append_rows(
 ) -> Result<Vec<AppendEventResult>, AppendError> {
     let mut results = Vec::with_capacity(ordered.len());
     let mut accepted_users: Vec<&str> = Vec::new();
+    let mut outbox: Vec<ingestion::EventOutboxIntent<'_>> = Vec::new();
     for &index in ordered {
         let event = &events[index];
         let reservation = ingestion::reserve_dedupe_with_winner(
@@ -392,6 +393,13 @@ async fn append_rows(
                 .await
                 .map_err(AppendError::from_storage)?;
                 accepted_users.push(event.user_id.as_str());
+                outbox.push(ingestion::EventOutboxIntent {
+                    event_id: event.event_id,
+                    user_id: &event.user_id,
+                    event_type: &event.event_type,
+                    occurred_at: event.occurred_at,
+                    source: &event.source,
+                });
                 AppendDisposition::Accepted
             }
             ingestion::DedupeDecision::Duplicate => AppendDisposition::Duplicate,
@@ -406,6 +414,9 @@ async fn append_rows(
         });
     }
 
+    ingestion::insert_event_outbox_batch(tx, &outbox)
+        .await
+        .map_err(AppendError::from_storage)?;
     if !accepted_users.is_empty() {
         segments::upsert_dirty_batch(tx, &accepted_users, &[], "event")
             .await

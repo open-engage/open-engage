@@ -11,7 +11,7 @@ use open_engage_storage::ingestion::{self as gdb, TrackEventInsert};
 use crate::identity::{prepare_external_id, IdentityKeys};
 
 use super::content::content_fingerprint;
-use super::parsing::contains_classified_key;
+use super::parsing::{contains_classified_key, snake_ok};
 use super::records::{
     process_record, release_savepoint, rollback_savepoint, savepoint, set_tx_timeouts,
     RecordOutcome,
@@ -71,27 +71,41 @@ struct FastTrackInput {
     content_hash: Vec<u8>,
 }
 
-fn raw_message_id(item: &Value) -> Option<String> {
+pub(super) fn raw_message_id(item: &Value) -> Option<String> {
     item.get("messageId")
         .and_then(Value::as_str)
         .map(str::to_string)
 }
 
-fn fast_track_input(parsed: &ParsedCall, keys: &IdentityKeys) -> Option<FastTrackInput> {
+/// Explicit predicate for the set-based Track fast path. Any record outside
+/// this shape is handled by the per-record repository path.
+pub fn fast_path_eligible(parsed: &ParsedCall) -> bool {
     if parsed.call_type != CallType::Track {
+        return false;
+    }
+    let Some(user_id) = parsed.user_id.as_deref() else {
+        return false;
+    };
+    if user_id.trim().is_empty() || parsed.anonymous_id.is_some() {
+        return false;
+    }
+    let Some(event_type) = parsed.event.as_deref() else {
+        return false;
+    };
+    if !snake_ok(event_type) {
+        return false;
+    }
+    !(contains_classified_key(&parsed.traits)
+        || contains_classified_key(&parsed.properties)
+        || contains_classified_key(&parsed.context))
+}
+
+fn fast_track_input(parsed: &ParsedCall, keys: &IdentityKeys) -> Option<FastTrackInput> {
+    if !fast_path_eligible(parsed) {
         return None;
     }
     let user_id = parsed.user_id.as_deref()?;
-    if parsed.anonymous_id.is_some() {
-        return None;
-    }
     let event_type = parsed.event.as_deref()?;
-    if contains_classified_key(&parsed.traits)
-        || contains_classified_key(&parsed.properties)
-        || contains_classified_key(&parsed.context)
-    {
-        return None;
-    }
     let external_id = prepare_external_id(keys, user_id).ok()?;
     let message_id = parsed.message_id.clone();
     let event_id = match &message_id {
@@ -111,39 +125,21 @@ fn fast_track_input(parsed: &ParsedCall, keys: &IdentityKeys) -> Option<FastTrac
     })
 }
 
-async fn rollback_fast(tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<Option<usize>> {
-    tx.rollback().await?;
-    Ok(None)
+enum FastChunkOutcome {
+    Committed(Vec<Uuid>),
+    Fallback,
 }
 
-/// Set-based path for a whole chunk of recurring Track calls that resolve to
-/// existing active profiles through one external userId. Any condition the
-/// fast path cannot reproduce returns None after rolling back speculative
-/// writes, so the caller can replay the same chunk through the full path.
-pub(super) async fn try_fast_ingest_chunk(
-    pool: &PgPool,
-    keys: &IdentityKeys,
-    parsed: &[&ParsedCall],
-) -> Result<Option<usize>> {
-    if parsed.is_empty() {
-        return Ok(Some(0));
-    }
-    let mut inputs = Vec::with_capacity(parsed.len());
-    for record in parsed {
-        let Some(input) = fast_track_input(record, keys) else {
-            return Ok(None);
-        };
-        inputs.push(input);
-    }
+async fn fast_chunk_body(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    inputs: &[FastTrackInput],
+) -> Result<FastChunkOutcome> {
     let event_types: Vec<String> = inputs
         .iter()
         .map(|input| input.event_type.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-
-    let mut tx = pool.begin().await?;
-    set_tx_timeouts(&mut tx).await;
 
     // Match single/ordinary ingest: reserve dedupe before taking identifier
     // and profile row locks. A duplicate then falls back without waiting on
@@ -185,7 +181,7 @@ pub(super) async fn try_fast_ingest_chunk(
         .map(|(_, _, _, _, hash)| hash.clone())
         .collect();
     let inserted = gdb::insert_dedupe_batch(
-        &mut tx,
+        tx,
         &dedupe_ids,
         &dedupe_mids,
         &dedupe_versions,
@@ -193,20 +189,26 @@ pub(super) async fn try_fast_ingest_chunk(
     )
     .await?;
     if inserted != inputs.len() as u64 {
-        return rollback_fast(tx).await;
+        return Ok(FastChunkOutcome::Fallback);
     }
 
     let external_ids: Vec<String> = inputs
         .iter()
         .map(|input| input.external_id.clone())
         .collect();
-    let Some(owners) = gdb::lock_active_external_owners(&mut tx, &external_ids).await? else {
-        return rollback_fast(tx).await;
+    let Some(owners) = gdb::lock_active_external_owners(tx, &external_ids).await? else {
+        return Ok(FastChunkOutcome::Fallback);
     };
     // Check after any identifier/profile lock wait so a schema or flow
     // enabled while this chunk waited is observed before commit.
-    if gdb::fast_track_blocked(&mut tx, &event_types).await? {
-        return rollback_fast(tx).await;
+    if gdb::fast_track_blocked(tx, &event_types).await? {
+        return Ok(FastChunkOutcome::Fallback);
+    }
+    if inputs
+        .iter()
+        .any(|input| !owners.contains_key(&input.external_id))
+    {
+        return Ok(FastChunkOutcome::Fallback);
     }
     let values_users: BTreeMap<String, String> = owners
         .iter()
@@ -219,40 +221,101 @@ pub(super) async fn try_fast_ingest_chunk(
         .into_iter()
         .collect();
 
+    let values: Vec<String> = values_users.keys().cloned().collect();
+    let value_users: Vec<String> = values_users.values().cloned().collect();
+    let refreshed = gdb::refresh_external_identifiers_batch(tx, &values, &value_users).await?;
+    if refreshed != values.len() as u64 {
+        return Ok(FastChunkOutcome::Fallback);
+    }
+    let touched = gdb::touch_profiles_batch(tx, &profile_ids).await?;
+    if touched != profile_ids.len() as u64 {
+        return Ok(FastChunkOutcome::Fallback);
+    }
+
+    let stamped_at = gdb::now(tx).await?;
     let mut rows = Vec::with_capacity(inputs.len());
+    let mut ids = Vec::with_capacity(inputs.len());
     for input in inputs {
         let Some(user_id) = owners.get(&input.external_id).cloned() else {
-            return rollback_fast(tx).await;
+            return Ok(FastChunkOutcome::Fallback);
         };
+        ids.push(input.event_id);
         rows.push(TrackEventInsert {
             event_id: input.event_id,
-            message_id: input.message_id,
+            message_id: input.message_id.clone(),
             user_id,
-            event_type: input.event_type,
-            occurred_at: input.occurred_at,
-            properties: input.properties,
+            event_type: input.event_type.clone(),
+            occurred_at: Some(input.occurred_at.unwrap_or(stamped_at)),
+            properties: input.properties.clone(),
         });
     }
 
-    let values: Vec<String> = values_users.keys().cloned().collect();
-    let value_users: Vec<String> = values_users.values().cloned().collect();
-    let refreshed = gdb::refresh_external_identifiers_batch(&mut tx, &values, &value_users).await?;
-    if refreshed != values.len() as u64 {
-        return rollback_fast(tx).await;
-    }
-    let touched = gdb::touch_profiles_batch(&mut tx, &profile_ids).await?;
-    if touched != profile_ids.len() as u64 {
-        return rollback_fast(tx).await;
-    }
-
-    let (events, signals) = gdb::insert_track_events_and_signals(&mut tx, &rows).await?;
+    let (events, signals) = gdb::insert_track_events_and_signals(tx, &rows).await?;
     if events != rows.len() as u64 || signals != rows.len() as u64 {
-        return rollback_fast(tx).await;
+        return Ok(FastChunkOutcome::Fallback);
     }
+    let outbox: Vec<gdb::EventOutboxIntent<'_>> = rows
+        .iter()
+        .map(|row| gdb::EventOutboxIntent {
+            event_id: row.event_id,
+            user_id: &row.user_id,
+            event_type: &row.event_type,
+            occurred_at: row.occurred_at.unwrap_or(stamped_at),
+            source: "batch",
+        })
+        .collect();
+    gdb::insert_event_outbox_batch(tx, &outbox).await?;
     let dirty_users: Vec<&str> = profile_ids.iter().map(String::as_str).collect();
-    open_engage_storage::segments::upsert_dirty_batch(&mut *tx, &dirty_users, &[], "event").await?;
-    tx.commit().await?;
-    Ok(Some(rows.len()))
+    open_engage_storage::segments::upsert_dirty_batch(&mut **tx, &dirty_users, &[], "event")
+        .await?;
+    Ok(FastChunkOutcome::Committed(ids))
+}
+
+/// Set-based path returning committed event ids in input order. Any condition
+/// the fast path cannot reproduce returns None after rolling back speculative
+/// writes, so the caller can replay the same chunk through the full path.
+pub(super) async fn try_fast_ingest_chunk_with_results(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    parsed: &[&ParsedCall],
+) -> Result<Option<Vec<Uuid>>> {
+    if parsed.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut inputs = Vec::with_capacity(parsed.len());
+    for record in parsed {
+        let Some(input) = fast_track_input(record, keys) else {
+            return Ok(None);
+        };
+        inputs.push(input);
+    }
+    let mut tx = pool.begin().await?;
+    set_tx_timeouts(&mut tx).await;
+    match fast_chunk_body(&mut tx, &inputs).await {
+        Ok(FastChunkOutcome::Committed(ids)) => {
+            tx.commit().await.map_err(IngestError::from)?;
+            Ok(Some(ids))
+        }
+        Ok(FastChunkOutcome::Fallback) => {
+            tx.rollback().await?;
+            Ok(None)
+        }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(error)
+        }
+    }
+}
+
+/// Compatibility wrapper returning the committed count.
+pub(super) async fn try_fast_ingest_chunk(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    parsed: &[&ParsedCall],
+) -> Result<Option<usize>> {
+    Ok(try_fast_ingest_chunk_with_results(pool, keys, parsed)
+        .await?
+        .map(|ids| ids.len()))
 }
 
 #[derive(Default)]
@@ -298,7 +361,24 @@ async fn process_original_chunk(
             }
         };
         match outcome {
-            RecordOutcome::Duplicate => {
+            RecordOutcome::Invalid(error) => {
+                rollback_savepoint(conn, &sp_name).await?;
+                chunk_acc.rejected += 1;
+                chunk_acc.results.push(BatchItemResult {
+                    index,
+                    message_id: item_message_id.clone(),
+                    status: "rejected".to_string(),
+                    code: Some(error.code.clone()),
+                });
+                chunk_acc.errors.push(BatchRecordError {
+                    index,
+                    message_id: rec_message_id.or_else(|| item_message_id.clone()),
+                    field: error.field,
+                    code: error.code,
+                    message: error.message,
+                });
+            }
+            RecordOutcome::Duplicate { .. } => {
                 rollback_savepoint(conn, &sp_name).await?;
                 chunk_acc.duplicates += 1;
                 chunk_acc.results.push(BatchItemResult {
@@ -315,7 +395,7 @@ async fn process_original_chunk(
                     message: "event already accepted within the dedupe window".to_string(),
                 });
             }
-            RecordOutcome::Conflict if receipt_v2 => {
+            RecordOutcome::Conflict { .. } if receipt_v2 => {
                 rollback_savepoint(conn, &sp_name).await?;
                 chunk_acc.rejected += 1;
                 chunk_acc.results.push(BatchItemResult {
@@ -334,7 +414,7 @@ async fn process_original_chunk(
             }
             // v1 clients keep the original duplicate response for changed
             // content on an existing messageId.
-            RecordOutcome::Conflict => {
+            RecordOutcome::Conflict { .. } => {
                 rollback_savepoint(conn, &sp_name).await?;
                 chunk_acc.duplicates += 1;
                 chunk_acc.results.push(BatchItemResult {

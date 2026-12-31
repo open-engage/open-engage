@@ -28,7 +28,7 @@ pub struct SingleAck {
     pub rate: RateInfo,
 }
 
-async fn backoff(attempt: u32) {
+pub(super) async fn backoff(attempt: u32) {
     tokio::time::sleep(std::time::Duration::from_millis(
         TX_RETRY_BASE_BACKOFF_MS * u64::from(attempt),
     ))
@@ -95,12 +95,17 @@ async fn ingest_single_record(
     match outcome {
         // Single ingest remains v1: changed content on an existing ID keeps
         // the original duplicate_event response instead of negotiating v2.
-        RecordOutcome::Duplicate | RecordOutcome::Conflict => {
+        RecordOutcome::Duplicate { .. } | RecordOutcome::Conflict { .. } => {
             let _ = rollback_savepoint(&mut tx, "sp_single").await;
             tx.rollback().await?;
             Err(IngestError::Duplicate {
                 message_id: message_id.unwrap_or_default(),
             })
+        }
+        RecordOutcome::Invalid(error) => {
+            let _ = rollback_savepoint(&mut tx, "sp_single").await;
+            tx.rollback().await?;
+            Err(IngestError::Validation(error))
         }
         RecordOutcome::SchemaViolation { user_id, errors } => {
             release_savepoint(&mut tx, "sp_single").await?;
