@@ -1,8 +1,4 @@
-//! PostgreSQL-native hourly event-volume rollup. Fresh installs get the table,
-//! functions and triggers from the authoritative DDL; upgrades create them and
-//! backfill all retained events once, when the insert trigger is still absent.
 
-pub const EVENT_VOLUME_UPGRADE: &str = r#"
 DROP SCHEMA IF EXISTS oe_scale CASCADE;
 
 CREATE TABLE IF NOT EXISTS analytics.event_volume_hourly (
@@ -177,4 +173,3 @@ CREATE TRIGGER events_event_volume_update
     REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
     FOR EACH STATEMENT
     EXECUTE FUNCTION analytics.event_volume_update();
-"#;

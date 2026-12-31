@@ -395,3 +395,136 @@ impl AuditCli {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// migrate | migrate:status | migrate:fresh | make:migration
+// ---------------------------------------------------------------------------
+
+#[derive(clap::Parser)]
+#[command(name = "migrate", about = "Apply ordered SQL migrations")]
+pub struct MigrateCli {
+    /// Run without asking for confirmation in production.
+    #[arg(long)]
+    force: bool,
+    /// Exit non-zero unless the schema matches this binary.
+    #[arg(long, conflicts_with = "plan")]
+    check: bool,
+    /// Print migration state and pending versions without changing anything.
+    #[arg(long, conflicts_with = "check")]
+    plan: bool,
+}
+
+#[laravel::console::command]
+impl MigrateCli {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let pool = match database_pool().await {
+            Ok(pool) => pool,
+            Err(error) => return fail(console, error.to_string()),
+        };
+        let status = open_engage_migrators::MigrationRunner::status(&pool).await;
+        if self.plan {
+            return match status {
+                Ok(status) => {
+                    console.line(format!("state: {}", status.state));
+                    console.line(format!(
+                        "current_version: {} head_version: {} pending: {:?}",
+                        status.current_version, status.head_version, status.pending
+                    ));
+                    Ok(EXIT_OK)
+                }
+                Err(error) => fail(console, format!("migration status failed: {error}")),
+            };
+        }
+        if self.check {
+            return match status {
+                Ok(status)
+                    if matches!(
+                        status.state,
+                        open_engage_migrators::MigrationState::Ready { .. }
+                    ) =>
+                {
+                    console.line(format!("ready: {}", status.state));
+                    Ok(EXIT_OK)
+                }
+                Ok(status) => fail(console, format!("not ready: {}", status.state)),
+                Err(error) => fail(console, format!("migration status failed: {error}")),
+            };
+        }
+        if !console.confirm_to_proceed(self.force).await? {
+            return Ok(EXIT_FAIL);
+        }
+        match open_engage_migrators::MigrationRunner::migrate(&pool).await {
+            Ok(status) => {
+                console.line(format!(
+                    "migrations applied: current_version={} head_version={} applied_now={:?} adopted={:?}",
+                    status.current_version, status.head_version, status.applied_now, status.adopted
+                ));
+                Ok(EXIT_OK)
+            }
+            Err(error) => fail(console, format!("migration failed: {error}")),
+        }
+    }
+}
+
+#[derive(clap::Parser)]
+#[command(name = "migrate:status", about = "Show migration ledger status")]
+pub struct MigrateStatusCli;
+
+#[laravel::console::command]
+impl MigrateStatusCli {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let pool = match database_pool().await {
+            Ok(pool) => pool,
+            Err(error) => return fail(console, error.to_string()),
+        };
+        match open_engage_migrators::MigrationRunner::status(&pool).await {
+            Ok(status) => {
+                console.line(format!("state: {}", status.state));
+                console.line(format!("current_version: {}", status.current_version));
+                console.line(format!("head_version: {}", status.head_version));
+                console.line(format!("applied: {:?}", status.applied));
+                console.line(format!("pending: {:?}", status.pending));
+                Ok(EXIT_OK)
+            }
+            Err(error) => fail(console, format!("migration status failed: {error}")),
+        }
+    }
+}
+
+#[derive(clap::Parser)]
+#[command(
+    name = "migrate:fresh",
+    about = "Disabled; migrations are forward-only"
+)]
+pub struct FreshCli;
+
+#[laravel::console::command]
+impl FreshCli {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        fail(
+            console,
+            "migrate:fresh is disabled; migrations are forward-only",
+        )
+    }
+}
+
+#[derive(clap::Parser)]
+#[command(
+    name = "make:migration",
+    about = "Disabled; add immutable SQL under crates/migrators/migrations"
+)]
+pub struct MakeMigrationCli {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+#[laravel::console::command]
+impl MakeMigrationCli {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let _ = self.args;
+        fail(
+            console,
+            "make:migration is disabled; add immutable SQL under crates/migrators/migrations",
+        )
+    }
+}

@@ -22,7 +22,7 @@
 //!   per-row with `import_map_transform_failed`. Upgrade when `regex` lands.
 //! - Audit rows are written via `storage::imports::insert_audit` (hash chain
 //!   computed in SQL); coordinate with the security worker (W5) if it lands
-//!   a shared helper — the chain formula follows `02-database-schema.sql`.
+//!   a shared helper — the chain formula follows `crates/migrators/migrations/0001_initial_schema.sql`.
 
 #[path = "import_presets.rs"]
 pub mod presets;

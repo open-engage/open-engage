@@ -1,4 +1,4 @@
-use open_engage_migrators::{up, UpOutcome, CHANNEL_INTEGRATIONS_UPGRADE};
+use open_engage_migrators::{migrations, status, up, UpOutcome};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::error::Error;
 use uuid::Uuid;
@@ -21,7 +21,7 @@ impl TestDatabase {
             .await?;
         conn.close().await?;
         let url = with_dbname(&admin_url, &name);
-        let pool = open_engage_storage::connect(&url).await?;
+        let pool = PgPool::connect(&url).await?;
         Ok(TestDatabase {
             pool,
             admin_url,
@@ -251,7 +251,7 @@ async fn fresh_install_and_upgrade_apply_channel_integrations() -> TestResult {
     let db = TestDatabase::empty().await?;
     let result: TestResult = async {
         assert_eq!(up(&db.pool).await?, UpOutcome::Applied);
-        assert!(open_engage_storage::schema_ready(&db.pool).await?);
+        assert!(status(&db.pool).await?);
         assert_eq!(up(&db.pool).await?, UpOutcome::AlreadyApplied);
         assert_channel_constraints(&db.pool).await?;
         Ok(())
@@ -270,13 +270,14 @@ async fn upgrade_from_previous_schema_preserves_rows_and_is_idempotent() -> Test
         sqlx::raw_sql(include_str!("fixtures/previous_channel_schema.sql"))
             .execute(&db.pool)
             .await?;
-        sqlx::raw_sql(CHANNEL_INTEGRATIONS_UPGRADE)
-            .execute(&db.pool)
-            .await?;
+        let channel_sql = migrations()
+            .iter()
+            .find(|migration| migration.version == 13)
+            .map(|migration| migration.sql)
+            .ok_or("missing channel_integrations migration")?;
+        sqlx::raw_sql(channel_sql).execute(&db.pool).await?;
         // Re-running the upgrade SQL must be safe/idempotent.
-        sqlx::raw_sql(CHANNEL_INTEGRATIONS_UPGRADE)
-            .execute(&db.pool)
-            .await?;
+        sqlx::raw_sql(channel_sql).execute(&db.pool).await?;
 
         // Existing rows preserved.
         let ledger_count: i64 = sqlx::query_scalar("SELECT count(*) FROM delivery.send_ledger")

@@ -28,16 +28,26 @@ async fn finish<T>(db: TestDb, result: anyhow::Result<T>) -> anyhow::Result<T> {
 async fn upgrade_restores_readiness_on_an_older_event_catalogue() -> anyhow::Result<()> {
     let db = TestDb::fresh().await?;
     let result = async {
-        sqlx::query("DROP TABLE segments.sweep_cursor").execute(&db.pool).await?;
+        sqlx::query("DROP TABLE app.schema_migrations")
+            .execute(&db.pool)
+            .await?;
+        sqlx::query("DROP TABLE segments.sweep_cursor")
+            .execute(&db.pool)
+            .await?;
         sqlx::query("ALTER TABLE delivery.outbound_webhook_events
             DROP CONSTRAINT outbound_webhook_events_event_type_check,
             ADD CONSTRAINT outbound_webhook_events_event_type_check CHECK (event_type IN ('message.sent'))")
             .execute(&db.pool).await?;
         anyhow::ensure!(!open_engage_storage::schema_ready(&db.pool).await?);
-        for _ in 0..2 {
-            open_engage_migrators::up(&db.pool).await?;
-            anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
-        }
+        anyhow::ensure!(
+            open_engage_migrators::up(&db.pool).await?
+                == open_engage_migrators::UpOutcome::Applied
+        );
+        anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
+        anyhow::ensure!(
+            open_engage_migrators::up(&db.pool).await?
+                == open_engage_migrators::UpOutcome::AlreadyApplied
+        );
         Ok(())
     }
     .await;
@@ -48,48 +58,60 @@ async fn upgrade_restores_readiness_on_an_older_event_catalogue() -> anyhow::Res
 async fn dedupe_fingerprint_upgrade_is_additive_and_keeps_legacy_rows() -> anyhow::Result<()> {
     let db = TestDb::fresh().await?;
     let result = async {
-        let legacy_id = uuid::Uuid::now_v7();
-        for column in ["content_version", "content_hash"] {
-            sqlx::query("ALTER TABLE events.ingest_dedupe \
-                 DROP CONSTRAINT IF EXISTS ingest_dedupe_content_fingerprint_check")
+        // Simulate a pre-0012 installation with no runner ledger.
+        sqlx::query("DROP TABLE app.schema_migrations")
             .execute(&db.pool)
             .await?;
+        sqlx::query(
+            "ALTER TABLE events.ingest_dedupe \
+             DROP CONSTRAINT IF EXISTS ingest_dedupe_content_fingerprint_check",
+        )
+        .execute(&db.pool)
+        .await?;
+        for column in ["content_version", "content_hash"] {
             sqlx::query(&format!(
                 "ALTER TABLE events.ingest_dedupe DROP COLUMN {column}"
             ))
             .execute(&db.pool)
             .await?;
-            anyhow::ensure!(
-                !open_engage_storage::schema_ready(&db.pool).await?,
-                "readiness must require {column}"
-            );
-            if column == "content_version" {
-                sqlx::query(
-                    "INSERT INTO events.ingest_dedupe (event_id, message_id) \
-                     VALUES ($1, 'legacy-dedupe-id')",
-                )
-                .bind(legacy_id)
-                .execute(&db.pool)
-                .await?;
-            }
-            for _ in 0..2 {
-                anyhow::ensure!(
-                    open_engage_migrators::up(&db.pool).await?
-                        == open_engage_migrators::UpOutcome::AlreadyApplied
-                );
-                anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
-                let legacy: (Option<i16>, Option<Vec<u8>>) = sqlx::query_as(
-                    "SELECT content_version, content_hash FROM events.ingest_dedupe WHERE event_id = $1",
-                )
-                .bind(legacy_id)
-                .fetch_one(&db.pool)
-                .await?;
-                anyhow::ensure!(
-                    legacy == (None, None),
-                    "legacy dedupe row must survive upgrade without a fingerprint: {legacy:?}"
-                );
-            }
         }
+        anyhow::ensure!(
+            !open_engage_storage::schema_ready(&db.pool).await?,
+            "readiness must require a current migration ledger"
+        );
+
+        let legacy_id = uuid::Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO events.ingest_dedupe (event_id, message_id) \
+             VALUES ($1, 'legacy-dedupe-id')",
+        )
+        .bind(legacy_id)
+        .execute(&db.pool)
+        .await?;
+
+        anyhow::ensure!(
+            open_engage_migrators::up(&db.pool).await?
+                == open_engage_migrators::UpOutcome::Applied
+        );
+        anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
+        let legacy: (Option<i16>, Option<Vec<u8>>) = sqlx::query_as(
+            "SELECT content_version, content_hash FROM events.ingest_dedupe WHERE event_id = $1",
+        )
+        .bind(legacy_id)
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            legacy == (None, None),
+            "legacy dedupe row must survive upgrade without a fingerprint: {legacy:?}"
+        );
+        let ledger_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM app.schema_migrations")
+            .fetch_one(&db.pool)
+            .await?;
+        anyhow::ensure!(
+            ledger_rows == 15,
+            "expected fifteen ledger rows, got {ledger_rows}"
+        );
+
         let validated: bool = sqlx::query_scalar(
             "SELECT convalidated FROM pg_constraint \
              WHERE conrelid = 'events.ingest_dedupe'::regclass \
@@ -170,6 +192,9 @@ async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() ->
             open_engage_migrators::up(&db.pool).await?
                 == open_engage_migrators::UpOutcome::Applied
         );
+        sqlx::query("DROP TABLE app.schema_migrations")
+            .execute(&db.pool)
+            .await?;
         sqlx::query("DROP TABLE segments.sweep_cursor")
             .execute(&db.pool)
             .await?;
@@ -180,6 +205,16 @@ async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() ->
         )
         .execute(&db.pool)
         .await?;
+        sqlx::raw_sql(
+            "CREATE TABLE public.migrations (
+                id bigserial PRIMARY KEY,
+                migration text NOT NULL,
+                batch integer NOT NULL
+            );
+            INSERT INTO public.migrations (migration, batch) VALUES ('legacy', 1);",
+        )
+        .execute(&db.pool)
+        .await?;
         let origin = "http://127.0.0.1:1";
         let status = command(&db, origin)
             .args(["migrate", "--force"])
@@ -187,12 +222,20 @@ async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() ->
             .await?;
         anyhow::ensure!(status.success(), "migrate failed on existing schema");
         anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
-        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
+        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM app.schema_migrations")
             .fetch_one(&db.pool)
             .await?;
         anyhow::ensure!(
-            recorded == 12,
-            "expected twelve recorded migrations, got {recorded}"
+            recorded == 15,
+            "expected fifteen recorded migrations, got {recorded}"
+        );
+        let framework: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('public.migrations')::text")
+                .fetch_one(&db.pool)
+                .await?;
+        anyhow::ensure!(
+            framework.is_none(),
+            "adoption must drop legacy public.migrations: {framework:?}"
         );
         Ok(())
     }
@@ -207,23 +250,20 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
     let result = async {
         let origin = "http://127.0.0.1:1";
         migrate_app(&db, origin).await?;
-        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
+        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM app.schema_migrations")
             .fetch_one(&db.pool)
             .await?;
         anyhow::ensure!(
-            recorded == 12,
-            "expected twelve recorded migrations, got {recorded}"
+            recorded == 15,
+            "expected fifteen recorded migrations, got {recorded}"
         );
 
-        // Simulate an existing Laravel installation that already recorded the
-        // older migrations: remove only the current governance migration row.
-        let deleted = sqlx::query(
-            "DELETE FROM public.migrations \
-             WHERE migration = '2026_12_29_000006_governance_roles'",
-        )
-        .execute(&db.pool)
-        .await?;
-        anyhow::ensure!(deleted.rows_affected() == 1);
+        // Simulate an installation that already recorded migrations 1..10:
+        // remove the governance migration and later versions from the ledger.
+        let deleted = sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 11")
+            .execute(&db.pool)
+            .await?;
+        anyhow::ensure!(deleted.rows_affected() == 5);
 
         // Legacy untouched Growth seed plus existing owner-set restrictions on
         // Admin and Member that the current migration must preserve.
@@ -251,10 +291,10 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
 
         migrate_app(&db, origin).await?;
         anyhow::ensure!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.migrations")
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM app.schema_migrations")
                 .fetch_one(&db.pool)
                 .await?
-                == 12
+                == 15
         );
         let growth: (bool, bool, i32) = sqlx::query_as(
             "SELECT can_admin, can_author, version FROM app.role_permissions WHERE role='growth'",
@@ -288,13 +328,10 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
 
         // Customized Growth override keeps the new documented semantics:
         // can_admin is the sole Edit flag even when author/DLQ remain true.
-        let deleted = sqlx::query(
-            "DELETE FROM public.migrations \
-             WHERE migration = '2026_12_29_000006_governance_roles'",
-        )
-        .execute(&db.pool)
-        .await?;
-        anyhow::ensure!(deleted.rows_affected() == 1);
+        let deleted = sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 11")
+            .execute(&db.pool)
+            .await?;
+        anyhow::ensure!(deleted.rows_affected() == 5);
         sqlx::query(
             "UPDATE app.role_permissions SET can_read=true, can_author=true, \
              can_import=true, can_dlq_retry=true, can_privacy_erase=false, \
@@ -332,8 +369,15 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
 #[tokio::test]
 async fn embedded_migrator_upgrade_normalizes_existing_growth_seed_idempotently()
 -> anyhow::Result<()> {
-    let db = TestDb::fresh().await?;
+    let db = TestDb::empty().await?;
     let result = async {
+        // Build the pre-governance schema without a runner ledger.
+        for migration in open_engage_migrators::migrations()
+            .iter()
+            .filter(|migration| migration.version <= 10)
+        {
+            sqlx::raw_sql(migration.sql).execute(&db.pool).await?;
+        }
         sqlx::query(
             "UPDATE app.role_permissions SET can_admin=false, can_author=true, \
              can_read=true, can_import=true, can_dlq_retry=false, \
@@ -348,8 +392,7 @@ async fn embedded_migrator_upgrade_normalizes_existing_growth_seed_idempotently(
         .execute(&db.pool)
         .await?;
         anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await?
-                == open_engage_migrators::UpOutcome::AlreadyApplied
+            open_engage_migrators::up(&db.pool).await? == open_engage_migrators::UpOutcome::Applied
         );
         let growth: (bool, bool, i32) = sqlx::query_as(
             "SELECT can_admin, can_author, version FROM app.role_permissions WHERE role='growth'",

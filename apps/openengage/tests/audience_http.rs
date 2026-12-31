@@ -304,6 +304,9 @@ async fn upgrade_backfills_snapshot_immutability_and_survives_source_delete() ->
         )
         .execute(pool)
         .await?;
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 9")
+            .execute(pool)
+            .await?;
         sqlx::query(
             "INSERT INTO identity.profiles(user_id,attributes) VALUES ('usr_a','{}'::jsonb)",
         )

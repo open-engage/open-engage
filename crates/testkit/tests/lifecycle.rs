@@ -49,6 +49,46 @@ async fn repeat_upgrade_keeps_the_schema_ready() -> TestResult {
 }
 
 #[tokio::test]
+async fn readiness_requires_current_untampered_migration_history() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result = async {
+        assert!(open_engage_storage::schema_ready(&db.pool).await?);
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 15")
+            .execute(&db.pool)
+            .await?;
+        assert!(!open_engage_storage::schema_ready(&db.pool).await?);
+        open_engage_migrators::up(&db.pool).await?;
+        assert!(open_engage_storage::schema_ready(&db.pool).await?);
+
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 15")
+            .execute(&db.pool)
+            .await?;
+        assert!(!open_engage_storage::schema_ready(&db.pool).await?);
+
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 15")
+            .execute(&db.pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO app.schema_migrations (version, name, checksum) \
+             VALUES (16, 'future', repeat('0', 64))",
+        )
+        .execute(&db.pool)
+        .await?;
+        assert!(!open_engage_storage::schema_ready(&db.pool).await?);
+        assert!(matches!(
+            open_engage_migrators::up(&db.pool).await,
+            Err(open_engage_migrators::MigrateError::NewerSchema { .. })
+        ));
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_setup_reports_an_error() {
     let error = match TestDb::fresh_with_admin_url("not-a-postgres-url").await {
         Err(error) => error,

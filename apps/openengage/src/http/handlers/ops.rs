@@ -12,6 +12,7 @@ pub async fn healthz() -> Json<serde_json::Value> {
 pub(super) struct Readiness {
     postgres: bool,
     migrations: bool,
+    migration_detail: Option<String>,
     worker: bool,
 }
 
@@ -42,7 +43,10 @@ impl Readiness {
                     open_engage_contracts::codes::SERVICE_UNAVAILABLE,
                     match name {
                         "postgres" => "Database connection or service initialization failed.",
-                        "migrations" => "Required schema could not be verified.",
+                        "migrations" => self
+                            .migration_detail
+                            .as_deref()
+                            .unwrap_or("Required schema could not be verified."),
                         _ => "At least one worker has no successful pass in the last 60 seconds.",
                     },
                 )
@@ -54,14 +58,35 @@ impl Readiness {
 pub(super) async fn readiness() -> Readiness {
     let probe = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         let svc = services().await.ok()?;
-        open_engage_storage::schema_ready(&svc.pool).await.ok()
+        open_engage_migrators::MigrationRunner::status(&svc.pool)
+            .await
+            .ok()
     })
     .await
     .ok()
     .flatten();
+    let (postgres, migrations, migration_detail) = match probe {
+        Some(status) => {
+            let ready = matches!(
+                status.state,
+                open_engage_migrators::MigrationState::Ready { .. }
+            );
+            (
+                true,
+                ready,
+                if ready {
+                    None
+                } else {
+                    Some(status.state.to_string())
+                },
+            )
+        }
+        None => (false, false, None),
+    };
     Readiness {
-        postgres: probe.is_some(),
-        migrations: probe == Some(true),
+        postgres,
+        migrations,
+        migration_detail,
         worker: crate::app::workers_ready(),
     }
 }
@@ -86,6 +111,7 @@ fn readiness_reports_every_failed_check() {
     let state = Readiness {
         postgres: true,
         migrations: false,
+        migration_detail: None,
         worker: false,
     };
     assert_eq!(state.snapshot()["status"], "not_ready");
@@ -96,6 +122,29 @@ fn readiness_reports_every_failed_check() {
             .map(|err| err.field.as_str())
             .collect::<Vec<_>>(),
         ["migrations", "worker"]
+    );
+}
+
+#[test]
+fn readiness_exposes_migration_mismatch_detail() {
+    let state = Readiness {
+        postgres: true,
+        migrations: false,
+        migration_detail: Some("SchemaMismatch { expected: 15, applied: 14 }".to_string()),
+        worker: true,
+    };
+    assert_eq!(state.snapshot()["status"], "not_ready");
+    assert_eq!(state.snapshot()["checks"]["migrations"], "error");
+    let errors = state.errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].field, "migrations");
+    assert_eq!(
+        errors[0].code,
+        open_engage_contracts::codes::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        errors[0].message,
+        "SchemaMismatch { expected: 15, applied: 14 }"
     );
 }
 

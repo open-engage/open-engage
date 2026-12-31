@@ -1,4 +1,4 @@
-use open_engage_migrators::{up, UpOutcome};
+use open_engage_migrators::{status, up, UpOutcome};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::error::Error;
 use std::future::Future;
@@ -23,7 +23,7 @@ impl TestDatabase {
             .await?;
         conn.close().await?;
         let url = with_dbname(&admin_url, &name);
-        let pool = open_engage_storage::connect(&url).await?;
+        let pool = PgPool::connect(&url).await?;
         Ok(TestDatabase {
             pool,
             admin_url,
@@ -104,7 +104,7 @@ where
 async fn fresh_install_maintains_rollup_through_insert_update_delete_and_rollback() -> TestResult {
     exercise_with(|pool| async move {
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        assert!(open_engage_storage::schema_ready(&pool).await?);
+        assert!(status(&pool).await?);
         let h1 = 1_800_000_000;
         assert_eq!(h1 % 3600, 0);
         let h2 = h1 + 3600;
@@ -289,8 +289,12 @@ async fn cross_partition_multi_row_moves_keep_rollup_exact() -> TestResult {
 async fn upgrade_backfills_all_history_removes_legacy_scale_and_is_idempotent() -> TestResult {
     exercise_with(|pool| async move {
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        // Simulate a database created before the PostgreSQL rollup existed,
-        // with the removed optional oe_scale capture installed.
+        // Simulate a database created before the PostgreSQL rollup and
+        // reconciliation migrations existed, with the removed optional
+        // oe_scale capture installed.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 14")
+            .execute(&pool)
+            .await?;
         sqlx::raw_sql(
             "DROP TRIGGER events_event_volume_insert ON events.events;
              DROP TRIGGER events_event_volume_delete ON events.events;
@@ -318,8 +322,9 @@ async fn upgrade_backfills_all_history_removes_legacy_scale_and_is_idempotent() 
         insert_event(&pool, recent_hour, "batch").await?;
         insert_event(&pool, recent_hour, "sdk").await?;
 
-        assert_eq!(up(&pool).await?, UpOutcome::AlreadyApplied);
-        assert!(open_engage_storage::schema_ready(&pool).await?);
+        assert!(!status(&pool).await?);
+        assert_eq!(up(&pool).await?, UpOutcome::Applied);
+        assert!(status(&pool).await?);
         let legacy_schema: Option<String> =
             sqlx::query_scalar("SELECT to_regnamespace('oe_scale')::text")
                 .fetch_one(&pool)
@@ -357,22 +362,23 @@ async fn upgrade_backfills_all_history_removes_legacy_scale_and_is_idempotent() 
 }
 
 #[tokio::test]
-async fn schema_ready_requires_rollup_table_and_triggers() -> TestResult {
+async fn schema_ready_requires_matching_migration_history() -> TestResult {
     exercise_with(|pool| async move {
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        assert!(open_engage_storage::schema_ready(&pool).await?);
+        assert!(status(&pool).await?);
 
-        sqlx::query("DROP TRIGGER events_event_volume_update ON events.events")
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 15")
             .execute(&pool)
             .await?;
-        assert!(!open_engage_storage::schema_ready(&pool).await?);
-        assert_eq!(up(&pool).await?, UpOutcome::AlreadyApplied);
-        assert!(open_engage_storage::schema_ready(&pool).await?);
+        assert!(!status(&pool).await?);
+        assert_eq!(up(&pool).await?, UpOutcome::Applied);
+        assert!(status(&pool).await?);
 
-        sqlx::query("DROP TABLE analytics.event_volume_hourly CASCADE")
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 15")
             .execute(&pool)
             .await?;
-        assert!(!open_engage_storage::schema_ready(&pool).await?);
+        assert!(!status(&pool).await?);
+        assert!(up(&pool).await.is_err());
         Ok(())
     })
     .await

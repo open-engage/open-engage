@@ -12,7 +12,6 @@ COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates
 COPY apps ./apps
 COPY sdks/server-rust ./sdks/server-rust
-COPY docs/specs/02-database-schema.sql ./docs/specs/02-database-schema.sql
 RUN cargo build --release -p openengage
 
 FROM debian:bookworm-slim

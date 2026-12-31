@@ -9,8 +9,6 @@ use crate::http::middleware::HandleInertiaRequests;
 use crate::routes;
 use crate::services::services;
 
-laravel::db::migrations!(fn migrations = "database/migrations");
-
 pub fn configure() -> ApplicationBuilder {
     configure_for_role(Role::AllInOne)
 }
@@ -23,9 +21,11 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
             commands.add::<crate::console::UserCli>();
             commands.add::<crate::console::ApiKeyCli>();
             commands.add::<crate::console::AuditCli>();
-        })
-        .with_migrations(migrations())
-        .with_schema(laravel::db::schema!("database/schema"));
+            commands.add::<crate::console::MigrateCli>();
+            commands.add::<crate::console::MigrateStatusCli>();
+            commands.add::<crate::console::FreshCli>();
+            commands.add::<crate::console::MakeMigrationCli>();
+        });
     let builder = if role.runs_api() {
         builder
             .with_routing(|routing, _| {

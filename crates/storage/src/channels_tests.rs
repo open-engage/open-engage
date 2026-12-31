@@ -30,9 +30,7 @@ impl TestDatabase {
         conn.close().await?;
         let url = with_dbname(&admin_url, &name);
         let pool = crate::connect(&url).await?;
-        sqlx::raw_sql(include_str!("../../../docs/specs/02-database-schema.sql"))
-            .execute(&pool)
-            .await?;
+        open_engage_migrators::up(&pool).await?;
         Ok(TestDatabase {
             pool,
             admin_url,

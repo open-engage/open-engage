@@ -56,7 +56,7 @@ docker compose -p open-engage-external -f compose.external.yml config --quiet
 
 ## First start and migrations
 
-Migrations are explicit; `serve` does not apply them automatically. Build once, migrate with the same image and environment, then start the app:
+Migrations are explicit; `serve` does not apply them automatically. The ordered SQL chain lives under `crates/migrators/migrations/` and is compiled into the image; applied versions and SHA-256 checksums are recorded in `app.schema_migrations`. Each migration runs in its own transaction under a session advisory lock. Build once, migrate with the same image and environment, then start the app:
 
 ```sh
 docker compose -p open-engage-external -f compose.external.yml build app
@@ -69,7 +69,25 @@ curl -fsS "http://localhost:${port}/readyz"
 
 `OPENENGAGE_PORT` in `.env` is not exported to your shell, so derive the published port with `docker compose ... port app 8080` as shown rather than reading the environment variable. The default published port is `8080`; if you change it, rerun the `port` command for the new value.
 
-Use `localhost`, not `127.0.0.1`, for probes and the console: the application checks the request `Host` header, and `http://127.0.0.1:<port>/readyz` returns 400 while `http://localhost:<port>/readyz` and `/console/login` return 200 in testing. `/readyz` can also return 503 until the schema is current and the first worker pass succeeds. The app listens on `0.0.0.0:8080` inside the container and is published only to loopback by default; use a reverse proxy if it must be reachable externally.
+Use `localhost`, not `127.0.0.1`, for probes and the console: the application checks the request `Host` header, and `http://127.0.0.1:<port>/readyz` returns 400 while `http://localhost:<port>/readyz` and `/console/login` return 200 in testing. `/readyz` can also return 503 until the schema is current and the first worker pass succeeds. When migrations are not ready, the 503 response's `migrations` field error includes the runner state (for example `SchemaMismatch { expected: 15, applied: 14 }` or a checksum mismatch). The app listens on `0.0.0.0:8080` inside the container and is published only to loopback by default; use a reverse proxy if it must be reachable externally.
+
+## Migration preflight, existing databases and rollback
+
+Run these read-only checks with the same image and environment before an upgrade:
+
+```sh
+docker compose -p open-engage-external -f compose.external.yml run --rm app migrate:status
+docker compose -p open-engage-external -f compose.external.yml run --rm app migrate --plan
+docker compose -p open-engage-external -f compose.external.yml run --rm app migrate --check
+```
+
+`migrate:status` prints the ledger state, current/head version, applied and pending versions. `migrate --plan` prints the state and pending versions without changing anything; `migrate --check` exits non-zero unless the database matches this image's migration chain. Neither `--plan` nor `--check` performs legacy adoption, so an existing installation with no runner ledger yet reports `Behind` with pending versions until `migrate --force` runs adoption.
+
+`migrate --force` applies pending migrations in order. Without `--force`, production asks for confirmation. The advisory lock wait is bounded to 5 seconds: if another migrator is running or a blocking transaction holds the lock, the command fails with `could not acquire the migration lock within 5s`; wait for the other process to finish and retry. A checksum mismatch, missing history version, or database newer than the image aborts before any pending migration is applied; do not edit applied migration files.
+
+Existing installations created by the old embedded DDL and/or framework migrations are adopted automatically when no runner ledger exists and `app.api_keys` is present. The runner verifies the required baseline tables and per-version catalog probes, records the contiguous legacy prefix with this image's checksums without re-running that SQL, applies any pending versions, and then drops the obsolete framework `public.migrations` table. If baseline verification fails, adoption rolls back atomically, leaves the legacy history table untouched, and exits with an error; fix the schema issue or restore the backup before retrying. Fresh databases run the full chain from version 1.
+
+Migrations are forward-only. `migrate:fresh` and `make:migration` are disabled; add new immutable SQL files under `crates/migrators/migrations/` and release them through the normal build. Failed pending migrations roll back their transaction and release the lock. To roll back a release, restore the pre-upgrade backup (or PITR) and keep the original keys; do not run destructive down-migrations in production. `docs/specs/02-database-schema.sql` is retained only as a legacy design reference until `LEG-004`; it is no longer embedded, copied into the image, or used by runtime or readiness.
 
 ## Create the first owner
 
@@ -88,6 +106,7 @@ Back up the existing PostgreSQL instance with its normal tooling (`pg_dump`, `pg
 For each update:
 
 1. Back up the database and confirm the original keys are available.
-2. Build or pull the new image and run `docker compose -p open-engage-external -f compose.external.yml run --rm app migrate --force` before starting the new app version.
-3. Recreate the app with `docker compose -p open-engage-external -f compose.external.yml up -d app`, then check `ps` and `http://localhost:<port>/readyz`.
-4. Keep the same keys across the upgrade. Migrations are forward-only; restore the backup to roll back, and read the release upgrade notes before applying a new version.
+2. Build or pull the new image and run the read-only preflight (`migrate:status` and `migrate --plan`) against the existing database; confirm there is no checksum/history mismatch and review pending versions.
+3. Run `docker compose -p open-engage-external -f compose.external.yml run --rm app migrate --force` before starting the new app version. Retry after the 5-second lock timeout if another migration/lock is still active.
+4. Recreate the app with `docker compose -p open-engage-external -f compose.external.yml up -d app`, then check `ps` and `http://localhost:<port>/readyz`; the `migrations` check must be `ok`.
+5. Keep the same keys across the upgrade. Migrations are forward-only; restore the backup to roll back, and read the release upgrade notes before applying a new version.
