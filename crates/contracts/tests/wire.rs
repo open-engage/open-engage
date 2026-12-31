@@ -742,3 +742,348 @@ fn financial_catalog_events_require_trusted_backend_source() {
         );
     }
 }
+
+const V1_ENDPOINT_GROUPS: &[&str] = &[
+    "ingest",
+    "profiles",
+    "segments",
+    "journeys",
+    "delivery",
+    "privacy",
+    "admin",
+    "workflows",
+    "connectors",
+    "channels",
+    "imports",
+    "analytics",
+];
+
+fn v1_endpoint<'a>(fixture: &'a Value, group: &str, method: &str, path: &str) -> &'a Value {
+    fixture["v1_endpoint_groups"][group]["endpoints"]
+        .as_array()
+        .unwrap_or_else(|| panic!("group {group} endpoints"))
+        .iter()
+        .find(|ep| ep["method"] == method && ep["path"] == path)
+        .unwrap_or_else(|| panic!("missing {group} {method} {path}"))
+}
+
+#[test]
+fn v1_endpoint_groups_preserve_existing_sections_and_cover_every_operation() {
+    let fixture = fixture();
+    // Existing frozen sections keep their exact values.
+    assert_eq!(
+        fixture["scopes"],
+        serde_json::json!([
+            "ingest:write",
+            "admin",
+            "import:manage",
+            "privacy:erase",
+            "read"
+        ])
+    );
+    assert_eq!(fixture["error_codes"].as_array().map(Vec::len), Some(30));
+    assert_eq!(fixture["timestamps"]["iso_utc"], "2026-12-28T10:00:00Z");
+    assert_eq!(fixture["receipts"]["partial"]["received"], 3);
+    assert_eq!(fixture["receipts_v2"]["partial"]["receipt_version"], 2);
+
+    let groups = fixture["v1_endpoint_groups"]
+        .as_object()
+        .expect("v1_endpoint_groups must be an object");
+    let mut group_names: Vec<&str> = groups.keys().map(String::as_str).collect();
+    group_names.sort_unstable();
+    let mut expected_groups = V1_ENDPOINT_GROUPS.to_vec();
+    expected_groups.sort_unstable();
+    assert_eq!(group_names, expected_groups);
+
+    let mut covered = std::collections::BTreeSet::new();
+    let mut total = 0usize;
+    for (name, group) in groups {
+        assert_eq!(group["prefix"], "/v1", "{name} prefix");
+        let endpoints = group["endpoints"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name} endpoints must be an array"));
+        assert!(!endpoints.is_empty(), "{name} must list endpoints");
+        for endpoint in endpoints {
+            total += 1;
+            let method = endpoint["method"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name} endpoint method"));
+            let path = endpoint["path"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name} endpoint path"));
+            assert!(path.starts_with('/'), "{name} {path} must start with /");
+            assert!(
+                !path.starts_with("/v1/"),
+                "{name} {path} must be relative to the /v1 prefix"
+            );
+            let full = format!("/v1{path}");
+            assert!(
+                covered.insert((method.to_string(), full)),
+                "{name} duplicates {method} {path}"
+            );
+        }
+    }
+    assert_eq!(total, 126, "all registered /v1 routes must be present");
+
+    let spec: Value =
+        serde_json::from_str(include_str!("../openapi.json")).expect("openapi.json must parse");
+    let paths = spec["paths"].as_object().expect("paths object");
+    let mut openapi_ops = 0usize;
+    for (path, item) in paths {
+        if !path.starts_with("/v1/") {
+            continue;
+        }
+        for method in item.as_object().expect("path item").keys() {
+            if !matches!(method.as_str(), "get" | "post" | "put" | "patch" | "delete") {
+                continue;
+            }
+            openapi_ops += 1;
+            let key = (method.to_ascii_uppercase(), path.clone());
+            assert!(covered.contains(&key), "OpenAPI operation missing: {key:?}");
+        }
+    }
+    assert_eq!(openapi_ops, 72);
+
+    // Registered /v1 routes that are not described in openapi.json.
+    for (method, path) in [
+        ("DELETE", "/v1/channels/connections/{connection_id}"),
+        ("DELETE", "/v1/channels/custom-providers/{provider_key}"),
+        ("DELETE", "/v1/connectors/connections/{connection_id}"),
+        ("DELETE", "/v1/connectors/flows/{flow_id}"),
+        ("DELETE", "/v1/devices/{device_id}"),
+        ("GET", "/v1/channels"),
+        ("GET", "/v1/channels/connections/{connection_id}"),
+        ("GET", "/v1/channels/custom-providers"),
+        ("GET", "/v1/channels/custom-providers/{provider_key}"),
+        (
+            "GET",
+            "/v1/channels/custom-providers/{provider_key}/validate",
+        ),
+        ("GET", "/v1/channels/oauth/callback"),
+        ("GET", "/v1/channels/oauth/{provider_key}/start"),
+        ("GET", "/v1/channels/{channel}/connections"),
+        ("GET", "/v1/channels/{channel}/providers"),
+        ("GET", "/v1/channels/{channel}/route"),
+        ("GET", "/v1/connectors/catalog"),
+        ("GET", "/v1/connectors/connections"),
+        ("GET", "/v1/connectors/connections/{connection_id}"),
+        ("GET", "/v1/connectors/deliveries"),
+        ("GET", "/v1/connectors/deliveries/{delivery_id}"),
+        ("GET", "/v1/connectors/flows"),
+        ("GET", "/v1/connectors/flows/{flow_id}"),
+        ("GET", "/v1/connectors/oauth/{provider}/start"),
+        ("GET", "/v1/engagement/summary"),
+        ("GET", "/v1/imports/presets"),
+        ("GET", "/v1/imports/{import_id}/report"),
+        ("GET", "/v1/in-app/messages"),
+        ("PATCH", "/v1/channels/connections/{connection_id}"),
+        ("PATCH", "/v1/channels/custom-providers/{provider_key}"),
+        ("PATCH", "/v1/connectors/connections/{connection_id}"),
+        ("PATCH", "/v1/connectors/flows/{flow_id}"),
+        ("POST", "/v1/channels/connections/{connection_id}/disable"),
+        ("POST", "/v1/channels/connections/{connection_id}/enable"),
+        ("POST", "/v1/channels/connections/{connection_id}/test"),
+        ("POST", "/v1/channels/custom-providers"),
+        ("POST", "/v1/channels/custom-providers/validate"),
+        (
+            "POST",
+            "/v1/channels/custom-providers/{provider_key}/validate",
+        ),
+        ("POST", "/v1/channels/{channel}/connections"),
+        ("POST", "/v1/connectors/connections"),
+        ("POST", "/v1/connectors/connections/{connection_id}/test"),
+        ("POST", "/v1/connectors/deliveries/replay-batch"),
+        ("POST", "/v1/connectors/deliveries/{delivery_id}/replay"),
+        ("POST", "/v1/connectors/flows"),
+        ("POST", "/v1/connectors/flows/{flow_id}/sync"),
+        ("POST", "/v1/connectors/flows/{flow_id}/test"),
+        ("POST", "/v1/delivery-logs/discard"),
+        ("POST", "/v1/devices"),
+        ("POST", "/v1/devices/unregister"),
+        ("POST", "/v1/engagement"),
+        ("POST", "/v1/imports/preview"),
+        ("POST", "/v1/in-app/messages/{message_id}/read"),
+        (
+            "POST",
+            "/v1/profiles/by-external-id/{external_user_id}/consents",
+        ),
+        ("POST", "/v1/profiles/{user_id}/tags"),
+        ("PUT", "/v1/channels/{channel}/route"),
+    ] {
+        assert!(
+            covered.contains(&(method.to_string(), path.to_string())),
+            "registered route missing: {method} {path}"
+        );
+    }
+}
+
+#[test]
+fn v1_endpoint_entries_are_well_formed_and_keep_representative_wire_shapes() {
+    let fixture = fixture();
+    let frozen_codes: std::collections::BTreeSet<String> = fixture["error_codes"]
+        .as_array()
+        .expect("error_codes")
+        .iter()
+        .map(|code| code.as_str().expect("code").to_string())
+        .collect();
+
+    for (group, entry) in fixture["v1_endpoint_groups"]
+        .as_object()
+        .expect("v1_endpoint_groups")
+    {
+        for endpoint in entry["endpoints"].as_array().expect("endpoints") {
+            let method = endpoint["method"].as_str().expect("method");
+            assert!(
+                matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE"),
+                "unknown method {method}"
+            );
+            assert!(endpoint["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with('/')));
+            let status = endpoint["status"].as_u64().expect("status");
+            assert!((200..=599).contains(&status), "invalid status {status}");
+            assert!(
+                endpoint["response"].is_object() || endpoint["response"].is_array(),
+                "{group} {method} {} response must be JSON",
+                endpoint["path"]
+            );
+            if let Some(errors) = endpoint.get("errors") {
+                let errors = errors.as_array().expect("errors array");
+                for error in errors {
+                    let code = error["code"].as_str().expect("error code");
+                    assert!(
+                        frozen_codes.contains(code),
+                        "{group} error code {code} must be in frozen error_codes"
+                    );
+                }
+            }
+        }
+    }
+
+    let identify = v1_endpoint(&fixture, "ingest", "POST", "/identify");
+    assert_eq!(identify["status"], 202);
+    for key in [
+        "accepted",
+        "duplicate",
+        "quarantined",
+        "event_id",
+        "message_id",
+        "user_id",
+        "received_at",
+    ] {
+        assert!(identify["response"].get(key).is_some(), "identify.{key}");
+    }
+    let batch = v1_endpoint(&fixture, "ingest", "POST", "/batch");
+    assert_eq!(batch["status"], 202);
+    for key in [
+        "request_id",
+        "received",
+        "accepted",
+        "duplicates",
+        "rejected",
+        "errors",
+    ] {
+        assert!(batch["response"].get(key).is_some(), "batch.{key}");
+    }
+
+    let profile = v1_endpoint(&fixture, "profiles", "GET", "/profiles/{user_id}");
+    assert_eq!(profile["status"], 200);
+    for key in [
+        "user_id",
+        "anonymous_id",
+        "identifiers",
+        "attributes",
+        "status",
+        "suppressed",
+        "suppression_reasons",
+    ] {
+        assert!(profile["response"].get(key).is_some(), "profile.{key}");
+    }
+
+    let segment = v1_endpoint(&fixture, "segments", "POST", "/segments");
+    assert_eq!(segment["status"], 201);
+    for key in [
+        "segment_id",
+        "name",
+        "kind",
+        "rule_version",
+        "mode",
+        "status",
+    ] {
+        assert!(segment["response"].get(key).is_some(), "segment.{key}");
+    }
+
+    let journey = v1_endpoint(&fixture, "journeys", "POST", "/journeys");
+    assert_eq!(journey["status"], 201);
+    for key in ["journey_id", "name", "status", "version", "nodes", "edges"] {
+        assert!(journey["response"].get(key).is_some(), "journey.{key}");
+    }
+
+    let template = v1_endpoint(&fixture, "delivery", "POST", "/templates");
+    assert_eq!(template["status"], 201);
+    for key in [
+        "template_id",
+        "name",
+        "channel",
+        "version",
+        "status",
+        "body",
+    ] {
+        assert!(template["response"].get(key).is_some(), "template.{key}");
+    }
+
+    let erasure = v1_endpoint(&fixture, "privacy", "GET", "/privacy/erasure/{request_id}");
+    assert_eq!(erasure["status"], 200);
+    for key in ["request_id", "user_id", "status", "canary_result", "steps"] {
+        assert!(erasure["response"].get(key).is_some(), "erasure.{key}");
+    }
+
+    let usage = v1_endpoint(&fixture, "admin", "GET", "/usage");
+    assert_eq!(usage["status"], 200);
+    for key in ["counters", "profiles_total", "events_total"] {
+        assert!(usage["response"].get(key).is_some(), "usage.{key}");
+    }
+
+    let device = v1_endpoint(&fixture, "workflows", "POST", "/devices");
+    assert_eq!(device["status"], 201);
+    for key in [
+        "device_id",
+        "user_id",
+        "platform",
+        "provider",
+        "status",
+        "token_prefix",
+        "token_redacted",
+    ] {
+        assert!(device["response"].get(key).is_some(), "device.{key}");
+    }
+
+    let catalog = v1_endpoint(&fixture, "connectors", "GET", "/connectors/catalog");
+    assert_eq!(catalog["status"], 200);
+    assert!(catalog["response"]["data"].is_array());
+    assert!(catalog["response"]["env"].is_object());
+
+    let channels = v1_endpoint(&fixture, "channels", "GET", "/channels");
+    assert_eq!(channels["status"], 200);
+    assert!(channels["response"]["data"].is_array());
+    assert!(channels["response"]["summary"].is_object());
+
+    let import = v1_endpoint(&fixture, "imports", "POST", "/imports");
+    assert_eq!(import["status"], 201);
+    for key in [
+        "import_id",
+        "state",
+        "rows_read",
+        "events_ingested",
+        "percent_complete",
+        "error_summary",
+    ] {
+        assert!(import["response"].get(key).is_some(), "import.{key}");
+    }
+
+    let analytics = v1_endpoint(&fixture, "analytics", "GET", "/analytics/event-volume");
+    assert_eq!(analytics["status"], 200);
+    for key in ["start", "end", "hours", "buckets"] {
+        assert!(analytics["response"].get(key).is_some(), "analytics.{key}");
+    }
+}

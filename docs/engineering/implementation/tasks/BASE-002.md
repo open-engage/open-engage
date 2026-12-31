@@ -3,7 +3,7 @@
 - **Milestone:** M00
 - **Priority:** critical
 - **Owner role:** qa-engineer
-- **Status:** pending (not started; research goal does not execute tasks)
+- **Status:** done (evidence: `docs/engineering/evidence/BASE-002.md`)
 - **Dependencies:** BASE-001
 - **Referenced ADRs:** ADR-022
 - **Referenced specifications:** `docs/engineering/implementation/TEST_STRATEGY.md`
@@ -96,3 +96,4 @@ None.
 ## Evidence / references
 - `docs/engineering/implementation/TEST_STRATEGY.md`, `TASK_GRAPH.yaml` BASE-002, `SYSTEM_INVARIANTS.md`, ADR-022.
 - Current repository state verified at HEAD `4606307`; all quantitative claims/decisions remain recommendations for owner approval.
+- Implementation evidence: `docs/engineering/evidence/BASE-002.md` (475-case frozen corpus with SHA-256 pin, differential oracle harness, 126-endpoint additive wire extension, targeted test results).

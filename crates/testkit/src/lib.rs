@@ -9,6 +9,8 @@
 
 use sqlx::{Connection, PgConnection, PgPool};
 
+pub mod parity;
+
 #[derive(Debug, thiserror::Error)]
 pub enum TestkitError {
     #[error("test database error: {0}")]

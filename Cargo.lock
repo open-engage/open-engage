@@ -3270,8 +3270,12 @@ dependencies = [
 name = "open-engage-testkit"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "open-engage-migrators",
  "open-engage-storage",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror",
  "tokio",
