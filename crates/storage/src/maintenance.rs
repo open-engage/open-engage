@@ -55,19 +55,66 @@ fn day_start(day: NaiveDate) -> DateTime<Utc> {
     day.and_time(chrono::NaiveTime::MIN).and_utc()
 }
 
-/// Ensure the daily partition for `day` (UTC) exists. Returns true when it
-/// was created. If `events_default` already holds rows for that day, they
-/// are moved into a standalone table first and the table is attached (a
-/// plain `PARTITION OF` would scan the default partition under ACCESS
-/// EXCLUSIVE and fail on those rows).
-pub async fn ensure_event_partition(conn: &mut PgConnection, day: NaiveDate) -> Result<bool> {
+struct PartitionEnsureOutcome {
+    created: bool,
+    moved_rows: i64,
+}
+
+/// Verify a named partition is an exact child of `events.events` whose
+/// catalog bound matches its name-derived UTC day. Returns the actual and
+/// expected bound defs when it is a child, or `None` when it is not.
+async fn partition_bound(
+    conn: &mut PgConnection,
+    name: &str,
+    day: NaiveDate,
+) -> Result<Option<(String, String)>> {
+    let bound: Option<(String, String)> = sqlx::query_as(
+        "SELECT pg_get_expr(child.relpartbound, child.oid), \
+                format('FOR VALUES FROM (%L) TO (%L)', $2::timestamptz, $3::timestamptz) \
+           FROM pg_inherits i \
+           JOIN pg_class parent ON parent.oid = i.inhparent \
+           JOIN pg_class child ON child.oid = i.inhrelid \
+           JOIN pg_namespace ns ON ns.oid = child.relnamespace \
+          WHERE i.inhparent = 'events.events'::regclass \
+            AND ns.nspname = 'events' \
+            AND child.relname = $1",
+    )
+    .bind(name)
+    .bind(day_start(day))
+    .bind(day_start(day + Duration::days(1)))
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(bound)
+}
+
+async fn ensure_event_partition_inner(
+    conn: &mut PgConnection,
+    day: NaiveDate,
+) -> Result<PartitionEnsureOutcome> {
     let name = partition_name(day);
     let exists: (bool,) = sqlx::query_as("SELECT to_regclass($1) IS NOT NULL")
         .bind(format!("events.{name}"))
         .fetch_one(&mut *conn)
         .await?;
     if exists.0 {
-        return Ok(false);
+        match partition_bound(conn, &name, day).await? {
+            Some((actual, expected)) if actual == expected => {
+                return Ok(PartitionEnsureOutcome {
+                    created: false,
+                    moved_rows: 0,
+                });
+            }
+            Some((actual, expected)) => {
+                return Err(StorageError::Invalid(format!(
+                    "partition_bound_mismatch: events.{name} bound {actual} does not match expected {expected}"
+                )));
+            }
+            None => {
+                return Err(StorageError::Invalid(format!(
+                    "partition_bound_mismatch: events.{name} is not a child partition of events.events"
+                )));
+            }
+        }
     }
     let from_day = day.format("%Y-%m-%d").to_string();
     let to_day = (day + chrono::Duration::days(1))
@@ -96,7 +143,10 @@ pub async fn ensure_event_partition(conn: &mut PgConnection, day: NaiveDate) -> 
         ))
         .execute(&mut *conn)
         .await?;
-        return Ok(true);
+        return Ok(PartitionEnsureOutcome {
+            created: true,
+            moved_rows: 0,
+        });
     }
 
     // Drain procedure: build standalone, move the day's default rows, attach.
@@ -110,7 +160,7 @@ pub async fn ensure_event_partition(conn: &mut PgConnection, day: NaiveDate) -> 
     ))
     .execute(&mut *conn)
     .await?;
-    sqlx::query(&format!(
+    let moved_rows = sqlx::query(&format!(
         "WITH moved AS ( \
            DELETE FROM events.events_default \
            WHERE occurred_at >= '{from_ts}'::timestamptz \
@@ -120,14 +170,28 @@ pub async fn ensure_event_partition(conn: &mut PgConnection, day: NaiveDate) -> 
          INSERT INTO events.{name} SELECT * FROM moved"
     ))
     .execute(&mut *conn)
-    .await?;
+    .await?
+    .rows_affected() as i64;
     sqlx::query(&format!(
         "ALTER TABLE events.events ATTACH PARTITION events.{name} \
          FOR VALUES FROM ('{from_ts}') TO ('{to_ts}')"
     ))
     .execute(&mut *conn)
     .await?;
-    Ok(true)
+    Ok(PartitionEnsureOutcome {
+        created: true,
+        moved_rows,
+    })
+}
+
+/// Ensure the daily partition for `day` (UTC) exists. Returns true when it
+/// was created. If `events_default` already holds rows for that day, they
+/// are moved into a standalone table first and the table is attached (a
+/// plain `PARTITION OF` would scan the default partition under ACCESS
+/// EXCLUSIVE and fail on those rows). An existing relation whose catalog
+/// bound does not match `day` fails loudly with `partition_bound_mismatch`.
+pub async fn ensure_event_partition(conn: &mut PgConnection, day: NaiveDate) -> Result<bool> {
+    Ok(ensure_event_partition_inner(conn, day).await?.created)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,45 +352,37 @@ impl PartitionMaintenance {
         let mut tx = pool.begin().await?;
         lock_partitions(&mut tx).await?;
 
-        let (detected_rows, earliest, latest): (i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
-            sqlx::query_as(
-                "SELECT count(*)::bigint, min(occurred_at), max(occurred_at) \
+        let (detected_rows, detected_earliest, detected_latest): (
+            i64,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+        ) = sqlx::query_as(
+            "SELECT count(*)::bigint, min(occurred_at), max(occurred_at) \
                FROM events.events_default",
-            )
-            .fetch_one(&mut *tx)
-            .await?;
+        )
+        .fetch_one(&mut *tx)
+        .await?;
 
         let mut created = Vec::new();
         let mut moved_from_default = Vec::new();
         for offset in 0..=policy.horizon_days {
             let day = policy.today + Duration::days(offset);
-            let rows_for_day: i64 = if detected_rows > 0 {
-                sqlx::query_scalar(
-                    "SELECT count(*)::bigint FROM events.events_default \
-                       WHERE occurred_at >= $1 AND occurred_at < $2",
-                )
-                .bind(day_start(day))
-                .bind(day_start(day + Duration::days(1)))
-                .fetch_one(&mut *tx)
-                .await?
-            } else {
-                0
-            };
-            if ensure_event_partition(&mut tx, day).await? {
+            let outcome = ensure_event_partition_inner(&mut tx, day).await?;
+            if outcome.created {
                 let name = partition_name(day);
                 log_action(&mut tx, "created", Some(&name), 0, json!({})).await?;
-                if rows_for_day > 0 {
+                if outcome.moved_rows > 0 {
                     log_action(
                         &mut tx,
                         "moved_default",
                         Some(&name),
-                        rows_for_day,
+                        outcome.moved_rows,
                         json!({}),
                     )
                     .await?;
                     moved_from_default.push(MovedPartition {
                         partition: name.clone(),
-                        rows: rows_for_day,
+                        rows: outcome.moved_rows,
                     });
                 }
                 created.push(name);
@@ -336,12 +392,11 @@ impl PartitionMaintenance {
         // Stray DEFAULT rows outside the horizon but inside the accepted
         // window get their own daily partitions, bounded per run so a burst of
         // odd timestamps cannot create unbounded DDL.
-        if policy.max_default_moves > 0 && detected_rows > 0 {
+        if policy.max_default_moves > 0 {
             let lower = day_start(policy.today - Duration::days(MAX_HORIZON_DAYS));
             let upper = day_start(policy.today + Duration::days(MAX_HORIZON_DAYS + 1));
-            let candidates: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT to_char((occurred_at AT TIME ZONE 'UTC')::date, 'YYYYMMDD'), \
-                        count(*)::bigint \
+            let candidates: Vec<String> = sqlx::query_scalar(
+                "SELECT to_char((occurred_at AT TIME ZONE 'UTC')::date, 'YYYYMMDD') \
                    FROM events.events_default \
                   WHERE occurred_at >= $1 AND occurred_at < $2 \
                   GROUP BY 1 ORDER BY 1 LIMIT $3",
@@ -351,49 +406,71 @@ impl PartitionMaintenance {
             .bind(policy.max_default_moves)
             .fetch_all(&mut *tx)
             .await?;
-            for (digits, rows) in candidates {
+            for digits in candidates {
                 let day = NaiveDate::parse_from_str(&digits, "%Y%m%d").map_err(|error| {
                     StorageError::Invalid(format!(
                         "partition_default_day_invalid: {digits} ({error})"
                     ))
                 })?;
-                if ensure_event_partition(&mut tx, day).await? {
+                let outcome = ensure_event_partition_inner(&mut tx, day).await?;
+                if outcome.created {
                     let name = partition_name(day);
                     log_action(&mut tx, "created", Some(&name), 0, json!({})).await?;
-                    log_action(&mut tx, "moved_default", Some(&name), rows, json!({})).await?;
-                    created.push(name.clone());
-                    moved_from_default.push(MovedPartition {
-                        partition: name,
-                        rows,
-                    });
+                    if outcome.moved_rows > 0 {
+                        log_action(
+                            &mut tx,
+                            "moved_default",
+                            Some(&name),
+                            outcome.moved_rows,
+                            json!({}),
+                        )
+                        .await?;
+                        moved_from_default.push(MovedPartition {
+                            partition: name.clone(),
+                            rows: outcome.moved_rows,
+                        });
+                    }
+                    created.push(name);
                 }
             }
         }
 
-        let (remaining_rows,): (i64,) =
-            sqlx::query_as("SELECT count(*)::bigint FROM events.events_default")
-                .fetch_one(&mut *tx)
-                .await?;
+        let (remaining_rows, remaining_earliest, remaining_latest): (
+            i64,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+        ) = sqlx::query_as(
+            "SELECT count(*)::bigint, min(occurred_at), max(occurred_at) \
+               FROM events.events_default",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
 
-        let default_alert = if detected_rows > 0 {
+        let observed_rows = detected_rows.max(remaining_rows);
+        let default_alert = if observed_rows > 0 {
+            let (earliest, latest) = if remaining_rows > 0 {
+                (remaining_earliest, remaining_latest)
+            } else {
+                (detected_earliest, detected_latest)
+            };
             log_action(
                 &mut tx,
                 "default_alert",
                 None,
                 remaining_rows,
                 json!({
-                    "detected_rows": detected_rows,
+                    "detected_rows": observed_rows,
                     "remaining_rows": remaining_rows,
                 }),
             )
             .await?;
             tracing::warn!(
-                detected_rows,
+                detected_rows = observed_rows,
                 remaining_rows,
                 "events DEFAULT partition contains rows"
             );
             Some(DefaultPartitionAlert {
-                detected_rows,
+                detected_rows: observed_rows,
                 remaining_rows,
                 earliest,
                 latest,
@@ -453,22 +530,7 @@ impl PartitionMaintenance {
             }
             let mut tx = pool.begin().await?;
             lock_partitions(&mut tx).await?;
-            let bound: Option<(String, String)> = sqlx::query_as(
-                "SELECT pg_get_expr(child.relpartbound, child.oid), \
-                        format('FOR VALUES FROM (%L) TO (%L)', $2::timestamptz, $3::timestamptz) \
-                   FROM pg_inherits i \
-                   JOIN pg_class parent ON parent.oid = i.inhparent \
-                   JOIN pg_class child ON child.oid = i.inhrelid \
-                   JOIN pg_namespace ns ON ns.oid = child.relnamespace \
-                  WHERE i.inhparent = 'events.events'::regclass \
-                    AND ns.nspname = 'events' \
-                    AND child.relname = $1",
-            )
-            .bind(&name)
-            .bind(day_start(day))
-            .bind(day_start(day + Duration::days(1)))
-            .fetch_optional(&mut *tx)
-            .await?;
+            let bound = partition_bound(&mut tx, &name, day).await?;
 
             let Some((actual, expected)) = bound else {
                 report.skipped.push(SkippedPartition {

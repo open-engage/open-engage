@@ -578,3 +578,105 @@ async fn cutover_flag_keeps_legacy_tick_until_enabled() -> TestResult {
     cleanup?;
     Ok(())
 }
+
+#[tokio::test]
+async fn ensure_horizon_alerts_and_audits_rows_arriving_after_snapshot() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result = async {
+        let today = day("2030-01-10");
+        let first = partition(today);
+        sqlx::query(&format!(
+            "CREATE FUNCTION events.test_inject_default_after_snapshot() \
+             RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN \
+               IF NEW.action = 'created' AND NEW.partition_name = '{first}' THEN \
+                 INSERT INTO events.events_default (occurred_at, event_id, user_id, type) \
+                 VALUES ('2030-07-29 12:00:00+00'::timestamptz, \
+                         '00000000-0000-0000-0000-000000000001'::uuid, \
+                         'usr_after_snapshot', 'page_viewed'); \
+               END IF; \
+               RETURN NEW; \
+             END $$"
+        ))
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "CREATE TRIGGER test_inject_default_after_snapshot \
+             AFTER INSERT ON events.partition_maintenance_log \
+             FOR EACH ROW EXECUTE FUNCTION events.test_inject_default_after_snapshot()",
+        )
+        .execute(&db.pool)
+        .await?;
+
+        let report = PartitionMaintenance::ensure_horizon(
+            &db.pool,
+            HorizonPolicy {
+                today,
+                horizon_days: 7,
+                max_default_moves: 7,
+            },
+        )
+        .await?;
+        let alert = report
+            .default_alert
+            .as_ref()
+            .ok_or("final-state DEFAULT row must raise an alert")?;
+        assert_eq!(alert.detected_rows, 1);
+        assert_eq!(alert.remaining_rows, 1);
+        assert!(alert.earliest.is_some() && alert.latest.is_some());
+        assert_eq!(default_count(&db.pool).await, 1);
+        let (alerts, audited_rows): (i64, i64) = sqlx::query_as(
+            "SELECT count(*)::bigint, coalesce(max(rows_affected), 0)::bigint \
+               FROM events.partition_maintenance_log \
+              WHERE action = 'default_alert'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(alerts, 1);
+        assert_eq!(audited_rows, 1);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ensure_horizon_rejects_misbounded_existing_partition() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result = async {
+        let today = day("2030-01-10");
+        let name = partition(today);
+        let from = (today + Duration::days(2)).format("%Y-%m-%d");
+        let to = (today + Duration::days(3)).format("%Y-%m-%d");
+        sqlx::query(&format!(
+            "CREATE TABLE events.{name} PARTITION OF events.events \
+             FOR VALUES FROM ('{from} 00:00:00+00') TO ('{to} 00:00:00+00')"
+        ))
+        .execute(&db.pool)
+        .await?;
+
+        let error = PartitionMaintenance::ensure_horizon(
+            &db.pool,
+            HorizonPolicy {
+                today,
+                horizon_days: 7,
+                max_default_moves: 7,
+            },
+        )
+        .await
+        .err()
+        .ok_or("misbounded horizon child must fail loudly")?;
+        let message = error.to_string();
+        assert!(message.contains("partition_bound_mismatch"), "{message}");
+        assert!(message.contains(&name), "{message}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
