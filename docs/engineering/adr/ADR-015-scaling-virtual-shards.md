@@ -101,7 +101,7 @@ Start deployments in Mode 1/2/3 without schema changes except additive runtime t
 - **R-10:** migration/dual-run divergence or lost data during rebalance; snapshot+replay, verification, fencing and rollback.
 - **R-13:** multi-tenant requirement discovered late (OQ-01); ADR-019 decision before hosted sharding schema work.
 - **R-20:** unresolved owner decisions (target tiers, hosted scope) block sharding commitments.
-- **R-24:** restore/PITR per shard unproven; `EXP-008`.
+- **R-24:** single-host synthetic restore/PITR baseline measured (EXP-008, 2026-12-31, provisional); restore/PITR per shard remains unproven.
 - **R-14:** rebalancing/cross-shard queries exhaust resources; admission/throttling.
 - **R-23:** hidden extension/object-store dependency in optional tiers; default gate.
 

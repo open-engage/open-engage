@@ -93,7 +93,7 @@ This ADR is itself the migration plan for schema management and is executed in s
 
 - **R-15:** dual paths/drift continues if embedded DDL removal is delayed; `MIG-002` early.
 - **R-10:** migration/bridge misclassification of existing installs; fixture tests across upgrade origins and schema diff verification.
-- **R-24:** restore before destructive migration unproven; `EXP-008` and backup drills.
+- **R-24:** synthetic single-host restore/PITR baseline measured (EXP-008, 2026-12-31, provisional); restore before destructive migration and production drill remain required.
 - **R-18:** large migration task scope; stage into small independently verifiable steps.
 - **Operational risk:** long locks/backfills or partial non-transactional steps; lock timeouts, resumable explicit steps and monitoring.
 - **Rolling deploy risk:** new code expects schema not yet applied; version gating and expand/contract discipline.

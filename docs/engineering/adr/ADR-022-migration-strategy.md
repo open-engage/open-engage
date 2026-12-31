@@ -122,7 +122,7 @@ This ADR defines the migration strategy for all other ADRs. Implementation follo
 - **R-15:** migration-path drift burden; single migration chain early (`MIG-002`).
 - **R-06 / R-09:** erasure or side-effect gaps in new representations; lifecycle registry and ledger gates.
 - **R-20:** unresolved owner decisions (retention, compatibility window, tenancy) block milestones; mark/gate.
-- **R-24:** restore/rollback unproven; `EXP-008` drills.
+- **R-24:** synthetic single-host restore/PITR baseline measured (EXP-008, 2026-12-31, provisional); migration cutover restore/rollback drills remain required.
 - **R-19:** migration gates based on unrepresentative benchmarks; fixtures/limits.
 
 ## Reversal strategy

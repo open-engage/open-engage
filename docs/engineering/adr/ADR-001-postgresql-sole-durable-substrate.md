@@ -94,7 +94,7 @@ The existing product already stores its durable state in PostgreSQL, so no prima
 - **R-07:** the single PostgreSQL instance becomes the bottleneck before modelled numbers; mitigate with measured capacity, role budgets, admission and the sharding path.
 - **R-23:** an extension or optional store sneaks into the default install; mitigate with the vanilla-PostgreSQL CI gate and ADR review.
 - **R-03 / R-04 / R-05:** compaction amplification, manifest bugs and late-event storms sit inside the same database; addressed by ADR-003 and ADR-018.
-- **R-24:** backup/PITR is unproven; `EXP-008` is required.
+- **R-24:** backup/PITR baseline measured on synthetic disposable PostgreSQL (EXP-008, 2026-12-31, provisional 3-run single-host); production block/manifest/offsite restore and erasure-aware drills remain required.
 - **R-14:** connection, memory and disk exhaustion can take down the shared substrate; bounded resource management is required.
 
 ## Reversal strategy

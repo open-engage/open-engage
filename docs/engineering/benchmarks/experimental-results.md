@@ -1,10 +1,12 @@
 # Experimental results and protocols (EXP-001..EXP-008)
 
-Status: **EXP-001, EXP-002 and EXP-007 are completed and reported (Measured (this goal)); EXP-001 measures Python bindings only and its latency is provisional per methodology §4 run-to-run variance; its Rust integration gate remains open; EXP-003..EXP-006 and EXP-008 are "Not run in this research goal (experiment required)".**
-Date: 2026-12-31. Repository state at blueprint: HEAD `4606307`; EXP-001 run base `073eec6` on branch `desxz/exp-001-analytics-bakeoff`; EXP-002 was measured on base commit `1bb213e`; EXP-007 was measured on base commit `30a248e` with the isolated harness/artifacts (see [EXP-001 evidence](../evidence/EXP-001.md), [EXP-002 evidence](../evidence/EXP-002.md), [EXP-007 evidence](../evidence/EXP-007.md)).
+Status: **EXP-001, EXP-002, EXP-007 and EXP-008 are completed and reported (Measured (this goal)); EXP-008 is a provisional 3-run single-host baseline with synthetic `drill.*` tables and >20% spread; EXP-001 measures Python bindings only and its latency is provisional per methodology §4 run-to-run variance; its Rust integration gate remains open; EXP-003..EXP-006 are "Not run in this research goal (experiment required)".**
+Date: 2026-12-31. Repository state at blueprint: HEAD `4606307`; EXP-001 run base `073eec6` on branch `desxz/exp-001-analytics-bakeoff`; EXP-002 was measured on base commit `1bb213e`; EXP-007 was measured on base commit `30a248e`; EXP-008 was measured on base commit `db6a90a` on branch `desxz/exp-008-backup-restore-drill` with isolated harness/artifacts (see [EXP-001 evidence](../evidence/EXP-001.md), [EXP-002 evidence](../evidence/EXP-002.md), [EXP-007 evidence](../evidence/EXP-007.md), [EXP-008 evidence](../evidence/EXP-008.md)).
 
-Only EXP-001, EXP-002 and EXP-007 were executed on 2026-12-31; no numbers in the remaining
-result templates are real. EXP-001's published run under
+Only EXP-001, EXP-002, EXP-007 and EXP-008 were executed on 2026-12-31; no numbers in the remaining
+result templates are real. EXP-008's published run `benchmarks/results/EXP-008/20261231T182911Z/`
+is **Measured (this goal)** but is a provisional 3-run single-host baseline with synthetic
+`drill.*` tables and >20% run spread (see its limitations). EXP-001's published run under
 `benchmarks/results/EXP-001/20261231T162427Z/` is **Measured (this goal)** and it measures
 Python bindings, not Rust binaries/FFI (see its limitations). Historical measurements
 quoted as context are labelled **Measured (historical)** and come from the archived
@@ -26,7 +28,7 @@ artifacts under `benchmarks/results/<EXP-ID>/`). Task IDs are in
 | EXP-005 | Tantivy segments stored in PostgreSQL (size/freshness/merge) | **Not run in this research goal (experiment required)** | EXP-005 | ADR-010 | Whether Tantivy search is built or descoped (SRCH-002/003) |
 | EXP-006 | Roaring bitmap segmentation memory/update/query | **Not run in this research goal (experiment required)** | EXP-006 | ADR-011 | Whether/when planner uses bitmaps (SEG-003 experiment-gated) |
 | EXP-007 | Durable checkpoint commit-order concurrency/fault prototype | **Completed — Measured (this goal)** ([evidence](../evidence/EXP-007.md); [artifact](../../../benchmarks/results/EXP-007/20261231T165716Z/README.md)) | EXP-007 | ADR-007 (hybrid protocol measured) | Checkpoint protocol choice for DUR-001/002 (INV-C2) |
-| EXP-008 | Backup, PITR and restore drill baseline | **Not run in this research goal (experiment required)** | EXP-008 | ADR-018, INV-R3, R-24 | RPO/RTO evidence, LIFE-004 drill harness, OPS-001 runbook |
+| EXP-008 | Backup, PITR and restore drill baseline | **Completed — Measured (this goal) 2026-12-31; provisional (3 runs, >20% spread, synthetic `drill.*` tables, single-host local archive)** ([evidence](../evidence/EXP-008.md); [artifact](../../../benchmarks/results/EXP-008/20261231T182911Z/README.md)) | EXP-008 | ADR-018, INV-R3, R-24 | Disposable single-host RPO/RTO baseline, LIFE-004 drill harness, OPS-001 runbook; production block/manifest restore re-run after M02/M03 |
 
 **Gate rule:** the dependent ADR remains provisional/recommended-with-experiment until the
 experiment report is published with raw artifacts. If an experiment is inconclusive, the
@@ -576,43 +578,25 @@ Measured results (this goal):
 
 ## 9. EXP-008 — Backup, PITR and restore drill baseline
 
-- **Status:** Not run in this research goal (experiment required).
+- **Status:** **Measured (this goal) — provisional** — 2026-12-31, run `20261231T182911Z`; 3 independent drills on disposable PostgreSQL 18.7, seed `20261231`; PASS (73/73 checks); evidence: [EXP-008.md](../evidence/EXP-008.md); artifact: [README](../../../benchmarks/results/EXP-008/20261231T182911Z/README.md).
 - **Gate:** ADR-018, INV-R3, risk R-24; task `EXP-008`; downstream `LIFE-004`, `OPS-001`.
-- **Hypothesis:** a documented `pg_basebackup`/WAL-archive PITR procedure (and logical
-  backup comparison) can restore a populated Open-Engage database to a point after an
-  acknowledged commit, pass data/invariant verification and resume consumers without losing
-  work or duplicating provider side effects beyond documented bounds; restore time and gaps
-  are measurable.
-- **Variants:** (a) `pg_dump`/restore; (b) physical base backup + WAL archive PITR to target
-  timestamp/LSN; repeat when blocks/manifests exist (after M02/M03) with block bytes,
-  manifest states and search segments included.
-- **Dataset:** synthetic traffic fixture with known event IDs/checksums, profiles,
-  consents, dedupe, signals/outbox, delivery ledger with ambiguous/unknown-outcome rows,
-  audit chain, encrypted vault; keys (`APP_KEY`, `OPENENGAGE_MASTER_KEY`, `PII_HASH_KEY`)
-  kept outside the backup as required; target point = after commit before HTTP response,
-  and mid-transaction.
-- **Controls:** disposable PostgreSQL 18 + separate backup target; recorded backup/WAL
-  archive settings, compression, WAL segment size, retention; repeat median of 3 drills.
-- **Metrics:** backup duration/size, restore duration (RTO in seconds and GB/s), achieved
-  recovery point (RPO), verification pass (row counts/checksums, manifest states, audit
-  verify, vault key destruction evidence, no canary PII), consumer resume + duplicate
-  side-effect analysis, WAL archive gaps, commands/steps/gotchas.
-- **Correctness checks:** restore smoke includes `/readyz`, count/checksum comparison,
-  audit chain verification, erasure canary, signal/outbox no-loss and no blind retry of
-  ambiguous sends; RPO for acknowledged commits verified at primary durability setting.
-- **Acceptance / decision rule:** procedure executed on disposable PostgreSQL; restore
-  time/RPO/RTO and gaps published with limitations; runbook captured for OPS-001/LIFE-004.
-  Any restore failure or unexplained invariant break blocks readiness and records a risk.
-- **Expected decision impact:** RPO/RTO documentation, backup/retention economics, restore
-  drill harness (LIFE-004), operator upgrade/rollback runbooks.
-- **Threats:** single-host restore differs from cross-region/disaster; logical dump timing
-  differs from physical PITR; backup storage not yet in cost model measured.
+- **Scope basis:** real migrations `0001..0017` plus synthetic `drill.*` tables (not the production block/manifest schema; `FMT-003`/`STO-002` pending), single-host local container archive/backup, uncompressed `pg_basebackup -X stream -c fast --manifest-checksums=SHA256`, `wal_compression=off`, WAL segment 16 MiB, local archive with 17 segments / 285.2 MB per run, explicit WAL switches (`archive_timeout=0`). No offsite/encryption/vault key destruction/OQ-18, bit-rot, disk-full, failover, `/readyz`, or mid-transaction target was exercised. Timestamp-target PITR was not executed (validation-only); only LSN-target PITR ran.
+- **Hypothesis:** a documented `pg_basebackup`/WAL-archive PITR procedure (and logical backup comparison) can restore a populated Open-Engage database to a point after an acknowledged commit, pass data/invariant verification and resume consumers without losing work or duplicating provider side effects beyond documented bounds; restore time and gaps are measurable.
+- **Variants executed:** (a) physical base backup + WAL archive PITR to good LSN (bad transaction excluded); (b) base backup + WAL archive replay to latest archived WAL (bad transaction included); (c) logical `pg_dump -Fc`/`pg_restore` snapshot (no PITR). Failure injection: 8/8 invalid restore targets rejected per run, archive-gap preflight detected a removed segment, and a real missing-WAL restore failed loudly/non-queryable (PG18 `pg_ctl -w start` returned 0 before archive recovery failed; harness detects postmaster exit and records `effective_failure_code=1`).
+- **Dataset:** synthetic traffic fixture with known event IDs/checksums, dedupe, delivery ledger, audit chain, profiles seeded in real tables and synthetic `drill.*` block/manifest/consumer checkpoint state; 156.7 MB dataset. Not exercised: consents/signals/outbox/ambiguous ledger/vault/erasure canary/`/readyz`/mid-tx target; keys were not included in the backup.
+- **Measured results (median of 3 drills; min–max in evidence):** see table below. Achieved RPO = 0 acknowledged commits lost to the target LSN (applies to acknowledged commits whose WAL was archived to the target; `archive_timeout=0` uses explicit switches). The 3-run spread exceeds 20% for PITR/latest RTO and throughput (no percentile/tail/SLA claim).
+- **Correctness checks:** 73/73 checks passed across runs (ordered logical digests, audit chain, block payload checksums, manifest hash/state invariants, consumer checkpoint/resume `new_rows=20`, PITR/latest marker + canary proofs); 14/14 harness unit tests passed. Runbook/harness captured under `experiments/EXP-008/`.
+- **Acceptance / decision rule:** procedure executed on disposable PostgreSQL; restore time/RPO/RTO and gaps published with limitations; runbook captured. Any restore failure or unexplained invariant break blocks readiness and records a risk. Production block/manifest restore and erasure/key-destruction replay remain required before production RTO/RPO claims.
+- **Expected decision impact:** baseline RPO/RTO documentation, backup/retention economics, restore drill harness (LIFE-004), operator upgrade/rollback runbooks.
+- **Threats/limits:** single-host restore differs from cross-region/disaster; logical dump timing differs from physical PITR; synthetic `drill.*` tables differ from production block/manifest schema; uncompressed local archive with non-atomic `cp`; 3 runs on a shared host with co-tenant containers; backup storage not yet in cost model.
 
-Raw results template (empty — pending execution):
+Measured results (run `20261231T182911Z`, 3 drills):
 
 | Method | Dataset size | Backup time | Backup size | Restore time (RTO) | Recovery point (RPO) | Verification | Gaps |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| _pending_ | — | — | — | — | — | — | — |
+| PITR to good LSN | 156.7 MB | 4.094 s (3.802–4.338) | 185.3 MB | 2.355 s (1.732–2.585) | 0 acknowledged commits lost; bad txn excluded | 73/73 checks pass; `pg_verifybackup` 0.154 s | single-host local archive, synthetic `drill.*` tables, no offsite/encryption, 3 runs >20% spread |
+| Latest WAL replay | 156.7 MB | 4.094 s | 185.3 MB | 1.512 s (1.322–3.580) | archive end; bad txn included | 73/73 checks pass | same; RTO 149% spread |
+| Logical `pg_dump -Fc`/`pg_restore` | 156.7 MB | 1.372 s (1.225–1.465) | 15.6 MB | 3.269 s (3.109–3.804) | snapshot only, no PITR | 73/73 checks pass | snapshot only, no PITR; 21% spread |
 
 ## 10. Decision gate summary
 
@@ -624,8 +608,8 @@ Raw results template (empty — pending execution):
 | ADR-008 DataFusion | **Provisional DataFusion retained after EXP-001 (Python-binding harness; latency provisional per methodology §4 variance); Rust integration gate open** | EXP-001 (measured 2026-12-31) | Rust integration spike: single-binary build/compile, PG BYTEA `TableProvider`/pushdown, memory pools/spill limits, cancellation/timeout, hybrid joins, concurrency, license audit; final owner approval |
 | ADR-010 search architecture | Recommended (index size/freshness measured) | EXP-005 | Index bytes/event, merge/freshness; build or descope Tantivy |
 | ADR-011 segmentation planner | Recommended (bitmap experiment-gated) | EXP-006 | Bitmap memory/update/query vs SQL/columnar; planner defaults |
-| ADR-018 storage lifecycle | Recommended | EXP-004, EXP-008 | Headroom/amplification measured; restore drill + RPO/RTO evidence |
+| ADR-018 storage lifecycle | Recommended (EXP-008 baseline measured 2026-12-31; provisional; EXP-004 pending) | EXP-004, EXP-008 | Measured WAL/bytes-per-event (EXP-004); EXP-008 baseline restore drill/RPO-RTO recorded on synthetic disposable PG (3 runs, >20% spread); re-run restore drill after M02/M03 with production block/manifest bytes and search segments |
 
-Except the EXP-001, EXP-002 and EXP-007 **Measured (this goal)** results above, all other
-numbers in this document are **Assumption** placeholders (thresholds proposed for the
+Except the EXP-001, EXP-002, EXP-007 and EXP-008 **Measured (this goal)** results above, all
+other numbers in this document are **Assumption** placeholders (thresholds proposed for the
 experiment task) and **not Measured**; they must not be quoted as results.

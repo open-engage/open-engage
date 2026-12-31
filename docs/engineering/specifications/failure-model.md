@@ -41,14 +41,16 @@ explicit limitation (§6):
 | --- | --- | --- | --- |
 | Acknowledged commit, primary alive | **0** | immediate (after reconnect) | `synchronous_commit=on`, receipt after commit (INV-D1) |
 | App/role process crash | 0 | seconds (supervisor restart; worker resumes from DB leases/cursors) | stateless processes, durable jobs |
-| PostgreSQL crash/restart | 0 | minutes [U, drill-measured] | WAL recovery, synchronous commit |
-| Primary loss / disaster | operator backup/PITR interval (`backup_rpo`) [U, OQ] | backup restore + WAL replay + verify (`restore_rto`) [U, drill-measured] | pgBackRest-style backup + WAL archive; restore drill (INV-R3) |
+| PostgreSQL crash/restart | 0 | minutes [U, drill-measured] | WAL recovery, synchronous commit. EXP-008 disposable baseline: latest WAL replay to queryable median 1.51 s (1.32–3.58 s), synthetic 156.7 MB; production topology unmeasured |
+| Primary loss / disaster | operator backup/PITR interval (`backup_rpo`) [U, OQ] | backup restore + WAL replay + verify (`restore_rto`) [U, drill-measured] | pgBackRest-style backup + WAL archive; restore drill (INV-R3). EXP-008 baseline: synthetic 156.7 MB single-host container, PITR RTO median 2.35 s (1.73–2.59 s), RPO 0 acknowledged commits lost to target LSN (archived WAL only); production/cross-region RPO/RTO still operator-defined [U, OQ] |
 | Erased subject key destruction | n/a | **≤ 60 s** [V historical target] | KDL + vault wipe |
 | Erased subject full saga | n/a | **≤ 24 h** [V schema target], hot tables ≤ 5 min | durable saga |
 | External side effect after crash | at-least-once; no duplicate when provider idempotency key honored; ambiguous → `unknown` | manual/automated disposition | side-effect ledger (INV-C3) |
 
-RPO/RTO numbers are *framework placeholders* until restore drills and benchmarks measure
-them; no unmeasured number is claimed. Backups do **not** carry the KDL or master key;
+RPO/RTO numbers remain *framework placeholders* for production tiers/topologies; EXP-008
+measured a disposable single-host baseline (see [EXP-008 evidence](../evidence/EXP-008.md)):
+synthetic 156.7 MB, local archive, synthetic `drill.*` tables, 3 runs with >20% spread, no
+offsite/encryption/erasure replay, so no production SLA is claimed. Backups do **not** carry the KDL or master key;
 pre-erasure backups retain old block rows until backup expiry (see
 [`customer-erasure.md`](customer-erasure.md) §8) — an accepted, documented RPO caveat for
 erasure, not for committed primary data.
@@ -266,7 +268,12 @@ For each: detection, state impact, recovery, invariant, required test.
 - **Recovery:** restore previous verified backup; replay KDL + tombstones before serving
   (`customer-erasure.md` §8); verify checksums/invariants; record drill result.
 - **Invariant:** INV-R3, INV-I3. **Test:** scheduled restore drill with synthetic traffic
-  and erasure fixture; fail drill blocks release/deployment gate.
+  and erasure fixture; fail drill blocks release/deployment gate. Baseline harness
+  `experiments/EXP-008/` (Measured (this goal), run `20261231T182911Z`) covers
+  backup/PITR/latest/logical restore, checksum/digest/audit/consumer checks and
+  target-validation/missing-WAL failure injection; erasure fixture/KDL-tombstone replay,
+  `/readyz`, storage corruption/disk-full, timestamp-target restore and scheduling in CI
+  remain to be added.
 
 ## 4. Fault-injection and chaos requirements
 
@@ -292,7 +299,7 @@ For each: detection, state impact, recovery, invariant, required test.
   isolation (mitigated by least privilege, audit; `security-model.md`).
 - Cross-shard operations have no atomic recovery; partial child tasks are tracked and
   reported, never rolled back globally.
-- RPO/RTO for disaster are placeholder until drills are measured (`EXP-008`/ops).
+- RPO/RTO for production disaster remain placeholder until production drills/ops are measured. EXP-008 measured a disposable single-host baseline (synthetic 156.7 MB, PITR RTO median 2.35 s, local archive, synthetic `drill.*` tables, 3 runs with >20% spread); production/cross-region RTO, offsite/encryption, production block/manifest schema and erasure/key-destruction replay remain unmeasured; operator tier targets still required.
 - Backup erasure caveat: pre-erasure backups retain old block rows until expiry; KDL/key
   destruction only protects vault PII.
 - Provider idempotency limits duplicate prevention; ambiguous outcomes require manual

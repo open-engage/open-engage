@@ -220,6 +220,13 @@ accepted, default `true`; retention window is deployment config, not a request p
   the key-destruction ledger and the erased-subject tombstone before serving. Retention does
   not shorten this requirement; audit/deletion evidence floor (365 d) protects erasure proof.
 - Optional cold tier (not mandatory, ADR-015) must apply the same policy before deletion.
+- Restore-drill baseline (`EXP-008`, 2026-12-31, provisional 3-run single-host): base backup
+  + WAL archive PITR/latest and logical restore of synthetic data verified audit chain and
+  synthetic block/manifest/consumer state; key destruction, pre-erasure backup restore,
+  KDL/tombstone replay and backup encryption/retention expiry were not exercised (OQ-18
+  open). Restored databases must still replay the key-destruction ledger and erased-subject
+  tombstones before serving; backup retention window and erasure-aware expiry remain
+  operator-owned.
 
 ## 8. Lossless vs lossy transformations
 

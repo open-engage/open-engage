@@ -111,7 +111,7 @@ Legacy JSONB rows are encoded into initial Parquet blocks by backfill or window 
 - **R-01:** compression savings or decode speed may disappoint; gate defaults on `EXP-002`/`EXP-003`.
 - **R-02:** engine integration assumptions (DataFusion reading Parquet from PostgreSQL) depend on `EXP-001`; keep format accessible to multiple readers.
 - **R-06:** erasure must decode, filter and re-encode blocks; promoted columns and canonical JSON must both exclude the subject.
-- **R-24:** backup/restore of block bytes must be drilled (`EXP-008`).
+- **R-24:** EXP-008 measured a synthetic single-host backup/PITR baseline (provisional, 2026-12-31); backup/restore of production block bytes must still be drilled after M02/M03.
 - **R-19:** synthetic payload distributions may not represent customer data; publish fixtures and limitations.
 
 ## Reversal strategy

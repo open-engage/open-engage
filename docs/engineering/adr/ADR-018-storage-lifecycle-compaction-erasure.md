@@ -46,7 +46,7 @@ How should the platform manage the full lifecycle of event and derived data — 
 
 ## Experimental evidence
 
-None executed in this research goal. Compaction amplification/CPU/WAL, block-rewrite cost for erasure, late-event distributions and restore durations are unmeasured. Required: `EXP-002`/`EXP-003`/`EXP-004` (block economics), `EXP-008` (backup/PITR/restore drill with blocks/manifests), workload modelling for late events, and fault-injection/completeness tests. No savings, RTO/RPO or timings are asserted beyond documented design limits.
+EXP-008 baseline executed 2026-12-31 (run `20261231T182911Z`, Measured (this goal), provisional; see [EXP-008 evidence](../evidence/EXP-008.md)): disposable PostgreSQL 18.7, synthetic 156.7 MB dataset, base backup + local WAL archive PITR/latest/logical restore all passed (73/73 checks; PITR RTO median 2.35 s; 0 acknowledged commits lost to target LSN; missing-WAL and restore-target failure injection passed). Scope: real migrations `0001..0017` plus synthetic `drill.*` tables, single-host local archive, no production block bytes/search segments, no offsite/encryption/erasure key-destruction replay, no timestamp-target restore; 3 runs, >20% spread, no production SLA. Still unmeasured: compaction amplification/CPU/WAL, block-rewrite cost for erasure, late-event distributions, production block/manifest restore and workload modelling. Required: `EXP-002`/`EXP-003`/`EXP-004` (block economics), re-run `EXP-008` after M02/M03 with production block/manifest/search bytes, erasure/key-destruction restore evidence (OQ-18), offsite/encryption/retention-expiry/failover drills, and fault-injection/completeness tests. No savings or production RTO/RPO is asserted beyond the measured disposable baseline.
 
 ## Selected approach
 
@@ -113,13 +113,13 @@ Lifecycle starts with row retention/partition maintenance and the existing vault
 - **R-05:** late-event re-seal storm; debounce/rate limits/generation merging.
 - **R-06:** erasure misses blocks/derived stores/exports/remote actions; registry, completeness tests, evidence.
 - **R-07:** disk/WAL/IO pressure on single PostgreSQL; headroom/logical role budgets.
-- **R-24:** restore/PITR unproven; `EXP-008` scheduled drills.
+- **R-24:** restore/PITR baseline measured on disposable PostgreSQL with synthetic tables (EXP-008, 2026-12-31, provisional); scheduled production drills/offsite erasure-aware restore still required (OQ-18).
 - **R-14:** lifecycle jobs exhaust disk/memory; admission/quotas/backpressure.
 - **OQ-02 / OQ-18 / OQ-19:** retention defaults, erasure SLA/backup wording, audit/ledger retention unresolved.
 
 ## Reversal strategy
 
-Blocks and derived lifecycle state are immutable/additive while source log rows are retained until manifest visibility and reconciliation; disabling compaction or re-sealing per class/window leaves log data authoritative and readable. Retention/erasure flags can be paused per policy (never un-complete an erasure). Manifest transitions retain old generations until retirement, so a faulty new generation can be superseded/rolled back via manifest if old bytes are still present. Once sources/old generations are physically deleted, rollback depends on backup/PITR (practiced by `EXP-008`). Erasure is intentionally irreversible; reversing it requires restoring a backup under the documented key/backup policy, which is why legal/backup wording (OQ-18) must be approved before enabling destructive steps.
+Blocks and derived lifecycle state are immutable/additive while source log rows are retained until manifest visibility and reconciliation; disabling compaction or re-sealing per class/window leaves log data authoritative and readable. Retention/erasure flags can be paused per policy (never un-complete an erasure). Manifest transitions retain old generations until retirement, so a faulty new generation can be superseded/rolled back via manifest if old bytes are still present. Once sources/old generations are physically deleted, rollback depends on backup/PITR (baseline drill on synthetic tables in `EXP-008`; production block/manifest restore still required). Erasure is intentionally irreversible; reversing it requires restoring a backup under the documented key/backup policy, which is why legal/backup wording (OQ-18) must be approved before enabling destructive steps.
 
 ## Remaining uncertainty / open questions
 

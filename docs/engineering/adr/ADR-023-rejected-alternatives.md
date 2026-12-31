@@ -55,7 +55,7 @@ Which alternatives are rejected as mandatory dependencies or default designs, wh
 
 ## Experimental evidence
 
-None executed in this research goal. The rejections rely on repository constraints and documented architectural reasoning, not new measurements. The reconsideration conditions are tied to `EXP-001` (analytics engine), `EXP-002`/`EXP-003`/`EXP-004` (block storage/compression/calibration), `EXP-005` (search sizing), `EXP-006` (bitmap segmentation), `EXP-007` (concurrency/fencing) and `EXP-008` (backup/restore/PITR), all pending in `benchmarks/experimental-results.md`. No comparative throughput, storage or cost numbers are claimed here.
+None executed in this research goal. The rejections rely on repository constraints and documented architectural reasoning, not new measurements. The reconsideration conditions are tied to `EXP-001` (analytics engine), `EXP-002`/`EXP-003`/`EXP-004` (block storage/compression/calibration), `EXP-005` (search sizing), `EXP-006` (bitmap segmentation), `EXP-007` (concurrency/fencing) and `EXP-008` (backup/restore/PITR baseline measured on synthetic disposable PostgreSQL; production restore pending). No comparative throughput, storage or cost numbers are claimed here.
 
 ## Selected approach
 
@@ -106,7 +106,7 @@ Existing product data stays in PostgreSQL, so no primary-store migration is intr
 - **R-07 / R-14:** PostgreSQL shared-resource contention; role budgets, admission, query limits and capacity experiments.
 - **R-01 / R-02 / R-16 / R-17:** block, engine, search or bitmap choices fail experiment gates; explicit reversal paths and `EXP-001`..`EXP-006`.
 - **R-04 / R-05 / R-03:** compaction/manifest/late-event issues inside PostgreSQL; ADR-003/ADR-018 controls.
-- **R-24:** backup/restore unproven; `EXP-008` drill required.
+- **R-24:** synthetic single-host backup/PITR baseline measured (EXP-008, 2026-12-31, provisional); production/offsite backup/restore drill remains required.
 - **R-10 / R-11:** migration/dashboard drift; parity/adapters and unchanged dashboard contract.
 - **Reconsideration risk:** adopting an optional service without erasure/fallback design creates stale/leaky copies; acceptance gates in the selected approach apply.
 
@@ -122,7 +122,7 @@ Individual subsystem choices retain explicit reversal paths: Parquet `format_ver
 - **OQ-17:** whether optional PostgreSQL extensions are permitted in supported deployments.
 - **ADR-008 / `EXP-001`:** DataFusion vs DuckDB remains open; DuckDB is not rejected.
 - **OQ-01 / ADR-019:** shared multi-tenant scope may affect optional tiers and isolation requirements.
-- Reconsideration evidence for all items above is pending `EXP-001`..`EXP-008`, capacity/storage models and owner product decisions.
+- Reconsideration evidence: EXP-001/002/007/008 measured (with their documented limits/provisional gates); remaining experiments, capacity/storage models and owner product decisions still pending.
 
 ## References
 

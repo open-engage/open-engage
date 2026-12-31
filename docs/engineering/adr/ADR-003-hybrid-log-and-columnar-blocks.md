@@ -95,7 +95,7 @@ The existing row store remains the canonical write path during migration. Introd
 - **R-04:** manifest/cleanup crash-safety bug can lose or duplicate events; fault injection and checksums.
 - **R-05:** repeated late events cause re-seal storms; debounce, rate limits and generation merging.
 - **R-06:** block-aware erasure requires rewriting affected blocks; see ADR-018.
-- **R-24:** restore of blocks/manifests is unproven until `EXP-008`.
+- **R-24:** EXP-008 measured a synthetic single-host backup/PITR baseline (provisional, 2026-12-31); restore of production blocks/manifests remains pending that drill after M02/M03.
 
 ## Reversal strategy
 
