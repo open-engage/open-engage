@@ -3182,6 +3182,7 @@ dependencies = [
  "open-engage-connectors",
  "open-engage-contracts",
  "open-engage-domain",
+ "open-engage-migrators",
  "open-engage-storage",
  "open-engage-testkit",
  "rand 0.8.8",

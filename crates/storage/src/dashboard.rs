@@ -224,7 +224,7 @@ pub struct ProfileFilter {
     pub offset: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProfileDirectoryRow {
     pub user_id: String,
     pub status: String,
@@ -242,14 +242,15 @@ pub struct ProfileDirectoryRow {
     pub last_event_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProfilesPage {
     pub rows: Vec<ProfileDirectoryRow>,
     pub total: i64,
     pub has_more: bool,
 }
 
-const LATEST_CONSENT: &str = "(SELECT DISTINCT ON (c.channel, c.purpose) c.channel, c.purpose, c.status \
+pub(crate) const LATEST_CONSENT: &str =
+    "(SELECT DISTINCT ON (c.channel, c.purpose) c.channel, c.purpose, c.status \
     FROM identity.consents c WHERE c.user_id = p.user_id \
     ORDER BY c.channel, c.purpose, c.occurred_at DESC, c.recorded_at DESC, c.consent_id DESC)";
 
@@ -287,6 +288,21 @@ fn profile_filter_sql() -> String {
 }
 
 pub async fn profiles_index(pool: &PgPool, filter: &ProfileFilter) -> Result<ProfilesPage> {
+    crate::search::EntitySearch::new(pool.clone())
+        .profiles_index(filter)
+        .await
+        .map_err(|error| match error {
+            crate::search::EntitySearchError::InvalidInput { detail, .. } => {
+                StorageError::Invalid(detail)
+            }
+            other => StorageError::Invalid(other.to_string()),
+        })
+}
+
+pub(crate) async fn profiles_index_legacy(
+    pool: &PgPool,
+    filter: &ProfileFilter,
+) -> Result<ProfilesPage> {
     if filter.limit < 1 {
         return Err(StorageError::Invalid("limit must be positive".to_string()));
     }
@@ -332,8 +348,17 @@ pub async fn profiles_index(pool: &PgPool, filter: &ProfileFilter) -> Result<Pro
         .bind(filter.consent_preset.as_deref())
         .fetch_one(pool)
         .await?;
-    let has_more = rows.len() as i64 > filter.limit;
-    let page_rows: Vec<_> = rows.into_iter().take(filter.limit as usize).collect();
+    hydrate_profiles_page(pool, rows, total, filter.limit).await
+}
+
+pub(crate) async fn hydrate_profiles_page(
+    pool: &PgPool,
+    rows: Vec<sqlx::postgres::PgRow>,
+    total: i64,
+    limit: i64,
+) -> Result<ProfilesPage> {
+    let has_more = rows.len() as i64 > limit;
+    let page_rows: Vec<_> = rows.into_iter().take(limit as usize).collect();
     let ids: Vec<String> = page_rows
         .iter()
         .map(|row| row.get::<String, _>("user_id"))

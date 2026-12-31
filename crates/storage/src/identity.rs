@@ -4,9 +4,9 @@
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool, Postgres};
 use sqlx::Executor;
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::Result;
@@ -79,10 +79,12 @@ pub struct ConsentRow {
     pub recorded_at: DateTime<Utc>,
 }
 
-const PROFILE_COLS: &str = "user_id, pii_ref, email_hash, phone_hash, attributes, \
+pub(crate) const PROFILE_COLS: &str = "user_id, pii_ref, email_hash, phone_hash, attributes, \
     status, merged_into, erased_at, first_seen_at, last_seen_at, created_at, updated_at";
 
-fn map_profile(row: &sqlx::postgres::PgRow) -> std::result::Result<ProfileRow, sqlx::Error> {
+pub(crate) fn map_profile(
+    row: &sqlx::postgres::PgRow,
+) -> std::result::Result<ProfileRow, sqlx::Error> {
     Ok(ProfileRow {
         user_id: row.try_get(0)?,
         pii_ref: row.try_get(1)?,
@@ -850,12 +852,13 @@ pub async fn profile_timezone<'e, E>(exec: E, user_id: &str) -> Result<Option<St
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let tz: Option<String> =
-        sqlx::query_scalar("SELECT attributes->>'timezone' FROM identity.profiles WHERE user_id = $1")
-            .bind(user_id)
-            .fetch_optional(exec)
-            .await?
-            .flatten();
+    let tz: Option<String> = sqlx::query_scalar(
+        "SELECT attributes->>'timezone' FROM identity.profiles WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(exec)
+    .await?
+    .flatten();
     Ok(tz)
 }
 

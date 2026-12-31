@@ -1,0 +1,31 @@
+{
+  "build_profile": "release",
+  "cardinalities": [
+    10000,
+    50000
+  ],
+  "command": "OPENENGAGE_TEST_DATABASE_URL=<disposable-postgres18-admin-url> target/release/examples/entity_search_latency > raw/samples.jsonl",
+  "concurrency": 1,
+  "database": "TestDb::fresh disposable oe_test_<uuid> per run, dropped with DROP DATABASE ... WITH (FORCE)",
+  "environment": {
+    "OPENENGAGE_ENTITY_SEARCH_INDEXED": "unset",
+    "OPENENGAGE_TEST_DATABASE_URL": "postgres://openengage:***@127.0.0.1:55447/postgres (disposable Docker container oe-pg18-srch001)"
+  },
+  "experiment": "SRCH-001 entity search latency (legacy vs indexed, default install without pg_trgm)",
+  "feature_flag": "OPENENGAGE_ENTITY_SEARCH_INDEXED unset (harness constructs EntitySearch::legacy/indexed explicitly)",
+  "fixture_overrides": [],
+  "harness": "crates/engine/examples/entity_search_latency.rs",
+  "independent_runs_per_cardinality": 5,
+  "pg_trgm_installed": false,
+  "pool_max_connections": 20,
+  "query_definitions": {
+    "attribute_common": "ProfileFilter { attributes: [(\"plan\", \"enterprise\")], limit: 25, offset: 0 }",
+    "attribute_selective": "ProfileFilter { attributes: [(\"needle\", \"needle-1234\")], limit: 25, offset: 0 }",
+    "directory_default": "ProfileFilter { limit: 25, offset: 0 }",
+    "lookup_profile_by_id": "EntitySearch::lookup_profile(\"usr_search_001234\")",
+    "lookup_profile_by_identifier": "EntitySearch::lookup_profile_by_identifier(\"external_id\", \"ext-001234\")",
+    "q_substring": "ProfileFilter { q: Some(\"needle-1234\"), limit: 25, offset: 0 }"
+  },
+  "samples_per_query_mode_run": 20,
+  "warmup_calls_per_query_mode_run": 1
+}

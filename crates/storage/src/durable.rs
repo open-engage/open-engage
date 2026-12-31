@@ -133,7 +133,7 @@ impl From<sqlx::Error> for RuntimeError {
     }
 }
 
-fn is_retryable_db_error(error: &sqlx::Error) -> bool {
+pub(crate) fn is_retryable_db_error(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Io(_)
         | sqlx::Error::PoolTimedOut

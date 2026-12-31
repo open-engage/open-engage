@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 17] = [
+static MIGRATIONS: [Migration; 18] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -148,6 +148,12 @@ static MIGRATIONS: [Migration; 17] = [
         version: 17,
         name: "durable_runtime_primitives",
         sql: include_str!("../migrations/0017_durable_runtime_primitives.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 18,
+        name: "entity_search_indexes",
+        sql: include_str!("../migrations/0018_entity_search_indexes.sql"),
         transactional: true,
     },
 ];

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 17;
+const HEAD: i64 = 18;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1490,7 +1490,7 @@ async fn migration_0017_adds_durable_runtime_primitives_and_preserves_legacy_que
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![17]);
+        assert_eq!(status.applied_now, (17..=HEAD).collect::<Vec<_>>());
 
         for table in ["ops.outbox", "ops.tasks"] {
             let present: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
@@ -1571,6 +1571,252 @@ async fn migration_0017_adds_durable_runtime_primitives_and_preserves_legacy_que
         .await
         .is_err();
         assert!(duplicate, "duplicate (topic, dedupe_key) must be rejected");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables() -> TestResult {
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0018 = chain
+            .iter()
+            .position(|migration| migration.version == 18)
+            .ok_or("migration 18 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0018]).await?;
+
+        let before: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('identity.profile_attributes')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(before, None, "derived table must not exist before 0018");
+
+        sqlx::query(
+            "INSERT INTO identity.profiles (user_id, attributes, tags) VALUES \
+             ('usr_upgrade_search', $1::jsonb, ARRAY['vip', 'vip', 'beta'])",
+        )
+        .bind(r#"{"plan":"enterprise","nested":{"tier":"gold"},"blank":"","missing":null,"score":42,"flag":true}"#)
+        .execute(&pool)
+        .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![18]);
+
+        for table in [
+            "identity.profile_attributes",
+            "identity.profile_tags",
+        ] {
+            let present: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+                .bind(table)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(present.as_deref(), Some(table), "{table} must exist after 0018");
+        }
+        let trigger: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'identity' AND c.relname = 'profiles' \
+               AND t.tgname = 'profiles_sync_search_index' AND NOT t.tgisinternal",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(trigger, 1);
+        let function: Option<String> = sqlx::query_scalar(
+            "SELECT to_regprocedure('identity.profiles_sync_search_index()')::text",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            function.as_deref(),
+            Some("identity.profiles_sync_search_index()")
+        );
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes \
+             WHERE schemaname = 'identity' \
+               AND indexname IN ('profile_attributes_lookup_idx', \
+                                 'profiles_directory_order_idx', \
+                                 'identifiers_value_user_idx') \
+             ORDER BY indexname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            indexes,
+            vec![
+                "identifiers_value_user_idx",
+                "profile_attributes_lookup_idx",
+                "profiles_directory_order_idx",
+            ]
+        );
+
+        let extension: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(!extension, "0018 must not install pg_trgm");
+        let trigram_indexes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_indexes \
+             WHERE schemaname = 'identity' AND indexname LIKE '%trgm%'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(trigram_indexes, 0, "no trigram indexes without extension");
+
+        let attributes: Vec<(String, String)> = sqlx::query_as(
+            "SELECT attr_key, attr_value FROM identity.profile_attributes \
+             WHERE user_id = 'usr_upgrade_search' ORDER BY attr_key",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            attributes,
+            vec![
+                ("blank".to_string(), String::new()),
+                ("flag".to_string(), "true".to_string()),
+                ("nested".to_string(), "{\"tier\": \"gold\"}".to_string()),
+                ("plan".to_string(), "enterprise".to_string()),
+                ("score".to_string(), "42".to_string()),
+            ]
+        );
+        let tags: Vec<String> = sqlx::query_scalar(
+            "SELECT tag FROM identity.profile_tags \
+             WHERE user_id = 'usr_upgrade_search' ORDER BY tag",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(tags, vec!["beta".to_string(), "vip".to_string()]);
+
+        let canonical: (String, Vec<String>) = sqlx::query_as(
+            "SELECT attributes->>'plan', tags FROM identity.profiles \
+             WHERE user_id = 'usr_upgrade_search'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(canonical.0, "enterprise");
+        assert_eq!(canonical.1, vec!["vip".to_string(), "vip".to_string(), "beta".to_string()]);
+
+        // Trigger sync after upgrade: insert, update and delete propagate.
+        sqlx::query(
+            "INSERT INTO identity.profiles (user_id, attributes, tags) VALUES \
+             ('usr_trigger_search', $1::jsonb, ARRAY['gamma'])",
+        )
+        .bind(r#"{"plan":"pro"}"#)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE identity.profiles SET attributes = $1::jsonb, tags = ARRAY['delta', 'delta'] \
+             WHERE user_id = 'usr_trigger_search'",
+        )
+        .bind(r#"{"plan":"free"}"#)
+        .execute(&pool)
+        .await?;
+        let updated: Vec<(String, String)> = sqlx::query_as(
+            "SELECT attr_key, attr_value FROM identity.profile_attributes \
+             WHERE user_id = 'usr_trigger_search'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(updated, vec![("plan".to_string(), "free".to_string())]);
+        let updated_tags: Vec<String> = sqlx::query_scalar(
+            "SELECT tag FROM identity.profile_tags WHERE user_id = 'usr_trigger_search'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(updated_tags, vec!["delta".to_string()]);
+        sqlx::query("DELETE FROM identity.profiles WHERE user_id = 'usr_trigger_search'")
+            .execute(&pool)
+            .await?;
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_trigger_search') \
+                  + (SELECT count(*) FROM identity.profile_tags WHERE user_id = 'usr_trigger_search')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(left, 0);
+
+        // Rerunning 0018 after a ledger rollback is idempotent and preserves rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 18")
+            .execute(&pool)
+            .await?;
+        let rerun = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(rerun.applied_now, vec![18]);
+        let attribute_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_upgrade_search'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let tag_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM identity.profile_tags WHERE user_id = 'usr_upgrade_search'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!((attribute_rows, tag_rows), (5, 2));
+        let trigger_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'identity' AND c.relname = 'profiles' \
+               AND t.tgname = 'profiles_sync_search_index' AND NOT t.tgisinternal",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(trigger_count, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0018_creates_optional_trigram_indexes_only_when_extension_preexists(
+) -> TestResult {
+    exercise(|pool| async move {
+        sqlx::query("CREATE EXTENSION pg_trgm")
+            .execute(&pool)
+            .await?;
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        let index_defs: Vec<(String, String)> = sqlx::query_as(
+            "SELECT indexname, indexdef FROM pg_indexes \
+             WHERE schemaname = 'identity' AND indexname LIKE '%trgm%' ORDER BY indexname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        let names: Vec<&str> = index_defs.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "profile_tags_tag_trgm_idx",
+                "profiles_attributes_trgm_idx",
+                "profiles_user_id_trgm_idx",
+            ]
+        );
+        assert!(
+            index_defs
+                .iter()
+                .all(|(_, def)| def.contains("gin_trgm_ops")),
+            "optional indexes must use pg_trgm GIN opclasses: {index_defs:?}"
+        );
+        let default_indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes \
+             WHERE schemaname = 'identity' \
+               AND indexname IN ('profile_attributes_lookup_idx', \
+                                 'profiles_directory_order_idx', \
+                                 'identifiers_value_user_idx') \
+             ORDER BY indexname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            default_indexes,
+            vec![
+                "identifiers_value_user_idx",
+                "profile_attributes_lookup_idx",
+                "profiles_directory_order_idx",
+            ]
+        );
         Ok(())
     })
     .await
