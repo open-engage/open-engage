@@ -462,9 +462,10 @@ Headline (median, min–max; 1,000,000 events, reference payload):
   - **Headroom:** level-merge `peak_vs_pre` median 1.600× (range 1.600–1.601×), late re-seal
     1.339× (1.338–1.339×), hybrid 1.089× pre but **11.262× steady** (row log and blocks
     co-reside before cleanup). Max observed `peak_vs_pre` 1.601×;
-    `compaction_1_3_2x_headroom_sufficient=true`: **2× headroom is sufficient; 1.3× is
-    insufficient** for the measured merge peak (median requirement 1.600×), and hybrid
-    co-residency needs separate headroom on a shared volume.
+    `compaction_1_3_2x_headroom_sufficient=true` (key name refers to the 1.3–2× rule range):
+    **2× headroom is sufficient; 1.3× is insufficient** for the measured merge peak
+    (median requirement 1.600×), and hybrid co-residency needs separate headroom on a
+    shared volume.
 
 ### Limitations and deviations
 
@@ -480,6 +481,18 @@ Headline (median, min–max; 1,000,000 events, reference payload):
   block/row-group target sweep. Level merge is one merge step; cascaded multi-level merges,
   concurrent ingest/query/compaction, block-aware erasure cost and restore/PITR (`EXP-008`)
   are unmeasured.
+- **Variance disclosure / accepted methodology deviation (methodology §4):**
+  `row_log_1m_reference` WAL median is **1,853.316 B/event** (min **1,451.059**, max
+  **1,881.682**) → spread **23.24%** `(max−min)/median`, above the §4 **20%** rule. `r3`
+  (`run_index` 3) had 2 `checkpoint_requested` / 1 checkpoint done vs 3/2, 45,296 WAL FPI
+  vs 99,884–104,581, 157.9 s ingest wall vs 121.9–127.9 s, and 4 autovacuum jobs vs 2–3.
+  Excluding r3, spread is **2.00%** (median 1,864.517); the all-5 median 1,853.316 shifts
+  only −0.60% from the non-r3 median, and the worst-case cross-run row-log/block-direct
+  WAL ratio is still **14.88×** (1,451.059 / 97.544 B/event). All 5 runs are retained (no
+  silent outlier removal). **Owner-visible accepted waiver:** no additional full rerun
+  for this goal; the noise source is documented checkpoint/autovacuum/host timing and
+  r3's lower row-log WAL only understates row-log cost. Future capacity work should
+  control checkpoint timing or use more runs on a quiet host.
 - WAL varies with checkpoint timing/autovacuum; `track_io_timing=off` so `pg_stat_io` time
   fields are 0 (checkpointer times and CPU reported); single host with co-tenant containers
   (`oe-pg18-ing001`, `oe-pg18-srch001`), no quiet-host latency claim; p95=max for n=5.
@@ -487,7 +500,7 @@ Headline (median, min–max; 1,000,000 events, reference payload):
   crash boundaries, not PITR.
 - Full evidence, digest-fix/attempt-1 details, verification commands, source hashes
   (`8b994691…` harness; reused EXP-002 `29525aea…`) and artifact `SHA256SUMS`
-  (`f759960f…`) are in [EXP-004.md](../evidence/EXP-004.md) and the artifact README.
+  (`9b3484e4…`) are in [EXP-004.md](../evidence/EXP-004.md) and the artifact README.
 
 ## 6. EXP-005 — Tantivy segments stored in PostgreSQL
 

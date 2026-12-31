@@ -23,6 +23,13 @@ All headline figures below are **Measured (this goal)** (median and min–max of
 | Block direct (`block_direct_external_1m_reference`) | 1,000,000 | 97.3 (97.3–97.5) | 5720842 (5720842–5737880) | 94.6 (94.6–94.6) | 1.00× | 1.00× | 0.30 | 0 (checks pass) |
 | Hybrid seal (`hybrid_seal_1m_reference`) | 1,000,000 | 3198.5 (3155.1–3198.9) | 792286 (781557–792405) | 94.6 (94.6–94.6) | 1.09× | 11.26× | 5.19 | 0 (checks pass) |
 
+## Variance disclosure and accepted methodology deviation (methodology §4)
+
+- **Exceeds the 20% rule:** `row_log_1m_reference` WAL median is **1,853.316 B/event** (min **1,451.059**, max **1,881.682**), so the spread `(max - min) / median` is **23.24%**, above the **20%** variance rule in `benchmarks/methodology.md` §4. Per-run WAL B/event: r0 1,875.717, r1 1,853.316, r2 1,844.394, r3 1,451.059, r4 1,881.682.
+- **Source of variance:** r3 (`run_index` 3) had 2 `checkpoint_requested` / 1 checkpoint done versus 3/2 in the other runs, 45,296 WAL FPI versus 99,884–104,581, 157.9 s ingest wall versus 121.9–127.9 s, and 4 autovacuum jobs versus 2–3. This is consistent with checkpoint/autovacuum/host-timing noise on a shared host.
+- **All runs retained; median robust:** no run was removed (methodology §4 forbids silent outlier removal). Excluding r3, WAL is 1,844.394–1,881.682 B/event with median 1,864.517 and **2.00%** spread. The all-5 median (1,853.316) is only 0.60% below the non-r3 median, and the worst-case cross-run row-log/block-direct WAL ratio is still **14.88×** (min row-log 1,451.059 / max block-direct 97.544 B/event; r3 paired ratio 14.876×).
+- **Owner-visible accepted waiver:** no additional full benchmark rerun is performed for this goal. Rationale: the noise source is documented checkpoint/autovacuum/host timing, r3 is disclosed and retained, its lower row-log WAL only understates row-log cost (conservative for the block-versus-row conclusion), all correctness checks pass, and the non-r3 spread is 2.00%. Future capacity validation should control checkpoint timing or use more runs on a quiet host.
+
 ## Variant matrix
 
 | Variant key | Kind | Distribution | Rows | Runs | WAL B/ev | DB B/ev | Compressed B/ev | Peak vs steady |
@@ -66,7 +73,7 @@ All headline figures below are **Measured (this goal)** (median and min–max of
 - **level_merge:** peak_vs_pre median `1.60×`, peak_vs_steady median `1.60×`.
 - **late_reseal:** peak_vs_pre median `1.34×`, peak_vs_steady median `1.35×`.
 - **hybrid_seal:** peak_vs_pre median `1.09×`, peak_vs_steady median `11.26×`.
-- **compaction_1_3_2x_headroom_sufficient:** `True`
+- **compaction_1_3_2x_headroom_sufficient:** `True` — the key name refers to the 1.3–2× rule range; the measured result is **2× headroom sufficient and 1.3× insufficient** for the merge peak (see Notes).
 - **measured_required_headroom_x:** `1.6`
 - **Notes:** level_merge peak_vs_pre median 1.600x (range 1.600-1.601x); late_reseal peak_vs_pre median 1.339x (range 1.338-1.339x); hybrid_seal peak_vs_pre median 1.089x and peak_vs_steady median 11.262x. Measured required headroom (max of compaction peak_vs_pre medians) is 1.600x (1.601x worst observed); 2x headroom is sufficient and 1.3x is insufficient for the measured median.
 
@@ -98,7 +105,8 @@ Historical [H] numbers are context from earlier evidence and are **not** results
 - Row-log baseline is direct COPY in one psql session into a non-partitioned table shaped from events.events (same columns/checks/PK and two B-tree indexes, fillfactor 100); it excludes dedupe/signal/consumer tables and the Rust ingest engine. The historical [H] 1,124 B/event figure includes signals/dedupe, so deltas are path-shape context rather than like-for-like.
 - Hybrid seal encodes the identical deterministic canonical fixture events after verifying the row-log row count and canonical JSONL digest, rather than reconstructing 16-column canonical events from legacy row-log columns; level merge and late re-seal read block bytes and late event IDs genuinely from PostgreSQL.
 - Block size is 65,536 rows per block (16 blocks at 1M rows) versus EXP-002's 64 MiB blocks (15 blocks); minor Parquet framing overhead differs. Block BYTEA storage is EXTERNAL primary with EXTENDED as sensitivity; PostgreSQL settings are recorded in environment.txt/config.json.
-- WAL varies with checkpoint timing and background autovacuum activity; CHECKPOINT runs before each fresh-database run and both pg_stat_wal and LSN deltas plus checkpoints/autovacuum counters are recorded. VACUUM FULL/TRUNCATE maintenance WAL is recorded separately from job WAL.
+- WAL varies with checkpoint timing and background autovacuum activity; CHECKPOINT runs before each fresh-database run and both pg_stat_wal and LSN deltas plus checkpoints/autovacuum counters are recorded. VACUUM FULL/TRUNCATE maintenance WAL is recorded separately from job WAL. No run was removed; the 23.24% row-log WAL spread and r3 checkpoint/FPI variance are disclosed above.
+- `summary.json.cleanup.artifact_bytes` is `1,006,831`, a pre-derived snapshot captured before the final report files were written; the committed artifact tree is 1,279,050 B (1,276,894 B at `5d2e35b`, before this follow-up README/SHA256SUMS edit).
 - pg_stat_io read/write/fsync time fields are 0 because track_io_timing=off; checkpointer write/sync time and process/child CPU (rusage) are reported instead. No quiet-host latency claim: co-tenant disposable benchmark containers observed at run start: oe-pg18-ing001, oe-pg18-srch001.
 - Statistics are median and min-max over five independent fresh-database runs; p50/p95 in summary.json are nearest-rank percentiles and p95 equals the maximum for n=5, so they are not a tail-latency estimate.
 - synchronous_commit=off was not measured: owner decision OQ-11 accepts synchronous_commit=on as the default and rejects a relaxed-durability default; all runs use fsync=on and synchronous_commit=on.
