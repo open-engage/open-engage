@@ -1,0 +1,403 @@
+# Primary sources used by docs/engineering/research/*.md
+# Research date: 2026-12-31. External content was treated as untrusted research data.
+# version_or_commit is null where the URL is a rolling/canonical documentation URL and no
+# specific release tag was verified in this goal.
+- id: "pg18-wal"
+  title: "PostgreSQL 18 Documentation: Write-Ahead Logging"
+  url: "https://www.postgresql.org/docs/18/wal.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["wal", "durability", "checkpoints", "group-commit"]
+  applicability: "postgresql-internals, storage-economics"
+  notes: "WAL write-ahead rule, WAL records, checkpoints context; WAL settings page cited inline."
+
+- id: "pg18-mvcc"
+  title: "PostgreSQL 18 Documentation: Concurrency Control (MVCC)"
+  url: "https://www.postgresql.org/docs/18/mvcc.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["mvcc", "tuple-versions", "vacuum"]
+  applicability: "postgresql-internals"
+  notes: "Heap tuple versions, dead tuples and vacuum reclamation."
+
+- id: "pg18-toast"
+  title: "PostgreSQL 18 Documentation: TOAST"
+  url: "https://www.postgresql.org/docs/18/storage-toast.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["toast", "bytea", "compression", "large-values"]
+  applicability: "postgresql-internals, storage-formats, compression"
+  notes: "Out-of-line/compressed storage strategy for large attributes; used for BYTEA block sizing and double-compression risk."
+
+- id: "pg18-partitioning"
+  title: "PostgreSQL 18 Documentation: Table Partitioning"
+  url: "https://www.postgresql.org/docs/18/ddl-partitioning.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["partitioning", "partition-pruning", "retention"]
+  applicability: "postgresql-internals, storage-economics, distributed-systems"
+  notes: "Range partitions, pruning, default partition hazards, detach/drop retention."
+
+- id: "pg18-index-types"
+  title: "PostgreSQL 18 Documentation: Index Types"
+  url: "https://www.postgresql.org/docs/18/indexes-types.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["btree", "brin", "gin", "gist", "indexes"]
+  applicability: "postgresql-internals, search-engines, segmentation"
+  notes: "B-tree, GIN, GiST, BRIN, hash trade-offs; BRIN section used for chronological partitions."
+
+- id: "pg18-vacuum"
+  title: "PostgreSQL 18 Documentation: Routine Vacuuming"
+  url: "https://www.postgresql.org/docs/18/routine-vacuuming.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["vacuum", "autovacuum", "xid-wraparound", "bloat"]
+  applicability: "postgresql-internals, durable-execution"
+  notes: "Dead tuple reclamation, freezing and transaction ID wraparound; long-transaction horizon effects."
+
+- id: "pg18-explicit-locking"
+  title: "PostgreSQL 18 Documentation: Explicit Locking"
+  url: "https://www.postgresql.org/docs/18/explicit-locking.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["locking", "row-locks", "advisory-locks", "contention"]
+  applicability: "postgresql-internals, durable-execution, distributed-systems"
+  notes: "Row/table lock modes, locks held until transaction end, advisory-lock context."
+
+- id: "pg18-select"
+  title: "PostgreSQL 18 Documentation: SELECT (locking clauses)"
+  url: "https://www.postgresql.org/docs/18/sql-select.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["skip-locked", "for-update", "queue-claims"]
+  applicability: "postgresql-internals, durable-execution, distributed-systems"
+  notes: "FOR UPDATE SKIP LOCKED semantics used by outbox/task claim design."
+
+- id: "pg18-notify"
+  title: "PostgreSQL 18 Documentation: NOTIFY"
+  url: "https://www.postgresql.org/docs/18/sql-notify.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["listen-notify", "wake-up", "non-durable"]
+  applicability: "durable-execution"
+  notes: "Commit-time delivery, no durability/replay; used as wake-up hint only."
+
+- id: "pg18-copy"
+  title: "PostgreSQL 18 Documentation: COPY"
+  url: "https://www.postgresql.org/docs/18/sql-copy.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["bulk-load", "binary-copy", "staging"]
+  applicability: "postgresql-internals, ingestion-protocols"
+  notes: "Bulk loading path; used for staging/import discussion, not public ingest."
+
+- id: "pg18-populate"
+  title: "PostgreSQL 18 Documentation: Populating a Database"
+  url: "https://www.postgresql.org/docs/18/populate.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["bulk-load", "index-maintenance", "imports"]
+  applicability: "postgresql-internals, ingestion-protocols"
+  notes: "Load-then-index guidance for bulk imports."
+
+- id: "pg18-protocol"
+  title: "PostgreSQL 18 Documentation: Frontend/Backend Protocol"
+  url: "https://www.postgresql.org/docs/18/protocol.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["wire-protocol", "round-trips", "prepared-statements"]
+  applicability: "postgresql-internals, ingestion-protocols"
+  notes: "Protocol message flow; motivates batching/prepared statements."
+
+- id: "pg18-continuous-archiving"
+  title: "PostgreSQL 18 Documentation: Continuous Archiving and Point-in-Time Recovery (PITR)"
+  url: "https://www.postgresql.org/docs/18/continuous-archiving.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["backup", "pitr", "wal-archive", "restore"]
+  applicability: "postgresql-internals, storage-economics"
+  notes: "Base backup plus WAL archive restore model; restore drills tracked as EXP-008."
+
+- id: "pg18-logical-replication"
+  title: "PostgreSQL 18 Documentation: Logical Replication"
+  url: "https://www.postgresql.org/docs/18/logical-replication.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["replication", "wal-level", "publications"]
+  applicability: "postgresql-internals, distributed-systems"
+  notes: "Row-level replication constraints; not a backup/not required by default."
+
+- id: "pg18-textsearch"
+  title: "PostgreSQL 18 Documentation: Full Text Search"
+  url: "https://www.postgresql.org/docs/18/textsearch.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["full-text-search", "tsvector", "gin", "ranking"]
+  applicability: "search-engines"
+  notes: "tsvector/tsquery, dictionaries, ranking and indexes for entity text search."
+
+- id: "pg18-pgtrgm"
+  title: "PostgreSQL 18 Documentation: pg_trgm"
+  url: "https://www.postgresql.org/docs/18/pgtrgm.html"
+  org: "PostgreSQL Global Development Group"
+  version_or_commit: "18"
+  accessed: "2026-12-31"
+  topics: ["trigram", "fuzzy-search", "gist", "gin"]
+  applicability: "search-engines"
+  notes: "Optional extension for fuzzy/ILIKE search; extension portability is OQ-17."
+
+- id: "arrow-columnar"
+  title: "Apache Arrow Columnar Format"
+  url: "https://arrow.apache.org/docs/format/Columnar.html"
+  org: "Apache Software Foundation"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["arrow", "columnar", "ipc", "in-memory"]
+  applicability: "storage-formats, analytics-engines"
+  notes: "In-memory columnar layout and serialization; cited for Arrow IPC as in-memory/exchange, not durable block format."
+
+- id: "parquet-format"
+  title: "Apache Parquet File Format"
+  url: "https://parquet.apache.org/docs/file-format/"
+  org: "Apache Software Foundation"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["parquet", "row-groups", "column-chunks", "statistics"]
+  applicability: "storage-formats, compression, analytics-engines"
+  notes: "File layout, footer metadata, statistics, encoding/compression structure."
+
+- id: "parquet-encodings"
+  title: "Apache Parquet: Encodings"
+  url: "https://parquet.apache.org/docs/file-format/data-pages/encodings/"
+  org: "Apache Software Foundation"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["parquet", "dictionary-encoding", "rle", "delta", "bit-packing"]
+  applicability: "storage-formats, compression"
+  notes: "PLAIN, RLE_DICTIONARY, RLE, DELTA_* and related page encodings."
+
+- id: "datafusion-library-guide"
+  title: "Apache DataFusion Library User Guide"
+  url: "https://datafusion.apache.org/library-user-guide/"
+  org: "Apache Software Foundation"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["datafusion", "table-provider", "execution-plan", "memory"]
+  applicability: "analytics-engines"
+  notes: "Embedding DataFusion, custom TableProvider/ExecutionPlan, memory pools and configuration; user guide cited inline."
+
+- id: "duckdb-docs"
+  title: "DuckDB Documentation"
+  url: "https://duckdb.org/docs/stable/"
+  org: "DuckDB Labs"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["duckdb", "sql", "parquet", "embedded-analytics"]
+  applicability: "analytics-engines"
+  notes: "Embedded vectorized SQL engine documentation; basis for EXP-001 comparison."
+
+- id: "zstd-rfc8878"
+  title: "RFC 8878: Zstandard Compression and the 'application/zstd' Media Type"
+  url: "https://www.rfc-editor.org/rfc/rfc8878.html"
+  org: "IETF"
+  version_or_commit: "RFC 8878"
+  accessed: "2026-12-31"
+  topics: ["zstd", "compression", "frame-format"]
+  applicability: "compression, storage-formats"
+  notes: "Standard frame format and decompression semantics; levels are library-defined."
+
+- id: "zstd-repo"
+  title: "Zstandard (zstd) official repository"
+  url: "https://github.com/facebook/zstd"
+  org: "Meta"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["zstd", "compression-levels", "dictionary"]
+  applicability: "compression"
+  notes: "Compression levels, window/dictionary options and tooling; version not pinned in this goal."
+
+- id: "rfc1952-gzip"
+  title: "RFC 1952: GZIP file format specification version 4.3"
+  url: "https://www.rfc-editor.org/rfc/rfc1952.html"
+  org: "IETF"
+  version_or_commit: "RFC 1952"
+  accessed: "2026-12-31"
+  topics: ["gzip", "content-encoding", "compression"]
+  applicability: "ingestion-protocols, compression"
+  notes: "GZIP stream format for HTTP request Content-Encoding; decompression limits still required."
+
+- id: "tantivy-docs"
+  title: "Tantivy documentation"
+  url: "https://docs.rs/tantivy/latest/tantivy/"
+  org: "Quickwit / Tantivy maintainers"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["tantivy", "inverted-index", "segments", "rust"]
+  applicability: "search-engines"
+  notes: "Rust search library docs for schema, segments, indexing/merge and queries; feature coverage to verify on pinned version."
+
+- id: "quickwit-architecture"
+  title: "Quickwit Architecture"
+  url: "https://quickwit.io/docs/overview/architecture"
+  org: "Quickwit"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["quickwit", "splits", "metastore", "object-storage", "search"]
+  applicability: "search-engines, storage-formats"
+  notes: "Immutable Tantivy splits + metastore + merge architecture; service itself rejected as mandatory."
+
+- id: "lucene-core"
+  title: "Apache Lucene Core"
+  url: "https://lucene.apache.org/core/"
+  org: "Apache Software Foundation"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["lucene", "segments", "inverted-index", "merge-policy"]
+  applicability: "search-engines, storage-formats"
+  notes: "Immutable segment/merge reference architecture; JVM dependency means not embedded in the Rust process."
+
+- id: "roaring-paper"
+  title: "Better bitmap performance with Roaring bitmaps"
+  url: "https://arxiv.org/abs/1402.6407"
+  org: "Chambi, Lemire, Kaser, Godin"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["roaring-bitmap", "compressed-bitset", "set-operations"]
+  applicability: "search-engines, segmentation"
+  notes: "Compressed bitmap container design and set operations."
+
+- id: "roaring-repo"
+  title: "RoaringBitmap repository"
+  url: "https://github.com/RoaringBitmap/RoaringBitmap"
+  org: "RoaringBitmap maintainers"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["roaring-bitmap", "implementation", "32-bit"]
+  applicability: "search-engines, segmentation"
+  notes: "Implementations and container semantics; 32-bit domain requires dense ordinal mapping for customer UUIDs."
+
+- id: "sqlite-wal"
+  title: "SQLite: Write-Ahead Logging"
+  url: "https://www.sqlite.org/wal.html"
+  org: "SQLite"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["wal", "checkpointing", "embedded-storage"]
+  applicability: "storage-formats"
+  notes: "Durable log + periodic checkpoint into main file; analogue for log + immutable blocks + manifest."
+
+- id: "clickhouse-mergetree"
+  title: "ClickHouse: MergeTree Engine"
+  url: "https://clickhouse.com/docs/en/engines/table-engines/mergetree-family/mergetree"
+  org: "ClickHouse"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["clickhouse", "mergetree", "immutable-parts", "merge"]
+  applicability: "storage-formats, analytics-engines"
+  notes: "Immutable sorted parts, background merges, sparse indexes; reference architecture, not a dependency."
+
+- id: "kafka-design"
+  title: "Apache Kafka Documentation: Design"
+  url: "https://kafka.apache.org/documentation/#design"
+  org: "Apache Software Foundation"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["kafka", "log", "consumer-groups", "offsets", "ordering"]
+  applicability: "durable-execution, distributed-systems"
+  notes: "Partitioned ordered log, consumer group ownership and committed offsets as reference for shard ownership/checkpoints."
+
+- id: "temporal-workflows"
+  title: "Temporal Documentation: Workflows"
+  url: "https://docs.temporal.io/workflows"
+  org: "Temporal Technologies"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["temporal", "durable-execution", "replay", "activities", "timers"]
+  applicability: "durable-execution"
+  notes: "Event history, deterministic replay, activities/timers and versioning concepts; server is not a dependency."
+
+- id: "foundationdb"
+  title: "FoundationDB Documentation"
+  url: "https://apple.github.io/foundationdb/"
+  org: "Apple"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["foundationdb", "transactions", "distributed", "placement"]
+  applicability: "distributed-systems, durable-execution"
+  notes: "Distributed transaction/versionstamp and placement references; not a dependency."
+
+- id: "tikv"
+  title: "TiKV Documentation"
+  url: "https://tikv.org/docs/"
+  org: "TiKV contributors"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["tikv", "regions", "raft", "sharding", "placement"]
+  applicability: "distributed-systems"
+  notes: "Region ownership/placement and Raft replication reference for virtual shards and ownership fencing."
+
+- id: "rocksdb-wiki"
+  title: "RocksDB Wiki"
+  url: "https://github.com/facebook/rocksdb/wiki"
+  org: "Meta"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["rocksdb", "lsm", "wal", "compaction"]
+  applicability: "storage-formats, distributed-systems"
+  notes: "WAL/LSM compaction references; storage-engine background, not a dependency."
+
+- id: "river-docs"
+  title: "River Documentation"
+  url: "https://riverqueue.com/docs"
+  org: "River"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["river", "postgres-queue", "skip-locked", "leases", "jobs"]
+  applicability: "durable-execution"
+  notes: "PostgreSQL-backed job queue with transactional enqueue, SKIP LOCKED claims, rescue/retries."
+
+- id: "dbos-docs"
+  title: "DBOS Documentation"
+  url: "https://docs.dbos.dev/"
+  org: "DBOS"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["dbos", "durable-workflows", "postgres", "checkpoints"]
+  applicability: "durable-execution"
+  notes: "PostgreSQL-backed durable workflows/steps, recovery and queuing references."
+
+- id: "grpc-core"
+  title: "gRPC Core Concepts"
+  url: "https://grpc.io/docs/what-is-grpc/core-concepts/"
+  org: "gRPC authors"
+  version_or_commit: null
+  accessed: "2026-12-31"
+  topics: ["grpc", "http2", "unary", "streaming", "protobuf"]
+  applicability: "ingestion-protocols"
+  notes: "Unary/streaming RPC concepts; optional later ingestion transport, not mandatory."
+
+- id: "rfc9113-http2"
+  title: "RFC 9113: HTTP/2"
+  url: "https://www.rfc-editor.org/rfc/rfc9113.html"
+  org: "IETF"
+  version_or_commit: "RFC 9113"
+  accessed: "2026-12-31"
+  topics: ["http2", "multiplexing", "flow-control", "connections"]
+  applicability: "ingestion-protocols"
+  notes: "Stream multiplexing, connection reuse and flow control for persistent client connections."

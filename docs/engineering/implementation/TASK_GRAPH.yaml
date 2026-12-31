@@ -1,0 +1,2286 @@
+schema_version: 1
+generated_at: '2026-12-31'
+goal: Foundation-first infrastructure reconstruction (GOAL 02 implementation active)
+status_note: GOV-001 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. Other tasks pending until executed and verified.
+milestones:
+  M00: Repository safety, reproducible baseline and parity harness
+  M01: Decisions, canonical contracts, migration foundation and experiments
+  M02: Canonical event format, Parquet block format and manifest
+  M03: PostgreSQL durable event storage, compaction and erasure
+  M04: Ingestion engine, deduplication and SDK protocol
+  M05: Durable consumption runtime, resource management and observability
+  M06: Search and indexing
+  M07: Analytical execution and projections
+  M08: Customer identity and segmentation
+  M09: Durable workflows and integration execution
+  M10: 'Storage lifecycle: compaction scheduling, retention, erasure, recovery'
+  M11: Dashboard and product migration with parity
+  M12: Legacy elimination
+  M13: Performance optimization and scaling validation
+  M14: Adversarial reliability and security validation
+  M15: Operational readiness and final acceptance
+parallel_groups:
+  experiments:
+  - EXP-001
+  - EXP-002
+  - EXP-003
+  - EXP-004
+  - EXP-005
+  - EXP-006
+  - EXP-007
+  - EXP-008
+tasks:
+- id: BASE-001
+  title: Establish reproducible baseline environment and record current baseline
+  milestone: M00
+  owner: performance-engineer
+  priority: critical
+  status: pending
+  depends_on: []
+  specification: benchmarks/methodology.md
+  task_document: implementation/tasks/BASE-001.md
+  decisions:
+  - ADR-021
+  - ADR-022
+  acceptance:
+  - Disposable PostgreSQL 18 baseline environment documented (hardware, config, commit)
+  - Existing harnesses (bench/v0.1, bench/scale, sdk-pipeline) run and raw results/artifacts are stored
+  - Historical 2026-12-30 numbers are either reproduced or explicitly marked unreproduced
+  review:
+  - reliability
+  - architecture
+  parallel_group: baseline
+  kind: baseline
+  objective: Freeze a reproducible measurement environment before any production change.
+  initial_status: pending
+  complexity: S
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: BASE-002
+  title: Freeze parity test corpus and differential oracle harness
+  milestone: M00
+  owner: qa-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: implementation/TEST_STRATEGY.md
+  task_document: implementation/tasks/BASE-002.md
+  decisions:
+  - ADR-022
+  acceptance:
+  - Fixture corpus covers all rule AST nodes, identity merges, late events, static lists, snapshots, consent, delivery states
+  - Oracle harness compares legacy vs new implementations without mutating production paths
+  - Wire contract fixtures (contracts/fixtures/wire.json) extended for all /v1 endpoint groups
+  review:
+  - architecture
+  - reliability
+  parallel_group: baseline
+  kind: test-harness
+  objective: Make behaviour preservation objectively testable before touching implementations.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: CORE-001
+  title: Define canonical event model and versioned domain contracts
+  milestone: M01
+  owner: platform-architect
+  priority: critical
+  status: pending
+  depends_on: []
+  specification: specifications/event-model.md
+  task_document: implementation/tasks/CORE-001.md
+  decisions:
+  - ADR-002
+  - ADR-016
+  acceptance:
+  - Stable versioned EventEnvelope + rule AST types defined in domain/contracts without IO
+  - Canonical JSON serialization/determinism and server-owned field rules covered by round-trip tests
+  - Tenant/org identity fields cannot be overridden by payload data
+  review:
+  - architecture
+  - reliability
+  parallel_group: event-foundation
+  kind: implementation
+  objective: Freeze the logical event and rule contracts every subsystem builds on.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: GOV-001
+  title: 'Owner decision gate: tenant model, retention defaults, durability and target tiers'
+  milestone: M01
+  owner: product-owner
+  priority: critical
+  status: completed
+  depends_on: []
+  specification: OPEN_QUESTIONS.md
+  task_document: implementation/tasks/GOV-001.md
+  decisions:
+  - ADR-019
+  - ADR-001
+  acceptance:
+  - OQ-01 tenant scope decided and recorded in ADR-019
+  - OQ-02/OQ-03/OQ-09/OQ-11 answered with defaults or explicit deferral
+  - Blocking questions for downstream milestone tasks updated
+  review:
+  - architecture
+  - product
+  parallel_group: governance
+  kind: decision
+  objective: Resolve product/operational constraints that block schema and SLO work.
+  initial_status: pending
+  complexity: S
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: MIG-002
+  title: Replace embedded DDL and duplicate migration path with single versioned migration chain
+  milestone: M01
+  owner: database-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: migration/database-migration.md
+  task_document: implementation/tasks/MIG-002.md
+  decisions:
+  - ADR-017
+  acceptance:
+  - Single ordered checksummed migration runner with fresh-install vs upgrade parity test
+  - docs/specs/02-database-schema.sql no longer compile-time embedded; upgrade history preserved
+  - Readiness schema check derived from migration version, not a handwritten to_regclass list
+  review:
+  - architecture
+  - reliability
+  parallel_group: db-foundation
+  kind: implementation
+  objective: Remove the schema-drift risk created by two migration paths before new schema work.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: CORE-004
+  title: 'Repository architecture foundations: storage traits, crate/module boundaries, role flags'
+  milestone: M01
+  owner: platform-architect
+  priority: high
+  status: pending
+  depends_on:
+  - CORE-001
+  specification: adr/ADR-016-repository-architecture.md
+  task_document: implementation/tasks/CORE-004.md
+  decisions:
+  - ADR-016
+  - ADR-014
+  acceptance:
+  - EventStore/EventReader/ProjectionStore trait boundaries introduced without breaking existing callers
+  - Dependency direction document matches code and no SQL exists outside storage/migrators
+  - Role-selectable entry point design (api/worker/compaction/analytics) documented and stubbed behind flags
+  review:
+  - architecture
+  parallel_group: repo-foundation
+  kind: implementation
+  objective: Prepare seams for replacing storage/execution without a big-bang rewrite.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: EXP-001
+  title: 'Experiment: DataFusion vs DuckDB analytics engine bake-off'
+  milestone: M01
+  owner: analytics-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: benchmarks/experimental-results.md
+  task_document: implementation/tasks/EXP-001.md
+  decisions:
+  - ADR-008
+  acceptance:
+  - Same Parquet fixture queried by both engines with recorded hardware/config
+  - Measured latency, memory, binary/build size, pushdown and cancellation behaviour published
+  - Recommendation recorded in ADR-008 with reversal cost
+  review:
+  - architecture
+  - reliability
+  parallel_group: experiments
+  kind: experiment
+  objective: Resolve the embedded analytics engine choice with measured evidence.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: EXP-002
+  title: 'Experiment: block format/compression (Parquet+Zstd vs Arrow IPC vs row log)'
+  milestone: M01
+  owner: storage-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: benchmarks/experimental-results.md
+  task_document: implementation/tasks/EXP-002.md
+  decisions:
+  - ADR-003
+  - ADR-004
+  acceptance:
+  - Representative payload distributions encoded in each candidate format
+  - Measured bytes/event, CPU encode/decode, block sizes published with limitations
+  - Row-group/block/Zstd defaults proposed for EXP-004 and ADR-004
+  review:
+  - architecture
+  parallel_group: experiments
+  kind: experiment
+  objective: Validate the storage format and compression assumptions before building codecs.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: EXP-003
+  title: 'Experiment: whole-block BYTEA retrieval vs separate column chunks'
+  milestone: M01
+  owner: storage-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: benchmarks/experimental-results.md
+  task_document: implementation/tasks/EXP-003.md
+  decisions:
+  - ADR-004
+  acceptance:
+  - Narrow and wide column projections measured over PostgreSQL-stored blocks
+  - Transport/decode overhead quantified; recommendation on chunking recorded
+  review:
+  - architecture
+  parallel_group: experiments
+  kind: experiment
+  objective: Decide whether independent column chunks justify format complexity.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: EXP-004
+  title: 'Experiment: row-log vs block WAL, physical storage and amplification'
+  milestone: M01
+  owner: database-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: benchmarks/experimental-results.md
+  task_document: implementation/tasks/EXP-004.md
+  decisions:
+  - ADR-003
+  - ADR-018
+  acceptance:
+  - WAL bytes/event and database growth measured under fsync/synchronous_commit
+  - Compaction amplification and temporary disk peak measured
+  - Results separate measured values from modelled extrapolations
+  review:
+  - architecture
+  - reliability
+  parallel_group: experiments
+  kind: experiment
+  objective: Quantify the physical cost difference between row storage and columnar blocks in PostgreSQL.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: EXP-005
+  title: 'Experiment: Tantivy segments stored in PostgreSQL (size, freshness, merge)'
+  milestone: M01
+  owner: search-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: benchmarks/experimental-results.md
+  task_document: implementation/tasks/EXP-005.md
+  decisions:
+  - ADR-010
+  acceptance:
+  - Index bytes/event and query latency measured for configured field sets
+  - Incremental segment + merge cost and rebuild time published
+  - Decision input for SRCH-002/SRCH-003 recorded
+  review:
+  - architecture
+  parallel_group: experiments
+  kind: experiment
+  objective: Validate whether embedded Tantivy segments in BYTEA are worth it.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: EXP-006
+  title: 'Experiment: Roaring bitmap segmentation memory/update/query cost'
+  milestone: M01
+  owner: segmentation-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: benchmarks/experimental-results.md
+  task_document: implementation/tasks/EXP-006.md
+  decisions:
+  - ADR-011
+  acceptance:
+  - Bitmap construction/update/intersection memory and latency measured on realistic cardinalities
+  - Comparison against SQL/columnar strategies recorded
+  - Recommendation on planner defaults
+  review:
+  - architecture
+  parallel_group: experiments
+  kind: experiment
+  objective: Determine when bitmap indexes beat SQL/columnar evaluation.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: EXP-007
+  title: 'Experiment: durable checkpoint commit-order concurrency and fault prototype'
+  milestone: M01
+  owner: durable-runtime-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: specifications/streaming-engine.md
+  task_document: implementation/tasks/EXP-007.md
+  decisions:
+  - ADR-007
+  acceptance:
+  - Concurrent transaction interleavings demonstrate the commit-order anomaly
+  - Row-state claim and snapshot-horizon watermark protocols pass stale-worker/fault tests
+  - Protocol chosen and recorded in ADR-007
+  review:
+  - architecture
+  - reliability
+  parallel_group: experiments
+  kind: experiment
+  objective: Prove consumer checkpoint protocols cannot skip committed work.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: EXP-008
+  title: 'Experiment: backup, PITR and restore drill baseline'
+  milestone: M01
+  owner: sre
+  priority: high
+  status: pending
+  depends_on:
+  - BASE-001
+  specification: benchmarks/experimental-results.md
+  task_document: implementation/tasks/EXP-008.md
+  decisions:
+  - ADR-018
+  acceptance:
+  - Backup/restore procedure executed on disposable PostgreSQL with synthetic data
+  - Measured restore time, data verification method and gaps recorded
+  - RPO/RTO documentation updated
+  review:
+  - reliability
+  parallel_group: experiments
+  kind: experiment
+  objective: Establish recoverability evidence before blocks/manifests add state.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: FMT-001
+  title: Implement canonical event encoding and schema versioning
+  milestone: M02
+  owner: rust-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - CORE-001
+  specification: specifications/event-model.md
+  task_document: implementation/tasks/FMT-001.md
+  decisions:
+  - ADR-002
+  acceptance:
+  - EventEnvelope encode/decode v1 with deterministic canonical properties
+  - Round-trip/property tests incl. unicode, numbers, unknown properties, bounds
+  - Server-owned fields and tenant safety enforced
+  review:
+  - architecture
+  - reliability
+  parallel_group: format-foundation
+  kind: implementation
+  objective: Turn the event contract into a versioned, testable encoding.
+  initial_status: pending
+  complexity: M
+  parallelizable: false
+  non_goals: []
+  risks: []
+- id: FMT-002
+  title: Implement Parquet block writer/reader with checksums and statistics
+  milestone: M02
+  owner: storage-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - FMT-001
+  - EXP-002
+  specification: specifications/storage-format.md
+  task_document: implementation/tasks/FMT-002.md
+  decisions:
+  - ADR-003
+  - ADR-004
+  acceptance:
+  - Block encode/decode produces valid Parquet readable by the chosen engine
+  - Checksum verification, format_version and column statistics present in metadata
+  - Projection pushdown API returns only requested columns
+  - Benchmarked against EXP-002 targets
+  review:
+  - architecture
+  - reliability
+  parallel_group: format-foundation
+  kind: implementation
+  objective: Build the immutable physical block representation.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: FMT-003
+  title: Define block manifest schema and crash-safe state machine
+  milestone: M02
+  owner: database-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - FMT-002
+  specification: specifications/storage-engine.md
+  task_document: implementation/tasks/FMT-003.md
+  decisions:
+  - ADR-003
+  - ADR-018
+  acceptance:
+  - Manifest DDL/migration with building/ready/retiring/deleted states and superseded_by
+  - State transition tests incl. crash points; no partially visible block
+  - Reader resolves consistent visible block set in one snapshot
+  review:
+  - architecture
+  - reliability
+  parallel_group: format-foundation
+  kind: implementation
+  objective: Specify durable block metadata and visibility.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: FMT-004
+  title: Promoted property columns and reader schema evolution
+  milestone: M02
+  owner: storage-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - FMT-002
+  specification: specifications/storage-format.md
+  task_document: implementation/tasks/FMT-004.md
+  decisions:
+  - ADR-002
+  - ADR-004
+  acceptance:
+  - Registered/promoted properties materialized as columns without losing original JSON
+  - Readers handle old/new format versions, missing/extra properties
+  - Compatibility tests cover v1->v2 evolution
+  review:
+  - architecture
+  parallel_group: format-foundation
+  kind: implementation
+  objective: Enable efficient columnar filtering while preserving schema evolution.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: FMT-005
+  title: Row-log schema evolution and partition policy
+  milestone: M02
+  owner: database-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - MIG-002
+  - CORE-001
+  specification: specifications/storage-engine.md
+  task_document: implementation/tasks/FMT-005.md
+  decisions:
+  - ADR-003
+  - ADR-017
+  acceptance:
+  - Versioned log table/partition DDL (pre-create horizon, default partition policy, alerting)
+  - Late/out-of-range event behaviour tested; no silent DEFAULT-partition blockage
+  - Migration from existing events.events documented with expand/contract phases
+  review:
+  - architecture
+  - reliability
+  parallel_group: format-foundation
+  kind: implementation
+  objective: Harden the durable append-log schema as the ingestion target.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: STO-001
+  title: Event log repository and transactional append API
+  milestone: M03
+  owner: storage-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - FMT-005
+  - CORE-004
+  specification: specifications/storage-engine.md
+  task_document: implementation/tasks/STO-001.md
+  decisions:
+  - ADR-003
+  acceptance:
+  - Transactional append commits event rows + dedupe + outbox/signals atomically
+  - Repository API enforces bounded chunks and deterministic ordering
+  - Commit tests under concurrent writers pass
+  review:
+  - architecture
+  - reliability
+  parallel_group: storage-core
+  kind: implementation
+  objective: Provide the durable intake path the ingestion engine writes to.
+  initial_status: pending
+  complexity: L
+  parallelizable: false
+  non_goals: []
+  risks: []
+- id: STO-002
+  title: Block store repository in PostgreSQL (BYTEA + manifest)
+  milestone: M03
+  owner: storage-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - FMT-002
+  - FMT-003
+  specification: specifications/storage-engine.md
+  task_document: implementation/tasks/STO-002.md
+  decisions:
+  - ADR-003
+  - ADR-004
+  acceptance:
+  - Store/fetch/supersede blocks transactionally with checksum verification on read
+  - Corrupted bytea detection test; no silent partial block read
+  - Large block write/read benchmarked (bounded memory)
+  review:
+  - architecture
+  - reliability
+  parallel_group: storage-core
+  kind: implementation
+  objective: Persist and serve immutable columnar blocks from PostgreSQL.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: STO-003
+  title: 'Compaction engine: time-window seal and crash recovery'
+  milestone: M03
+  owner: storage-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - STO-002
+  - FMT-003
+  - EXP-004
+  specification: specifications/compaction.md
+  task_document: implementation/tasks/STO-003.md
+  decisions:
+  - ADR-003
+  - ADR-018
+  acceptance:
+  - Closed windows seal into blocks via manifest; source rows deleted only after visibility commit
+  - Crash at every transition leaves no loss/duplication (fault-injection tests)
+  - Amplification/headroom metrics emitted; single-writer fencing per window
+  review:
+  - architecture
+  - reliability
+  parallel_group: storage-core
+  kind: implementation
+  objective: Convert durable log rows into immutable history safely.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: STO-004
+  title: Hybrid event reader over log + manifest blocks with projection pushdown
+  milestone: M03
+  owner: storage-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - STO-001
+  - STO-002
+  specification: specifications/storage-engine.md
+  task_document: implementation/tasks/STO-004.md
+  decisions:
+  - ADR-003
+  - ADR-004
+  acceptance:
+  - Reader returns exactly the logical event set for any snapshot (log + visible blocks)
+  - Projection and predicate pushdown into Parquet reader
+  - Point/timeline/analytical read APIs tested against oracle fixtures
+  review:
+  - architecture
+  parallel_group: storage-core
+  kind: implementation
+  objective: Expose one correct read surface over both storage representations.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: STO-005
+  title: Backfill existing row partitions into blocks with verification
+  milestone: M03
+  owner: database-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - STO-003
+  - STO-004
+  specification: migration/storage-migration.md
+  task_document: implementation/tasks/STO-005.md
+  decisions:
+  - ADR-022
+  acceptance:
+  - Backfill tool processes partitions incrementally with throttling and resumability
+  - Verification compares counts/checksums/content hashes and query parity
+  - Rollback keeps old partitions until verification passes
+  review:
+  - architecture
+  - reliability
+  parallel_group: storage-migration
+  kind: implementation
+  objective: Migrate retained history to blocks without losing data or blocking ingest.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: STO-006
+  title: Leveled/size-tiered compaction and late-event re-seal
+  milestone: M03
+  owner: storage-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - STO-003
+  specification: specifications/compaction.md
+  task_document: implementation/tasks/STO-006.md
+  decisions:
+  - ADR-018
+  acceptance:
+  - Multiple levels merge blocks respecting size ratios; superseded blocks retired safely
+  - Late events in closed windows trigger debounced/rate-limited re-seal generation
+  - Compaction storm tests bounded
+  review:
+  - architecture
+  - reliability
+  parallel_group: storage-core
+  kind: implementation
+  objective: Bound write/read amplification and handle late arrivals.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: STO-007
+  title: Retention and partition/block expiry
+  milestone: M03
+  owner: database-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - STO-004
+  - STO-006
+  specification: specifications/retention.md
+  task_document: implementation/tasks/STO-007.md
+  decisions:
+  - ADR-018
+  acceptance:
+  - Per-data-class retention config drops expired partitions/blocks idempotently
+  - Active segment windows/erasure ordering respected; disk headroom alerts
+  - Retention job resumption/lease fencing tested
+  review:
+  - architecture
+  - reliability
+  parallel_group: lifecycle
+  kind: implementation
+  objective: Implement storage lifecycle policy in the event store.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: STO-008
+  title: Block-aware customer erasure
+  milestone: M03
+  owner: security-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - STO-004
+  - STO-007
+  - BASE-002
+  specification: specifications/customer-erasure.md
+  task_document: implementation/tasks/STO-008.md
+  decisions:
+  - ADR-018
+  acceptance:
+  - Erasure rewrites affected blocks/segments/projections and destroys vault keys
+  - Idempotent/resumable saga with crash-recovery and double-complete tests
+  - Completeness scan finds no subject data after completion
+  review:
+  - security
+  - reliability
+  parallel_group: lifecycle
+  kind: implementation
+  objective: Keep erasure guarantees once history lives in immutable blocks.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ING-001
+  title: 'Unified ingestion engine: chunked transactions, fast path, outbox side effects'
+  milestone: M04
+  owner: ingestion-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - STO-001
+  - CORE-004
+  specification: specifications/ingestion-engine.md
+  task_document: implementation/tasks/ING-001.md
+  decisions:
+  - ADR-005
+  - ADR-007
+  acceptance:
+  - Batch split into bounded transactions; receipt reports per-record outcomes
+  - Fast path preserves all ordinary-path semantics and falls back on unsupported cases
+  - Signals/dirty markers/outbox written in same transaction; crash tests pass
+  review:
+  - architecture
+  - reliability
+  parallel_group: ingestion-core
+  kind: implementation
+  objective: Reconstruct ingestion on the durable log and outbox primitives.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ING-002
+  title: Bounded deduplication contract and implementation
+  milestone: M04
+  owner: ingestion-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - ING-001
+  specification: specifications/ingestion-engine.md
+  task_document: implementation/tasks/ING-002.md
+  decisions:
+  - ADR-006
+  acceptance:
+  - Dedupe keyed by event_id/message_id/content hash within configurable window
+  - Duplicate replay creates no second event/side effect; expiry boundary tests
+  - Contract/docs state non-guarantees beyond window
+  review:
+  - architecture
+  - reliability
+  parallel_group: ingestion-core
+  kind: implementation
+  objective: Make idempotency semantics explicit and correct.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ING-003
+  title: Admission control, tenant quotas, byte/decompression limits
+  milestone: M04
+  owner: ingestion-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - ING-001
+  specification: specifications/resource-management.md
+  task_document: implementation/tasks/ING-003.md
+  decisions:
+  - ADR-005
+  - ADR-014
+  acceptance:
+  - Per-tenant sliding/fixed buckets with 429/Retry-After headers
+  - Body/decompression/row limits enforced before allocation; compression-bomb test passes
+  - Quota races documented/bounded; limits configurable
+  review:
+  - architecture
+  - security
+  parallel_group: ingestion-core
+  kind: implementation
+  objective: Protect ingest from abuse and overload with explicit backpressure.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ING-004
+  title: Receipt v2/v1 compatibility adapter and protocol conformance
+  milestone: M04
+  owner: ingestion-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - ING-001
+  - BASE-002
+  specification: specifications/sdk-protocol.md
+  task_document: implementation/tasks/ING-004.md
+  decisions:
+  - ADR-005
+  acceptance:
+  - Receipt v2 fields/results and v1 fallback match frozen fixtures
+  - Error codes/statuses preserved; mixed duplicate/rejected batch test passes
+  - SDK pipeline baseline test passes against new engine
+  review:
+  - architecture
+  parallel_group: ingestion-core
+  kind: implementation
+  objective: Guarantee wire compatibility while internals change.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SDK-001
+  title: SDK protocol conformance vectors and client updates
+  milestone: M04
+  owner: sdk-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - ING-004
+  specification: specifications/sdk-protocol.md
+  task_document: implementation/tasks/SDK-001.md
+  decisions:
+  - ADR-005
+  - ADR-006
+  acceptance:
+  - Shared conformance vectors for retry/backoff/jitter, stable IDs, receipt validation
+  - labelled web/rust/iOS/Android tests pass; offline buffers preserve events across restart
+  - No client depends on legacy-only behaviour
+  review:
+  - architecture
+  - reliability
+  parallel_group: sdk
+  kind: implementation
+  objective: Align all SDKs with the documented protocol and test it uniformly.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: DUR-001
+  title: 'Durable runtime primitives: outbox, task queue, leases, fencing, timers'
+  milestone: M05
+  owner: durable-runtime-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - MIG-002
+  - CORE-004
+  specification: specifications/streaming-engine.md
+  task_document: implementation/tasks/DUR-001.md
+  decisions:
+  - ADR-007
+  - ADR-012
+  acceptance:
+  - Schema + repository for outbox, tasks (due_at/attempts/lease/fencing), timers
+  - SKIP LOCKED claim, lease expiry reclaim, fencing token check in same statement
+  - Integration tests cover stale-worker commit rejection
+  review:
+  - architecture
+  - reliability
+  parallel_group: durable-core
+  kind: implementation
+  objective: Provide one tested durable execution substrate for all consumers.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: DUR-002
+  title: Commit-order-safe checkpoint protocol and concurrency tests
+  milestone: M05
+  owner: durable-runtime-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - DUR-001
+  - EXP-007
+  specification: specifications/streaming-engine.md
+  task_document: implementation/tasks/DUR-002.md
+  decisions:
+  - ADR-007
+  acceptance:
+  - Row-state claims and snapshot-horizon watermark implemented as documented
+  - Interleaving test proves lower-sequence late commit is never skipped
+  - Checkpoint/effect atomicity tested for local effects
+  review:
+  - architecture
+  - reliability
+  parallel_group: durable-core
+  kind: implementation
+  objective: Make consumer progress provably gap-free under MVCC.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: DUR-003
+  title: 'Consumer adapter: segment dirty-user work'
+  milestone: M05
+  owner: segmentation-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - DUR-001
+  - ING-001
+  specification: specifications/segmentation-engine.md
+  task_document: implementation/tasks/DUR-003.md
+  decisions:
+  - ADR-007
+  - ADR-011
+  acceptance:
+  - Dirty-user marking/claim/evaluation flows through durable primitives
+  - Stale-claim fencing and replay tests pass; no lost dirty work
+  review:
+  - architecture
+  - reliability
+  parallel_group: consumers
+  kind: implementation
+  objective: Move segment invalidation onto the shared runtime.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: DUR-004
+  title: 'Consumer adapter: journey signals, waiters and timers'
+  milestone: M05
+  owner: workflow-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - DUR-001
+  specification: specifications/workflow-engine.md
+  task_document: implementation/tasks/DUR-004.md
+  decisions:
+  - ADR-007
+  - ADR-012
+  acceptance:
+  - Signals/waiters/timers use durable primitives with fencing
+  - Sweep cursors and fan-out bounded; crash recovery tests pass
+  review:
+  - architecture
+  - reliability
+  parallel_group: consumers
+  kind: implementation
+  objective: Move journey scheduling onto the shared runtime.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: DUR-005
+  title: 'Consumer adapters: delivery, connectors, imports, privacy queues'
+  milestone: M05
+  owner: durable-runtime-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - DUR-001
+  specification: specifications/streaming-engine.md
+  task_document: implementation/tasks/DUR-005.md
+  decisions:
+  - ADR-007
+  - ADR-013
+  acceptance:
+  - Existing delivery/connector/import/privacy queues run on runtime primitives via adapters
+  - Lease/fencing semantics equivalent or stronger; drain bridge tested
+  - Rollback to legacy queue path documented
+  review:
+  - architecture
+  - reliability
+  parallel_group: consumers
+  kind: implementation
+  objective: Consolidate bespoke queues without breaking in-flight work.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: RES-001
+  title: Role-selectable processes and pool/queue budgets
+  milestone: M05
+  owner: platform-architect
+  priority: high
+  status: pending
+  depends_on:
+  - DUR-001
+  specification: specifications/resource-management.md
+  task_document: implementation/tasks/RES-001.md
+  decisions:
+  - ADR-014
+  - ADR-016
+  acceptance:
+  - Role flags/binaries for api, worker, compaction, analytics; all-in-one remains default
+  - Per-role connection pool/queue/memory budgets configurable and enforced
+  - Multiple processes share PostgreSQL safely via leases/fencing
+  review:
+  - architecture
+  parallel_group: resources
+  kind: implementation
+  objective: Enable independent scaling and contain workloads.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: RES-002
+  title: Per-tenant fairness, query timeouts/cancellation and backpressure
+  milestone: M05
+  owner: platform-architect
+  priority: high
+  status: pending
+  depends_on:
+  - RES-001
+  - ING-003
+  specification: specifications/resource-management.md
+  task_document: implementation/tasks/RES-002.md
+  decisions:
+  - ADR-014
+  acceptance:
+  - Weighted fairness/admission for heavy analytics/import/compaction
+  - statement_timeout/work_mem/cancel path kills runaway queries; metrics emitted
+  - Fairness tests with noisy tenant vs quiet tenant pass
+  review:
+  - architecture
+  - reliability
+  parallel_group: resources
+  kind: implementation
+  objective: Prevent one workload or tenant starving ingest and delivery.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: OBS-001
+  title: 'Observability: metrics, tracing, queue freshness and readiness'
+  milestone: M05
+  owner: sre
+  priority: high
+  status: pending
+  depends_on:
+  - RES-001
+  specification: specifications/observability.md
+  task_document: implementation/tasks/OBS-001.md
+  decisions:
+  - ADR-021
+  acceptance:
+  - Metrics for ingest, queues, worker freshness, projections, compaction, disk, pools
+  - Request tracing with correlation IDs and redaction; readiness extends worker beats
+  - Dashboards/alerts definitions and SLO fixtures checked in
+  review:
+  - reliability
+  - architecture
+  parallel_group: observability
+  kind: implementation
+  objective: Make the system's health and lag measurable and alertable.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SRCH-001
+  title: Transactional entity search indexes in PostgreSQL
+  milestone: M06
+  owner: search-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - CORE-004
+  specification: specifications/search-engine.md
+  task_document: implementation/tasks/SRCH-001.md
+  decisions:
+  - ADR-010
+  acceptance:
+  - Profile/entity filters use indexed columns/trigram where available with fallback
+  - Query latency measured on representative cardinalities; extension optionality documented
+  - No new mandatory extension required for default install
+  review:
+  - architecture
+  parallel_group: search
+  kind: implementation
+  objective: Improve entity lookup/filtering without external search infrastructure.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SRCH-002
+  title: Tantivy segments stored in PostgreSQL with manifest and query API
+  milestone: M06
+  owner: search-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - STO-004
+  - EXP-005
+  specification: specifications/search-engine.md
+  task_document: implementation/tasks/SRCH-002.md
+  decisions:
+  - ADR-010
+  acceptance:
+  - Build/query immutable Tantivy segments persisted as BYTEA with manifest
+  - Only configured fields indexed; tenant isolation and query limits enforced
+  - Rebuild from canonical blocks yields identical results; EXP-005 decision applied
+  review:
+  - architecture
+  - security
+  parallel_group: search
+  kind: implementation
+  objective: Provide embedded full-text/dynamic event search when configured.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SRCH-003
+  title: 'Search segment lifecycle: incremental updates, merge, erasure, rebuild'
+  milestone: M06
+  owner: search-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - SRCH-002
+  - STO-008
+  specification: specifications/search-engine.md
+  task_document: implementation/tasks/SRCH-003.md
+  decisions:
+  - ADR-010
+  - ADR-018
+  acceptance:
+  - New small segments + merge compaction keep index fresh and bounded
+  - Erasure removes subject data from segments; rebuild path verified
+  - Corrupt segment detected and rebuilt from canonical data
+  review:
+  - architecture
+  - reliability
+  parallel_group: search
+  kind: implementation
+  objective: Make search indexes durable, fresh and privacy-correct.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SRCH-004
+  title: Search API integration and compatibility
+  milestone: M06
+  owner: search-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - SRCH-001
+  - SRCH-003
+  specification: specifications/search-engine.md
+  task_document: implementation/tasks/SRCH-004.md
+  decisions:
+  - ADR-010
+  - ADR-022
+  acceptance:
+  - Endpoints switch behind adapter with identical response envelopes
+  - Query resource limits/cancellation wired; error states explicit
+  - Search parity tests against legacy filtering
+  review:
+  - architecture
+  parallel_group: search
+  kind: implementation
+  objective: Expose new search capabilities without breaking consumers.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ANA-001
+  title: Analytics engine trait and DataFusion TableProvider over blocks/PostgreSQL
+  milestone: M07
+  owner: analytics-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - STO-004
+  - EXP-001
+  specification: specifications/analytics-engine.md
+  task_document: implementation/tasks/ANA-001.md
+  decisions:
+  - ADR-008
+  acceptance:
+  - TableProvider reads Parquet blocks from PostgreSQL with projection/predicate pushdown
+  - PostgreSQL relational tables queryable in hybrid plans; planning prunes by statistics
+  - Engine behind trait; EXP-001 verdict recorded and reversibility verified
+  review:
+  - architecture
+  - reliability
+  parallel_group: analytics
+  kind: implementation
+  objective: Build the embedded analytical execution layer.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ANA-002
+  title: Projection/rollup framework with freshness, rebuild and late events
+  milestone: M07
+  owner: analytics-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - DUR-001
+  - STO-004
+  specification: specifications/analytics-engine.md
+  task_document: implementation/tasks/ANA-002.md
+  decisions:
+  - ADR-009
+  acceptance:
+  - Declarative projection definitions with watermark/live metadata and rebuild command
+  - Outbox-driven maintenance handles late events and upserts affected buckets
+  - Retention/erasure propagation tested; projections never used for eligibility
+  review:
+  - architecture
+  - reliability
+  parallel_group: analytics
+  kind: implementation
+  objective: Replace ad-hoc rollups with a correct rebuildable projection system.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ANA-003
+  title: Replace trigger-maintained event_volume_hourly with projection
+  milestone: M07
+  owner: analytics-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - ANA-002
+  specification: specifications/analytics-engine.md
+  task_document: implementation/tasks/ANA-003.md
+  decisions:
+  - ADR-009
+  acceptance:
+  - Trigger removed from ingest transaction; projection matches raw counts on fixtures
+  - Freshness/lag exposed; backfill from blocks reproduces history
+  - Ingest latency/WAL improvement measured vs baseline
+  review:
+  - architecture
+  parallel_group: analytics
+  kind: implementation
+  objective: Remove ingest hot-row contention and write amplification.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ANA-004
+  title: Migrate dashboard/usage reads to projections and DataFusion with parity
+  milestone: M07
+  owner: analytics-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - ANA-001
+  - ANA-002
+  - BASE-002
+  specification: specifications/analytics-engine.md
+  task_document: implementation/tasks/ANA-004.md
+  decisions:
+  - ADR-008
+  - ADR-009
+  - ADR-022
+  acceptance:
+  - Overview/usage/analytics endpoints served from new path behind adapter
+  - Golden fixture parity with legacy responses (documented differences only)
+  - Unavailable-data states explicit; no zero/empty substitution on errors
+  review:
+  - architecture
+  - reliability
+  parallel_group: analytics
+  kind: implementation
+  objective: Improve analytical read cost without changing dashboard contracts.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ANA-005
+  title: Analytical query limits, cancellation and memory controls
+  milestone: M07
+  owner: analytics-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - ANA-001
+  - RES-002
+  specification: specifications/resource-management.md
+  task_document: implementation/tasks/ANA-005.md
+  decisions:
+  - ADR-014
+  acceptance:
+  - Per-query memory pool/spill limit, timeout and cancellation wired to HTTP cancel
+  - Runaway query and concurrent analytics tests bounded; metrics emitted
+  - Operator limits documented
+  review:
+  - reliability
+  parallel_group: analytics
+  kind: implementation
+  objective: Make analytical execution safe to expose to the dashboard.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ID-001
+  title: 'Identity core refactor: stable ID, merge/unmerge, consent, projections'
+  milestone: M08
+  owner: identity-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - CORE-001
+  - BASE-002
+  specification: specifications/customer-identity.md
+  task_document: implementation/tasks/ID-001.md
+  decisions:
+  - ADR-002
+  acceptance:
+  - Identity resolution/merge/unmerge semantics frozen by property tests
+  - Incremental customer projections rebuildable from events; consent/suppression authoritative
+  - Concurrency/lock ordering and conflict quarantine tested
+  review:
+  - architecture
+  - reliability
+  parallel_group: identity
+  kind: implementation
+  objective: Ensure identity remains correct through storage changes.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SEG-001
+  title: Segmentation rule AST and planner (PostgreSQL strategy)
+  milestone: M08
+  owner: segmentation-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - CORE-001
+  - BASE-002
+  specification: specifications/segmentation-engine.md
+  task_document: implementation/tasks/SEG-001.md
+  decisions:
+  - ADR-011
+  acceptance:
+  - Rule AST v1 frozen and parsed into logical plan; SQL strategy executes all predicate types
+  - Differential oracle vs legacy evaluator matches on fixture corpus
+  - Preview remains bounded and side-effect-free
+  review:
+  - architecture
+  - reliability
+  parallel_group: segmentation
+  kind: implementation
+  objective: Rebuild segmentation around an explicit planner while preserving the rule language.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SEG-002
+  title: Segmentation columnar/DataFusion strategy
+  milestone: M08
+  owner: segmentation-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - SEG-001
+  - ANA-001
+  specification: specifications/segmentation-engine.md
+  task_document: implementation/tasks/SEG-002.md
+  decisions:
+  - ADR-008
+  - ADR-011
+  acceptance:
+  - Behavioral/rolling-window predicates evaluated over blocks with pushdown
+  - Planner cost/strategy selection documented and tested; results match oracle
+  - Large-history predicate latency benchmarked
+  review:
+  - architecture
+  parallel_group: segmentation
+  kind: implementation
+  objective: Avoid PostgreSQL heap scans for historical behavioral predicates.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SEG-003
+  title: Segmentation Roaring bitmap strategy (experiment-gated)
+  milestone: M08
+  owner: segmentation-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - SEG-001
+  - EXP-006
+  specification: specifications/segmentation-engine.md
+  task_document: implementation/tasks/SEG-003.md
+  decisions:
+  - ADR-011
+  acceptance:
+  - Bitmap index maintained incrementally per configured predicate/tenant
+  - Planner uses it only when EXP-006 shows win; memory/update bounds enforced
+  - Parity tests against SQL/columnar strategies
+  review:
+  - architecture
+  parallel_group: segmentation
+  kind: implementation
+  objective: Accelerate high-selectivity set intersections if measured beneficial.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SEG-004
+  title: Incremental dirty-user pipeline and time-window scheduler improvements
+  milestone: M08
+  owner: segmentation-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - DUR-003
+  - SEG-001
+  specification: specifications/segmentation-engine.md
+  task_document: implementation/tasks/SEG-004.md
+  decisions:
+  - ADR-011
+  acceptance:
+  - Dirty users evaluated incrementally with fencing; late events re-evaluate affected users
+  - Rolling-window expiry scheduler improves on 1 tick/50 profiles; freshness measured
+  - Reconcile fenced by rule version/user epoch; stale completion rejected
+  review:
+  - architecture
+  - reliability
+  parallel_group: segmentation
+  kind: implementation
+  objective: Make segment membership fresh without full scans.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SEG-005
+  title: Snapshot, static list and CSV parity on new membership storage
+  milestone: M08
+  owner: segmentation-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - SEG-001
+  - ID-001
+  specification: specifications/segmentation-engine.md
+  task_document: implementation/tasks/SEG-005.md
+  decisions:
+  - ADR-011
+  - ADR-022
+  acceptance:
+  - Snapshot provenance survives source deletion; identity moves preserved
+  - CSV validation/insertion serialized with identity lifecycle; erasure updates counts
+  - Streaming export/import parity tests pass
+  review:
+  - architecture
+  - reliability
+  parallel_group: segmentation
+  kind: implementation
+  objective: Preserve static audience semantics under the new engine.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SEG-006
+  title: Segmentation API/dashboard compatibility and cutover
+  milestone: M08
+  owner: segmentation-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - SEG-002
+  - SEG-004
+  - SEG-005
+  specification: specifications/segmentation-engine.md
+  task_document: implementation/tasks/SEG-006.md
+  decisions:
+  - ADR-011
+  - ADR-022
+  acceptance:
+  - Legacy endpoints served by new planner behind adapter with identical payloads
+  - Shadow comparisons agree; feature flag enables per deployment
+  - Dashboard rule-builder flows pass end-to-end tests
+  review:
+  - architecture
+  - product
+  parallel_group: segmentation
+  kind: implementation
+  objective: Cut over segmentation safely with the dashboard untouched.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: WF-001
+  title: Durable workflow runtime (versioned definitions, history, deterministic replay)
+  milestone: M09
+  owner: workflow-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - DUR-001
+  - DUR-002
+  specification: specifications/workflow-engine.md
+  task_document: implementation/tasks/WF-001.md
+  decisions:
+  - ADR-012
+  acceptance:
+  - Definitions immutable revisions; runs append history; replay deterministic
+  - Durable timers/signals/activities with leases/fencing and retries/backoff
+  - Crash/expiry/replay and versioning tests pass
+  review:
+  - architecture
+  - reliability
+  parallel_group: workflow
+  kind: implementation
+  objective: Provide Temporal-inspired durable execution on PostgreSQL.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: WF-002
+  title: Journey runtime migration onto durable workflows
+  milestone: M09
+  owner: workflow-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - WF-001
+  - DUR-004
+  specification: specifications/workflow-engine.md
+  task_document: implementation/tasks/WF-002.md
+  decisions:
+  - ADR-012
+  - ADR-022
+  acceptance:
+  - Journey triggers/waits/conditions/splits/goals/re-entry/frequency/quiet hours preserved
+  - Scheduled fan-out uses bounded paged snapshots; no full-list load
+  - Legacy journey signals drain via bridge; scenario parity tests pass
+  review:
+  - architecture
+  - reliability
+  - product
+  parallel_group: workflow
+  kind: implementation
+  objective: Make journeys durable and scoped without changing product behaviour.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: INT-001
+  title: Unified side-effect ledger schema and runtime
+  milestone: M09
+  owner: integrations-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - DUR-001
+  - DUR-002
+  specification: specifications/integration-engine.md
+  task_document: implementation/tasks/INT-001.md
+  decisions:
+  - ADR-013
+  acceptance:
+  - Intent/attempt/receipt/disposition tables + state machine implemented
+  - Idempotency keys and ambiguous-outcome → manual review enforced
+  - Crash-after-provider-accept test proves no blind retry
+  review:
+  - architecture
+  - reliability
+  parallel_group: integrations
+  kind: implementation
+  objective: Centralize external side effects with realistic guarantees.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: INT-002
+  title: Delivery channel migration onto side-effect ledger
+  milestone: M09
+  owner: integrations-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - INT-001
+  - DUR-005
+  specification: specifications/integration-engine.md
+  task_document: implementation/tasks/INT-002.md
+  decisions:
+  - ADR-013
+  - ADR-022
+  acceptance:
+  - Send ledger dispatch uses unified runtime; providers/templates/suppressions preserved
+  - Consent/suppression checked at dispatch; retryability/receipt states preserved
+  - Provider callback verification tests pass; in-flight sends drain safely
+  review:
+  - architecture
+  - reliability
+  parallel_group: integrations
+  kind: implementation
+  objective: Apply unified side-effect semantics to channel delivery.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: INT-003
+  title: Connector, marketplace and outbound webhook migration onto ledger
+  milestone: M09
+  owner: integrations-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - INT-001
+  - DUR-005
+  specification: specifications/integration-engine.md
+  task_document: implementation/tasks/INT-003.md
+  decisions:
+  - ADR-013
+  - ADR-022
+  acceptance:
+  - Connector flows/webhooks use unified runtime with snapshots/reconciliation preserved
+  - OAuth single-use state + configured public URL validated
+  - Operator disposition/DLQ/replay scope tests pass
+  review:
+  - architecture
+  - security
+  parallel_group: integrations
+  kind: implementation
+  objective: Unify integration execution safely.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: INT-004
+  title: Provider idempotency and ambiguous-outcome test matrix
+  milestone: M09
+  owner: integrations-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - INT-002
+  - INT-003
+  specification: specifications/integration-engine.md
+  task_document: implementation/tasks/INT-004.md
+  decisions:
+  - ADR-013
+  acceptance:
+  - Capability matrix per provider (idempotency/deletion/receipts) documented from primary docs
+  - Adapter contract tests simulate acceptance/timeout/duplicate callbacks
+  - Unsafe automatic retries impossible by construction
+  review:
+  - reliability
+  - security
+  parallel_group: integrations
+  kind: implementation
+  objective: Make external delivery guarantees explicit and verified per provider.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: LIFE-001
+  title: Compaction scheduler, rate limiting and headroom management
+  milestone: M10
+  owner: storage-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - STO-006
+  - RES-001
+  specification: specifications/compaction.md
+  task_document: implementation/tasks/LIFE-001.md
+  decisions:
+  - ADR-018
+  acceptance:
+  - Compaction tasks scheduled fairly per tenant/window with rate limits
+  - Disk headroom reserve enforced; pause/resume and metrics tested
+  - No compaction work starves ingest
+  review:
+  - architecture
+  - reliability
+  parallel_group: lifecycle
+  kind: implementation
+  objective: Operate compaction safely under production load.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: LIFE-002
+  title: Retention policies per data class and lifecycle jobs
+  milestone: M10
+  owner: database-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - STO-007
+  - ANA-002
+  specification: specifications/retention.md
+  task_document: implementation/tasks/LIFE-002.md
+  decisions:
+  - ADR-018
+  acceptance:
+  - Per-data-class retention config applied via durable lifecycle jobs
+  - Backup/retention interactions and audit/export/delivery retention documented
+  - Expired data unrecoverable from app paths; job fencing/resume tests
+  review:
+  - architecture
+  - reliability
+  parallel_group: lifecycle
+  kind: implementation
+  objective: Implement retention as a first-class, tested subsystem.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: LIFE-003
+  title: Erasure across blocks, search, projections, exports with verification
+  milestone: M10
+  owner: security-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - STO-008
+  - SRCH-003
+  - ANA-002
+  specification: specifications/customer-erasure.md
+  task_document: implementation/tasks/LIFE-003.md
+  decisions:
+  - ADR-018
+  - ADR-020
+  acceptance:
+  - End-to-end erasure saga covers all derived representations and remote actions
+  - Verification scan + audit evidence; idempotent resume and double-complete tested
+  - Completion boundary/SLA documented per OQ-18
+  review:
+  - security
+  - reliability
+  parallel_group: lifecycle
+  kind: implementation
+  objective: Guarantee privacy erasure across every new representation.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: LIFE-004
+  title: Backup/restore/PITR drill harness and RPO/RTO documentation
+  milestone: M10
+  owner: sre
+  priority: high
+  status: pending
+  depends_on:
+  - STO-004
+  - EXP-008
+  specification: benchmarks/experimental-results.md
+  task_document: implementation/tasks/LIFE-004.md
+  decisions:
+  - ADR-018
+  - ADR-021
+  acceptance:
+  - Repeatable restore drill restores DB incl. blocks/manifests and verifies invariants
+  - Measured restore time/RPO/RTO published with limitations
+  - Runbook exists and is exercised in CI or scheduled job
+  review:
+  - reliability
+  parallel_group: lifecycle
+  kind: implementation
+  objective: Prove recoverability of the new storage state.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: PROD-001
+  title: API compatibility adapter layer and contract test suite
+  milestone: M11
+  owner: api-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - ING-004
+  - SEG-006
+  - ANA-004
+  - INT-004
+  - WF-002
+  - SRCH-004
+  specification: migration/api-migration.md
+  task_document: implementation/tasks/PROD-001.md
+  decisions:
+  - ADR-022
+  acceptance:
+  - Compatibility adapters cover all /v1 endpoint groups used by dashboard/clients
+  - Contract fixtures + problem-details/status codes preserved
+  - Feature flags allow per-capability cutover and rollback
+  review:
+  - architecture
+  - product
+  parallel_group: product-migration
+  kind: implementation
+  objective: Let the unchanged dashboard and clients run on reconstructed backends.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: PROD-002
+  title: Dashboard migration verification (no visual redesign)
+  milestone: M11
+  owner: frontend-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - PROD-001
+  specification: migration/dashboard-migration.md
+  task_document: implementation/tasks/PROD-002.md
+  decisions:
+  - ADR-022
+  acceptance:
+  - Dashboard unit/type tests pass; page-level fixtures/smoke tests pass
+  - Loading/empty/error/permission states remain correct
+  - No visual redesign; contract-only diffs reviewed
+  review:
+  - product
+  - architecture
+  parallel_group: product-migration
+  kind: implementation
+  objective: Prove the dashboard continues to work unchanged.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: PROD-003
+  title: Feature parity acceptance across product matrix
+  milestone: M11
+  owner: qa-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - PROD-002
+  - ID-001
+  - WF-002
+  - LIFE-003
+  specification: FEATURE_PARITY_MATRIX.md
+  task_document: implementation/tasks/PROD-003.md
+  decisions:
+  - ADR-022
+  acceptance:
+  - Every F1-F16 acceptance test in FEATURE_PARITY_MATRIX passes on new path
+  - Shadow/differential comparisons have no unexplained divergence
+  - Operator upgrade notes validated on a populated installation
+  review:
+  - architecture
+  - product
+  - reliability
+  parallel_group: product-migration
+  kind: implementation
+  objective: Gate legacy removal on objective feature parity.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: LEG-001
+  title: Remove legacy row event read paths and trigger rollup after cutover
+  milestone: M12
+  owner: database-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - PROD-003
+  - ANA-003
+  specification: migration/legacy-removal.md
+  task_document: implementation/tasks/LEG-001.md
+  decisions:
+  - ADR-009
+  - ADR-018
+  - ADR-022
+  acceptance:
+  - No readers query expired row partitions or trigger rollup
+  - Old partitions dropped only after retention/backfill verification
+  - Rollback path no longer depends on legacy reads
+  review:
+  - architecture
+  - reliability
+  parallel_group: legacy-removal
+  kind: implementation
+  objective: Eliminate redundant legacy storage/analytics paths.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: LEG-002
+  title: Remove legacy per-subsystem queues/workers after drain
+  milestone: M12
+  owner: durable-runtime-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - PROD-003
+  - WF-002
+  - INT-003
+  specification: migration/legacy-removal.md
+  task_document: implementation/tasks/LEG-002.md
+  decisions:
+  - ADR-007
+  - ADR-012
+  - ADR-013
+  - ADR-022
+  acceptance:
+  - All legacy queues drained/expired; no legacy writers enabled
+  - Old worker loops/tables removed with migrations/tests updated
+  - Runtime is sole execution path
+  review:
+  - architecture
+  - reliability
+  parallel_group: legacy-removal
+  kind: implementation
+  objective: Finish consolidation onto durable execution primitives.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: LEG-003
+  title: Remove legacy segment evaluator
+  milestone: M12
+  owner: segmentation-engineer
+  priority: high
+  status: pending
+  depends_on:
+  - SEG-006
+  - PROD-003
+  specification: migration/legacy-removal.md
+  task_document: implementation/tasks/LEG-003.md
+  decisions:
+  - ADR-011
+  - ADR-022
+  acceptance:
+  - Legacy evaluator unused by any route/worker; differential oracle archived
+  - Deletion tests confirm no import/reference remains
+  - Planner path remains fully covered
+  review:
+  - architecture
+  parallel_group: legacy-removal
+  kind: implementation
+  objective: Retire the old evaluator after parity.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: LEG-004
+  title: Remove embedded DDL bridge and obsolete legacy tables
+  milestone: M12
+  owner: database-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - MIG-002
+  - STO-005
+  - LEG-001
+  - LEG-002
+  - LEG-003
+  specification: migration/legacy-removal.md
+  task_document: implementation/tasks/LEG-004.md
+  decisions:
+  - ADR-017
+  - ADR-022
+  acceptance:
+  - docs/specs/02-database-schema.sql no longer referenced/embedded; legacy migration bridge removed
+  - Obsolete tables/columns have drop migrations after deprecation window
+  - Fresh install vs upgraded schema parity test passes
+  review:
+  - architecture
+  - reliability
+  parallel_group: legacy-removal
+  kind: implementation
+  objective: Complete schema/migration cleanup.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: PERF-001
+  title: 'End-to-end capacity benchmark through HTTP: ingest, consumers, reporting'
+  milestone: M13
+  owner: performance-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - RES-001
+  - ING-001
+  - ANA-004
+  - PROD-003
+  specification: benchmarks/capacity-model.md
+  task_document: implementation/tasks/PERF-001.md
+  decisions:
+  - ADR-021
+  acceptance:
+  - Release-build benchmark with realistic payloads/mixed workloads/concurrency
+  - Measures accepted/s, duplicate/reject correctness, p50/p95/p99 commit latency, WAL/bytes per event, consumer lag, query latency, RSS/CPU
+  - Raw results and configs published; model updated with measured points
+  review:
+  - reliability
+  - architecture
+  parallel_group: performance
+  kind: implementation
+  objective: Replace extrapolation with measured capacity evidence.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: PERF-002
+  title: Optimize hot paths based on measured bottlenecks
+  milestone: M13
+  owner: performance-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - PERF-001
+  specification: benchmarks/methodology.md
+  task_document: implementation/tasks/PERF-002.md
+  decisions:
+  - ADR-021
+  acceptance:
+  - Each optimization has before/after measurements and no correctness regression
+  - Changes stay behind established contracts; regression benchmarks added
+  - No durability traded for speed
+  review:
+  - reliability
+  - architecture
+  parallel_group: performance
+  kind: implementation
+  objective: Improve measured bottlenecks without speculative complexity.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SCALE-001
+  title: Virtual-shard routing/ownership prototype and sharding threshold
+  milestone: M13
+  owner: distributed-systems-engineer
+  priority: medium
+  status: pending
+  depends_on:
+  - PERF-001
+  specification: specifications/distributed-execution.md
+  task_document: implementation/tasks/SCALE-001.md
+  decisions:
+  - ADR-015
+  acceptance:
+  - Routing hash/assignment, shard catalog, fencing and migration procedure prototype tested
+  - Threshold derived from measured single-instance envelope
+  - Non-goals (cross-shard tx) documented; no production sharding yet
+  review:
+  - architecture
+  - reliability
+  parallel_group: scale
+  kind: implementation
+  objective: Validate the scaling path before it is needed.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: REL-001
+  title: 'Fault-injection suite: crash, lease expiry, compaction/erasure interruption, exhaustion'
+  milestone: M14
+  owner: reliability-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - STO-003
+  - DUR-001
+  - LIFE-002
+  specification: specifications/failure-model.md
+  task_document: implementation/tasks/REL-001.md
+  decisions:
+  - ADR-007
+  - ADR-018
+  acceptance:
+  - Automated fault tests cover failure-model table scenarios
+  - Restart recovery leaves invariants (INV-D/C/R) intact and no silent data loss
+  - Failures produce loud errors/metrics; CI-able subset runs regularly
+  review:
+  - reliability
+  - architecture
+  parallel_group: reliability
+  kind: implementation
+  objective: Prove recovery behaviour adversarially.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: SEC-001
+  title: 'Security validation: authz matrix, OAuth, PII/erasure scan, limits'
+  milestone: M14
+  owner: security-engineer
+  priority: critical
+  status: pending
+  depends_on:
+  - PROD-001
+  - LIFE-003
+  specification: specifications/security-model.md
+  task_document: implementation/tasks/SEC-001.md
+  decisions:
+  - ADR-020
+  acceptance:
+  - Cross-tenant/role authz matrix tests; OAuth state single-use/public URL verified
+  - Erasure/PII scan across rows/blocks/search/exports; compression bomb/limits tested
+  - Audit chain verification and redaction tests pass; findings remediated or tracked
+  review:
+  - security
+  - reliability
+  parallel_group: security
+  kind: implementation
+  objective: Adversarially validate the reconstructed system's security.
+  initial_status: pending
+  complexity: L
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: OPS-001
+  title: 'Operational readiness: runbooks, SLOs, dashboards, restore/upgrade drills'
+  milestone: M15
+  owner: sre
+  priority: critical
+  status: pending
+  depends_on:
+  - OBS-001
+  - LIFE-004
+  - REL-001
+  - SEC-001
+  specification: specifications/observability.md
+  task_document: implementation/tasks/OPS-001.md
+  decisions:
+  - ADR-021
+  acceptance:
+  - Runbooks for upgrade, rollback, compaction pressure, erasure, restore, queue backlog
+  - SLO/alert definitions validated against PERF measurements; upgrade rehearsal on populated DB
+  - Operator docs (existing postgres guide updated) reviewed
+  review:
+  - reliability
+  - architecture
+  parallel_group: operational-readiness
+  kind: implementation
+  objective: Make the reconstructed system operable by a small team.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
+- id: ACC-001
+  title: Final acceptance and implementation-readiness review
+  milestone: M15
+  owner: tech-lead
+  priority: critical
+  status: pending
+  depends_on:
+  - OPS-001
+  - PERF-002
+  - SCALE-001
+  - LEG-004
+  specification: implementation/ACCEPTANCE_CRITERIA.md
+  task_document: implementation/tasks/ACC-001.md
+  decisions:
+  - ADR-021
+  - ADR-022
+  acceptance:
+  - All milestone exit criteria and acceptance gates met with evidence
+  - No critical risks unowned; unresolved questions explicitly accepted or deferred
+  - Owner sign-off recorded and implementation status updated
+  review:
+  - architecture
+  - reliability
+  - security
+  parallel_group: acceptance
+  kind: implementation
+  objective: Close the implementation goal with objective evidence.
+  initial_status: pending
+  complexity: M
+  parallelizable: true
+  non_goals: []
+  risks: []
