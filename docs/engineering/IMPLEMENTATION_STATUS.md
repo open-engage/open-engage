@@ -1,6 +1,6 @@
 # Implementation status and quality gates
 
-Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `4f8cbc9`,
+Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `5693c8d`,
 baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
@@ -9,9 +9,9 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 23 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository), `DUR-001` (durable runtime outbox/tasks/leases/fencing, migration 0017), `FMT-002` (Parquet block writer/reader with Zstd, stats, projection/streaming), `BASE-002` (parity corpus v4 and differential oracle harness, 367 cases), `SRCH-001` (transactional entity search indexes, migration 0018), `DUR-002` (gap-free checkpoint protocols, migration 0019), `EXP-008` (backup/PITR/restore drill baseline, provisional 3-run synthetic disposable PG18), `ING-001` (unified chunked ingestion behind endpoint flag), `FMT-003` (block manifest schema and crash-safe visibility, migration 0020), `FMT-004` (promoted property columns and reader schema evolution, migration 0021), `EXP-003` (whole-block vs per-column chunks, quiet-host run satisfies §4; owner OQ-06 decision pending), `EXP-004` (row-log vs block WAL/storage/compaction, 435/435 checks, 2× headroom sufficient, variance waiver disclosed; OQ-05 owner decision pending), `STO-002` (block store repository audit/regression tests + large-block bounded-memory benchmark; no production/migration change; residual whole-block memory risk escalated) |
-| In review | 0 | None in graph (only `pending`/`completed`); `DUR-004` second fix re-review pending |
-| Pending | 57 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 24 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository), `DUR-001` (durable runtime outbox/tasks/leases/fencing, migration 0017), `FMT-002` (Parquet block writer/reader with Zstd, stats, projection/streaming), `BASE-002` (parity corpus v4 and differential oracle harness, 367 cases), `SRCH-001` (transactional entity search indexes, migration 0018), `DUR-002` (gap-free checkpoint protocols, migration 0019), `EXP-008` (backup/PITR/restore drill baseline, provisional 3-run synthetic disposable PG18), `ING-001` (unified chunked ingestion behind endpoint flag), `FMT-003` (block manifest schema and crash-safe visibility, migration 0020), `FMT-004` (promoted property columns and reader schema evolution, migration 0021), `EXP-003` (whole-block vs per-column chunks, quiet-host run satisfies §4; owner OQ-06 decision pending), `EXP-004` (row-log vs block WAL/storage/compaction, 435/435 checks, 2× headroom sufficient, variance waiver disclosed; OQ-05 owner decision pending), `STO-002` (block store repository audit/regression tests + large-block bounded-memory benchmark; no production/migration change; residual whole-block memory risk escalated), `DUR-004` (journey signals/waiters/timers on durable ops tasks/outbox, flag-default legacy with drain rollback; no migration; 22 durable_journeys tests; pre-existing journey_recovery failure recorded) |
+| In review | 0 | None in graph (only `pending`/`completed`); `DUR-004` independently approved after two review/fix iterations |
+| Pending | 56 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | Gated tasks have unmet `depends_on` only |
 
@@ -54,9 +54,17 @@ and `MAX_BLOCK_BYTES` guard tests plus a 1/16/64/128 MiB PostgreSQL 18 large-blo
 `benchmarks/results/STO-002/20261231T203519Z/` hashes 13/13; residual whole-block `load_block`
 and pool-buffer retention memory cost is disclosed and escalated to STO-004/resource-management
 follow-up; no production code or migration change; migration head remains 21; `STO-003` and
-`STO-004` unblocked). In-flight work: `DUR-004` second fix re-review pending. Ready tasks now
-include `STO-003`, `STO-004`, `DUR-005`, `RES-001`, `ID-001`, `SEG-001`, `WF-001`, `INT-001`
-and `LIFE-004`; `EXP-005` and `EXP-006` remain open experiments (`SRCH-002` and `SEG-003` gated
+`STO-004` unblocked). `DUR-004` integrated at `d6179c4`/`ff110f4`/`5693c8d` and independently
+approved after two review/fix iterations (journey signals/waiters/timers on DUR-001 durable
+`ops.tasks`/`ops.outbox` with lease fencing, legacy-default flag and drain rollback; no
+migration, head remains 21; 22 `durable_journeys` tests and goal-branch engine/storage/app/
+testkit/migrator suites, clippy, SQL-boundary and dependency checks pass; batch settlement,
+deadline-preserving retries, dead-task non-resurrection, skip-locked dead-legacy reclaim,
+stale-lease fencing and error sanitization fixed in review). The pre-existing unrelated
+`journey_recovery` failure was reproduced unchanged on the integrated goal head and is
+recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-003`, `STO-004`, `ING-002`,
+`ING-003`, `ING-004`, `DUR-003`, `DUR-005`, `RES-001`, `ID-001`, `SEG-001`, `WF-001` and
+`INT-001`; `EXP-005` and `EXP-006` remain open experiments (`SRCH-002` and `SEG-003` gated
 accordingly).
 
 ## Completed tasks and evidence
@@ -286,6 +294,19 @@ accordingly).
   STO-004/resource-management follow-up and is not waived. Integrated at `39e404d`/`4f8cbc9`.
   `STO-003`/`STO-004` unblocked; goal-branch verification passed `block_manifest` 7/7,
   benchmark unit tests 4/4, SQL-boundary 0/0 and dependency checks.
+- **DUR-004** — Consumer adapter: journey signals, waiters and timers. Evidence:
+  [`evidence/DUR-004.md`](evidence/DUR-004.md). Journey signals, event/time waiters and timers
+  run on DUR-001 durable `ops.tasks`/`ops.outbox` with `TaskQueue` lease fencing; one-sided
+  legacy/durable claims, bounded bridge/drain/reclaim batches, deadline-preserving retries,
+  dead-task non-resurrection, skip-locked dead-legacy sweeps, stale-lease `rows_affected`
+  fencing and consistent error sanitization. `OPENENGAGE_JOURNEY_RUNTIME_ENABLED` defaults to
+  legacy; drain restores legacy rows for rollback. No migration (head remains 21). Independent
+  review approved after two review/fix iterations; goal-branch verification passed 22
+  `durable_journeys` tests, engine lib 128, storage lib 16, app lib 63, `role_flags` 14,
+  `runtime` 9, `audience_lifecycle` 11, `durable_runtime` 10, `parity_db` 1, `workflows` 9,
+  testkit 13, migrators 39, clippy, SQL-boundary 0/0 and dependency checks. Integrated at
+  `d6179c4`/`ff110f4`/`5693c8d`. The pre-existing `journey_recovery` scheduled-fanout failure
+  remains (reproduced on goal head, not caused or fixed here).
 
 ## Quality gate results
 
@@ -295,7 +316,7 @@ accordingly).
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007`, `STO-001`, `DUR-001`, `FMT-002`, `BASE-002`, `SRCH-001`, `DUR-002`, `EXP-008`, `ING-001`, `FMT-003`, `FMT-004`, `EXP-003`, `EXP-004` and `STO-002` complete; `DUR-004` second fix re-review pending |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007`, `STO-001`, `DUR-001`, `FMT-002`, `BASE-002`, `SRCH-001`, `DUR-002`, `EXP-008`, `ING-001`, `FMT-003`, `FMT-004`, `EXP-003`, `EXP-004`, `STO-002` and `DUR-004` complete; remaining ready tasks queued |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
 | Experiments EXP-001…008 | **PARTIAL** | EXP-001 (Python harness, Rust gate open), EXP-002, EXP-007 and EXP-008 measured (EXP-008 provisional 3-run baseline); EXP-003 and EXP-004 integrated (EXP-003 recommends per-column chunks pending OQ-06; EXP-004 measured WAL/storage/compaction headroom and row-log WAL variance waiver; OQ-05 owner default decision pending); EXP-005/EXP-006 pending; gated defaults stay provisional |
@@ -320,18 +341,22 @@ accordingly).
    process heap 984.82 MiB / RSS 2244.11 MiB across runs); the 256 MiB cap bounds a single block
    but long-lived concurrent reads need explicit pool/streaming follow-up in `STO-004`/
    resource-management. Not a blocker for STO-002's transactional/checksum/benchmark criteria.
-5. **Migration/parity:** existing dashboard/product paths are still on legacy architecture
+5. **Pre-existing journey recovery failure:** `open-engage-engine` `journey_recovery`
+   `scheduled_fanout_preserves_snapshot_and_dedupes_replayed_occurrence` fails at
+   `crates/engine/tests/journey_recovery.rs:196` (`usr_c` extra vs `usr_a`/`usr_b`); reproduced
+   unchanged on the integrated DUR-004 goal head `5693c8d`. It is not caused or fixed by
+   DUR-004 and remains a recorded gap, not waived.
+6. **Migration/parity:** existing dashboard/product paths are still on legacy architecture
    until their migration tasks complete.
 
 ## Resume instructions
 
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
-   Ready tasks include `STO-003`, `STO-004`, `DUR-005`, `RES-001`, `ID-001`, `SEG-001`,
-   `WF-001`, `INT-001` and `LIFE-004`; `DUR-004` second fix re-review is pending.
-3. Integrate `DUR-004` as review clears, dispatch `STO-003`, `STO-004`, `DUR-005`, `RES-001`,
-   `ID-001`, `SEG-001`, `WF-001`, `INT-001`, `LIFE-004` and the remaining ready tasks with
-   capacity/disk limits, and update evidence files and this status after each completed task.
+   Ready tasks include `EXP-005`, `EXP-006`, `STO-003`, `STO-004`, `ING-002`, `ING-003`,
+   `ING-004`, `DUR-003`, `DUR-005`, `RES-001`, `ID-001`, `SEG-001`, `WF-001` and `INT-001`.
+3. Dispatch ready tasks with capacity/disk limits (run `EXP-005` and `EXP-006` sequentially on
+   a quiet host), and update evidence files and this status after each completed task.
 
 ## Stop condition
 
