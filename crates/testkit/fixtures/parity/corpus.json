@@ -1,5 +1,5 @@
 {
-  "corpus_version": 3,
+  "corpus_version": 4,
   "frozen_at": "2026-12-31",
   "cases": [
     {
@@ -14259,6 +14259,205 @@
         "member_reorder": true,
         "pending_dirty_after": 0
       }
+    },
+    {
+      "id": "analytics.scenario.overview_top_journey_ties",
+      "input": {
+        "kind": "analytics.scenario",
+        "scenario": "overview_top_journey_ties"
+      },
+      "expected": {
+        "range": "7d",
+        "start": "2024-06-08T12:00:00Z",
+        "end": "2024-06-15T12:00:00Z",
+        "top_journeys": [
+          {
+            "journey_id": "0190a5c0-0000-7000-8000-00000000a006",
+            "name": "Parity tie journey 6",
+            "version": 1,
+            "status": "active",
+            "entered": 3,
+            "converted": 1,
+            "conversion_rate": 0.333333
+          },
+          {
+            "journey_id": "0190a5c0-0000-7000-8000-00000000a001",
+            "name": "Parity tie journey 1",
+            "version": 1,
+            "status": "active",
+            "entered": 2,
+            "converted": 1,
+            "conversion_rate": 0.5
+          },
+          {
+            "journey_id": "0190a5c0-0000-7000-8000-00000000a002",
+            "name": "Parity tie journey 2",
+            "version": 1,
+            "status": "active",
+            "entered": 2,
+            "converted": 0,
+            "conversion_rate": 0.0
+          },
+          {
+            "journey_id": "0190a5c0-0000-7000-8000-00000000a003",
+            "name": "Parity tie journey 3",
+            "version": 1,
+            "status": "active",
+            "entered": 2,
+            "converted": 0,
+            "conversion_rate": 0.0
+          },
+          {
+            "journey_id": "0190a5c0-0000-7000-8000-00000000a004",
+            "name": "Parity tie journey 4",
+            "version": 1,
+            "status": "active",
+            "entered": 2,
+            "converted": 0,
+            "conversion_rate": 0.0
+          }
+        ],
+        "journeys_unavailable": false,
+        "conversions_current": 2,
+        "entered_current": 13,
+        "conversion_rate": 0.153846
+      }
+    },
+    {
+      "id": "analytics.scenario.overview_late_receipt",
+      "input": {
+        "kind": "analytics.scenario",
+        "scenario": "overview_late_receipt"
+      },
+      "expected": {
+        "range": "1h",
+        "start": "2024-02-02T11:00:00Z",
+        "end": "2024-02-02T12:00:00Z",
+        "series_delivered": [
+          0,
+          0,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "series_delivered_total": 2,
+        "messages_sent": 2,
+        "previous_messages_sent": 1,
+        "email": {
+          "sent": 2,
+          "delivered": 1,
+          "failed": 0
+        }
+      }
+    },
+    {
+      "id": "analytics.scenario.event_volume_late_rollup",
+      "input": {
+        "kind": "analytics.scenario",
+        "scenario": "event_volume_late_rollup"
+      },
+      "expected": {
+        "late_insert_bucket": {
+          "offset_hours": 0,
+          "http": 1,
+          "batch": 1,
+          "sdk": 0,
+          "imported": 0
+        },
+        "window": [
+          {
+            "offset_hours": 0,
+            "http": 1,
+            "batch": 0,
+            "sdk": 0,
+            "imported": 0
+          },
+          {
+            "offset_hours": 1,
+            "http": 1,
+            "batch": 1,
+            "sdk": 0,
+            "imported": 0
+          },
+          {
+            "offset_hours": 2,
+            "http": 0,
+            "batch": 0,
+            "sdk": 1,
+            "imported": 0
+          }
+        ],
+        "duplicate_event_rows": 1
+      }
+    },
+    {
+      "id": "api.http.segment_members_static",
+      "input": {
+        "kind": "api.http",
+        "scenario": "segment_members_static"
+      },
+      "expected": {
+        "status": 200,
+        "data": [
+          {
+            "segment_id": "<uuid>",
+            "user_id": "usr_http_target",
+            "rule_version": 1,
+            "source": "static_import",
+            "matched_at": "<timestamp>",
+            "evaluated_at": "<timestamp>"
+          },
+          {
+            "segment_id": "<uuid>",
+            "user_id": "usr_http_batch",
+            "rule_version": 1,
+            "source": "static_import",
+            "matched_at": "<timestamp>",
+            "evaluated_at": "<timestamp>"
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "id": "api.http.destinations_list",
+      "input": {
+        "kind": "api.http",
+        "scenario": "destinations_list"
+      },
+      "expected": {
+        "status": 200,
+        "data": [
+          {
+            "destination_id": "<uuid>",
+            "name": "HTTP parity webhook",
+            "type": "webhook",
+            "status": "active",
+            "endpoint_url": "https://hooks.example.invalid/openengage",
+            "event_types": [
+              "message.delivered",
+              "profile.deleted"
+            ],
+            "concurrency_limit": 5,
+            "timeout_ms": 5000,
+            "max_attempts": 3,
+            "signing_secret_prefix": "whsec_http",
+            "signing_secret_rotated_at": null,
+            "last_tested_at": null,
+            "last_test_status": null,
+            "created_at": "<timestamp>",
+            "updated_at": "<timestamp>"
+          }
+        ],
+        "next_cursor": null
+      }
     }
   ],
   "coverage": {
@@ -14269,7 +14468,10 @@
       "analytics.pure.dense_buckets.zero_fill_and_filter",
       "analytics.pure.parse_hour_range.default_and_valid",
       "analytics.pure.parse_hour_range.invalid",
-      "analytics.scenario.hourly_rollup_gaps_boundary"
+      "analytics.scenario.event_volume_late_rollup",
+      "analytics.scenario.hourly_rollup_gaps_boundary",
+      "analytics.scenario.overview_late_receipt",
+      "analytics.scenario.overview_top_journey_ties"
     ],
     "api": [
       "api.http.analytics_event_volume",
@@ -14278,12 +14480,14 @@
       "api.http.channel_providers",
       "api.http.channels_summary",
       "api.http.connectors_catalog",
+      "api.http.destinations_list",
       "api.http.imports_presets",
       "api.http.insufficient_scope",
       "api.http.journeys_list",
       "api.http.limits",
       "api.http.missing_credentials",
       "api.http.privacy_erasure",
+      "api.http.segment_members_static",
       "api.http.segments_list",
       "api.http.templates_list",
       "api.http.usage"
@@ -14654,6 +14858,8 @@
       "import.pure.preview.ndjson_track"
     ],
     "late": [
+      "analytics.scenario.event_volume_late_rollup",
+      "analytics.scenario.overview_late_receipt",
       "late.scenario.window_reorder_duplicates",
       "rule.events.late.accepted_within_retention",
       "rule.events.late.accepted_without_timestamp",
@@ -14669,7 +14875,10 @@
       "analytics.pure.dense_buckets.zero_fill_and_filter",
       "analytics.pure.parse_hour_range.default_and_valid",
       "analytics.pure.parse_hour_range.invalid",
+      "analytics.scenario.event_volume_late_rollup",
       "analytics.scenario.hourly_rollup_gaps_boundary",
+      "analytics.scenario.overview_late_receipt",
+      "analytics.scenario.overview_top_journey_ties",
       "api.http.analytics_event_volume",
       "api.http.usage"
     ],
@@ -14899,6 +15108,7 @@
       "static.segment.creation_modes"
     ],
     "feature.F4": [
+      "api.http.segment_members_static",
       "snapshots.scenario.capture_and_frozen",
       "snapshots.scenario.segment_copy_and_errors",
       "static.csv.basic",
@@ -14916,6 +15126,7 @@
       "static.segment.creation_modes"
     ],
     "feature.F5": [
+      "analytics.scenario.overview_top_journey_ties",
       "api.http.journeys_list",
       "journeys.pure.ab_variant.0.0",
       "journeys.pure.ab_variant.0.1",
@@ -14944,6 +15155,7 @@
       "journeys.validate.references_and_taxonomy"
     ],
     "feature.F6": [
+      "analytics.scenario.overview_late_receipt",
       "api.http.channel_providers",
       "api.http.channels_summary",
       "consent.scenario.effective_and_history",
@@ -15043,6 +15255,7 @@
       "delivery.template.validate_unknown_tag"
     ],
     "feature.F8": [
+      "api.http.destinations_list",
       "connector.pure.backoff.attempts_no_jitter",
       "connector.pure.backoff.jitter_clamped",
       "connector.pure.webhook_sign_verify.signature_and_window",
@@ -15123,6 +15336,7 @@
       "erasure.scenario.request_canary_and_errors"
     ],
     "feature.F13": [
+      "analytics.scenario.event_volume_late_rollup",
       "analytics.scenario.hourly_rollup_gaps_boundary",
       "api.http.limits",
       "api.http.usage"
@@ -15149,12 +15363,14 @@
       "api.http.channel_providers",
       "api.http.channels_summary",
       "api.http.connectors_catalog",
+      "api.http.destinations_list",
       "api.http.imports_presets",
       "api.http.insufficient_scope",
       "api.http.journeys_list",
       "api.http.limits",
       "api.http.missing_credentials",
       "api.http.privacy_erasure",
+      "api.http.segment_members_static",
       "api.http.segments_list",
       "api.http.templates_list",
       "api.http.usage"

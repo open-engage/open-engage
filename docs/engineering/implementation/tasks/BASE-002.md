@@ -3,7 +3,7 @@
 - **Milestone:** M00
 - **Priority:** critical
 - **Owner role:** qa-engineer
-- **Status:** done (evidence: `docs/engineering/evidence/BASE-002.md`)
+- **Status:** in-review (evidence: `docs/engineering/evidence/BASE-002.md`)
 - **Dependencies:** BASE-001
 - **Referenced ADRs:** ADR-022
 - **Referenced specifications:** `docs/engineering/implementation/TEST_STRATEGY.md`
@@ -95,5 +95,5 @@ None.
 
 ## Evidence / references
 - `docs/engineering/implementation/TEST_STRATEGY.md`, `TASK_GRAPH.yaml` BASE-002, `SYSTEM_INVARIANTS.md`, ADR-022.
-- Current repository state verified at HEAD `4606307`; all quantitative claims/decisions remain recommendations for owner approval.
-- Implementation evidence: `docs/engineering/evidence/BASE-002.md` (revised v3 362-case frozen corpus with SHA-256 pin, 307 engine + 6 app analytics + 34 DB-backed + 15 real HTTP parity cases, router-derived 126-endpoint wire coverage, scheduled-signal `user_id` fix, and scoped test results).
+- Branch `desxz/base-002-parity` base `3ea4605`; ancestry `3ea4605 -> f5996bb -> 376f2b4 -> 486e133` plus this review-fix commit. `git merge-base HEAD origin/main` is `4606307`, an ancestor of `3ea4605`. All quantitative claims/decisions remain recommendations for owner approval.
+- Implementation evidence: `docs/engineering/evidence/BASE-002.md` (revised v4 367-case frozen corpus with SHA-256 pin `3d57915966d1faca38743456f73dca91766c1695a2c8b10787daa6f693f022ee`, 307 engine + 6 app analytics + 37 DB-backed + 17 real HTTP parity cases, router-derived 126-endpoint wire coverage, scheduled-signal `user_id` fix, and scoped verification results; 17 of 126 routes are live HTTP-goldened and dashboard coverage is storage-projection only with no page-props goldens).

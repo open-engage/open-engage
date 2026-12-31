@@ -166,7 +166,7 @@ async fn spawn_server(db: &TestDb) -> TestResult<ServerProc> {
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("server did not become ready")))
 }
 
-async fn seed(db: &TestDb) -> TestResult {
+async fn seed(db: &TestDb) -> TestResult<Uuid> {
     sqlx::query(
         "INSERT INTO identity.profiles (user_id, attributes) VALUES \
          ('usr_http_target', '{\"plan\":\"pro\"}'::jsonb), \
@@ -249,6 +249,32 @@ async fn seed(db: &TestDb) -> TestResult {
         Some("from@example.invalid"),
         Some("Parity"),
         None,
+        "parity-http",
+    )
+    .await?;
+    Ok(seg.segment_id)
+}
+
+async fn seed_destination(db: &TestDb) -> TestResult {
+    let (ciphertext, nonce) = open_engage_engine::delivery::encrypt_secret(
+        &[8u8; 32],
+        "whsec_http_parity_0123456789abcdef",
+    )
+    .context("encrypting HTTP parity destination secret")?;
+    let mut conn = db.pool.acquire().await?;
+    open_engage_storage::delivery::insert_destination(
+        &mut conn,
+        "HTTP parity webhook",
+        "https://hooks.example.invalid/openengage",
+        &[
+            "message.delivered".to_string(),
+            "profile.deleted".to_string(),
+        ],
+        &ciphertext,
+        &nonce,
+        5,
+        5000,
+        3,
         "parity-http",
     )
     .await?;
@@ -409,15 +435,77 @@ fn project_segments(status: u16, body: &Value) -> Value {
                             }
                         }
                         if let Some(Value::Object(run)) = obj.get_mut("last_run") {
-                            for key in ["run_id"] {
-                                if let Some(value) = run.get(key) {
-                                    run.insert(key.to_string(), id_shape(value));
-                                }
+                            let run_id = run.get("run_id").map(id_shape);
+                            if let Some(run_id) = run_id {
+                                run.insert("run_id".to_string(), run_id);
                             }
                             for key in ["started_at", "completed_at"] {
                                 if let Some(value) = run.get(key) {
                                     run.insert(key.to_string(), ts_shape(value));
                                 }
+                            }
+                        }
+                    }
+                    out
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "status": status,
+        "data": rows,
+        "next_cursor": cursor_shape(&body["next_cursor"]),
+    })
+}
+
+fn project_segment_members(status: u16, body: &Value) -> Value {
+    let rows = body["data"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    let mut out = row.clone();
+                    if let Some(obj) = out.as_object_mut() {
+                        if let Some(value) = obj.get("segment_id") {
+                            obj.insert("segment_id".to_string(), id_shape(value));
+                        }
+                        for key in ["matched_at", "evaluated_at"] {
+                            if let Some(value) = obj.get(key) {
+                                obj.insert(key.to_string(), ts_shape(value));
+                            }
+                        }
+                    }
+                    out
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "status": status,
+        "data": rows,
+        "next_cursor": cursor_shape(&body["next_cursor"]),
+    })
+}
+
+fn project_destinations(status: u16, body: &Value) -> Value {
+    let rows = body["data"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    let mut out = row.clone();
+                    if let Some(obj) = out.as_object_mut() {
+                        if let Some(value) = obj.get("destination_id") {
+                            obj.insert("destination_id".to_string(), id_shape(value));
+                        }
+                        for key in [
+                            "signing_secret_rotated_at",
+                            "last_tested_at",
+                            "created_at",
+                            "updated_at",
+                        ] {
+                            if let Some(value) = obj.get(key) {
+                                obj.insert(key.to_string(), ts_shape(value));
                             }
                         }
                     }
@@ -677,6 +765,7 @@ async fn capture(
     read_key: &str,
     erase_key: &str,
     ingest_key: &str,
+    segment_id: Uuid,
 ) -> TestResult<BTreeMap<String, Value>> {
     let mut out = BTreeMap::new();
     let url = |path: &str| format!("{origin}{path}");
@@ -729,6 +818,20 @@ async fn capture(
     out.insert(
         "api.http.segments_list".to_string(),
         project_segments(status, &body),
+    );
+
+    let (status, body) = request(
+        client,
+        reqwest::Method::GET,
+        url(&format!("/v1/segments/{segment_id}/members")),
+        Some(read_key),
+        None,
+        &[],
+    )
+    .await?;
+    out.insert(
+        "api.http.segment_members_static".to_string(),
+        project_segment_members(status, &body),
     );
 
     let (status, body) = request(
@@ -932,7 +1035,7 @@ async fn api_http_corpus_cases_execute_against_real_server() -> TestResult {
                 .success(),
             "migration failed"
         );
-        seed(&db).await?;
+        let segment_id = seed(&db).await?;
         let owner = accounts::create_user(
             &db.pool,
             "owner@example.invalid",
@@ -971,14 +1074,31 @@ async fn api_http_corpus_cases_execute_against_real_server() -> TestResult {
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()?;
-            let captured = capture(
+            let mut captured = capture(
                 &client,
                 &server.base_url,
                 &read_key.raw_key,
                 &erase_key.raw_key,
                 &ingest_key.raw_key,
+                segment_id,
             )
             .await?;
+            // Insert the destination after the other captures so existing
+            // channel-summary goldens stay on their original seeded state.
+            seed_destination(&db).await?;
+            let (status, body) = request(
+                &client,
+                reqwest::Method::GET,
+                format!("{}/v1/destinations", server.base_url),
+                Some(&read_key.raw_key),
+                None,
+                &[],
+            )
+            .await?;
+            captured.insert(
+                "api.http.destinations_list".to_string(),
+                project_destinations(status, &body),
+            );
 
             let dump_dir = std::env::var_os("OPENENGAGE_PARITY_DUMP_DIR");
             let all_cases: Vec<ParityCase> = if dump_dir.is_some() {

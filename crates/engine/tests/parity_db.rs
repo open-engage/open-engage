@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use open_engage_contracts::Config;
 use open_engage_engine::delivery::{
     apply_ses_event, apply_twilio_event, SesEventInput, TwilioEventInput,
@@ -18,6 +18,7 @@ use open_engage_engine::ingestion::{ingest_single, CallType};
 use open_engage_engine::journeys::{self, validate_journey};
 use open_engage_engine::security;
 use open_engage_engine::segments;
+use open_engage_storage::dashboard::{self, OverviewRange};
 use open_engage_storage::segments as seg_store;
 use open_engage_testkit::parity::{frozen_corpus, DifferentialOracle, ParityCase};
 use open_engage_testkit::TestDb;
@@ -1346,6 +1347,253 @@ async fn collect_actuals(
                 "wider": project(&wider),
                 "duplicate_event_rows": dup_rows,
                 "duplicate_did_not_double_count": dup_bucket_http == 1,
+            }),
+        );
+    }
+
+    // ---------------- analytics: overview top journey tie ordering
+    {
+        let now = DateTime::parse_from_rfc3339("2024-06-15T12:00:00Z")?.with_timezone(&Utc);
+        let start = now - Duration::days(7);
+        let mut ids = Vec::new();
+        for i in 1..=6 {
+            ids.push(Uuid::parse_str(&format!(
+                "0190a5c0-0000-7000-8000-00000000a00{i}"
+            ))?);
+        }
+        for (idx, journey_id) in ids.iter().enumerate() {
+            let name = format!("Parity tie journey {}", idx + 1);
+            sqlx::query(
+                "INSERT INTO journeys.journey_defs (journey_id, name, status) \
+                 VALUES ($1, $2, 'draft')",
+            )
+            .bind(journey_id)
+            .bind(&name)
+            .execute(&db.pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO journeys.journey_revisions \
+                 (journey_id, version, definition, status) \
+                 VALUES ($1, 1, '{}'::jsonb, 'active')",
+            )
+            .bind(journey_id)
+            .execute(&db.pool)
+            .await?;
+            sqlx::query(
+                "UPDATE journeys.journey_defs SET active_version=1, status='active' \
+                 WHERE journey_id=$1",
+            )
+            .bind(journey_id)
+            .execute(&db.pool)
+            .await?;
+        }
+        let mut run_seq: i64 = 0;
+        for (idx, journey_id) in ids.iter().enumerate() {
+            let runs: i64 = if idx == 5 { 3 } else { 2 };
+            for run_idx in 0..runs {
+                run_seq += 1;
+                let user_id = format!("usr_top_tie_{run_seq}");
+                let started_at = start + Duration::minutes(run_seq * 10);
+                let run_id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO journeys.journey_runs \
+                     (journey_id, journey_version, user_id, status, started_at, ended_at) \
+                     VALUES ($1, 1, $2, 'completed', $3, $3 + interval '1 hour') \
+                     RETURNING run_id",
+                )
+                .bind(journey_id)
+                .bind(&user_id)
+                .bind(started_at)
+                .fetch_one(&db.pool)
+                .await?;
+                if (idx == 0 && run_idx == 0) || (idx == 5 && run_idx == 0) {
+                    sqlx::query(
+                        "INSERT INTO journeys.journey_goals \
+                         (run_id, journey_id, user_id, goal_key, occurred_at, recorded_at) \
+                         VALUES ($1, $2, $3, 'purchase', $4, $4)",
+                    )
+                    .bind(run_id)
+                    .bind(journey_id)
+                    .bind(&user_id)
+                    .bind(now - Duration::minutes(1))
+                    .execute(&db.pool)
+                    .await?;
+                }
+            }
+        }
+        let metrics = dashboard::overview_metrics(&db.pool, OverviewRange::Week, now).await?;
+        let round6 = |value: Option<f64>| value.map(|v| (v * 1_000_000.0).round() / 1_000_000.0);
+        let top: Vec<Value> = metrics
+            .top_journeys
+            .iter()
+            .map(|j| {
+                json!({
+                    "journey_id": j.journey_id.to_string(),
+                    "name": j.name,
+                    "version": j.version,
+                    "status": j.status,
+                    "entered": j.entered,
+                    "converted": j.converted,
+                    "conversion_rate": round6(j.conversion_rate),
+                })
+            })
+            .collect();
+        out.insert(
+            "analytics.scenario.overview_top_journey_ties".to_string(),
+            json!({
+                "range": metrics.range.as_str(),
+                "start": metrics.start.to_rfc3339_opts(SecondsFormat::Secs, true),
+                "end": metrics.end.to_rfc3339_opts(SecondsFormat::Secs, true),
+                "top_journeys": top,
+                "journeys_unavailable": metrics.journeys_unavailable,
+                "conversions_current": metrics.conversions_current,
+                "entered_current": metrics.entered_current,
+                "conversion_rate": round6(metrics.conversion_rate()),
+            }),
+        );
+    }
+
+    // ---------------- analytics: overview late receipt vs cohort rates
+    {
+        let now = DateTime::parse_from_rfc3339("2024-02-02T12:00:00Z")?.with_timezone(&Utc);
+        let start = now - Duration::hours(1);
+        for (suffix, created_at, delivered_at) in [
+            (
+                "a1",
+                start + Duration::minutes(5),
+                start + Duration::minutes(10),
+            ),
+            ("c1", start + Duration::minutes(15), now),
+            (
+                "b1",
+                start - Duration::minutes(50),
+                start + Duration::minutes(15),
+            ),
+        ] {
+            let message_id = format!("{suffix:0>64}");
+            sqlx::query(
+                "INSERT INTO delivery.send_ledger \
+                 (message_id, user_id, channel, origin, idempotency_key, provider, status, \
+                  attempts, created_at, updated_at, delivered_at) \
+                 VALUES ($1, 'usr_late_receipt', 'email', 'api', $2, 'ses', 'delivered', 1, $3, $3, $4)",
+            )
+            .bind(&message_id)
+            .bind(format!("api:{message_id}"))
+            .bind(created_at)
+            .bind(delivered_at)
+            .execute(&db.pool)
+            .await?;
+        }
+        let metrics = dashboard::overview_metrics(&db.pool, OverviewRange::Hour, now).await?;
+        let delivered: Vec<i64> = metrics.series.iter().map(|b| b.delivered).collect();
+        let email = metrics
+            .channels
+            .iter()
+            .find(|c| c.channel == "email")
+            .ok_or("email channel metric missing")?;
+        out.insert(
+            "analytics.scenario.overview_late_receipt".to_string(),
+            json!({
+                "range": metrics.range.as_str(),
+                "start": metrics.start.to_rfc3339_opts(SecondsFormat::Secs, true),
+                "end": metrics.end.to_rfc3339_opts(SecondsFormat::Secs, true),
+                "series_delivered": delivered,
+                "series_delivered_total": delivered.iter().sum::<i64>(),
+                "messages_sent": metrics.messages_sent,
+                "previous_messages_sent": metrics.previous_messages_sent,
+                "email": {
+                    "sent": email.sent,
+                    "delivered": email.delivered,
+                    "failed": email.failed,
+                },
+            }),
+        );
+    }
+
+    // ---------------- analytics: late event insert and partition-moving update rollup
+    {
+        let base: i64 = 1_704_326_400; // 2024-01-04T00:00:00Z
+        let e1 = Uuid::parse_str("0190a5c0-0000-7000-8000-00000000c001")?;
+        let e2 = Uuid::parse_str("0190a5c0-0000-7000-8000-00000000c002")?;
+        let e3 = Uuid::parse_str("0190a5c0-0000-7000-8000-00000000c003")?;
+        let e4 = Uuid::parse_str("0190a5c0-0000-7000-8000-00000000c004")?;
+        for (offset, event_id, source) in [
+            (10i64, e1, "http"),
+            (2 * 3600 + 30, e2, "sdk"),
+            (20, e3, "batch"),
+        ] {
+            sqlx::query(
+                "INSERT INTO events.events (occurred_at, event_id, user_id, type, source) \
+                 VALUES (to_timestamp($1), $2, 'usr_late_rollup', 'analytics_late_parity', $3)",
+            )
+            .bind((base + offset) as f64)
+            .bind(event_id)
+            .bind(source)
+            .execute(&db.pool)
+            .await?;
+        }
+        let late_view = open_engage_storage::analytics::event_volume_hourly(
+            &db.pool,
+            base,
+            base + 3 * 3600,
+            2000,
+        )
+        .await?;
+        let project = |buckets: &[open_engage_storage::analytics::VolumeBucket]| {
+            buckets
+                .iter()
+                .map(|b| {
+                    json!({
+                        "offset_hours": (b.bucket - base) / 3600,
+                        "http": b.http,
+                        "batch": b.batch,
+                        "sdk": b.sdk,
+                        "imported": b.imported,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let late_insert_bucket = project(&late_view)
+            .into_iter()
+            .next()
+            .ok_or("late rollup bucket missing")?;
+        for _ in 0..2 {
+            sqlx::query(
+                "INSERT INTO events.events (occurred_at, event_id, user_id, type, source) \
+                 VALUES (to_timestamp($1), $2, 'usr_late_rollup', 'analytics_late_parity', 'http') \
+                 ON CONFLICT (occurred_at, event_id) DO NOTHING",
+            )
+            .bind((base + 3600 + 15) as f64)
+            .bind(e4)
+            .execute(&db.pool)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE events.events SET occurred_at = to_timestamp($1) \
+             WHERE occurred_at = to_timestamp($2) AND event_id = $3",
+        )
+        .bind((base + 3600 + 1200) as f64)
+        .bind((base + 20) as f64)
+        .bind(e3)
+        .execute(&db.pool)
+        .await?;
+        let window = open_engage_storage::analytics::event_volume_hourly(
+            &db.pool,
+            base,
+            base + 3 * 3600,
+            2000,
+        )
+        .await?;
+        let duplicate_event_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id=$1")
+                .bind(e4)
+                .fetch_one(&db.pool)
+                .await?;
+        out.insert(
+            "analytics.scenario.event_volume_late_rollup".to_string(),
+            json!({
+                "late_insert_bucket": late_insert_bucket,
+                "window": project(&window),
+                "duplicate_event_rows": duplicate_event_rows,
             }),
         );
     }

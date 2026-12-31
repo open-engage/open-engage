@@ -980,29 +980,35 @@ fn eval_replayable(case: &ParityCase) -> Result<Value, String> {
     }
 }
 
-const APP_AND_DB_KINDS: &[&str] = &[
-    "analytics.pure",
-    "analytics.scenario",
-    "api.http",
+const APP_KINDS: &[&str] = &["analytics.pure"];
+const API_KINDS: &[&str] = &["api.http"];
+const DB_KINDS: &[&str] = &[
     "identity.scenario",
+    "consent.scenario",
     "static.import",
     "snapshots.capture",
     "suppression.scenario",
     "erasure.scenario",
     "delivery.provider",
     "delivery.scenario",
+    "analytics.scenario",
+    "late.scenario",
     "journeys.scenario",
     "journeys.validate",
     "journeys.runtime",
-    "late.scenario",
 ];
+
+fn is_db_backed(case: &ParityCase) -> bool {
+    let kind = case.input.get("kind").and_then(Value::as_str).unwrap_or("");
+    let scenario = case.input.get("scenario").and_then(Value::as_str);
+    (DB_KINDS.contains(&kind)
+        && !(kind == "consent.scenario" && scenario == Some("consent_validation")))
+        || (kind == "rule.events" && scenario == Some("dedupe_ingest"))
+}
 
 fn is_engine_replayable(case: &ParityCase) -> bool {
     let kind = case.input.get("kind").and_then(Value::as_str).unwrap_or("");
-    let scenario = case.input.get("scenario").and_then(Value::as_str);
-    !APP_AND_DB_KINDS.contains(&kind)
-        && !(kind == "rule.events" && scenario == Some("dedupe_ingest"))
-        && !(kind == "consent.scenario" && scenario != Some("consent_validation"))
+    !APP_KINDS.contains(&kind) && !API_KINDS.contains(&kind) && !is_db_backed(case)
 }
 
 /// Legacy baseline: the frozen golden itself. The candidate is the live
@@ -1068,22 +1074,25 @@ fn every_corpus_case_is_executable_by_a_parity_suite() {
     let mut engine = 0usize;
     let mut app = 0usize;
     let mut db = 0usize;
+    let mut api = 0usize;
     for case in &corpus.cases {
         let kind = case.input.get("kind").and_then(Value::as_str).unwrap_or("");
-        let scenario = case.input.get("scenario").and_then(Value::as_str);
-        if kind == "analytics.pure" {
+        if APP_KINDS.contains(&kind) {
             app += 1;
-        } else if APP_AND_DB_KINDS.contains(&kind)
-            || (kind == "rule.events" && scenario == Some("dedupe_ingest"))
-            || (kind == "consent.scenario" && scenario != Some("consent_validation"))
-        {
+        } else if API_KINDS.contains(&kind) {
+            api += 1;
+        } else if is_db_backed(case) {
             db += 1;
         } else {
             engine += 1;
         }
     }
-    assert_eq!(engine + app + db, corpus.cases.len());
-    assert!(engine > 0 && app > 0 && db > 0);
+    assert_eq!(engine, 307, "engine parity_corpus case count");
+    assert_eq!(app, 6, "app parity_analytics case count");
+    assert_eq!(db, 37, "DB parity_db case count");
+    assert_eq!(api, 17, "HTTP parity_api case count");
+    assert_eq!(engine + app + db + api, corpus.cases.len());
+    assert_eq!(corpus.cases.len(), 367);
     // Required executable areas must each have real cases.
     for kind in [
         "analytics.pure",

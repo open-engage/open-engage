@@ -96,6 +96,10 @@ impl ParityCorpus {
 }
 
 /// The frozen corpus, structurally validated.
+///
+/// Panics only if the embedded fixture is malformed; parity tests pin its
+/// validity and SHA-256.
+#[allow(clippy::expect_used)]
 pub fn frozen_corpus() -> ParityCorpus {
     let corpus: ParityCorpus =
         serde_json::from_str(FROZEN_CORPUS_JSON).expect("frozen parity corpus must parse");
