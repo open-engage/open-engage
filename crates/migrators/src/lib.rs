@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 19] = [
+static MIGRATIONS: [Migration; 20] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -160,6 +160,12 @@ static MIGRATIONS: [Migration; 19] = [
         version: 19,
         name: "checkpoint_protocol",
         sql: include_str!("../migrations/0019_checkpoint_protocol.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 20,
+        name: "block_manifest",
+        sql: include_str!("../migrations/0020_block_manifest.sql"),
         transactional: true,
     },
 ];

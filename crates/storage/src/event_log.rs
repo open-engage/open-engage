@@ -235,7 +235,7 @@ impl AppendError {
 /// failure, deadlock, lock not available, query canceled, connection exception
 /// class `08`, insufficient resources class `53`, and server shutdown classes
 /// `57P01`/`57P02`/`57P03`.
-fn is_retryable_sqlstate(sqlstate: &str) -> bool {
+pub(crate) fn is_retryable_sqlstate(sqlstate: &str) -> bool {
     matches!(
         sqlstate,
         "40001" | "40P01" | "55P03" | "57014" | "57P01" | "57P02" | "57P03"

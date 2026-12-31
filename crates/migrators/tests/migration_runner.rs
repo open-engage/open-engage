@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 19;
+const HEAD: i64 = 20;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1605,7 +1605,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![18, 19]);
+        assert_eq!(status.applied_now, vec![18, 19, 20]);
 
         for table in [
             "identity.profile_attributes",
@@ -1746,7 +1746,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
             .execute(&pool)
             .await?;
         let rerun = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(rerun.applied_now, vec![18, 19]);
+        assert_eq!(rerun.applied_now, vec![18, 19, 20]);
         let attribute_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_upgrade_search'",
         )
@@ -1855,7 +1855,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![19]);
+        assert_eq!(status.applied_now, vec![19, 20]);
 
         let checkpoint_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -1978,11 +1978,11 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
         )
         .execute(&pool)
         .await?;
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 19")
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 19")
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![19]);
+        assert_eq!(reapplied.applied_now, vec![19, 20]);
         let preserved: (i64, i64) = sqlx::query_as(
             "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 's1'",
         )
@@ -1994,6 +1994,331 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(events, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> TestResult {
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0020 = chain
+            .iter()
+            .position(|migration| migration.version == 20)
+            .ok_or("migration 20 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0020]).await?;
+
+        for table in ["events.event_blocks", "events.block_manifest"] {
+            let present: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+                .bind(table)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(present, None, "{table} must not exist before 0020");
+        }
+
+        let existing_event = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO events.events (occurred_at, event_id, user_id, type) \
+             VALUES (now(), $1, 'usr_fmt003', 'page_viewed')",
+        )
+        .bind(existing_event)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO ops.checkpoints (stream, horizon_xmin, generation) \
+             VALUES ('fmt003-legacy', 7, 3)",
+        )
+        .execute(&pool)
+        .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![20]);
+
+        let block_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_schema = 'events' AND table_name = 'event_blocks' \
+              ORDER BY ordinal_position",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            block_columns,
+            vec![
+                "block_id",
+                "format_version",
+                "writer_version",
+                "schema_fingerprint",
+                "promoted_version",
+                "level",
+                "window_start",
+                "window_end",
+                "row_count",
+                "uncompressed_bytes",
+                "compressed_bytes",
+                "codec",
+                "checksum_sha256",
+                "stats",
+                "generation",
+                "state",
+                "superseded_by",
+                "data",
+                "created_at",
+                "ready_at",
+            ]
+        );
+        let manifest_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_schema = 'events' AND table_name = 'block_manifest' \
+              ORDER BY ordinal_position",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            manifest_columns,
+            vec![
+                "manifest_id",
+                "scope",
+                "epoch",
+                "window_start",
+                "window_end",
+                "visible_blocks",
+                "cutoff",
+                "notes",
+                "created_at",
+            ]
+        );
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes \
+              WHERE schemaname = 'events' \
+                AND tablename IN ('event_blocks', 'block_manifest') \
+              ORDER BY indexname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            indexes,
+            vec![
+                "block_manifest_pkey",
+                "block_manifest_scope_epoch_key",
+                "event_blocks_pkey",
+                "events_block_manifest_visible_blocks",
+                "events_block_manifest_window",
+                "events_event_blocks_ready_window",
+                "events_event_blocks_state_created",
+                "events_event_blocks_superseded_by",
+            ]
+        );
+
+        let self_fk: Vec<(String, String)> = sqlx::query_as(
+            "SELECT conname, pg_get_constraintdef(con.oid) \
+               FROM pg_constraint con \
+              WHERE con.conrelid = 'events.event_blocks'::regclass \
+                AND con.contype = 'f' \
+              ORDER BY conname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(self_fk.len(), 1);
+        assert!(
+            self_fk[0].1.contains("REFERENCES events.event_blocks(block_id)"),
+            "superseded_by must self-reference event_blocks: {self_fk:?}"
+        );
+
+        let comments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_description d \
+               JOIN pg_class c ON c.oid = d.objoid \
+               JOIN pg_namespace n ON n.oid = c.relnamespace \
+              WHERE n.nspname = 'events' \
+                AND c.relname IN ('event_blocks', 'block_manifest') \
+                AND d.objsubid = 0",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(comments, 2, "both block tables must be commented");
+
+        // Pre-existing 0019 data survives the additive migration.
+        let preserved_event: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events.events WHERE event_id = $1 AND user_id = 'usr_fmt003'",
+        )
+        .bind(existing_event)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved_event, 1);
+        let preserved_checkpoint: (i64, i64) = sqlx::query_as(
+            "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 'fmt003-legacy'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved_checkpoint, (7, 3));
+
+        let window_start = sqlx::types::chrono::DateTime::parse_from_rfc3339(
+            "2026-12-31T00:00:00Z",
+        )?
+        .with_timezone(&sqlx::types::chrono::Utc);
+        let window_end = sqlx::types::chrono::DateTime::parse_from_rfc3339(
+            "2026-12-31T01:00:00Z",
+        )?
+        .with_timezone(&sqlx::types::chrono::Utc);
+        let block_id = Uuid::now_v7();
+        let fingerprint = vec![3u8; 32];
+        let checksum = vec![4u8; 32];
+        let inserted: (
+            String,
+            Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
+            i16,
+            i32,
+            i16,
+            String,
+        ) =
+            sqlx::query_as(
+                "INSERT INTO events.event_blocks \
+                    (block_id, writer_version, schema_fingerprint, window_start, window_end, \
+                     row_count, uncompressed_bytes, compressed_bytes, codec, checksum_sha256, data) \
+                 VALUES ($1, '0.1.0', $2, $3, $4, 2, 64, 8, 'parquet', $5, $6) \
+                 RETURNING state, ready_at, format_version, promoted_version, level, stats::text",
+            )
+            .bind(block_id)
+            .bind(&fingerprint)
+            .bind(window_start)
+            .bind(window_end)
+            .bind(&checksum)
+            .bind(b"payloa\0\0".as_slice())
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(inserted.0, "building");
+        assert_eq!(inserted.1, None);
+        assert_eq!(inserted.2, 1);
+        assert_eq!(inserted.3, 0);
+        assert_eq!(inserted.4, 0);
+        assert_eq!(inserted.5, "{}");
+
+        let manifest: (
+            i64,
+            Vec<Uuid>,
+            sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
+            String,
+        ) = sqlx::query_as(
+            "INSERT INTO events.block_manifest \
+                (scope, epoch, window_start, window_end, visible_blocks, cutoff) \
+             VALUES ('dataset', 1, $1, $2, $3, $2) \
+             RETURNING manifest_id, visible_blocks, cutoff, notes::text",
+        )
+        .bind(window_start)
+        .bind(window_end)
+        .bind(vec![block_id])
+        .fetch_one(&pool)
+        .await?;
+        assert!(manifest.0 > 0);
+        assert_eq!(manifest.1, vec![block_id]);
+        assert_eq!(manifest.2, window_end);
+        assert_eq!(manifest.3, "{}");
+
+        // Shape, checksum, size, state and manifest guards are enforced by the schema.
+        let invalid_blocks = [
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, data) \
+             VALUES ('', repeat('a', 32)::bytea, now(), now() + interval '1 hour', \
+                     1, 0, 8, 'parquet', repeat('b', 32)::bytea, '12345678'::bytea)",
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, data) \
+             VALUES ('0.1.0', repeat('a', 31)::bytea, now(), now() + interval '1 hour', \
+                     1, 0, 8, 'parquet', repeat('b', 32)::bytea, '12345678'::bytea)",
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, data) \
+             VALUES ('0.1.0', repeat('a', 32)::bytea, now(), now() + interval '1 hour', \
+                     1, 0, 8, 'parquet', repeat('b', 31)::bytea, '12345678'::bytea)",
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, data) \
+             VALUES ('0.1.0', repeat('a', 32)::bytea, now(), now(), \
+                     1, 0, 8, 'parquet', repeat('b', 32)::bytea, '12345678'::bytea)",
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, data) \
+             VALUES ('0.1.0', repeat('a', 32)::bytea, now(), now() + interval '1 hour', \
+                     0, 0, 8, 'parquet', repeat('b', 32)::bytea, '12345678'::bytea)",
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, data) \
+             VALUES ('0.1.0', repeat('a', 32)::bytea, now(), now() + interval '1 hour', \
+                     1, 0, 268435457, 'parquet', repeat('b', 32)::bytea, ''::bytea)",
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, stats, data) \
+             VALUES ('0.1.0', repeat('a', 32)::bytea, now(), now() + interval '1 hour', \
+                     1, 0, 8, 'parquet', repeat('b', 32)::bytea, '[]'::jsonb, '12345678'::bytea)",
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, state, data) \
+             VALUES ('0.1.0', repeat('a', 32)::bytea, now(), now() + interval '1 hour', \
+                     1, 0, 8, 'parquet', repeat('b', 32)::bytea, 'bogus', '12345678'::bytea)",
+            "INSERT INTO events.event_blocks \
+                (writer_version, schema_fingerprint, window_start, window_end, row_count, \
+                 uncompressed_bytes, compressed_bytes, codec, checksum_sha256, data, superseded_by) \
+             VALUES ('0.1.0', repeat('a', 32)::bytea, now(), now() + interval '1 hour', \
+                     1, 0, 8, 'parquet', repeat('b', 32)::bytea, '12345678'::bytea, \
+                     '00000000-0000-0000-0000-000000000001')",
+        ];
+        for sql in invalid_blocks {
+            let rejected = sqlx::query(sql).execute(&pool).await.is_err();
+            assert!(rejected, "invalid event_blocks row must be rejected: {sql}");
+        }
+        let self_supersede = sqlx::query(
+            "UPDATE events.event_blocks SET superseded_by = block_id WHERE block_id = $1",
+        )
+        .bind(block_id)
+        .execute(&pool)
+        .await;
+        assert!(self_supersede.is_err(), "block cannot supersede itself");
+
+        let invalid_manifests = [
+            "INSERT INTO events.block_manifest \
+                (scope, epoch, window_start, window_end, visible_blocks, cutoff) \
+             VALUES ('', 2, now(), now() + interval '1 hour', '{}', now())",
+            "INSERT INTO events.block_manifest \
+                (scope, epoch, window_start, window_end, visible_blocks, cutoff) \
+             VALUES ('dataset', 0, now(), now() + interval '1 hour', '{}', now())",
+            "INSERT INTO events.block_manifest \
+                (scope, epoch, window_start, window_end, visible_blocks, cutoff) \
+             VALUES ('dataset', 2, now(), now() + interval '1 hour', '{}', now() - interval '1 hour')",
+            "INSERT INTO events.block_manifest \
+                (scope, epoch, window_start, window_end, visible_blocks, cutoff, notes) \
+             VALUES ('dataset', 2, now(), now() + interval '1 hour', '{}', now(), '[]'::jsonb)",
+            "INSERT INTO events.block_manifest \
+                (scope, epoch, window_start, window_end, visible_blocks, cutoff) \
+             VALUES ('dataset', 1, now(), now() + interval '1 hour', '{}', now())",
+            "INSERT INTO events.block_manifest \
+                (scope, epoch, window_start, window_end, visible_blocks, cutoff) \
+             VALUES ('dataset', 2, now(), now() + interval '1 hour', \
+                     array_fill('00000000-0000-0000-0000-000000000000'::uuid, ARRAY[4097]), now())",
+        ];
+        for sql in invalid_manifests {
+            let rejected = sqlx::query(sql).execute(&pool).await.is_err();
+            assert!(rejected, "invalid block_manifest row must be rejected: {sql}");
+        }
+
+        // Re-running 0020 after a ledger-row delete is idempotent and preserves rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 20")
+            .execute(&pool)
+            .await?;
+        let reapplied = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(reapplied.applied_now, vec![20]);
+        let block_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.event_blocks WHERE block_id = $1")
+                .bind(block_id)
+                .fetch_one(&pool)
+                .await?;
+        let manifest_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.block_manifest WHERE scope = 'dataset'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!((block_count, manifest_count), (1, 1));
         Ok(())
     })
     .await
