@@ -1011,7 +1011,9 @@ fn validate_block_meta(meta: &BlockMeta, bytes: &[u8]) -> Result<(), BlockError>
         || meta.compressed_bytes < 0
         || meta.generation < 1
         || meta.level < 0
-        || meta.promoted_version < 0
+        || u32::try_from(meta.promoted_version).map_or(true, |version| {
+            version > open_engage_formats::MAX_PROMOTED_VERSION
+        })
     {
         return Err(BlockError::validation(
             "block.invalid_counts",

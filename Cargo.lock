@@ -3173,6 +3173,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
+ "arrow-array",
  "base64 0.22.1",
  "chrono",
  "csv",
@@ -3182,6 +3183,7 @@ dependencies = [
  "open-engage-connectors",
  "open-engage-contracts",
  "open-engage-domain",
+ "open-engage-formats",
  "open-engage-migrators",
  "open-engage-storage",
  "open-engage-testkit",
@@ -3253,6 +3255,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "open-engage-domain",
+ "open-engage-formats",
  "open-engage-migrators",
  "rand 0.8.8",
  "serde",

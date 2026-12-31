@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 open-engage-domain = { path = "../domain" }
+open-engage-formats = { path = "../formats" }
 open-engage-migrators = { path = "../migrators" }
 futures-util = { workspace = true }
 aes-gcm = { workspace = true }

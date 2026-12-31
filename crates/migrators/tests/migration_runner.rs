@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 20;
+const HEAD: i64 = 21;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1605,7 +1605,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![18, 19, 20]);
+        assert_eq!(status.applied_now, vec![18, 19, 20, 21]);
 
         for table in [
             "identity.profile_attributes",
@@ -1746,7 +1746,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
             .execute(&pool)
             .await?;
         let rerun = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(rerun.applied_now, vec![18, 19, 20]);
+        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21]);
         let attribute_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_upgrade_search'",
         )
@@ -1855,7 +1855,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![19, 20]);
+        assert_eq!(status.applied_now, vec![19, 20, 21]);
 
         let checkpoint_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -1982,7 +1982,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![19, 20]);
+        assert_eq!(reapplied.applied_now, vec![19, 20, 21]);
         let preserved: (i64, i64) = sqlx::query_as(
             "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 's1'",
         )
@@ -2034,7 +2034,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![20]);
+        assert_eq!(status.applied_now, vec![20, 21]);
 
         let block_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2303,12 +2303,12 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
             assert!(rejected, "invalid block_manifest row must be rejected: {sql}");
         }
 
-        // Re-running 0020 after a ledger-row delete is idempotent and preserves rows.
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 20")
+        // Re-running 0020/0021 after a ledger rollback is idempotent and preserves rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 20")
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![20]);
+        assert_eq!(reapplied.applied_now, vec![20, 21]);
         let block_count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.event_blocks WHERE block_id = $1")
                 .bind(block_id)
@@ -2319,6 +2319,263 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
                 .fetch_one(&pool)
                 .await?;
         assert_eq!((block_count, manifest_count), (1, 1));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_state() -> TestResult
+{
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0021 = chain
+            .iter()
+            .position(|migration| migration.version == 21)
+            .ok_or("migration 21 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0021]).await?;
+
+        let before: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('events.promoted_properties')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(before, None, "registry table must not exist before 0021");
+
+        sqlx::query(
+            "INSERT INTO events.event_schemas (event_type, version, json_schema) \
+             VALUES ('legacy_promoted_event', 1, '{}'::jsonb)",
+        )
+        .execute(&pool)
+        .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![21]);
+
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_schema = 'events' AND table_name = 'promoted_properties' \
+              ORDER BY ordinal_position",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            columns,
+            vec![
+                "column_name",
+                "event_type",
+                "property_path",
+                "data_type",
+                "version",
+                "position",
+                "active",
+                "created_at",
+                "updated_at",
+            ]
+        );
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes \
+              WHERE schemaname = 'events' AND tablename = 'promoted_properties' \
+              ORDER BY indexname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert!(
+            indexes
+                .iter()
+                .any(|name| name == "promoted_properties_resolve_idx"),
+            "resolve index missing: {indexes:?}"
+        );
+        assert!(
+            indexes.iter().any(|name| name.ends_with("_pkey")),
+            "primary key missing: {indexes:?}"
+        );
+
+        let comment: Option<String> =
+            sqlx::query_scalar("SELECT obj_description('events.promoted_properties'::regclass)")
+                .fetch_one(&pool)
+                .await?;
+        assert!(
+            comment
+                .as_deref()
+                .is_some_and(|text| text.contains("FMT-004")),
+            "registry table comment missing: {comment:?}"
+        );
+
+        // Valid rows: wildcard and event-specific definitions with defaults.
+        sqlx::query(
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type, version, position) \
+             VALUES ('promoted_plan', '*', ARRAY['plan'], 'utf8', 1, 0)",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type, version, position, active) \
+             VALUES ('promoted_amount', 'order_completed', ARRAY['order', 'amount'], \
+                     'int64', 2, 1, true)",
+        )
+        .execute(&pool)
+        .await?;
+        let stored: (String, String, Vec<String>, String, i32, i32, bool) = sqlx::query_as(
+            "SELECT column_name, event_type, property_path, data_type, version, position, active \
+             FROM events.promoted_properties WHERE column_name = 'promoted_amount'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            stored,
+            (
+                "promoted_amount".to_string(),
+                "order_completed".to_string(),
+                vec!["order".to_string(), "amount".to_string()],
+                "int64".to_string(),
+                2,
+                1,
+                true,
+            )
+        );
+
+        // Unique column names and unique (event_type, property_path).
+        for duplicate in [
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_plan', 'page_view', ARRAY['other'], 'utf8')",
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_plan_2', '*', ARRAY['plan'], 'utf8')",
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_amount_2', 'order_completed', ARRAY['order', 'amount'], 'int64')",
+        ] {
+            let rejected = sqlx::query(duplicate).execute(&pool).await.is_err();
+            assert!(rejected, "duplicate must be rejected: {duplicate}");
+        }
+
+        let too_deep = format!(
+            "ARRAY[{}]",
+            (0..9)
+                .map(|index| format!("'s{index}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let too_wide = format!(
+            "ARRAY[{}]",
+            (0..5)
+                .map(|_| format!("'{}'", "a".repeat(120)))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let long_name = format!("promoted_{}", "x".repeat(100));
+        let long_event_type = "a".repeat(101);
+        let invalid_rows = vec![
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('plan', '*', ARRAY['plan'], 'utf8')"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_', '*', ARRAY['plan'], 'utf8')"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_Plan', '*', ARRAY['plan'], 'utf8')"
+                .to_string(),
+            format!(
+                "INSERT INTO events.promoted_properties \
+                   (column_name, event_type, property_path, data_type) \
+                 VALUES ('{long_name}', '*', ARRAY['plan'], 'utf8')"
+            ),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_empty_type', '', ARRAY['plan'], 'utf8')"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_bad_type', 'OrderCompleted', ARRAY['plan'], 'utf8')"
+                .to_string(),
+            format!(
+                "INSERT INTO events.promoted_properties \
+                   (column_name, event_type, property_path, data_type) \
+                 VALUES ('promoted_long_type', '{long_event_type}', ARRAY['plan'], 'utf8')"
+            ),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_empty_path', '*', '{}'::text[], 'utf8')"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_blank_segment', '*', ARRAY[''], 'utf8')"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_null_segment', '*', ARRAY[NULL]::text[], 'utf8')"
+                .to_string(),
+            format!(
+                "INSERT INTO events.promoted_properties \
+                   (column_name, event_type, property_path, data_type) \
+                 VALUES ('promoted_deep_path', '*', {too_deep}, 'utf8')"
+            ),
+            format!(
+                "INSERT INTO events.promoted_properties \
+                   (column_name, event_type, property_path, data_type) \
+                 VALUES ('promoted_wide_path', '*', {too_wide}, 'utf8')"
+            ),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type) \
+             VALUES ('promoted_bad_datatype', '*', ARRAY['x'], 'string')"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type, version) \
+             VALUES ('promoted_zero_version', '*', ARRAY['x'], 'utf8', 0)"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type, version) \
+             VALUES ('promoted_big_version', '*', ARRAY['x'], 'utf8', 1000001)"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type, position) \
+             VALUES ('promoted_negative_position', '*', ARRAY['x'], 'utf8', 1, -1)"
+                .to_string(),
+            "INSERT INTO events.promoted_properties \
+               (column_name, event_type, property_path, data_type, position) \
+             VALUES ('promoted_big_position', '*', ARRAY['x'], 'utf8', 1, 1024)"
+                .to_string(),
+        ];
+        for invalid in invalid_rows {
+            let rejected = sqlx::query(&invalid).execute(&pool).await.is_err();
+            assert!(rejected, "invalid 0021 row must be rejected: {invalid}");
+        }
+
+        // 0021 is additive: existing event schema rows survive.
+        let preserved_schemas: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events.event_schemas \
+             WHERE event_type = 'legacy_promoted_event' AND version = 1",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved_schemas, 1);
+
+        // Re-running 0021 after a ledger-row delete is idempotent and keeps rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 21")
+            .execute(&pool)
+            .await?;
+        let reapplied = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(reapplied.applied_now, vec![21]);
+        let registry_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.promoted_properties")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(registry_rows, 2);
+        let preserved_plan: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events.promoted_properties \
+             WHERE column_name = 'promoted_plan'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved_plan, 1);
         Ok(())
     })
     .await

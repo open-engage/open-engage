@@ -35,6 +35,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::event_codec::CodecError;
+use crate::promoted::{
+    is_promoted_name, resolve_promoted_schema, PromotedPropertyDef, MAX_PROMOTED_COLUMNS,
+    MAX_PROMOTED_COLUMN_NAME_LEN, MAX_PROMOTED_PATH_CHARS, MAX_PROMOTED_PATH_DEPTH,
+    MAX_PROMOTED_PATH_SEGMENT_CHARS, MAX_PROMOTED_VERSION,
+};
 
 pub const BLOCK_FORMAT_VERSION_V1: u16 = 1;
 /// Hard upper bound for a single encoded block (spec §3).
@@ -107,6 +112,7 @@ pub struct BlockWriteOptions {
     pub max_rows: usize,
     pub max_properties_bytes: usize,
     pub promoted: PromotedSchema,
+    pub promoted_definitions: Vec<PromotedPropertyDef>,
 }
 
 impl Default for BlockWriteOptions {
@@ -119,6 +125,7 @@ impl Default for BlockWriteOptions {
             max_rows: DEFAULT_MAX_ROWS,
             max_properties_bytes: DEFAULT_MAX_PROPERTIES_BYTES,
             promoted: PromotedSchema::default(),
+            promoted_definitions: Vec::new(),
         }
     }
 }
@@ -143,6 +150,7 @@ pub struct BlockMetadata {
     pub zstd_level: i32,
     pub schema_fingerprint: [u8; 32],
     pub promoted_schema: PromotedSchema,
+    pub promoted_version: u32,
     pub row_count: u64,
     pub uncompressed_bytes: u64,
     pub stats: BlockStats,
@@ -234,11 +242,16 @@ impl Default for BlockReadOptions {
     }
 }
 
+enum StreamColumn {
+    Block(usize),
+    Null(PromotedType),
+}
+
 /// Streaming block reader bounded by batch rows and configured limits.
 pub struct BlockStream {
     reader: Option<ParquetRecordBatchReader>,
     output_schema: SchemaRef,
-    reorder: Vec<usize>,
+    columns: Vec<StreamColumn>,
     selected_row_groups: Vec<usize>,
     total_row_groups: usize,
     cancellation: CancellationToken,
@@ -265,13 +278,21 @@ impl BlockStream {
     }
 
     fn project_batch(&self, batch: RecordBatch) -> Result<RecordBatch, CodecError> {
-        let mut columns: Vec<ArrayRef> = Vec::with_capacity(self.reorder.len());
-        for source in &self.reorder {
-            let column = batch
-                .columns()
-                .get(*source)
-                .ok_or(CodecError::CorruptBlock("projected batch missing column"))?;
-            columns.push(column.clone());
+        let rows = batch.num_rows();
+        let mut columns: Vec<ArrayRef> = Vec::with_capacity(self.columns.len());
+        for column in &self.columns {
+            match column {
+                StreamColumn::Block(source) => {
+                    let column = batch
+                        .columns()
+                        .get(*source)
+                        .ok_or(CodecError::CorruptBlock("projected batch missing column"))?;
+                    columns.push(column.clone());
+                }
+                StreamColumn::Null(data_type) => {
+                    columns.push(null_promoted_array(*data_type, rows));
+                }
+            }
         }
         RecordBatch::try_new(self.output_schema.clone(), columns)
             .map_err(|_| CodecError::CorruptBlock("projected batch schema mismatch"))
@@ -368,7 +389,51 @@ impl BlockCodecV1 {
         predicate: Option<&BlockPredicate>,
         options: &BlockReadOptions,
     ) -> Result<BlockStream, CodecError> {
+        self.read_core(bytes, projection, predicate, options, None)
+    }
+
+    /// Read a block through a target promoted schema, synthesizing typed nulls
+    /// for promoted columns the block predates.
+    pub fn read_evolved(
+        &self,
+        bytes: &[u8],
+        target: &PromotedSchema,
+        projection: &ColumnProjection,
+        predicate: Option<&BlockPredicate>,
+    ) -> Result<BlockStream, CodecError> {
+        self.read_with_promoted_schema(
+            bytes,
+            target,
+            projection,
+            predicate,
+            &BlockReadOptions::default(),
+        )
+    }
+
+    /// Evolved read with explicit streaming/cancellation bounds.
+    pub fn read_with_promoted_schema(
+        &self,
+        bytes: &[u8],
+        target: &PromotedSchema,
+        projection: &ColumnProjection,
+        predicate: Option<&BlockPredicate>,
+        options: &BlockReadOptions,
+    ) -> Result<BlockStream, CodecError> {
+        self.read_core(bytes, projection, predicate, options, Some(target))
+    }
+
+    fn read_core(
+        &self,
+        bytes: &[u8],
+        projection: &ColumnProjection,
+        predicate: Option<&BlockPredicate>,
+        options: &BlockReadOptions,
+        target: Option<&PromotedSchema>,
+    ) -> Result<BlockStream, CodecError> {
         validate_read_options(options)?;
+        if let Some(target) = target {
+            validate_promoted_schema(target).map_err(CodecError::InvalidOptions)?;
+        }
         if options.cancellation.is_cancelled() {
             return Err(CodecError::Cancelled);
         }
@@ -377,12 +442,19 @@ impl BlockCodecV1 {
             options.max_compressed_bytes,
             Some(options.max_uncompressed_bytes),
         )?;
-        let resolved = resolve_projection(
-            &parsed.schema,
-            parsed.parquet.file_metadata().schema_descr(),
-            projection,
-        )?;
-        let selected = select_row_groups(predicate, &parsed.metadata, &parsed.schema)?;
+        let parquet_schema = parsed.parquet.file_metadata().schema_descr();
+        let resolved = match target {
+            None => resolve_projection(&parsed.schema, parquet_schema, projection)?,
+            Some(target) => {
+                resolve_evolved_projection(&parsed.schema, parquet_schema, target, projection)?
+            }
+        };
+        let selected = match target {
+            None => select_row_groups(predicate, &parsed.metadata, &parsed.schema)?,
+            Some(target) => {
+                select_row_groups_evolved(predicate, &parsed.metadata, &parsed.schema, target)?
+            }
+        };
         let total_row_groups = parsed.parquet.num_row_groups();
         let arrow_meta = ArrowReaderMetadata::try_new(
             Arc::clone(&parsed.parquet),
@@ -392,7 +464,7 @@ impl BlockCodecV1 {
         let ResolvedProjection {
             output_schema,
             mask,
-            reorder,
+            columns,
         } = resolved;
         let reader = if selected.is_empty() || options.max_rows == Some(0) {
             None
@@ -413,7 +485,7 @@ impl BlockCodecV1 {
         Ok(BlockStream {
             reader,
             output_schema,
-            reorder,
+            columns,
             selected_row_groups: selected,
             total_row_groups,
             cancellation: options.cancellation.clone(),
@@ -456,12 +528,13 @@ impl BlockCodec for BlockCodecV1 {
         }
         collected.sort_by_key(|a| (a.occurred_at, a.event_id));
 
-        let schema: SchemaRef = Arc::new(build_schema(&opts.promoted));
+        let plan = resolve_write_promoted_plan(opts, &collected)?;
+        let schema: SchemaRef = Arc::new(build_schema(&plan.schema));
         let schema_fingerprint: [u8; 32] =
             Sha256::digest(encode_arrow_schema(&schema).as_bytes()).into();
         let mut block_stats_builder = StatsBuilder::new(&schema);
-        let mut promoted_invalid_counts: BTreeMap<String, u64> = opts
-            .promoted
+        let mut promoted_invalid_counts: BTreeMap<String, u64> = plan
+            .schema
             .columns
             .iter()
             .map(|column| (column.name.clone(), 0))
@@ -473,7 +546,8 @@ impl BlockCodec for BlockCodecV1 {
             let (batch, stats) = build_row_group(
                 chunk,
                 &schema,
-                &opts.promoted,
+                &plan.schema,
+                &plan.scopes,
                 &mut block_stats_builder,
                 &mut promoted_invalid_counts,
             )?;
@@ -499,7 +573,7 @@ impl BlockCodec for BlockCodecV1 {
         };
 
         let promoted_json =
-            serde_json::to_string(&opts.promoted).map_err(|_| CodecError::EncodeFailed)?;
+            serde_json::to_string(&plan.schema).map_err(|_| CodecError::EncodeFailed)?;
         let stats_json = serde_json::to_string(&stats).map_err(|_| CodecError::EncodeFailed)?;
         let key_values = vec![
             KeyValue::new(
@@ -521,7 +595,11 @@ impl BlockCodec for BlockCodecV1 {
             ),
             KeyValue::new(
                 "open_engage.promoted_schema_version".to_string(),
-                opts.promoted.version.to_string(),
+                plan.schema.version.to_string(),
+            ),
+            KeyValue::new(
+                "open_engage.promoted_version".to_string(),
+                plan.schema.version.to_string(),
             ),
             KeyValue::new("open_engage.promoted_schema".to_string(), promoted_json),
             KeyValue::new("open_engage.row_count".to_string(), row_count.to_string()),
@@ -623,7 +701,88 @@ fn validate_write_options(opts: &BlockWriteOptions) -> Result<(), CodecError> {
     if opts.max_properties_bytes == 0 || opts.max_properties_bytes > DEFAULT_MAX_PROPERTIES_BYTES {
         return Err(CodecError::InvalidOptions("invalid max_properties_bytes"));
     }
-    validate_promoted_schema(&opts.promoted).map_err(CodecError::InvalidOptions)
+    if opts.promoted_definitions.is_empty() {
+        return validate_promoted_schema(&opts.promoted).map_err(CodecError::InvalidOptions);
+    }
+    if opts.promoted != PromotedSchema::default() {
+        return Err(CodecError::InvalidOptions(
+            "promoted schema and promoted definitions are mutually exclusive",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for definition in &opts.promoted_definitions {
+        definition
+            .validate()
+            .map_err(|error| CodecError::InvalidOptions(error.code()))?;
+        if !names.insert(definition.name.as_str()) {
+            return Err(CodecError::InvalidOptions("promoted.duplicate_column"));
+        }
+    }
+    Ok(())
+}
+
+struct WritePromotedPlan {
+    schema: PromotedSchema,
+    scopes: Vec<Option<String>>,
+}
+
+fn resolve_write_promoted_plan(
+    opts: &BlockWriteOptions,
+    events: &[EventEnvelope],
+) -> Result<WritePromotedPlan, CodecError> {
+    if opts.promoted_definitions.is_empty() {
+        return Ok(WritePromotedPlan {
+            scopes: vec![None; opts.promoted.columns.len()],
+            schema: opts.promoted.clone(),
+        });
+    }
+    let active: Vec<&PromotedPropertyDef> = opts
+        .promoted_definitions
+        .iter()
+        .filter(|definition| definition.active)
+        .collect();
+    let event_types: BTreeSet<&str> = events
+        .iter()
+        .map(|event| event.event_type.as_str())
+        .collect();
+    let mut applicable: BTreeSet<String> = BTreeSet::new();
+    for event_type in &event_types {
+        let resolved = resolve_promoted_schema(event_type, &opts.promoted_definitions, None)
+            .map_err(|error| CodecError::InvalidOptions(error.code()))?;
+        applicable.extend(resolved.columns.into_iter().map(|column| column.name));
+    }
+    let mut selected: Vec<&PromotedPropertyDef> = active
+        .into_iter()
+        .filter(|definition| applicable.contains(&definition.name))
+        .collect();
+    selected.sort_by(|left, right| {
+        (left.position, left.name.as_str()).cmp(&(right.position, right.name.as_str()))
+    });
+    if selected.len() > MAX_PROMOTED_COLUMNS {
+        return Err(CodecError::InvalidOptions("promoted.too_many_columns"));
+    }
+    let version = selected
+        .iter()
+        .map(|definition| definition.version)
+        .max()
+        .unwrap_or(0);
+    let mut columns = Vec::with_capacity(selected.len());
+    let mut scopes = Vec::with_capacity(selected.len());
+    for definition in selected {
+        columns.push(PromotedColumn {
+            name: definition.name.clone(),
+            path: definition.path.clone(),
+            data_type: definition.data_type,
+        });
+        scopes.push(
+            (definition.event_type != crate::promoted::PROMOTED_EVENT_TYPE_ANY)
+                .then(|| definition.event_type.clone()),
+        );
+    }
+    Ok(WritePromotedPlan {
+        schema: PromotedSchema { version, columns },
+        scopes,
+    })
 }
 
 fn validate_read_options(opts: &BlockReadOptions) -> Result<(), CodecError> {
@@ -642,31 +801,38 @@ fn validate_read_options(opts: &BlockReadOptions) -> Result<(), CodecError> {
 }
 
 fn validate_promoted_schema(promoted: &PromotedSchema) -> Result<(), &'static str> {
+    if promoted.version > MAX_PROMOTED_VERSION
+        || (!promoted.columns.is_empty() && promoted.version == 0)
+    {
+        return Err("invalid promoted schema version");
+    }
+    if promoted.columns.len() > MAX_PROMOTED_COLUMNS {
+        return Err("too many promoted columns");
+    }
     let mut names = BTreeSet::new();
     for column in &promoted.columns {
-        if !is_promoted_name(&column.name) {
+        if !is_promoted_name(&column.name) || column.name.len() > MAX_PROMOTED_COLUMN_NAME_LEN {
             return Err("invalid promoted column name");
         }
         if !names.insert(column.name.as_str()) {
             return Err("duplicate promoted column name");
         }
-        if column.path.is_empty() || column.path.iter().any(String::is_empty) {
+        let total_chars: usize = column
+            .path
+            .iter()
+            .map(|segment| segment.chars().count())
+            .sum();
+        if column.path.is_empty()
+            || column.path.len() > MAX_PROMOTED_PATH_DEPTH
+            || column.path.iter().any(|segment| {
+                segment.is_empty() || segment.chars().count() > MAX_PROMOTED_PATH_SEGMENT_CHARS
+            })
+            || total_chars > MAX_PROMOTED_PATH_CHARS
+        {
             return Err("invalid promoted column path");
         }
     }
     Ok(())
-}
-
-fn is_promoted_name(name: &str) -> bool {
-    match name.strip_prefix("promoted_") {
-        Some(rest) => {
-            !rest.is_empty()
-                && rest
-                    .chars()
-                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-        }
-        None => false,
-    }
 }
 
 fn validate_event(event: &EventEnvelope, opts: &BlockWriteOptions) -> Result<(), CodecError> {
@@ -770,6 +936,7 @@ fn build_row_group(
     events: &[EventEnvelope],
     schema: &SchemaRef,
     promoted: &PromotedSchema,
+    scopes: &[Option<String>],
     block_stats: &mut StatsBuilder,
     promoted_invalid_counts: &mut BTreeMap<String, u64>,
 ) -> Result<(RecordBatch, RowGroupStats), CodecError> {
@@ -964,10 +1131,15 @@ fn build_row_group(
                 .map_err(|_| CodecError::EncodeFailed)?;
             parsed_properties.push(value);
         }
-        for column in &promoted.columns {
+        for (column_index, column) in promoted.columns.iter().enumerate() {
+            let scope = scopes.get(column_index).and_then(Option::as_deref);
             let mut extracts: Vec<PromotedExtract> = Vec::with_capacity(events.len());
-            for value in &parsed_properties {
-                let extract = extract_promoted(value, column);
+            for (event, value) in events.iter().zip(&parsed_properties) {
+                let extract = if scope.is_some_and(|scope| event.event_type.as_str() != scope) {
+                    PromotedExtract::Null
+                } else {
+                    extract_promoted(value, column)
+                };
                 match &extract {
                     PromotedExtract::Valid(scalar) => {
                         push_both(&mut rg_stats, block_stats, &column.name, scalar.clone())
@@ -1088,6 +1260,18 @@ fn parse_promoted_scalar(value: &Value, data_type: PromotedType) -> Option<Scala
                 return None;
             }
             Some(Scalar::Int(parsed.with_timezone(&Utc).timestamp_micros()))
+        }
+    }
+}
+
+fn null_promoted_array(data_type: PromotedType, rows: usize) -> ArrayRef {
+    match data_type {
+        PromotedType::Utf8 => Arc::new(StringArray::from(vec![None::<&str>; rows])),
+        PromotedType::Int64 => Arc::new(Int64Array::from(vec![None::<i64>; rows])),
+        PromotedType::Float64 => Arc::new(Float64Array::from(vec![None::<f64>; rows])),
+        PromotedType::Bool => Arc::new(BooleanArray::from(vec![None::<bool>; rows])),
+        PromotedType::TimestampMicrosUtc => {
+            Arc::new(TimestampMicrosecondArray::from(vec![None::<i64>; rows]).with_timezone("UTC"))
         }
     }
 }
@@ -1386,6 +1570,15 @@ fn parse_block(
         required_key(&key_values, "open_engage.promoted_schema_version")?
             .parse()
             .map_err(|_| CodecError::CorruptMetadata("invalid promoted schema version"))?;
+    let promoted_version = match key_values.get("open_engage.promoted_version") {
+        Some(raw) => raw
+            .parse::<u32>()
+            .map_err(|_| CodecError::CorruptMetadata("invalid promoted version"))?,
+        None => promoted_schema_version,
+    };
+    if promoted_version != promoted_schema_version {
+        return Err(CodecError::CorruptMetadata("promoted version mismatch"));
+    }
     let promoted_schema: PromotedSchema =
         serde_json::from_str(required_key(&key_values, "open_engage.promoted_schema")?)
             .map_err(|_| CodecError::CorruptMetadata("invalid promoted schema"))?;
@@ -1473,6 +1666,7 @@ fn parse_block(
         zstd_level,
         schema_fingerprint: fingerprint,
         promoted_schema,
+        promoted_version,
         row_count,
         uncompressed_bytes,
         stats,
@@ -1634,7 +1828,7 @@ fn validate_stats(
 struct ResolvedProjection {
     output_schema: SchemaRef,
     mask: ProjectionMask,
-    reorder: Vec<usize>,
+    columns: Vec<StreamColumn>,
 }
 
 fn resolve_projection(
@@ -1646,7 +1840,9 @@ fn resolve_projection(
         ColumnProjection::All => Ok(ResolvedProjection {
             output_schema: schema.clone(),
             mask: ProjectionMask::all(),
-            reorder: (0..schema.fields().len()).collect(),
+            columns: (0..schema.fields().len())
+                .map(StreamColumn::Block)
+                .collect(),
         }),
         ColumnProjection::Columns(columns) => {
             if columns.is_empty() {
@@ -1671,13 +1867,13 @@ fn resolve_projection(
             sorted.sort_unstable();
             sorted.dedup();
             let mask = ProjectionMask::roots(parquet_schema, sorted.iter().copied());
-            let mut reorder = Vec::with_capacity(indices.len());
+            let mut output_columns = Vec::with_capacity(indices.len());
             for index in &indices {
                 let position = sorted
                     .iter()
                     .position(|candidate| candidate == index)
                     .ok_or(CodecError::CorruptBlock("projection mapping failed"))?;
-                reorder.push(position);
+                output_columns.push(StreamColumn::Block(position));
             }
             let fields: Vec<Field> = indices
                 .iter()
@@ -1686,10 +1882,181 @@ fn resolve_projection(
             Ok(ResolvedProjection {
                 output_schema: Arc::new(Schema::new(fields)),
                 mask,
-                reorder,
+                columns: output_columns,
             })
         }
     }
+}
+
+fn resolve_evolved_projection(
+    block_schema: &SchemaRef,
+    parquet_schema: &parquet::schema::types::SchemaDescriptor,
+    target: &PromotedSchema,
+    projection: &ColumnProjection,
+) -> Result<ResolvedProjection, CodecError> {
+    for column in &target.columns {
+        if let Ok(index) = block_schema.index_of(&column.name) {
+            if block_schema.field(index).data_type() != &promoted_arrow_type(column.data_type) {
+                return Err(CodecError::InvalidSchema("promoted column type mismatch"));
+            }
+        }
+    }
+    match projection {
+        ColumnProjection::All => {
+            let mut fields = Vec::new();
+            let mut columns = Vec::new();
+            let mut properties: Option<(Field, usize)> = None;
+            for (index, field) in block_schema.fields().iter().enumerate() {
+                if field.name() == "properties" {
+                    properties = Some((field.as_ref().clone(), index));
+                } else if !is_promoted_name(field.name()) {
+                    fields.push(field.as_ref().clone());
+                    columns.push(StreamColumn::Block(index));
+                }
+            }
+            for column in &target.columns {
+                match block_schema.index_of(&column.name) {
+                    Ok(index) => {
+                        fields.push(block_schema.field(index).clone());
+                        columns.push(StreamColumn::Block(index));
+                    }
+                    Err(_) => {
+                        fields.push(Field::new(
+                            &column.name,
+                            promoted_arrow_type(column.data_type),
+                            true,
+                        ));
+                        columns.push(StreamColumn::Null(column.data_type));
+                    }
+                }
+            }
+            if let Some((field, index)) = properties {
+                fields.push(field);
+                columns.push(StreamColumn::Block(index));
+            }
+            Ok(ResolvedProjection {
+                output_schema: Arc::new(Schema::new(fields)),
+                mask: ProjectionMask::all(),
+                columns,
+            })
+        }
+        ColumnProjection::Columns(requested) => {
+            if requested.is_empty() {
+                return Err(CodecError::InvalidOptions(
+                    "projection must request at least one column",
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            let mut fields = Vec::with_capacity(requested.len());
+            let mut requested_columns = Vec::with_capacity(requested.len());
+            let mut needed: Vec<usize> = Vec::new();
+            for name in requested {
+                if !seen.insert(name.as_str()) {
+                    return Err(CodecError::InvalidOptions("duplicate projection column"));
+                }
+                if let Ok(index) = block_schema.index_of(name) {
+                    fields.push(block_schema.field(index).clone());
+                    requested_columns.push(StreamColumn::Block(index));
+                    needed.push(index);
+                } else if let Some(column) =
+                    target.columns.iter().find(|column| column.name == *name)
+                {
+                    fields.push(Field::new(
+                        name,
+                        promoted_arrow_type(column.data_type),
+                        true,
+                    ));
+                    requested_columns.push(StreamColumn::Null(column.data_type));
+                } else {
+                    return Err(CodecError::MissingColumn {
+                        column: name.clone(),
+                    });
+                }
+            }
+            needed.sort_unstable();
+            needed.dedup();
+            let mask = if needed.is_empty() {
+                ProjectionMask::roots(parquet_schema, [0])
+            } else {
+                ProjectionMask::roots(parquet_schema, needed.iter().copied())
+            };
+            let mut columns = Vec::with_capacity(requested_columns.len());
+            for column in requested_columns {
+                match column {
+                    StreamColumn::Block(index) => {
+                        let position = needed
+                            .iter()
+                            .position(|candidate| *candidate == index)
+                            .ok_or(CodecError::CorruptBlock("projection mapping failed"))?;
+                        columns.push(StreamColumn::Block(position));
+                    }
+                    StreamColumn::Null(data_type) => columns.push(StreamColumn::Null(data_type)),
+                }
+            }
+            Ok(ResolvedProjection {
+                output_schema: Arc::new(Schema::new(fields)),
+                mask,
+                columns,
+            })
+        }
+    }
+}
+
+fn parse_predicate_bound(
+    value: &Option<Value>,
+    data_type: &DataType,
+) -> Result<Option<Scalar>, CodecError> {
+    match value {
+        Some(value) => parse_scalar(value, data_type)
+            .map(Some)
+            .ok_or(CodecError::InvalidOptions("predicate value type mismatch")),
+        None => Ok(None),
+    }
+}
+
+fn validate_predicate_bounds(
+    predicate: &BlockPredicate,
+    data_type: &DataType,
+) -> Result<(Option<Scalar>, Option<Scalar>), CodecError> {
+    let min_scalar = parse_predicate_bound(&predicate.min, data_type)?;
+    let max_scalar = parse_predicate_bound(&predicate.max, data_type)?;
+    if let (Some(lower), Some(upper)) = (&min_scalar, &max_scalar) {
+        if matches!(lower.partial_cmp(upper), Some(Ordering::Greater)) {
+            return Err(CodecError::InvalidOptions("predicate min exceeds max"));
+        }
+    }
+    Ok((min_scalar, max_scalar))
+}
+
+fn select_row_groups_evolved(
+    predicate: Option<&BlockPredicate>,
+    metadata: &BlockMetadata,
+    block_schema: &Schema,
+    target: &PromotedSchema,
+) -> Result<Vec<usize>, CodecError> {
+    let total = metadata.stats.row_groups.len();
+    let Some(predicate) = predicate else {
+        return Ok((0..total).collect());
+    };
+    if block_schema.field_with_name(&predicate.column).is_ok() {
+        return select_row_groups(Some(predicate), metadata, block_schema);
+    }
+    let Some(column) = target
+        .columns
+        .iter()
+        .find(|column| column.name == predicate.column)
+    else {
+        return Err(CodecError::MissingColumn {
+            column: predicate.column.clone(),
+        });
+    };
+    let data_type = promoted_arrow_type(column.data_type);
+    let (min_scalar, max_scalar) = validate_predicate_bounds(predicate, &data_type)?;
+    if min_scalar.is_none() && max_scalar.is_none() {
+        return Ok((0..total).collect());
+    }
+    // A synthesized promoted column is all-null in this block, so no row group matches.
+    Ok(Vec::new())
 }
 
 fn select_row_groups(
@@ -1707,25 +2074,7 @@ fn select_row_groups(
             .map_err(|_| CodecError::MissingColumn {
                 column: predicate.column.clone(),
             })?;
-    let min_scalar = match &predicate.min {
-        Some(value) => Some(
-            parse_scalar(value, field.data_type())
-                .ok_or(CodecError::InvalidOptions("predicate value type mismatch"))?,
-        ),
-        None => None,
-    };
-    let max_scalar = match &predicate.max {
-        Some(value) => Some(
-            parse_scalar(value, field.data_type())
-                .ok_or(CodecError::InvalidOptions("predicate value type mismatch"))?,
-        ),
-        None => None,
-    };
-    if let (Some(lower), Some(upper)) = (&min_scalar, &max_scalar) {
-        if matches!(lower.partial_cmp(upper), Some(Ordering::Greater)) {
-            return Err(CodecError::InvalidOptions("predicate min exceeds max"));
-        }
-    }
+    let (min_scalar, max_scalar) = validate_predicate_bounds(predicate, field.data_type())?;
     if min_scalar.is_none() && max_scalar.is_none() {
         return Ok((0..total).collect());
     }

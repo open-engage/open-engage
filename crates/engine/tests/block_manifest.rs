@@ -472,6 +472,16 @@ async fn guards_reject_bad_checksum_size_state_and_bounds() -> TestResult {
             (
                 {
                     let mut meta = valid.clone();
+                    meta.promoted_version =
+                        i32::try_from(open_engage_formats::MAX_PROMOTED_VERSION + 1)
+                            .unwrap_or(i32::MAX);
+                    meta
+                },
+                "block.invalid_counts",
+            ),
+            (
+                {
+                    let mut meta = valid.clone();
                     meta.stats = json!([1]);
                     meta
                 },

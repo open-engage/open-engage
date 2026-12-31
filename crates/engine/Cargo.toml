@@ -35,6 +35,8 @@ reqwest = { workspace = true }
 workspace = true
 
 [dev-dependencies]
+arrow-array = { workspace = true }
+open-engage-formats = { path = "../formats" }
 open-engage-migrators = { path = "../migrators" }
 open-engage-testkit = { path = "../../crates/testkit" }
 tokio = { workspace = true }

@@ -68,6 +68,7 @@ pub mod ingestion;
 pub mod journeys;
 pub mod maintenance;
 pub mod metrics;
+pub mod promoted;
 pub mod search;
 pub mod security;
 pub mod segments;

@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 20] = [
+static MIGRATIONS: [Migration; 21] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -166,6 +166,12 @@ static MIGRATIONS: [Migration; 20] = [
         version: 20,
         name: "block_manifest",
         sql: include_str!("../migrations/0020_block_manifest.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 21,
+        name: "promoted_properties",
+        sql: include_str!("../migrations/0021_promoted_properties.sql"),
         transactional: true,
     },
 ];
