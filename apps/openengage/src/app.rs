@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use laravel::foundation::ApplicationBuilder;
@@ -55,6 +56,17 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
         } else {
             open_engage_engine::journeys::JourneyRuntime::Legacy
         };
+        let workflow_runtime = if crate::config::runtime::workflow_runtime_enabled() {
+            match open_engage_engine::workflow_runtime::WorkflowRuntime::new(Default::default()) {
+                Ok(runtime) => Some(Arc::new(runtime)),
+                Err(error) => {
+                    tracing::warn!(worker = "workflow", %error, "workflow runtime disabled");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         builder.with_ticks(move |ticks, _| {
             if workers {
                 // Each domain gets its own cadence. A slow provider or import must
@@ -99,6 +111,27 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                 register_worker!(security, PRIVACY);
                 register_worker!(import_engine, IMPORT);
                 register_worker!(connectors, CONNECTORS);
+                if let Some(runtime) = workflow_runtime.clone() {
+                    ticks
+                        .every(1.seconds(), move || {
+                            let runtime = Arc::clone(&runtime);
+                            async move {
+                                let svc = services().await?;
+                                match runtime.tick(&svc.pool).await {
+                                    Ok(_) => WORKFLOW
+                                        .store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
+                                    Err(error) => tracing::warn!(
+                                        worker = "workflow",
+                                        %error,
+                                        "worker tick failed"
+                                    ),
+                                }
+                                Ok(())
+                            }
+                        })
+                        .name("workflow")
+                        .immediately();
+                }
             }
             if compaction {
                 ticks
@@ -121,10 +154,11 @@ static DELIVERY: AtomicI64 = AtomicI64::new(0);
 static PRIVACY: AtomicI64 = AtomicI64::new(0);
 static IMPORT: AtomicI64 = AtomicI64::new(0);
 static CONNECTORS: AtomicI64 = AtomicI64::new(0);
+static WORKFLOW: AtomicI64 = AtomicI64::new(0);
 
 pub(crate) fn workers_ready() -> bool {
     let now = chrono::Utc::now().timestamp();
-    [
+    let legacy = [
         &SEGMENTS,
         &JOURNEYS,
         &DELIVERY,
@@ -133,7 +167,17 @@ pub(crate) fn workers_ready() -> bool {
         &CONNECTORS,
     ]
     .iter()
-    .all(|beat| fresh(now, beat.load(Ordering::Relaxed)))
+    .all(|beat| fresh(now, beat.load(Ordering::Relaxed)));
+    legacy
+        && workflow_ready(
+            now,
+            crate::config::runtime::workflow_runtime_enabled(),
+            WORKFLOW.load(Ordering::Relaxed),
+        )
+}
+
+fn workflow_ready(now: i64, enabled: bool, beat: i64) -> bool {
+    !enabled || fresh(now, beat)
 }
 
 fn fresh(now: i64, beat: i64) -> bool {
@@ -146,6 +190,9 @@ fn worker_readiness_requires_a_recent_successful_pass() {
     assert!(!fresh(100, 101));
     assert!(fresh(100, 40));
     assert!(!fresh(100, 39));
+    assert!(workflow_ready(100, false, 0));
+    assert!(!workflow_ready(100, true, 0));
+    assert!(workflow_ready(100, true, 40));
 }
 
 /// Hourly events-partition maintenance cadence (idempotent lookahead).

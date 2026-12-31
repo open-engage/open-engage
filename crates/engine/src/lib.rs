@@ -15,6 +15,7 @@ pub mod journeys;
 pub mod maintenance;
 pub mod security;
 pub mod segments;
+pub mod workflow_runtime;
 pub mod workflows;
 
 #[derive(Debug, thiserror::Error)]

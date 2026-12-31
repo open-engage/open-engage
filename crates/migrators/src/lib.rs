@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 22] = [
+static MIGRATIONS: [Migration; 23] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -178,6 +178,12 @@ static MIGRATIONS: [Migration; 22] = [
         version: 22,
         name: "segment_planner_mode",
         sql: include_str!("../migrations/0022_segment_planner_mode.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 23,
+        name: "workflow_runtime",
+        sql: include_str!("../migrations/0023_workflow_runtime.sql"),
         transactional: true,
     },
 ];
@@ -955,6 +961,7 @@ pub async fn down(pool: &PgPool) -> Result<()> {
         "delivery",
         "analytics",
         "ops",
+        "workflow",
     ] {
         sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
             .execute(&mut *tx)

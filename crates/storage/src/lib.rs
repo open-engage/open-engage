@@ -73,6 +73,7 @@ pub mod search;
 pub mod security;
 pub mod segments;
 pub mod stores;
+pub mod workflow;
 pub mod workflows;
 
 /// Start a repeatable-read transaction snapshot (caller holds `conn` in a tx).

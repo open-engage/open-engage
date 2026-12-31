@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 22;
+const HEAD: i64 = 23;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1605,7 +1605,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![18, 19, 20, 21, 22]);
+        assert_eq!(status.applied_now, vec![18, 19, 20, 21, 22, 23]);
 
         for table in [
             "identity.profile_attributes",
@@ -1746,7 +1746,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
             .execute(&pool)
             .await?;
         let rerun = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21, 22]);
+        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21, 22, 23]);
         let attribute_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_upgrade_search'",
         )
@@ -1855,7 +1855,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![19, 20, 21, 22]);
+        assert_eq!(status.applied_now, vec![19, 20, 21, 22, 23]);
 
         let checkpoint_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -1982,7 +1982,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![19, 20, 21, 22]);
+        assert_eq!(reapplied.applied_now, vec![19, 20, 21, 22, 23]);
         let preserved: (i64, i64) = sqlx::query_as(
             "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 's1'",
         )
@@ -2034,7 +2034,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![20, 21, 22]);
+        assert_eq!(status.applied_now, vec![20, 21, 22, 23]);
 
         let block_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2308,7 +2308,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![20, 21, 22]);
+        assert_eq!(reapplied.applied_now, vec![20, 21, 22, 23]);
         let block_count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.event_blocks WHERE block_id = $1")
                 .bind(block_id)
@@ -2350,7 +2350,7 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![21, 22]);
+        assert_eq!(status.applied_now, vec![21, 22, 23]);
 
         let columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2558,12 +2558,12 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
         .await?;
         assert_eq!(preserved_schemas, 1);
 
-        // Re-running 0021/0022 after a ledger rollback is idempotent and keeps rows.
+        // Re-running 0021/0022/0023 after a ledger rollback is idempotent and keeps rows.
         sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 21")
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![21, 22]);
+        assert_eq!(reapplied.applied_now, vec![21, 22, 23]);
         let registry_rows: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.promoted_properties")
                 .fetch_one(&pool)
@@ -2611,7 +2611,7 @@ async fn migration_0022_adds_segment_planner_mode_and_preserves_existing_state()
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![22]);
+        assert_eq!(status.applied_now, vec![22, 23]);
 
         let meta: (String, String, Option<String>) = sqlx::query_as(
             "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
@@ -2682,11 +2682,11 @@ async fn migration_0022_adds_segment_planner_mode_and_preserves_existing_state()
         .execute(&pool)
         .await?;
 
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 22")
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 22")
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![22]);
+        assert_eq!(reapplied.applied_now, vec![22, 23]);
         let preserved: String = sqlx::query_scalar(
             "SELECT planner_mode FROM segments.segment_defs WHERE segment_id = $1",
         )
@@ -2710,6 +2710,314 @@ async fn migration_0022_adds_segment_planner_mode_and_preserves_existing_state()
         .await
         .is_err();
         assert!(rejected_again, "constraint must remain active after rerun");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0023_adds_workflow_runtime_and_preserves_existing_state() -> TestResult {
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0023 = chain
+            .iter()
+            .position(|migration| migration.version == 23)
+            .ok_or("migration 23 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0023]).await?;
+
+        let before: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('workflow.definitions')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(before, None, "workflow tables must not exist before 0023");
+
+        sqlx::query(
+            "INSERT INTO ops.outbox (topic, payload, dedupe_key) \
+             VALUES ('legacy.wf001', '{\"kept\":true}'::jsonb, 'wf001-legacy')",
+        )
+        .execute(&pool)
+        .await?;
+        let legacy_journey_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM journeys.journey_defs")
+                .fetch_one(&pool)
+                .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![23]);
+
+        for table in [
+            "definitions",
+            "definition_revisions",
+            "runs",
+            "history_events",
+            "signals",
+        ] {
+            let exists: Option<String> =
+                sqlx::query_scalar("SELECT to_regclass(format('workflow.%I', $1))::text")
+                    .bind(table)
+                    .fetch_one(&pool)
+                    .await?;
+            assert!(exists.is_some(), "workflow.{table} must exist");
+        }
+
+        let preserved: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.outbox \
+             WHERE topic = 'legacy.wf001' AND dedupe_key = 'wf001-legacy' \
+               AND (payload->>'kept')::boolean",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved, 1);
+        let journey_rows_after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM journeys.journey_defs")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(journey_rows_after, legacy_journey_rows);
+
+        let definition_id = Uuid::now_v7();
+        let run_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO workflow.definitions (definition_id, kind, name) \
+             VALUES ($1, 'generic', 'wf001 definition')",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO workflow.definition_revisions \
+               (definition_id, revision, kind, spec, checksum) \
+             VALUES ($1, 1, 'generic', '{\"schema_version\":1}'::jsonb, repeat('a', 32)::bytea)",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query("UPDATE workflow.definitions SET active_revision = 1 WHERE definition_id = $1")
+            .bind(definition_id)
+            .execute(&pool)
+            .await?;
+
+        // Revisions are immutable and contiguous per definition.
+        let mutated = sqlx::query(
+            "UPDATE workflow.definition_revisions SET spec = '{}'::jsonb \
+             WHERE definition_id = $1 AND revision = 1",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await;
+        assert!(mutated.is_err(), "definition revisions are immutable");
+        let deleted = sqlx::query(
+            "DELETE FROM workflow.definition_revisions WHERE definition_id = $1 AND revision = 1",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await;
+        assert!(deleted.is_err(), "definition revisions are append-only");
+        let gap = sqlx::query(
+            "INSERT INTO workflow.definition_revisions \
+               (definition_id, revision, kind, spec, checksum) \
+             VALUES ($1, 3, 'generic', '{}'::jsonb, repeat('b', 32)::bytea)",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await;
+        assert!(gap.is_err(), "revision numbers must be contiguous");
+        let wrong_kind = sqlx::query(
+            "INSERT INTO workflow.definition_revisions \
+               (definition_id, revision, kind, spec, checksum) \
+             VALUES ($1, 2, 'journey', '{}'::jsonb, repeat('b', 32)::bytea)",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            wrong_kind.is_err(),
+            "revision kind must match definition kind"
+        );
+        sqlx::query(
+            "INSERT INTO workflow.definition_revisions \
+               (definition_id, revision, kind, spec, checksum) \
+             VALUES ($1, 2, 'generic', '{}'::jsonb, repeat('b', 32)::bytea)",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await?;
+        let oversized_spec = sqlx::query(
+            "INSERT INTO workflow.definition_revisions \
+               (definition_id, revision, kind, spec, checksum) \
+             VALUES ($1, 3, 'generic', jsonb_build_object('blob', repeat('x', 262145)), \
+                     repeat('c', 32)::bytea)",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            oversized_spec.is_err(),
+            "definition spec size must be bounded"
+        );
+
+        // Run pinning, lease consistency, terminal transition and immutability.
+        sqlx::query(
+            "INSERT INTO workflow.runs (run_id, definition_id, revision, input) \
+             VALUES ($1, $2, 1, '{\"customer\":\"c1\"}'::jsonb)",
+        )
+        .bind(run_id)
+        .bind(definition_id)
+        .execute(&pool)
+        .await?;
+        let missing_revision = sqlx::query(
+            "INSERT INTO workflow.runs (run_id, definition_id, revision, input) \
+             VALUES ($1, $2, 99, '{}'::jsonb)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(definition_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            missing_revision.is_err(),
+            "runs must pin an existing revision"
+        );
+        let bad_lease = sqlx::query("UPDATE workflow.runs SET lease_id = $2 WHERE run_id = $1")
+            .bind(run_id)
+            .bind(Uuid::now_v7())
+            .execute(&pool)
+            .await;
+        assert!(bad_lease.is_err(), "lease id and expiry must be paired");
+        let bad_terminal =
+            sqlx::query("UPDATE workflow.runs SET status = 'completed' WHERE run_id = $1")
+                .bind(run_id)
+                .execute(&pool)
+                .await;
+        assert!(bad_terminal.is_err(), "terminal status requires ended_at");
+
+        // History is contiguous and append-only.
+        sqlx::query(
+            "INSERT INTO workflow.history_events (run_id, seq, kind, payload, command_id) \
+             VALUES ($1, 1, 'run_started', '{\"revision\":1}'::jsonb, $2)",
+        )
+        .bind(run_id)
+        .bind(Uuid::now_v7())
+        .execute(&pool)
+        .await?;
+        let history_gap = sqlx::query(
+            "INSERT INTO workflow.history_events (run_id, seq, kind, payload) \
+             VALUES ($1, 3, 'run_completed', '{}'::jsonb)",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await;
+        assert!(history_gap.is_err(), "history sequence must be contiguous");
+        let history_update = sqlx::query(
+            "UPDATE workflow.history_events SET kind = 'run_failed' \
+             WHERE run_id = $1 AND seq = 1",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await;
+        assert!(history_update.is_err(), "history is append-only");
+        let history_delete =
+            sqlx::query("DELETE FROM workflow.history_events WHERE run_id = $1 AND seq = 1")
+                .bind(run_id)
+                .execute(&pool)
+                .await;
+        assert!(history_delete.is_err(), "history is append-only");
+        let history_bad_kind = sqlx::query(
+            "INSERT INTO workflow.history_events (run_id, seq, kind, payload) \
+             VALUES ($1, 2, 'Not A Kind', '{}'::jsonb)",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            history_bad_kind.is_err(),
+            "history kind format must be valid"
+        );
+        let history_too_large = sqlx::query(
+            "INSERT INTO workflow.history_events (run_id, seq, kind, payload) \
+             VALUES ($1, 2, 'node_entered', \
+                     jsonb_build_object('blob', repeat('x', 65537)))",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            history_too_large.is_err(),
+            "history payload must be bounded"
+        );
+        sqlx::query(
+            "INSERT INTO workflow.history_events (run_id, seq, kind, payload) \
+             VALUES ($1, 2, 'run_completed', '{}'::jsonb)",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            "UPDATE workflow.runs SET status = 'completed', ended_at = now(), \
+             end_reason = 'done' WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await?;
+        let reopen = sqlx::query(
+            "UPDATE workflow.runs SET status = 'running', ended_at = NULL WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await;
+        assert!(reopen.is_err(), "terminal runs are immutable");
+
+        // Signals are deduped and require processed_at once resolved.
+        sqlx::query(
+            "INSERT INTO workflow.signals \
+               (signal_id, run_id, signal_name, dedupe_key, payload) \
+             VALUES ($1, $2, 'go', 'sig-1', '{\"k\":1}'::jsonb)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(run_id)
+        .execute(&pool)
+        .await?;
+        let duplicate_signal = sqlx::query(
+            "INSERT INTO workflow.signals \
+               (signal_id, run_id, signal_name, dedupe_key, payload) \
+             VALUES ($1, $2, 'go', 'sig-1', '{}'::jsonb)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(run_id)
+        .execute(&pool)
+        .await;
+        assert!(duplicate_signal.is_err(), "signal dedupe keys are unique");
+        let bad_processed = sqlx::query(
+            "INSERT INTO workflow.signals \
+               (signal_id, run_id, signal_name, dedupe_key, status) \
+             VALUES ($1, $2, 'go', 'sig-2', 'processed')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(run_id)
+        .execute(&pool)
+        .await;
+        assert!(
+            bad_processed.is_err(),
+            "resolved signals require processed_at"
+        );
+
+        // Re-running 0023 after a ledger-row delete is idempotent and keeps rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 23")
+            .execute(&pool)
+            .await?;
+        let reapplied = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(reapplied.applied_now, vec![23]);
+        let run_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM workflow.runs WHERE run_id = $1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(run_rows, 1);
+        let preserved_again: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ops.outbox WHERE dedupe_key = 'wf001-legacy'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(preserved_again, 1);
         Ok(())
     })
     .await

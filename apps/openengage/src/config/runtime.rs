@@ -88,6 +88,15 @@ pub fn journey_runtime_enabled() -> bool {
     journey_runtime_enabled_from(|name| std::env::var(name).ok())
 }
 
+/// WF-001 workflow runtime switch. Defaults to disabled; only exact `true` enables the loop.
+pub fn workflow_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    get("OPENENGAGE_WORKFLOW_RUNTIME_ENABLED").is_some_and(|value| value.trim() == "true")
+}
+
+pub fn workflow_runtime_enabled() -> bool {
+    workflow_runtime_enabled_from(|name| std::env::var(name).ok())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -184,6 +193,21 @@ mod tests {
         assert!(journey_runtime_enabled_from(lookup(&[(
             "OPENENGAGE_JOURNEY_RUNTIME_ENABLED",
             "true",
+        )])));
+    }
+
+    #[test]
+    fn workflow_runtime_flag_defaults_off_and_requires_exact_true() {
+        assert!(!workflow_runtime_enabled_from(lookup(&[])));
+        for value in ["false", "1", "TRUE", "yes", ""] {
+            assert!(!workflow_runtime_enabled_from(lookup(&[(
+                "OPENENGAGE_WORKFLOW_RUNTIME_ENABLED",
+                value,
+            )])));
+        }
+        assert!(workflow_runtime_enabled_from(lookup(&[(
+            "OPENENGAGE_WORKFLOW_RUNTIME_ENABLED",
+            " true ",
         )])));
     }
 
