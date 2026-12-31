@@ -1,11 +1,10 @@
 # BASE-002 — Evidence
 
 - **Task:** Freeze parity test corpus and differential oracle harness (ADR-022, `TEST_STRATEGY.md` §4)
-- **Branch:** `desxz/base-002-parity`
-- **Base / ancestry:** base `3ea4605`; `3ea4605 -> f5996bb -> 376f2b4 -> 486e133`
-  plus this review-fix commit. `git merge-base HEAD origin/main` is `4606307`,
+- **Branch:** `desxz/base-002-parity`; integrated onto goal branch at `8751aed`, `e9f614b`, `a9a04a0`, `b925ccf`
+- **Base / ancestry:** base `3ea4605`; `3ea4605 -> f5996bb -> 376f2b4 -> 486e133 -> 144918f`. `git merge-base HEAD origin/main` is `4606307`,
   an ancestor of `3ea4605`.
-- **Status:** in-review after re-review fixes
+- **Status:** completed (independent re-review approved at `144918f`; integrated and re-verified on goal branch)
 
 ## Delivered
 
@@ -280,6 +279,20 @@ projection), and the 15 v3 goldens were unchanged by the destination seeding
 order (destination inserted after the v3 captures). Scoped tests only; the
 full workspace test suite was not run.
 
+## Goal-branch integration verification
+
+Re-verified on the goal branch after cherry-pick (`8751aed`, `e9f614b`, `a9a04a0`, `b925ccf`; clean cherry-pick, corpus pin unchanged) against disposable PostgreSQL 18 (`oe-pg18-goal`, port `55460`):
+
+- `cargo test -p open-engage-testkit --test parity` — **6 passed, 0 failed**.
+- `cargo test -p open-engage-contracts --test wire` — **12 passed, 0 failed**.
+- `cargo test -p open-engage-engine --test parity_corpus` — **2 passed, 0 failed**.
+- `cargo test -p open-engage-engine --test parity_db -- --test-threads=1` — **1 passed, 0 failed** (37 DB cases).
+- `cargo test -p openengage --test parity_api -- --test-threads=1` — **1 passed, 0 failed** (17 HTTP cases).
+- `cargo test -p openengage --test parity_analytics --test parity_routes -- --test-threads=1` — **1 + 1 passed, 0 failed**.
+- `python3 scripts/check-sql-boundaries.py` — **pass: 0 allowlisted / 0 unallowlisted** (goal branch has the CORE-004 SQL drain applied; task branch verification had 73 allowlisted legacy sites).
+
+Integration status is recorded in `TASK_GRAPH.yaml` and `IMPLEMENTATION_STATUS.md`; `BASE-002` is completed and unblocks `ID-001` and `SEG-001`.
+
 ## Limitations
 
 - `parity_db` and `parity_api` require an isolated PostgreSQL 18 admin URL
@@ -307,5 +320,4 @@ full workspace test suite was not run.
   a webhook.
 - Production behavior changes are limited to the scheduled-signal `user_id`
   bind fix (`crates/storage/src/journeys/signals.rs`) and the v2 visibility
-  change for `validate_consent_fields`; no schema,
-  `IMPLEMENTATION_STATUS.md`, or `TASK_GRAPH.yaml` changes.
+  change for `validate_consent_fields`; no schema changes. The task branch did not edit `IMPLEMENTATION_STATUS.md` or `TASK_GRAPH.yaml`; integration status is recorded on the goal branch.

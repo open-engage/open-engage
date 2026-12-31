@@ -3,7 +3,7 @@
 - **Milestone:** M00
 - **Priority:** critical
 - **Owner role:** qa-engineer
-- **Status:** in-review (evidence: `docs/engineering/evidence/BASE-002.md`)
+- **Status:** completed (evidence: `docs/engineering/evidence/BASE-002.md`)
 - **Dependencies:** BASE-001
 - **Referenced ADRs:** ADR-022
 - **Referenced specifications:** `docs/engineering/implementation/TEST_STRATEGY.md`

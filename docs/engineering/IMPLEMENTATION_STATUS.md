@@ -1,6 +1,6 @@
 # Implementation status and quality gates
 
-Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `d15b664`,
+Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `b925ccf`,
 baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
@@ -9,9 +9,9 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 13 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository), `DUR-001` (durable runtime outbox/tasks/leases/fencing, migration 0017), `FMT-002` (Parquet block writer/reader with Zstd, stats, projection/streaming) |
-| In review | 0 | None in graph; `BASE-002` revised v2 re-review pending; `EXP-004` implementing |
-| Pending | 67 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 16 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository), `DUR-001` (durable runtime outbox/tasks/leases/fencing, migration 0017), `FMT-002` (Parquet block writer/reader with Zstd, stats, projection/streaming), `BASE-002` (parity corpus v4 and differential oracle harness, 367 cases), `SRCH-001` (transactional entity search indexes, migration 0018), `DUR-002` (gap-free checkpoint protocols, migration 0019) |
+| In review | 0 | None in graph; `ING-001` revision addressing review findings in progress; `EXP-003`, `EXP-004`, `EXP-008` implementing |
+| Pending | 64 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | Gated tasks have unmet `depends_on` only |
 
@@ -24,9 +24,12 @@ integrated at `69fa70c`, unblocking `FMT-002`; `EXP-001` completed and integrate
 integrated at `c3c4a1c`, unblocking `ING-001`; `DUR-001` completed and integrated at `88c4dd8`
 with review fixes at `d15b664` (migration 0017), unblocking `DUR-002`, `DUR-004`, `DUR-005`
 and `RES-001`; `FMT-002` completed and integrated at `f1e9db2`, unblocking `FMT-003`,
-`FMT-004` and `STO-002`. In-flight work: `BASE-002` revised v2 in re-review and `EXP-004`
-implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experiments
-(`SRCH-002`, `SEG-003`, `LIFE-004` gated accordingly).
+`FMT-004` and `STO-002`; `BASE-002` completed and integrated at `b925ccf`, unblocking
+`ID-001` and `SEG-001`; `SRCH-001` completed and integrated at `302a1f6`/`e6fd99b`
+(migration 0018); `DUR-002` completed and integrated at `ae1fb63` (migration 0019, chain
+head 19). In-flight work: `ING-001` revision addressing review findings, `EXP-003`,
+`EXP-004` and `EXP-008` implementing. `EXP-005` and `EXP-006` remain open experiments
+(`SRCH-002` and `SEG-003` gated accordingly).
 
 ## Completed tasks and evidence
 
@@ -137,6 +140,34 @@ implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experime
   re-review approved. OQ-19 retention/purge, legacy queue adapters and metrics/UI remain
   deferred/disclosed. `DUR-002`, `DUR-004`, `DUR-005` and `RES-001` are now unblocked.
 
+- **BASE-002** — Parity corpus and differential oracle harness. Evidence:
+  [`evidence/BASE-002.md`](evidence/BASE-002.md). Frozen corpus v4 (367 cases, SHA-256
+  `3d579159…`) with suite split 307 engine / 6 app analytics / 37 DB / 17 HTTP; differential
+  oracle with loud divergence/golden/evaluation failures; `wire.json` extended across `/v1`
+  endpoint groups; 17/126 routes live HTTP-goldened and dashboard coverage documented as
+  storage projections only (no HTML/Inertia page-props goldens). Integrated at `8751aed`,
+  `e9f614b`, `a9a04a0`, `b925ccf`; independent re-review approved at `144918f`. `ID-001` and
+  `SEG-001` are now unblocked.
+- **SRCH-001** — Transactional entity search indexes in PostgreSQL. Evidence:
+  [`evidence/SRCH-001.md`](evidence/SRCH-001.md); artifacts
+  [`benchmarks/results/SRCH-001/20261231T175120Z/`](../../benchmarks/results/SRCH-001/20261231T175120Z/README.md).
+  Additive migration 0018 creates derived `identity.profile_attributes`/`profile_tags` with
+  trigger maintenance and backfill, lookup/directory/identifier indexes, and optional trigram
+  indexes only when `pg_trgm` pre-exists; `EntitySearch` with legacy default flag
+  (`OPENENGAGE_ENTITY_SEARCH_INDEXED`) preserving the legacy dashboard error contract;
+  measured ~2.9–4.0× faster selective attribute equality and ~2.4–5.0× faster directory pages
+  at 10k–50k profiles with six >20% variance series explicitly documented as an accepted §4
+  deviation. Integrated at `302a1f6`/`e6fd99b`; independent review approved.
+- **DUR-002** — Commit-order-safe checkpoint protocol and concurrency tests. Evidence:
+  [`evidence/DUR-002.md`](evidence/DUR-002.md). Migration 0019 adds `ops.checkpoints`
+  (snapshot-horizon watermark, no bare sequence cursor) and `ops.stream_events`;
+  `CheckpointedStream` Protocol B plus Protocol A row-state claims over DUR-001 primitives;
+  11 PG18 tests prove late lower-sequence commits are never skipped, rollback atomicity,
+  lease fencing, crash replay, seeded interleavings and concurrent CAS winners. Integrated at
+  `ae1fb63` after renumbering from 0018 to 0019 (head 19); independent review approved with
+  non-blocking notes (caller-supplied snapshot-bound trust, `Debug` stream name, cluster-wide
+  `pg_snapshot_xmin` requiring `--test-threads=1`).
+
 ## Quality gate results
 
 | Gate | Result | Evidence / notes |
@@ -145,10 +176,10 @@ implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experime
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007`, `STO-001`, `DUR-001` and `FMT-002` complete; `BASE-002` re-review; `EXP-004` implementing |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007`, `STO-001`, `DUR-001`, `FMT-002`, `BASE-002`, `SRCH-001` and `DUR-002` complete; `ING-001` revision, `EXP-003`/`EXP-004`/`EXP-008` in progress |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
-| Experiments EXP-001…008 | **PARTIAL** | EXP-001 (Python harness, Rust gate open), EXP-002 and EXP-007 measured; EXP-003…EXP-006 and EXP-008 pending; gated defaults stay provisional |
+| Experiments EXP-001…008 | **PARTIAL** | EXP-001 (Python harness, Rust gate open), EXP-002 and EXP-007 measured; EXP-003, EXP-004 and EXP-008 in progress; EXP-005 and EXP-006 pending; gated defaults stay provisional |
 | Legacy removal | **NOT STARTED** | Gated by parity/migration tasks |
 
 ## Genuine gaps and blockers (not waived)
@@ -158,8 +189,9 @@ implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experime
    p95 outliers, two reporting numbers with no committed harness); OQ-03 SLOs stay
    provisional until `PERF-001`. Pre-existing `cargo fmt --check` drift remains unfixed.
 2. **Experiment-gated choices:** OQ-04…OQ-08 remain open/provisional (DataFusion Rust
-   integration gate, Parquet parameters pending EXP-004, column chunks, Tantivy sizing,
-   bitmaps); EXP-003…EXP-006 and EXP-008 are pending.
+   integration gate, Parquet parameters pending EXP-004, column chunks pending EXP-003,
+   Tantivy sizing pending EXP-005, bitmaps pending EXP-006); EXP-003, EXP-004 and EXP-008
+   are in progress, and EXP-005/EXP-006 are pending.
 3. **Open/deferred product/ops decisions:** OQ-10, OQ-12…OQ-20 are tracked in
    [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md); none is silently waived.
 4. **Migration/parity:** existing dashboard/product paths are still on legacy architecture
@@ -169,11 +201,12 @@ implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experime
 
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
-   `ING-001`, `DUR-002`, `DUR-004`, `DUR-005`, `RES-001`, `FMT-003`, `FMT-004`, `STO-002`
-   and `SRCH-001` are now unblocked.
-3. Integrate reviewed `BASE-002` work, finish `EXP-004`, dispatch `ING-001`, `DUR-002`,
-   `SRCH-001`, `FMT-003`, `FMT-004` and remaining experiments, and update evidence files and
-   this status after each completed task.
+   Ready or in-flight tasks include `ING-001` (revision), `DUR-004`, `DUR-005`, `RES-001`,
+   `FMT-003`, `FMT-004`, `STO-002`, `ID-001` and `SEG-001`; `EXP-003`, `EXP-004` and
+   `EXP-008` are running.
+3. Finish `ING-001`, `EXP-003`/`EXP-004`/`EXP-008`, dispatch `FMT-003`, `FMT-004`, `STO-002`,
+   `DUR-004`, `DUR-005`, `RES-001`, `ID-001`, `SEG-001` and the remaining ready tasks as
+   dependencies clear, and update evidence files and this status after each completed task.
 
 ## Stop condition
 

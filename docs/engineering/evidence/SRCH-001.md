@@ -1,17 +1,18 @@
 # SRCH-001 completion evidence
 
 - **Task:** SRCH-001 — Transactional entity search indexes in PostgreSQL
-- **Status:** in-review (independent review follow-up applied; pending re-review)
+- **Status:** completed (independent review approved; integrated on goal branch at `302a1f6` with follow-up `e6fd99b`)
 - **Date:** 2026-12-31
-- **Branch:** `desxz/srch-001-entity-search` (base `2be45bc`; changes uncommitted when the benchmark artifact was captured)
+- **Branch:** `desxz/srch-001-entity-search` (base `2be45bc`); integrated onto goal branch at `302a1f6` (feature) and `e6fd99b` (review fix)
 - **Owner role:** search-engineer
 - **References:** `docs/engineering/specifications/search-engine.md`, ADR-010, ADR-016, ADR-017/MIG-002, `SYSTEM_INVARIANTS.md` (INV-D3, INV-I3, INV-R1, INV-R4), `docs/engineering/benchmarks/methodology.md`
-- **Test databases:** disposable PostgreSQL 18.7 container `oe-pg18-srch001` (port `55447`), torn down after verification. Existing `oe-pg18-base002`/`oe-pg18-exp004` containers were not touched.
+- **Test databases:** disposable PostgreSQL 18.7 container `oe-pg18-srch001` (port `55447`), torn down after verification. Existing `oe-pg18-base002`/`oe-pg18-exp004` containers were not touched. Integration re-verification used `oe-pg18-goal` (port `55460`), torn down afterwards.
+- **Integration note:** migration `0018_entity_search_indexes.sql` remains version 18 on the goal branch; DUR-002's checkpoint migration landed after it as version 19 (`0019_checkpoint_protocol.sql`), so the chain head is now 19 and future-version probes are 20. The SRCH 0018 migration test now applies `[18, 19]` and deletes `version >= 18` when rerunning; no changes to 0018 SQL or SRCH storage code were needed. Independent review `approved` at `e6fd99b`.
 
 ## Acceptance criteria mapping
 
 1. **Profile/entity filters use indexed columns/trigram where available with fallback — met.**
-   - Additive migration `crates/migrators/migrations/0018_entity_search_indexes.sql` is registered as version 18 `entity_search_indexes` in `crates/migrators/src/lib.rs` (chain length 18, head moved 17 → 18).
+   - Additive migration `crates/migrators/migrations/0018_entity_search_indexes.sql` is registered as version 18 `entity_search_indexes` in `crates/migrators/src/lib.rs` (chain length 18, head moved 17 → 18 on the task branch; goal chain head is 19 after DUR-002's `0019_checkpoint_protocol.sql`).
    - Derived search tables `identity.profile_attributes(user_id, attr_key, attr_value)` and `identity.profile_tags(user_id, tag)` have composite primary keys and `ON DELETE CASCADE` foreign keys to `identity.profiles`; they are maintained in the same transaction as profile writes by trigger `identity.profiles_sync_search_index` / function `identity.profiles_sync_search_index()` (INSERT/UPDATE/DELETE, no-op update guard when attributes/tags are unchanged).
    - Migration backfills derived rows from `identity.profiles` (`jsonb_each_text` excluding SQL NULL values; `DISTINCT unnest(tags)` excluding NULL tags) and creates additive indexes `profile_attributes_lookup_idx (attr_key, attr_value, user_id)`, `profiles_directory_order_idx (last_seen_at DESC, user_id)`, and `identifiers_value_user_idx (value) INCLUDE (user_id)`.
    - Optional `pg_trgm` branch detects an already-installed extension in `pg_extension`/`pg_namespace` and creates `profiles_user_id_trgm_idx`, `profiles_attributes_trgm_idx`, and `profile_tags_tag_trgm_idx` with schema-qualified `gin_trgm_ops`. The migration never runs `CREATE EXTENSION`.
@@ -68,7 +69,7 @@
   - `benchmarks/results/SRCH-001/20261231T175120Z/` (artifact: `README.md`, `summary.md`, `summary.json`, `raw/samples.jsonl`, `query-plans/*.txt`, `config.json`, `fixture-manifest.json`, `environment.txt`, `SHA256SUMS`; includes the appended §4 variance/deviation note in `README.md`/`summary.md`)
   - `docs/engineering/evidence/SRCH-001.md` (this record)
 - **Modified:**
-  - `crates/migrators/src/lib.rs` — register version 18 `entity_search_indexes`, chain length 18.
+  - `crates/migrators/src/lib.rs` — register version 18 `entity_search_indexes` (goal chain length 19 after DUR-002 integration).
   - `crates/migrators/tests/migration_runner.rs` — head 18, 0017 applied range, 0018 upgrade/backfill/optional-trigram tests.
   - `crates/migrators/tests/event_volume_rollup.rs` — ledger version expectations at head 18.
   - `crates/storage/src/dashboard.rs` — legacy path retained with direct legacy dispatch preserving baseline `StorageError` behavior, indexed dispatch wrapper, shared hydration, `PartialEq` on page/row types, `LATEST_CONSENT` visibility.
@@ -97,6 +98,18 @@ DB-backed commands ran with `OPENENGAGE_TEST_DATABASE_URL=postgres://openengage:
 
 Previously verified at `617abc2` and not affected by the follow-up code/test edits: `cargo test -p open-engage-migrators` (36 passed), `cargo test -p open-engage-testkit` (1 unit + `lifecycle` 5 + `missing_url` 1 passed), `cargo test -p openengage --test runtime` (9 passed), and five-package clippy. The follow-up touched only `crates/storage/src/dashboard.rs`, `crates/engine/tests/entity_search.rs`, artifact docs/hashes, and this evidence record.
 
+## Goal-branch integration verification
+
+Re-verified on the goal branch after cherry-pick (`302a1f6`, `e6fd99b`) against disposable PostgreSQL 18 (`oe-pg18-goal`, port `55460`) with head 19:
+
+- `cargo test -p open-engage-engine --test entity_search -- --test-threads=1` — **10 passed, 0 failed**.
+- `cargo test -p openengage --test dashboard_parity --test dashboard_reads -- --test-threads=1` — **8 + 2 passed, 0 failed**.
+- `cargo test -p open-engage-storage` — **16 unit + 6 `storage_traits` passed, 0 failed**.
+- `cargo test -p open-engage-migrators -- --test-threads=1` — **37 passed, 0 failed** (0018 tests updated for head 19; 0019 DUR-002 migration test added).
+- `cargo test -p open-engage-testkit` — **1 unit + 5 `lifecycle` + 1 `missing_url` passed, 0 failed**.
+- `cargo test -p openengage --test runtime -- --test-threads=1` — **9 passed, 0 failed**.
+- `python3 scripts/check-sql-boundaries.py` — **pass: 0 allowlisted / 0 unallowlisted**.
+
 ## Latency evidence (Measured — this goal)
 
 Artifact: `benchmarks/results/SRCH-001/20261231T175120Z/` (see `README.md`, `summary.md`, `summary.json`, `environment.txt`).
@@ -122,4 +135,4 @@ Artifact: `benchmarks/results/SRCH-001/20261231T175120Z/` (see `README.md`, `sum
 - **Migration upgrade cost:** 0018 runs backfill deletes/inserts and index creation inside the migration transaction (not `CREATE INDEX CONCURRENTLY`); on large production tables this can hold locks and block writes. No concurrent-write-during-migration test was run (locks are expected to serialize it). Rolling back to a pre-0018 binary is not transparent: the ledger at version 18 is seen as `Newer`, readiness is false, and `migrate` rejects; use forward-fix, or restore/approved ledger handling. Additive derived tables/indexes are safe to leave; dropping a trigram index is safe.
 - **Error/observability boundary:** direct `EntitySearch` callers get typed codes and explicit retryability. With the flag off, `dashboard::profiles_index` dispatches directly to the legacy query and preserves baseline `StorageError::Db` driver detail/retryability and validation text; with the flag on, indexed failures are sanitized to `StorageError::Invalid` (e.g. `"database error"`) and the handler still returns the existing generic 500 `internal_error`, so indexed SQL diagnostics are intentionally not exposed in logs. No new search-specific metrics/spans were added.
 - **Latency evidence scope:** single shared dev machine, synthetic fixture (2 attributes + 1 tag per profile, one target row), no consent filters/concurrent load/hot-row tests, 20 samples per run (p95 rank 19/20; p99 not measured), only 10k and 50k cardinalities, and six series exceed the §4 20% run-spread guideline (documented deviation above). Optional extension and rebuild/migration times are not latency-benchmarked. The measured release binary was built before final rustfmt-only formatting of the example source; artifact hashes, the post-run review note, and the §4 variance note are recorded in `environment.txt`/`README.md`/`summary.md`.
-- **Review scope:** full workspace tests/benchmarks and production-load validation were not run; scoped crates/suites only. `TASK_GRAPH.yaml`, `IMPLEMENTATION_STATUS.md`, `TECHNOLOGY_DECISIONS.md`, and `OPEN_QUESTIONS.md` were intentionally not edited.
+- **Review scope:** full workspace tests/benchmarks and production-load validation were not run; scoped crates/suites only. the task branch intentionally did not edit `TASK_GRAPH.yaml`, `IMPLEMENTATION_STATUS.md`, `TECHNOLOGY_DECISIONS.md`, or `OPEN_QUESTIONS.md`; integration status is recorded in the goal-branch status registers.

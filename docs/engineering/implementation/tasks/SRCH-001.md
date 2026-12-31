@@ -3,7 +3,7 @@
 - **Milestone:** M06
 - **Priority:** high
 - **Owner role:** search-engineer
-- **Status:** in-review
+- **Status:** completed
 - **Dependencies:** CORE-004
 - **Referenced ADRs:** ADR-010
 - **Referenced specifications:** `docs/engineering/specifications/search-engine.md`
