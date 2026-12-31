@@ -1,0 +1,41 @@
+{
+  "experiment": "STO-002 block store repository (BYTEA + manifest) large-block write/read benchmark",
+  "task": "STO-002",
+  "harness": "crates/engine/examples/block_store_benchmark.rs",
+  "commit": "355b6071543543f3b40c17736e971daf17544248",
+  "build_profile": "release",
+  "build_command": "CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_INCREMENTAL=0 cargo build -p open-engage-engine --example block_store_benchmark --release --offline",
+  "command": "OPENENGAGE_TEST_DATABASE_URL=<disposable-postgres18-admin-url> OPENENGAGE_BLOCK_BENCH_SIZES_MIB=1,16,64,128 OPENENGAGE_BLOCK_BENCH_RUNS=5 OPENENGAGE_BLOCK_BENCH_READS=3 target/release/examples/block_store_benchmark > raw/results.jsonl 2> raw/progress.log",
+  "environment": {
+    "OPENENGAGE_TEST_DATABASE_URL": "postgres://openengage:***@127.0.0.1:55470/postgres (disposable Docker container oe-pg18-sto002)",
+    "OPENENGAGE_BLOCK_BENCH_SIZES_MIB": "1,16,64,128",
+    "OPENENGAGE_BLOCK_BENCH_RUNS": "5",
+    "OPENENGAGE_BLOCK_BENCH_READS": "3",
+    "OPENENGAGE_BLOCK_BENCH_SEED": "unset (default 6002)",
+    "OPENENGAGE_BLOCK_BENCH_SCOPE": "unset (default sto-002-benchmark)",
+    "OPENENGAGE_DB_MAX_CONNECTIONS": "unset (default 20)",
+    "RUST_LOG": "unset"
+  },
+  "sizes_mib": [1, 16, 64, 128],
+  "runs_per_size": 5,
+  "reads_per_run": 3,
+  "concurrency": 1,
+  "runtime": "tokio current_thread",
+  "seed": 6002,
+  "scope": "sto-002-benchmark",
+  "payload_generator": "splitmix64_v1",
+  "block_cap_bytes": 268435456,
+  "bounded_memory_rule": "per-operation global-allocator heap peak delta <= 5 * block_bytes + 64 MiB",
+  "bounded_memory_multiplier": 5,
+  "bounded_memory_slack_bytes": 67108864,
+  "pool_max_connections": 20,
+  "database": "TestDb::fresh disposable oe_test_<uuid> per size/run (21 fresh databases including the initial meta setup), migrated through the active migration chain (head 21), dropped with DROP DATABASE ... WITH (FORCE) on explicit teardown",
+  "operations": {
+    "write": "one transaction: PgBlockRepo::stage_block BINARY/VARBINARY BYTEA + commit_generation (scope sto-002-benchmark, single visible block) + COMMIT; then visible_blocks metadata check",
+    "read": "PgBlockRepo::load_block(block_id) from the pool: SELECT full block row including BYTEA data, verify compressed_bytes length and SHA-256 checksum, assert exact byte equality with the original payload, drop BlockRecord"
+  },
+  "fixture_overrides": [],
+  "warmup": "none; each read runs against a fresh database and block written in the same run",
+  "memory_tracking": "counting global allocator (live/peak heap bytes, excludes server, stacks, allocator overhead); external /usr/bin/time -l maximum resident set size and wall time",
+  "sampling": "write: 1 sample per run; read: 3 samples per run; 5 fresh runs per size; nearest-rank percentile caveat: per-run read n=3 means p95 equals max and p99 is not measured"
+}

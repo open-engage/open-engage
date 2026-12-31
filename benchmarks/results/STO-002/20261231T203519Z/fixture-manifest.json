@@ -1,0 +1,310 @@
+{
+  "block_id_scheme": "Uuid::from_u128((seed << 64) ^ (run << 32) ^ size_bytes ^ 0x53544f3030320000)",
+  "clock_anchor": "window_start=2027-01-15T08:00:00Z, window_end=2027-01-15T09:00:00Z (Utc.timestamp_opt(1_800_000_000, 0) + 1 hour); no wall-clock randomness in fixture bytes or IDs",
+  "codec": "synthetic-benchmark",
+  "counts": {
+    "fresh_databases_per_size_run": 20,
+    "fresh_databases_total_including_meta_setup": 21,
+    "manifest_epochs_per_run": 1,
+    "read_samples": 60,
+    "sizes": 4,
+    "visible_blocks_per_epoch": 1,
+    "write_samples": 20
+  },
+  "format_version": 1,
+  "generator": "splitmix64_v1",
+  "generator_description": "splitmix64_v1: deterministic incompressible pseudorandom bytes generated as little-endian 64-bit splitmix64 words (state += 0x9E3779B97F4A7C15; z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) * 0x94D049BB133111EB; z ^= z >> 31) truncated to exact requested length; payload is identical across runs for a given size/seed and differs by size.",
+  "payload_entropy_note": "Synthetic high-entropy byte payload, not Parquet/Zstd-compressed block data; no event-like structure.",
+  "reads_per_run": 3,
+  "row_count": 1,
+  "run_id": "20261231T203519Z",
+  "runs_per_size": 5,
+  "schema_fingerprint_sha256": "99980c624727fe8f32f49d70ced985331bb5326e7d977fdc115250d64cd26e7d",
+  "seed": 6002,
+  "setup_migrate_ms": {
+    "meta_setup_run_0": 256.693208,
+    "per_size_run": [
+      {
+        "migrate_setup_ms": 211.2335,
+        "run": 1,
+        "size_bytes": 1048576
+      },
+      {
+        "migrate_setup_ms": 215.01245799999998,
+        "run": 2,
+        "size_bytes": 1048576
+      },
+      {
+        "migrate_setup_ms": 205.76929099999998,
+        "run": 3,
+        "size_bytes": 1048576
+      },
+      {
+        "migrate_setup_ms": 249.91733299999999,
+        "run": 4,
+        "size_bytes": 1048576
+      },
+      {
+        "migrate_setup_ms": 213.33125,
+        "run": 5,
+        "size_bytes": 1048576
+      },
+      {
+        "migrate_setup_ms": 212.451083,
+        "run": 1,
+        "size_bytes": 16777216
+      },
+      {
+        "migrate_setup_ms": 213.887125,
+        "run": 2,
+        "size_bytes": 16777216
+      },
+      {
+        "migrate_setup_ms": 212.965167,
+        "run": 3,
+        "size_bytes": 16777216
+      },
+      {
+        "migrate_setup_ms": 211.44716599999998,
+        "run": 4,
+        "size_bytes": 16777216
+      },
+      {
+        "migrate_setup_ms": 215.28325,
+        "run": 5,
+        "size_bytes": 16777216
+      },
+      {
+        "migrate_setup_ms": 205.249875,
+        "run": 1,
+        "size_bytes": 67108864
+      },
+      {
+        "migrate_setup_ms": 200.02241700000002,
+        "run": 2,
+        "size_bytes": 67108864
+      },
+      {
+        "migrate_setup_ms": 192.32154100000002,
+        "run": 3,
+        "size_bytes": 67108864
+      },
+      {
+        "migrate_setup_ms": 191.090959,
+        "run": 4,
+        "size_bytes": 67108864
+      },
+      {
+        "migrate_setup_ms": 198.21433299999998,
+        "run": 5,
+        "size_bytes": 67108864
+      },
+      {
+        "migrate_setup_ms": 192.014125,
+        "run": 1,
+        "size_bytes": 134217728
+      },
+      {
+        "migrate_setup_ms": 193.20345799999998,
+        "run": 2,
+        "size_bytes": 134217728
+      },
+      {
+        "migrate_setup_ms": 190.42975,
+        "run": 3,
+        "size_bytes": 134217728
+      },
+      {
+        "migrate_setup_ms": 202.71016699999998,
+        "run": 4,
+        "size_bytes": 134217728
+      },
+      {
+        "migrate_setup_ms": 194.07525,
+        "run": 5,
+        "size_bytes": 134217728
+      }
+    ]
+  },
+  "sizes": [
+    {
+      "payload_length_bytes": 1048576,
+      "payload_sha256": "c3930f95320e4c85d3b148fd9e7ec88e42b6add05eab7b8b22c814543738eaca",
+      "runs": [
+        {
+          "block_id": "00000000-0000-1772-5354-4f3130220000",
+          "heap_after_payload_bytes": 1134901,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "c3930f95320e4c85d3b148fd9e7ec88e42b6add05eab7b8b22c814543738eaca",
+          "run": 1
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3230220000",
+          "heap_after_payload_bytes": 1134901,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "c3930f95320e4c85d3b148fd9e7ec88e42b6add05eab7b8b22c814543738eaca",
+          "run": 2
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3330220000",
+          "heap_after_payload_bytes": 1134901,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "c3930f95320e4c85d3b148fd9e7ec88e42b6add05eab7b8b22c814543738eaca",
+          "run": 3
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3430220000",
+          "heap_after_payload_bytes": 1134901,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "c3930f95320e4c85d3b148fd9e7ec88e42b6add05eab7b8b22c814543738eaca",
+          "run": 4
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3530220000",
+          "heap_after_payload_bytes": 1134901,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "c3930f95320e4c85d3b148fd9e7ec88e42b6add05eab7b8b22c814543738eaca",
+          "run": 5
+        }
+      ],
+      "size_bytes": 1048576,
+      "size_mib": 1
+    },
+    {
+      "payload_length_bytes": 16777216,
+      "payload_sha256": "aeb27001bc539633c33d31d37287b9cbee024c633341e1839c3d72a85f520bd5",
+      "runs": [
+        {
+          "block_id": "00000000-0000-1772-5354-4f3131320000",
+          "heap_after_payload_bytes": 16863541,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "aeb27001bc539633c33d31d37287b9cbee024c633341e1839c3d72a85f520bd5",
+          "run": 1
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3231320000",
+          "heap_after_payload_bytes": 16863541,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "aeb27001bc539633c33d31d37287b9cbee024c633341e1839c3d72a85f520bd5",
+          "run": 2
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3331320000",
+          "heap_after_payload_bytes": 16863541,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "aeb27001bc539633c33d31d37287b9cbee024c633341e1839c3d72a85f520bd5",
+          "run": 3
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3431320000",
+          "heap_after_payload_bytes": 16863541,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "aeb27001bc539633c33d31d37287b9cbee024c633341e1839c3d72a85f520bd5",
+          "run": 4
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3531320000",
+          "heap_after_payload_bytes": 16863541,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "aeb27001bc539633c33d31d37287b9cbee024c633341e1839c3d72a85f520bd5",
+          "run": 5
+        }
+      ],
+      "size_bytes": 16777216,
+      "size_mib": 16
+    },
+    {
+      "payload_length_bytes": 67108864,
+      "payload_sha256": "779602f8ccd40d70be8828411c2a3e81231a417c7d6b54ae9f1c7b2b045e00b1",
+      "runs": [
+        {
+          "block_id": "00000000-0000-1772-5354-4f3134320000",
+          "heap_after_payload_bytes": 67195189,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "779602f8ccd40d70be8828411c2a3e81231a417c7d6b54ae9f1c7b2b045e00b1",
+          "run": 1
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3234320000",
+          "heap_after_payload_bytes": 67195189,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "779602f8ccd40d70be8828411c2a3e81231a417c7d6b54ae9f1c7b2b045e00b1",
+          "run": 2
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3334320000",
+          "heap_after_payload_bytes": 67195189,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "779602f8ccd40d70be8828411c2a3e81231a417c7d6b54ae9f1c7b2b045e00b1",
+          "run": 3
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3434320000",
+          "heap_after_payload_bytes": 67195189,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "779602f8ccd40d70be8828411c2a3e81231a417c7d6b54ae9f1c7b2b045e00b1",
+          "run": 4
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3534320000",
+          "heap_after_payload_bytes": 67195189,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "779602f8ccd40d70be8828411c2a3e81231a417c7d6b54ae9f1c7b2b045e00b1",
+          "run": 5
+        }
+      ],
+      "size_bytes": 67108864,
+      "size_mib": 64
+    },
+    {
+      "payload_length_bytes": 134217728,
+      "payload_sha256": "f9bc0f72bcf6baf3f776872b2d267858eeee8194036452f8f04bf5420d95a875",
+      "runs": [
+        {
+          "block_id": "00000000-0000-1772-5354-4f3138320000",
+          "heap_after_payload_bytes": 134304053,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "f9bc0f72bcf6baf3f776872b2d267858eeee8194036452f8f04bf5420d95a875",
+          "run": 1
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3238320000",
+          "heap_after_payload_bytes": 134304053,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "f9bc0f72bcf6baf3f776872b2d267858eeee8194036452f8f04bf5420d95a875",
+          "run": 2
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3338320000",
+          "heap_after_payload_bytes": 134304053,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "f9bc0f72bcf6baf3f776872b2d267858eeee8194036452f8f04bf5420d95a875",
+          "run": 3
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3438320000",
+          "heap_after_payload_bytes": 134304053,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "f9bc0f72bcf6baf3f776872b2d267858eeee8194036452f8f04bf5420d95a875",
+          "run": 4
+        },
+        {
+          "block_id": "00000000-0000-1772-5354-4f3538320000",
+          "heap_after_payload_bytes": 134304053,
+          "heap_before_payload_bytes": 86325,
+          "payload_sha256": "f9bc0f72bcf6baf3f776872b2d267858eeee8194036452f8f04bf5420d95a875",
+          "run": 5
+        }
+      ],
+      "size_bytes": 134217728,
+      "size_mib": 128
+    }
+  ],
+  "stats": {
+    "benchmark": "sto-002",
+    "payload_pattern": "splitmix64_v1",
+    "seed": 6002
+  },
+  "task": "STO-002",
+  "writer_version": "sto-002-bench/0.1.0"
+}

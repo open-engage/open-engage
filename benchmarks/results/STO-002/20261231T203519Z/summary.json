@@ -1,0 +1,701 @@
+{
+  "build_profile": "release",
+  "commit": "355b6071543543f3b40c17736e971daf17544248",
+  "correctness_checks": {
+    "all_20_writes_manifest_epoch_and_visible_metadata_verified": true,
+    "all_60_reads_checksum_verified_and_exact_bytes": true,
+    "all_80_samples_ok": true,
+    "all_samples_within_bounded_memory": true,
+    "bounded_memory_rule": "per-operation global-allocator heap peak delta <= 5 * block_bytes + 64 MiB (asserted in harness; any violation aborts run)",
+    "final_complete_marker": true,
+    "sample_counts": {
+      "read": 60,
+      "total": 80,
+      "write": 20
+    }
+  },
+  "evidence_note": "Every number is computed from raw/results.jsonl and raw/time.txt in this directory; per-run values and sample counts are included. Throughput values are Calculated from median latency.",
+  "fixture": {
+    "generator": "splitmix64_v1",
+    "scope": "sto-002-benchmark",
+    "seed": 6002,
+    "sizes_mib": [
+      1,
+      16,
+      64,
+      128
+    ]
+  },
+  "label": "Measured (this goal)",
+  "limitations": [
+    "Single shared development machine (Apple M1, 16 GiB), loopback Docker PostgreSQL 18.7 with default settings, no CPU/memory limits; numbers are not capacity claims or SLOs.",
+    "Synthetic high-entropy byte payload (splitmix64_v1), not Parquet/Zstd encoded event blocks; no decode/compression cost measured.",
+    "PgBlockRepo::load_block returns a full owned BlockRecord (whole BYTEA copy), bounded by the 256 MiB cap but not a chunked DB stream; per-operation global heap delta is bounded by the asserted 5x+64 MiB rule, and SQLx/connection read-buffer retention can keep additional buffers alive until pool teardown (observed after-drop live heap up to 768 MiB at 128 MiB in a run; worst-case pool_size x block-size not bounded by load_block itself).",
+    "Global allocator tracking misses server memory, thread stacks, allocator metadata/retained pages and mmap; RSS is ~2.24 GiB peak for the 128 MiB / 3-read / 20-run process.",
+    "No SIGKILL/restart crash injection, concurrent readers/writers, WAL/checkpoint measurement, or retention/compaction/deletion benchmark in this harness; transactional and concurrency behavior is covered by block_manifest tests.",
+    "Per-run read sample count is 3, so nearest-rank p95 equals max and p99 is not measured; 1 MiB write run spread is 35.7% (>20% methodology guideline; disclosed, no outlier removed).",
+    "The measured release binary was built from commit 355b607; artifact files were untracked during the run and committed afterwards (raw results and binary hash are unchanged)."
+  ],
+  "pg_settings": {
+    "default_toast_compression": "pglz",
+    "effective_cache_size": "524288",
+    "fsync": "on",
+    "maintenance_work_mem": "65536",
+    "max_connections": "100",
+    "max_wal_size": "1024",
+    "random_page_cost": "4",
+    "seq_page_cost": "1",
+    "server_version": "18.7 (Debian 18.7-1.pgdg13+5)",
+    "shared_buffers": "16384",
+    "synchronous_commit": "on",
+    "wal_compression": "off",
+    "work_mem": "4096"
+  },
+  "postgres_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+  "process_memory": {
+    "allocator_final_live_bytes": 61998,
+    "allocator_process_heap_peak_bytes": 1032657719,
+    "allocator_process_heap_peak_mib": 984.82,
+    "allocator_process_heap_peak_ratio_to_128mib_block": 7.69,
+    "external_time_l_max_rss_bytes": 2353119232,
+    "external_time_l_max_rss_mib": 2244.11,
+    "external_time_l_max_rss_ratio_to_128mib_block": 17.53,
+    "external_time_l_wall_seconds": 29.01,
+    "note": "process peak accumulates across all 20 fresh-database runs in one process; per-sample peak deltas are in results[].heap_peak_delta_max_bytes"
+  },
+  "raw_progress": "raw/progress.log",
+  "raw_results": "raw/results.jsonl",
+  "raw_time": "raw/time.txt",
+  "results": [
+    {
+      "all_ok": true,
+      "bounded_memory_limit_bytes": 72351744,
+      "calculated_throughput_mib_per_s": 64.05,
+      "checksum_verified": true,
+      "heap_baseline_max_bytes": 1135619,
+      "heap_live_after_drop_max_bytes": null,
+      "heap_live_after_drop_max_mib": null,
+      "heap_peak_delta_max_bytes": 3160828,
+      "heap_peak_delta_max_mib": 3.01,
+      "heap_peak_max_bytes": 4296447,
+      "max_of_run_medians_ms": 19.8652,
+      "median_of_run_medians_ms": 15.6137,
+      "min_of_run_medians_ms": 14.6429,
+      "operation": "write",
+      "overall_median_ms": 15.6137,
+      "p99": "not measured (per-run n=1 < 100)",
+      "per_run": [
+        {
+          "max_ms": 15.6137,
+          "median_ms": 15.6137,
+          "min_ms": 15.6137,
+          "p95_ms": 15.6137,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 1,
+          "samples": 1
+        },
+        {
+          "max_ms": 15.3193,
+          "median_ms": 15.3193,
+          "min_ms": 15.3193,
+          "p95_ms": 15.3193,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 2,
+          "samples": 1
+        },
+        {
+          "max_ms": 14.6429,
+          "median_ms": 14.6429,
+          "min_ms": 14.6429,
+          "p95_ms": 14.6429,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 3,
+          "samples": 1
+        },
+        {
+          "max_ms": 19.8652,
+          "median_ms": 19.8652,
+          "min_ms": 19.8652,
+          "p95_ms": 19.8652,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 4,
+          "samples": 1
+        },
+        {
+          "max_ms": 15.6312,
+          "median_ms": 15.6312,
+          "min_ms": 15.6312,
+          "p95_ms": 15.6312,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 5,
+          "samples": 1
+        }
+      ],
+      "run_spread_pct": 35.7,
+      "runs": 5,
+      "samples_per_run": 1,
+      "samples_total": 5,
+      "size_bytes": 1048576,
+      "size_mib": 1,
+      "within_bounded_memory": true
+    },
+    {
+      "all_ok": true,
+      "bounded_memory_limit_bytes": 72351744,
+      "calculated_throughput_mib_per_s": 241.95,
+      "checksum_verified": true,
+      "heap_baseline_max_bytes": 5335690,
+      "heap_live_after_drop_max_bytes": 6387096,
+      "heap_live_after_drop_max_mib": 6.09,
+      "heap_peak_delta_max_bytes": 3966675,
+      "heap_peak_delta_max_mib": 3.78,
+      "heap_peak_max_bytes": 8261210,
+      "max_of_run_medians_ms": 4.2545,
+      "median_of_run_medians_ms": 4.133,
+      "min_of_run_medians_ms": 4.0529,
+      "operation": "read",
+      "overall_median_ms": 4.133,
+      "p99": "not measured (per-run n=3 < 100)",
+      "per_run": [
+        {
+          "max_ms": 4.5133,
+          "median_ms": 4.2442,
+          "min_ms": 4.0725,
+          "p95_ms": 4.5133,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 1,
+          "samples": 3
+        },
+        {
+          "max_ms": 4.3783,
+          "median_ms": 4.0529,
+          "min_ms": 4.0363,
+          "p95_ms": 4.3783,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 2,
+          "samples": 3
+        },
+        {
+          "max_ms": 4.787,
+          "median_ms": 4.1149,
+          "min_ms": 3.9978,
+          "p95_ms": 4.787,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 3,
+          "samples": 3
+        },
+        {
+          "max_ms": 4.5892,
+          "median_ms": 4.2545,
+          "min_ms": 3.8474,
+          "p95_ms": 4.5892,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 4,
+          "samples": 3
+        },
+        {
+          "max_ms": 4.4729,
+          "median_ms": 4.133,
+          "min_ms": 4.0439,
+          "p95_ms": 4.4729,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 5,
+          "samples": 3
+        }
+      ],
+      "run_spread_pct": 5.0,
+      "runs": 5,
+      "samples_per_run": 3,
+      "samples_total": 15,
+      "size_bytes": 1048576,
+      "size_mib": 1,
+      "within_bounded_memory": true
+    },
+    {
+      "all_ok": true,
+      "bounded_memory_limit_bytes": 150994944,
+      "calculated_throughput_mib_per_s": 148.38,
+      "checksum_verified": true,
+      "heap_baseline_max_bytes": 16864259,
+      "heap_live_after_drop_max_bytes": null,
+      "heap_live_after_drop_max_mib": null,
+      "heap_peak_delta_max_bytes": 50346748,
+      "heap_peak_delta_max_mib": 48.01,
+      "heap_peak_max_bytes": 67211007,
+      "max_of_run_medians_ms": 114.726,
+      "median_of_run_medians_ms": 107.8336,
+      "min_of_run_medians_ms": 104.293,
+      "operation": "write",
+      "overall_median_ms": 107.8336,
+      "p99": "not measured (per-run n=1 < 100)",
+      "per_run": [
+        {
+          "max_ms": 114.726,
+          "median_ms": 114.726,
+          "min_ms": 114.726,
+          "p95_ms": 114.726,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 1,
+          "samples": 1
+        },
+        {
+          "max_ms": 113.3187,
+          "median_ms": 113.3187,
+          "min_ms": 113.3187,
+          "p95_ms": 113.3187,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 2,
+          "samples": 1
+        },
+        {
+          "max_ms": 106.2155,
+          "median_ms": 106.2155,
+          "min_ms": 106.2155,
+          "p95_ms": 106.2155,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 3,
+          "samples": 1
+        },
+        {
+          "max_ms": 107.8336,
+          "median_ms": 107.8336,
+          "min_ms": 107.8336,
+          "p95_ms": 107.8336,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 4,
+          "samples": 1
+        },
+        {
+          "max_ms": 104.293,
+          "median_ms": 104.293,
+          "min_ms": 104.293,
+          "p95_ms": 104.293,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 5,
+          "samples": 1
+        }
+      ],
+      "run_spread_pct": 10.0,
+      "runs": 5,
+      "samples_per_run": 1,
+      "samples_total": 5,
+      "size_bytes": 16777216,
+      "size_mib": 16,
+      "within_bounded_memory": true
+    },
+    {
+      "all_ok": true,
+      "bounded_memory_limit_bytes": 150994944,
+      "calculated_throughput_mib_per_s": 271.72,
+      "checksum_verified": true,
+      "heap_baseline_max_bytes": 83978867,
+      "heap_live_after_drop_max_bytes": 100758899,
+      "heap_live_after_drop_max_mib": 96.09,
+      "heap_peak_delta_max_bytes": 65682065,
+      "heap_peak_delta_max_mib": 62.64,
+      "heap_peak_max_bytes": 129163601,
+      "max_of_run_medians_ms": 59.1265,
+      "median_of_run_medians_ms": 58.8841,
+      "min_of_run_medians_ms": 57.9232,
+      "operation": "read",
+      "overall_median_ms": 58.8841,
+      "p99": "not measured (per-run n=3 < 100)",
+      "per_run": [
+        {
+          "max_ms": 60.9471,
+          "median_ms": 58.8108,
+          "min_ms": 57.64,
+          "p95_ms": 60.9471,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 1,
+          "samples": 3
+        },
+        {
+          "max_ms": 59.3957,
+          "median_ms": 59.1265,
+          "min_ms": 58.0427,
+          "p95_ms": 59.3957,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 2,
+          "samples": 3
+        },
+        {
+          "max_ms": 61.1831,
+          "median_ms": 57.9232,
+          "min_ms": 57.7883,
+          "p95_ms": 61.1831,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 3,
+          "samples": 3
+        },
+        {
+          "max_ms": 61.8413,
+          "median_ms": 58.8841,
+          "min_ms": 57.1939,
+          "p95_ms": 61.8413,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 4,
+          "samples": 3
+        },
+        {
+          "max_ms": 61.188,
+          "median_ms": 58.902,
+          "min_ms": 57.2805,
+          "p95_ms": 61.188,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 5,
+          "samples": 3
+        }
+      ],
+      "run_spread_pct": 2.1,
+      "runs": 5,
+      "samples_per_run": 3,
+      "samples_total": 15,
+      "size_bytes": 16777216,
+      "size_mib": 16,
+      "within_bounded_memory": true
+    },
+    {
+      "all_ok": true,
+      "bounded_memory_limit_bytes": 402653184,
+      "calculated_throughput_mib_per_s": 168.29,
+      "checksum_verified": true,
+      "heap_baseline_max_bytes": 67195907,
+      "heap_live_after_drop_max_bytes": null,
+      "heap_live_after_drop_max_mib": null,
+      "heap_peak_delta_max_bytes": 201341692,
+      "heap_peak_delta_max_mib": 192.01,
+      "heap_peak_max_bytes": 268537599,
+      "max_of_run_medians_ms": 431.0492,
+      "median_of_run_medians_ms": 380.2997,
+      "min_of_run_medians_ms": 377.1907,
+      "operation": "write",
+      "overall_median_ms": 380.2997,
+      "p99": "not measured (per-run n=1 < 100)",
+      "per_run": [
+        {
+          "max_ms": 431.0492,
+          "median_ms": 431.0492,
+          "min_ms": 431.0492,
+          "p95_ms": 431.0492,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 1,
+          "samples": 1
+        },
+        {
+          "max_ms": 379.2385,
+          "median_ms": 379.2385,
+          "min_ms": 379.2385,
+          "p95_ms": 379.2385,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 2,
+          "samples": 1
+        },
+        {
+          "max_ms": 377.1907,
+          "median_ms": 377.1907,
+          "min_ms": 377.1907,
+          "p95_ms": 377.1907,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 3,
+          "samples": 1
+        },
+        {
+          "max_ms": 380.2997,
+          "median_ms": 380.2997,
+          "min_ms": 380.2997,
+          "p95_ms": 380.2997,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 4,
+          "samples": 1
+        },
+        {
+          "max_ms": 386.2236,
+          "median_ms": 386.2236,
+          "min_ms": 386.2236,
+          "p95_ms": 386.2236,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 5,
+          "samples": 1
+        }
+      ],
+      "run_spread_pct": 14.3,
+      "runs": 5,
+      "samples_per_run": 1,
+      "samples_total": 5,
+      "size_bytes": 67108864,
+      "size_mib": 64,
+      "within_bounded_memory": true
+    },
+    {
+      "all_ok": true,
+      "bounded_memory_limit_bytes": 402653184,
+      "calculated_throughput_mib_per_s": 269.2,
+      "checksum_verified": true,
+      "heap_baseline_max_bytes": 335637092,
+      "heap_live_after_drop_max_bytes": 402748772,
+      "heap_live_after_drop_max_mib": 384.09,
+      "heap_peak_delta_max_bytes": 266250138,
+      "heap_peak_delta_max_mib": 253.92,
+      "heap_peak_max_bytes": 534785826,
+      "max_of_run_medians_ms": 238.7501,
+      "median_of_run_medians_ms": 237.7401,
+      "min_of_run_medians_ms": 229.3967,
+      "operation": "read",
+      "overall_median_ms": 236.891,
+      "p99": "not measured (per-run n=3 < 100)",
+      "per_run": [
+        {
+          "max_ms": 304.6396,
+          "median_ms": 235.6619,
+          "min_ms": 233.5338,
+          "p95_ms": 304.6396,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 1,
+          "samples": 3
+        },
+        {
+          "max_ms": 241.9505,
+          "median_ms": 238.7501,
+          "min_ms": 228.8394,
+          "p95_ms": 241.9505,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 2,
+          "samples": 3
+        },
+        {
+          "max_ms": 241.2002,
+          "median_ms": 237.7401,
+          "min_ms": 228.1513,
+          "p95_ms": 241.2002,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 3,
+          "samples": 3
+        },
+        {
+          "max_ms": 236.891,
+          "median_ms": 229.3967,
+          "min_ms": 228.496,
+          "p95_ms": 236.891,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 4,
+          "samples": 3
+        },
+        {
+          "max_ms": 242.0233,
+          "median_ms": 237.9531,
+          "min_ms": 228.4099,
+          "p95_ms": 242.0233,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 5,
+          "samples": 3
+        }
+      ],
+      "run_spread_pct": 4.1,
+      "runs": 5,
+      "samples_per_run": 3,
+      "samples_total": 15,
+      "size_bytes": 67108864,
+      "size_mib": 64,
+      "within_bounded_memory": true
+    },
+    {
+      "all_ok": true,
+      "bounded_memory_limit_bytes": 738197504,
+      "calculated_throughput_mib_per_s": 152.36,
+      "checksum_verified": true,
+      "heap_baseline_max_bytes": 134304771,
+      "heap_live_after_drop_max_bytes": null,
+      "heap_live_after_drop_max_mib": null,
+      "heap_peak_delta_max_bytes": 402668284,
+      "heap_peak_delta_max_mib": 384.01,
+      "heap_peak_max_bytes": 536973055,
+      "max_of_run_medians_ms": 902.9114,
+      "median_of_run_medians_ms": 840.1368,
+      "min_of_run_medians_ms": 832.5021,
+      "operation": "write",
+      "overall_median_ms": 840.1368,
+      "p99": "not measured (per-run n=1 < 100)",
+      "per_run": [
+        {
+          "max_ms": 902.9114,
+          "median_ms": 902.9114,
+          "min_ms": 902.9114,
+          "p95_ms": 902.9114,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 1,
+          "samples": 1
+        },
+        {
+          "max_ms": 840.1368,
+          "median_ms": 840.1368,
+          "min_ms": 840.1368,
+          "p95_ms": 840.1368,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 2,
+          "samples": 1
+        },
+        {
+          "max_ms": 839.4045,
+          "median_ms": 839.4045,
+          "min_ms": 839.4045,
+          "p95_ms": 839.4045,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 3,
+          "samples": 1
+        },
+        {
+          "max_ms": 852.1607,
+          "median_ms": 852.1607,
+          "min_ms": 852.1607,
+          "p95_ms": 852.1607,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 4,
+          "samples": 1
+        },
+        {
+          "max_ms": 832.5021,
+          "median_ms": 832.5021,
+          "min_ms": 832.5021,
+          "p95_ms": 832.5021,
+          "p95_note": "nearest-rank rank 1/1",
+          "run": 5,
+          "samples": 1
+        }
+      ],
+      "run_spread_pct": 8.5,
+      "runs": 5,
+      "samples_per_run": 1,
+      "samples_total": 5,
+      "size_bytes": 134217728,
+      "size_mib": 128,
+      "within_bounded_memory": true
+    },
+    {
+      "all_ok": true,
+      "bounded_memory_limit_bytes": 738197504,
+      "calculated_throughput_mib_per_s": 255.06,
+      "checksum_verified": true,
+      "heap_baseline_max_bytes": 671181443,
+      "heap_live_after_drop_max_bytes": 805401993,
+      "heap_live_after_drop_max_mib": 768.09,
+      "heap_peak_delta_max_bytes": 495686585,
+      "heap_peak_delta_max_mib": 472.72,
+      "heap_peak_max_bytes": 1032657719,
+      "max_of_run_medians_ms": 519.2097,
+      "median_of_run_medians_ms": 501.8488,
+      "min_of_run_medians_ms": 482.8152,
+      "operation": "read",
+      "overall_median_ms": 501.8488,
+      "p99": "not measured (per-run n=3 < 100)",
+      "per_run": [
+        {
+          "max_ms": 531.7126,
+          "median_ms": 513.1187,
+          "min_ms": 475.3934,
+          "p95_ms": 531.7126,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 1,
+          "samples": 3
+        },
+        {
+          "max_ms": 772.6253,
+          "median_ms": 501.8488,
+          "min_ms": 493.2564,
+          "p95_ms": 772.6253,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 2,
+          "samples": 3
+        },
+        {
+          "max_ms": 634.4882,
+          "median_ms": 482.8152,
+          "min_ms": 481.7059,
+          "p95_ms": 634.4882,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 3,
+          "samples": 3
+        },
+        {
+          "max_ms": 561.9932,
+          "median_ms": 492.0865,
+          "min_ms": 489.7818,
+          "p95_ms": 561.9932,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 4,
+          "samples": 3
+        },
+        {
+          "max_ms": 635.0885,
+          "median_ms": 519.2097,
+          "min_ms": 480.1953,
+          "p95_ms": 635.0885,
+          "p95_note": "nearest-rank rank 3/3",
+          "run": 5,
+          "samples": 3
+        }
+      ],
+      "run_spread_pct": 7.5,
+      "runs": 5,
+      "samples_per_run": 3,
+      "samples_total": 15,
+      "size_bytes": 134217728,
+      "size_mib": 128,
+      "within_bounded_memory": true
+    }
+  ],
+  "run_id": "20261231T203519Z",
+  "setup": {
+    "migrate_setup_ms_max": 256.69,
+    "migrate_setup_ms_median": 205.77,
+    "migrate_setup_ms_min": 190.43,
+    "n": 21,
+    "note": "includes fresh database creation and migration; not part of timed write/read samples"
+  },
+  "task": "STO-002",
+  "variance": {
+    "all_other_series_within_20pct": true,
+    "exceeding_series": [
+      {
+        "note": "run 4 (19.8652 ms) is ~30% above the next-highest run; no outlier removed; all other series are <=14.3%",
+        "operation": "write",
+        "per_run_medians_ms": [
+          15.6137,
+          15.3193,
+          14.6429,
+          19.8652,
+          15.6312
+        ],
+        "run_spread_pct": 35.7,
+        "size_mib": 1
+      }
+    ],
+    "methodology_rule": "run spread >20% using (max-min)/min of per-run medians requires disclosure or more runs"
+  },
+  "write_phase_medians_ms": {
+    "1": {
+      "commit_ms": 3.4092,
+      "manifest_ms": 2.2484,
+      "stage_ms": 6.3243,
+      "total_ms": 15.6137
+    },
+    "128": {
+      "commit_ms": 7.9539,
+      "manifest_ms": 2.5526,
+      "stage_ms": 828.7744,
+      "total_ms": 840.1368
+    },
+    "16": {
+      "commit_ms": 9.972,
+      "manifest_ms": 2.3465,
+      "stage_ms": 92.6743,
+      "total_ms": 107.8336
+    },
+    "64": {
+      "commit_ms": 8.4883,
+      "manifest_ms": 2.2384,
+      "stage_ms": 366.9735,
+      "total_ms": 380.2997
+    }
+  }
+}
