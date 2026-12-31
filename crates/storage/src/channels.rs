@@ -633,20 +633,6 @@ pub async fn count_channel_connections(pool: &PgPool, channel: &str) -> Result<i
     Ok(count)
 }
 
-pub async fn lock_channel_limit(
-    conn: &mut sqlx::PgConnection,
-    channel: &str,
-) -> Result<Option<(i32, i32)>> {
-    let row: Option<(i32, i32)> = sqlx::query_as(
-        "SELECT rate_per_second, concurrency FROM delivery.channel_limits \
-         WHERE channel = $1 FOR UPDATE",
-    )
-    .bind(channel)
-    .fetch_optional(&mut *conn)
-    .await?;
-    Ok(row)
-}
-
 pub async fn legacy_environment_connection_id(
     conn: &mut sqlx::PgConnection,
     channel: &str,

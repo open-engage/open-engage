@@ -676,6 +676,17 @@ fn map_consent(row: &sqlx::postgres::PgRow) -> std::result::Result<ConsentRow, s
     })
 }
 
+pub async fn insert_unsubscribe_consent(conn: &mut PgConnection, user_id: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO identity.consents (user_id,channel,purpose,status,source,occurred_at) \
+         VALUES ($1,'email','marketing','denied','system',clock_timestamp())",
+    )
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_consent(
     conn: &mut PgConnection,

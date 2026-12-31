@@ -234,12 +234,6 @@ async fn accounts_templates_outbox_imports_identity_and_workflow_helpers() -> Te
                 .await?
                 .is_none()
         );
-        let mut tx = pool.begin().await?;
-        assert_eq!(
-            channels::lock_channel_limit(&mut tx, "email").await?,
-            Some((250, 50))
-        );
-        tx.rollback().await?;
         let template_a: Uuid = sqlx::query_scalar(
             "INSERT INTO delivery.templates (name, channel, body) \
              VALUES ('drain-a', 'email', 'hello') RETURNING template_id",
@@ -349,6 +343,33 @@ async fn accounts_templates_outbox_imports_identity_and_workflow_helpers() -> Te
         assert!(!identity::profile_is_erased(pool, "usr_tz").await?);
         assert!(!identity::profile_is_erased(pool, "usr_missing").await?);
         assert!(identity::profile_is_erased(pool, "usr_erased").await?);
+
+        // Unsubscribe consent uses the database clock and schema defaults.
+        let db_before: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(pool)
+            .await?;
+        let mut tx = pool.begin().await?;
+        identity::insert_unsubscribe_consent(&mut tx, "usr_tz").await?;
+        tx.commit().await?;
+        let db_after: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(pool)
+            .await?;
+        type ConsentRow = (String, String, Option<String>, Value, DateTime<Utc>);
+        let (status, source, actor, evidence, occurred_at): ConsentRow = sqlx::query_as(
+            "SELECT status, source, actor, evidence, occurred_at FROM identity.consents \
+             WHERE user_id = 'usr_tz' ORDER BY occurred_at DESC, consent_id DESC LIMIT 1",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(status, "denied");
+        assert_eq!(source, "system");
+        assert_eq!(actor, None);
+        assert_eq!(evidence, json!({}));
+        assert!(occurred_at >= db_before && occurred_at <= db_after);
+        assert_eq!(
+            delivery::latest_consent(pool, "usr_tz", "email", "marketing").await?,
+            Some("denied".to_string())
+        );
 
         // Workflow engagement timestamps are first-write-wins per event type.
         let message_id = msg_id(100);

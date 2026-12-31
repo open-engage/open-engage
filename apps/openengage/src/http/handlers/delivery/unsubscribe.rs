@@ -92,19 +92,9 @@ pub(super) async fn unsubscribe_post(request: &Request) -> Result<Response, Resp
         .await
         .map_err(|_| service_unavailable("database unavailable"))?;
     if latest.as_deref() != Some("denied") {
-        open_engage_storage::identity::insert_consent(
-            &mut tx,
-            &user_id,
-            "email",
-            "marketing",
-            "denied",
-            "system",
-            chrono::Utc::now(),
-            None,
-            &json!({}),
-        )
-        .await
-        .map_err(|_| service_unavailable("database unavailable"))?;
+        open_engage_storage::identity::insert_unsubscribe_consent(&mut tx, &user_id)
+            .await
+            .map_err(|_| service_unavailable("database unavailable"))?;
     }
     store::upsert_suppression(
         &mut tx,
