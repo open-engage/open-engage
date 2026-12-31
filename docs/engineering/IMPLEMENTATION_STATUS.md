@@ -8,19 +8,23 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 1 | `GOV-001` — owner approval and blocking decisions recorded |
-| Pending | 79 | `BASE-001` and `CORE-001` are ready (no unfinished dependencies) |
-| In progress | 0 | — |
+| Completed | 2 | `GOV-001`, `CORE-001` (canonical event/rule contracts) |
+| Pending | 78 | `BASE-001` delegated; `FMT-001`, `CORE-004` ready after CORE-001 |
+| In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | Experiment-gated defaults remain provisional by design |
 
 **Validated:** 80 tasks, no missing dependencies, no cycles, max depth 17. Next ready tasks:
-`BASE-001` (reproducible baseline), `CORE-001` (canonical event/rule contracts).
+`BASE-001` (reproducible baseline; delegated in isolated worktree), `FMT-001` (event encoding), `CORE-004` (repository foundations).
 
 ## Completed tasks and evidence
 
 - **GOV-001** — Owner decision gate. Evidence: [`evidence/GOV-001.md`](evidence/GOV-001.md).
   Recorded architecture approval; OQ-01 deployment-scoped default; OQ-02/OQ-09/OQ-11
   documented defaults; OQ-03 explicitly deferred to `BASE-001`/`PERF-001` measurement.
+- **CORE-001** — Canonical event model and versioned domain contracts. Evidence:
+  [`evidence/CORE-001.md`](evidence/CORE-001.md). Pure `EventEnvelope`/`RuleAst`/`CanonicalJson`
+  types; determinism, bounds and server-owned field rejection covered by 9 RED→GREEN tests.
+  Workspace check and clippy pass.
 
 ## Quality gate results
 
@@ -30,7 +34,7 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS (pending recheck after active tasks)** | 0 broken internal links at GOV-001 completion |
-| Production implementation | **NOT STARTED** | Ready tasks `BASE-001`, `CORE-001` |
+| Production implementation | **IN PROGRESS** | `CORE-001` complete; `BASE-001` in isolated worktree; `FMT-001`/`CORE-004` ready |
 | Baseline measurements reproduced | **NOT EXECUTED** | `BASE-001` required before claiming performance numbers |
 | Experiments EXP-001…008 | **NOT EXECUTED** | Headless/disposable PostgreSQL 18 runs required; defaults stay provisional |
 | Legacy removal | **NOT STARTED** | Gated by parity/migration tasks |

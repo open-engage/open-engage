@@ -8,8 +8,24 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod canonical;
 pub mod channel;
+mod validated_str;
+
+pub mod event;
+pub mod rule;
+
+pub use canonical::{canonicalize, CanonicalError, CanonicalJson};
 pub use channel::{ChannelKind, IN_APP_WEBHOOK_ALIAS};
+pub use event::{
+    content_hash, CustomerId, EventDraft, EventEnvelope, EventId, EventSource, EventType,
+    IngestSeq, MessageId, ProducerSubject, SchemaVersion, ServerFields, SubjectRef,
+    EVENT_FORMAT_VERSION_V1,
+};
+pub use rule::{
+    AttributeOp, AttributePath, ConsentChannel, ConsentPurpose, ConsentStatus, EventCountOp,
+    FilterOp, PropertyFilter, RollingWindow, RuleAst,
+};
 
 /// The five API-key scopes (single-tenant). Anything else is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

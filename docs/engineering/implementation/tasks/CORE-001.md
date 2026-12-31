@@ -3,7 +3,7 @@
 - **Milestone:** M01
 - **Priority:** critical
 - **Owner role:** platform-architect
-- **Status:** pending (not started; research goal does not execute tasks)
+- **Status:** completed (2026-12-31)
 - **Dependencies:** none
 - **Referenced ADRs:** ADR-002, ADR-016
 - **Referenced specifications:** `docs/engineering/specifications/event-model.md`
@@ -97,3 +97,9 @@ None.
 ## Evidence / references
 - `docs/engineering/specifications/event-model.md`, `TASK_GRAPH.yaml` CORE-001, `SYSTEM_INVARIANTS.md`, ADR-002, ADR-016.
 - Current repository state verified at HEAD `4606307`; all quantitative claims/decisions remain recommendations for owner approval.
+
+## Completion evidence
+
+- Pure domain contracts implemented in `crates/domain` with tests in `crates/domain/tests/core_contracts.rs`.
+- Independent review defects fixed with RED → GREEN tests (canonical raw serialization, strict RuleAst v1 validation, format-version decode rejection, bounded direct CanonicalJson decode).
+- TDD evidence, workspace check/clippy results, review record, and limitations: [CORE-001 evidence](../../evidence/CORE-001.md).

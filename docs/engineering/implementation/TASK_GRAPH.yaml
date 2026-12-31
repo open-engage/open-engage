@@ -1,7 +1,7 @@
 schema_version: 1
 generated_at: '2026-12-31'
 goal: Foundation-first infrastructure reconstruction (GOAL 02 implementation active)
-status_note: GOV-001 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. Other tasks pending until executed and verified.
+status_note: GOV-001 and CORE-001 completed 2026-12-31; BASE-001 delegated in isolated worktree (pending integration). Other tasks pending until executed and verified.
 milestones:
   M00: Repository safety, reproducible baseline and parity harness
   M01: Decisions, canonical contracts, migration foundation and experiments
@@ -89,7 +89,7 @@ tasks:
   milestone: M01
   owner: platform-architect
   priority: critical
-  status: pending
+  status: completed
   depends_on: []
   specification: specifications/event-model.md
   task_document: implementation/tasks/CORE-001.md
