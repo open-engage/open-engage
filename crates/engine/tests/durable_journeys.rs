@@ -7,7 +7,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use open_engage_contracts::Config;
 use open_engage_engine::journeys::{self, JourneyRuntime};
-use open_engage_storage::durable::{FailOutcome, Failure, RuntimeConfig, RuntimeError};
+use open_engage_storage::durable::{
+    FailOutcome, Failure, RuntimeConfig, RuntimeError, MAX_ERROR_BYTES,
+};
 use open_engage_storage::journeys as store;
 use open_engage_storage::journeys::{
     drain_journey_bridge, JourneyRuntimeAdapter, JourneyRuntimeConfig,
@@ -2780,6 +2782,368 @@ async fn permanent_segment_conflict_marks_signal_failed_with_sanitized_code() ->
                 "dead".to_string(),
                 Some("journey.segment_unavailable".to_string())
             )
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn event_waiter_batch_settles_other_matches_after_one_fails() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let failing = store::create_journey(
+            &db.pool,
+            "dur004 batch fail",
+            "always",
+            json!({
+                "trigger": {"type": "api"},
+                "entry_node_id": "wait",
+                "nodes": [
+                    {"id": "wait", "type": "wait_until_event", "event": "dur004_batch_match", "timeout": "P1D"},
+                    {"id": "next_wait", "type": "wait_duration", "duration": "PT1S",
+                     "quiet_hours": {"start": "not-a-time", "end": "not-a-time", "timezone": "UTC"}},
+                    {"id": "end", "type": "end", "outcome": "completed"},
+                    {"id": "timeout_end", "type": "end", "outcome": "completed"}
+                ],
+                "edges": [
+                    {"from": "wait", "to": "next_wait", "label": "matched"},
+                    {"from": "next_wait", "to": "end", "label": "next"},
+                    {"from": "wait", "to": "timeout_end", "label": "timeout"}
+                ]
+            }),
+            None,
+        )
+        .await?;
+        let succeeding = store::create_journey(
+            &db.pool,
+            "dur004 batch ok",
+            "always",
+            json!({
+                "trigger": {"type": "api"},
+                "entry_node_id": "wait",
+                "nodes": [
+                    {"id": "wait", "type": "wait_until_event", "event": "dur004_batch_match", "timeout": "P1D"},
+                    {"id": "end", "type": "end", "outcome": "completed"},
+                    {"id": "timeout_end", "type": "end", "outcome": "completed"}
+                ],
+                "edges": [
+                    {"from": "wait", "to": "end", "label": "matched"},
+                    {"from": "wait", "to": "timeout_end", "label": "timeout"}
+                ]
+            }),
+            None,
+        )
+        .await?;
+        store::activate_journey(&db.pool, failing.journey_id, failing.version).await?;
+        store::activate_journey(&db.pool, succeeding.journey_id, succeeding.version).await?;
+        let failing_run = seed_waiter(
+            &db.pool,
+            failing.journey_id,
+            failing.version,
+            "usr_dur004_batch",
+            "wait",
+            "event",
+            Some("dur004_batch_match"),
+            Some(Utc::now() + chrono::Duration::hours(1)),
+        )
+        .await?;
+        let succeeding_run = seed_waiter(
+            &db.pool,
+            succeeding.journey_id,
+            succeeding.version,
+            "usr_dur004_batch",
+            "wait",
+            "event",
+            Some("dur004_batch_match"),
+            Some(Utc::now() + chrono::Duration::hours(1)),
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE journeys.journey_waiters SET created_at = clock_timestamp() - interval '1 minute' \
+             WHERE run_id = $1 AND node_id = 'wait'",
+        )
+        .bind(failing_run)
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "UPDATE journeys.journey_waiters SET created_at = clock_timestamp() \
+             WHERE run_id = $1 AND node_id = 'wait'",
+        )
+        .bind(succeeding_run)
+        .execute(&db.pool)
+        .await?;
+        let (signal_id, event_id) = seed_signal(
+            &db.pool,
+            "event",
+            "event:dur004-batch-match-1",
+            Some("dur004_batch_match"),
+            "usr_dur004_batch",
+            json!({}),
+        )
+        .await?;
+
+        durable_tick(&db.pool).await?;
+
+        let signal: (String, Option<String>) = sqlx::query_as(
+            "SELECT status, error FROM journeys.journey_signals WHERE signal_id = $1",
+        )
+        .bind(signal_id)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(
+            signal,
+            ("pending".to_string(), Some("journey.processing_failed".to_string())),
+            "one failed match must still fail the signal transiently"
+        );
+        let failing_waiter: (String, Option<String>, Option<Uuid>) = sqlx::query_as(
+            "SELECT status, fired_reason, fired_by_event_id FROM journeys.journey_waiters \
+             WHERE run_id = $1 AND node_id = 'wait'",
+        )
+        .bind(failing_run)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(
+            failing_waiter,
+            ("fired".to_string(), Some("event".to_string()), event_id)
+        );
+        let succeeding_waiter: (String, Option<String>, Option<Uuid>, Option<Uuid>) =
+            sqlx::query_as(
+                "SELECT status, fired_reason, fired_by_event_id, lease_id \
+                 FROM journeys.journey_waiters WHERE run_id = $1 AND node_id = 'wait'",
+            )
+            .bind(succeeding_run)
+            .fetch_one(&db.pool)
+            .await?;
+        assert_eq!(
+            succeeding_waiter,
+            ("fired".to_string(), Some("event".to_string()), event_id, None),
+            "remaining matched waiter must be fired and settled after an earlier waiter fails"
+        );
+        let succeeding_run_state: String = sqlx::query_scalar(
+            "SELECT status FROM journeys.journey_runs WHERE run_id = $1",
+        )
+        .bind(succeeding_run)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(succeeding_run_state, "completed");
+        for run_id in [failing_run, succeeding_run] {
+            assert_eq!(
+                task_status(
+                    &db.pool,
+                    "journey.timer",
+                    &format!("journey.waiter:{run_id}:wait")
+                )
+                .await?,
+                ("done".to_string(), 1, 1)
+            );
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reclaim_dead_sweep_skips_locked_legacy_rows_and_next_sweep_settles() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let journey = store::create_journey(
+            &db.pool,
+            "dur004 reclaim lock order",
+            "always",
+            json!({
+                "trigger": {"type": "api"},
+                "entry_node_id": "end",
+                "nodes": [{"id": "end", "type": "end", "outcome": "completed"}],
+                "edges": []
+            }),
+            None,
+        )
+        .await?;
+        store::activate_journey(&db.pool, journey.journey_id, journey.version).await?;
+        let (signal_id, _) = seed_signal(
+            &db.pool,
+            "event",
+            "event:dur004-reclaim-lock-1",
+            Some("dur004_reclaim_lock"),
+            "usr_dur004_reclaim_sig",
+            json!({}),
+        )
+        .await?;
+        let run_id = seed_waiter(
+            &db.pool,
+            journey.journey_id,
+            journey.version,
+            "usr_dur004_reclaim_wait",
+            "wait",
+            "duration",
+            None,
+            Some(Utc::now() - chrono::Duration::seconds(1)),
+        )
+        .await?;
+        let runtime = RuntimeConfig {
+            default_max_attempts: 1,
+            ..RuntimeConfig::default()
+        };
+        let adapter = JourneyRuntimeAdapter::new(adapter_config(runtime, 10))?;
+        adapter.bridge_legacy_rows(&db.pool).await?;
+        assert_eq!(adapter.claim_signals(&db.pool).await?.len(), 1);
+        assert_eq!(adapter.claim_due_waiters(&db.pool).await?.len(), 1);
+        sqlx::query(
+            "UPDATE ops.tasks SET lease_until = now() - interval '1 second' \
+             WHERE kind IN ('journey.signal', 'journey.timer')",
+        )
+        .execute(&db.pool)
+        .await?;
+
+        let mut holder = db.pool.begin().await?;
+        sqlx::query(
+            "SELECT signal_id FROM journeys.journey_signals WHERE signal_id = $1 FOR UPDATE",
+        )
+        .bind(signal_id)
+        .execute(&mut *holder)
+        .await?;
+        sqlx::query(
+            "SELECT run_id FROM journeys.journey_waiters \
+             WHERE run_id = $1 AND node_id = 'wait' FOR UPDATE",
+        )
+        .bind(run_id)
+        .execute(&mut *holder)
+        .await?;
+
+        let reclaimed =
+            match tokio::time::timeout(Duration::from_secs(2), adapter.reclaim_expired(&db.pool))
+                .await
+            {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(error)) => {
+                    let _ = holder.rollback().await;
+                    return Err(format!("reclaim failed: {error}").into());
+                }
+                Err(_) => {
+                    let _ = holder.rollback().await;
+                    return Err("reclaim waited on a locked legacy row".into());
+                }
+            };
+        assert_eq!(reclaimed.dead, 2);
+        let dead: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.tasks WHERE kind IN ('journey.signal', 'journey.timer') \
+             AND status = 'dead'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(dead, 2);
+        let locked_signal: (String, Option<Uuid>) = sqlx::query_as(
+            "SELECT status, lease_id FROM journeys.journey_signals WHERE signal_id = $1",
+        )
+        .bind(signal_id)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(locked_signal.0, "processing");
+        assert!(locked_signal.1.is_some());
+        let locked_waiter: (String, Option<Uuid>) = sqlx::query_as(
+            "SELECT status, lease_id FROM journeys.journey_waiters \
+             WHERE run_id = $1 AND node_id = 'wait'",
+        )
+        .bind(run_id)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(locked_waiter.0, "claimed");
+        assert!(locked_waiter.1.is_some());
+
+        holder.rollback().await?;
+        let next = adapter.reclaim_expired(&db.pool).await?;
+        assert_eq!((next.requeued, next.dead), (0, 0));
+        let signal: (String, Option<String>, Option<Uuid>, bool) = sqlx::query_as(
+            "SELECT status, error, lease_id, processed_at IS NOT NULL \
+             FROM journeys.journey_signals WHERE signal_id = $1",
+        )
+        .bind(signal_id)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(
+            signal,
+            (
+                "failed".to_string(),
+                Some("lease_expired".to_string()),
+                None,
+                true
+            )
+        );
+        let waiter: (String, Option<Uuid>, bool) = sqlx::query_as(
+            "SELECT status, lease_id, completed_at IS NOT NULL \
+             FROM journeys.journey_waiters WHERE run_id = $1 AND node_id = 'wait'",
+        )
+        .bind(run_id)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(waiter, ("failed".to_string(), None, true));
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn fail_signal_sanitizes_legacy_error_like_task_error() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let (signal_id, _) = seed_signal(
+            &db.pool,
+            "event",
+            "event:dur004-long-error-1",
+            Some("dur004_long_error"),
+            "usr_dur004_long_error",
+            json!({}),
+        )
+        .await?;
+        let adapter = JourneyRuntimeAdapter::new(JourneyRuntimeConfig::default())?;
+        adapter.bridge_legacy_rows(&db.pool).await?;
+        let claimed = adapter.claim_signals(&db.pool).await?;
+        assert_eq!(claimed.len(), 1);
+        let lease = claimed[0].task.lease;
+        let long_error = "x".repeat(MAX_ERROR_BYTES + 64);
+        let outcome = adapter
+            .fail_signal(
+                &db.pool,
+                &lease,
+                signal_id,
+                Failure::transient(long_error.clone()),
+            )
+            .await?;
+        assert!(matches!(outcome, FailOutcome::Retried { .. }));
+        let legacy_error: Option<String> =
+            sqlx::query_scalar("SELECT error FROM journeys.journey_signals WHERE signal_id = $1")
+                .bind(signal_id)
+                .fetch_one(&db.pool)
+                .await?;
+        let task_error: Option<String> = sqlx::query_scalar(
+            "SELECT last_error FROM ops.tasks WHERE kind = 'journey.signal' \
+             AND dedupe_key = 'journey.signal:' || $1::text",
+        )
+        .bind(signal_id)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(
+            legacy_error.as_deref().map(str::len),
+            Some(MAX_ERROR_BYTES),
+            "legacy signal error must be bounded like the task error"
+        );
+        assert_eq!(legacy_error, task_error);
+        assert_eq!(
+            legacy_error.as_deref(),
+            Some(long_error[..MAX_ERROR_BYTES].to_string().as_str())
         );
         Ok(())
     }

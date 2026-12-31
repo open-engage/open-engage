@@ -14,8 +14,8 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::durable::{
-    ClaimedTask, Completion, FailOutcome, Failure, Lease, NewTask, ReclaimOutcome, RuntimeConfig,
-    RuntimeError, TaskQueue, MAX_BATCH_SIZE,
+    sanitize_failure, ClaimedTask, Completion, FailOutcome, Failure, Lease, NewTask,
+    ReclaimOutcome, RuntimeConfig, RuntimeError, TaskQueue, MAX_BATCH_SIZE,
 };
 
 use super::{Signal, Waiter};
@@ -569,7 +569,6 @@ impl JourneyRuntimeAdapter {
         signal_id: Uuid,
         failure: Failure,
     ) -> RuntimeResult<FailOutcome> {
-        let error_text = failure.error.clone();
         let mut tx = pool.begin().await?;
         let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
             "SELECT status, lease_id FROM journeys.journey_signals \
@@ -589,6 +588,13 @@ impl JourneyRuntimeAdapter {
                 task_id: lease.task_id,
             });
         }
+        let error_text = match sanitize_failure(&failure.error) {
+            Ok(error) => error.to_string(),
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
         let outcome = match self.queue.fail(&mut tx, lease, failure).await {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -789,45 +795,42 @@ impl JourneyRuntimeAdapter {
             outcome.dead += part.dead;
         }
         sqlx::query(
-            "WITH dead AS ( \
-               SELECT t.dedupe_key FROM ops.tasks t \
-               WHERE t.kind = 'journey.signal' AND t.status = 'dead' \
-                 AND EXISTS ( \
-                   SELECT 1 FROM journeys.journey_signals s \
-                   WHERE 'journey.signal:' || s.signal_id::text = t.dedupe_key \
-                     AND s.status IN ('pending', 'processing')) \
+            "WITH candidates AS ( \
+               SELECT s.signal_id FROM journeys.journey_signals s \
+               JOIN ops.tasks t \
+                 ON t.kind = 'journey.signal' \
+                AND t.dedupe_key = 'journey.signal:' || s.signal_id::text \
+               WHERE t.status = 'dead' \
+                 AND s.status IN ('pending', 'processing') \
                ORDER BY t.id LIMIT $1 \
+               FOR UPDATE OF s SKIP LOCKED \
              ) \
              UPDATE journeys.journey_signals s \
              SET status = 'failed', error = 'lease_expired', \
                  processed_at = clock_timestamp(), lease_id = NULL, lease_until = NULL \
-             WHERE s.status IN ('pending', 'processing') \
-               AND EXISTS ( \
-                 SELECT 1 FROM dead d \
-                 WHERE d.dedupe_key = 'journey.signal:' || s.signal_id::text)",
+             FROM candidates c \
+             WHERE s.signal_id = c.signal_id",
         )
         .bind(limit)
         .execute(&mut *tx)
         .await?;
         for kind in [KIND_TIMER, KIND_EVENT_WAITER] {
             sqlx::query(
-                "WITH dead AS ( \
-                   SELECT t.dedupe_key FROM ops.tasks t \
-                   WHERE t.kind = $2 \
-                     AND t.status = 'dead' \
-                     AND EXISTS ( \
-                       SELECT 1 FROM journeys.journey_waiters w \
-                       WHERE 'journey.waiter:' || w.run_id::text || ':' || w.node_id = t.dedupe_key \
-                         AND w.status IN ('waiting', 'claimed')) \
+                "WITH candidates AS ( \
+                   SELECT w.run_id, w.node_id FROM journeys.journey_waiters w \
+                   JOIN ops.tasks t \
+                     ON t.kind = $2 \
+                    AND t.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id \
+                   WHERE t.status = 'dead' \
+                     AND w.status IN ('waiting', 'claimed') \
                    ORDER BY t.id LIMIT $1 \
+                   FOR UPDATE OF w SKIP LOCKED \
                  ) \
                  UPDATE journeys.journey_waiters w \
                  SET status = 'failed', completed_at = clock_timestamp(), \
                      lease_id = NULL, lease_until = NULL \
-                 WHERE w.status IN ('waiting', 'claimed') \
-                   AND EXISTS ( \
-                     SELECT 1 FROM dead d \
-                     WHERE d.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id)",
+                 FROM candidates c \
+                 WHERE w.run_id = c.run_id AND w.node_id = c.node_id",
             )
             .bind(limit)
             .bind(kind)

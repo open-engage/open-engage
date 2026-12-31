@@ -81,6 +81,7 @@ pub(super) async fn process_event_signal(
                 let waiters = adapter
                     .claim_event_waiters(pool, ev, &signal.user_id)
                     .await?;
+                let mut first_error: Option<crate::EngineError> = None;
                 for claimed in waiters {
                     matched_any = true;
                     let w = &claimed.waiter;
@@ -92,11 +93,31 @@ pub(super) async fn process_event_signal(
                             task_id = claimed.task.lease.task_id,
                             "journey event waiter processing failed"
                         );
-                        settle_failed_event_waiter(pool, adapter, &claimed.task.lease, w).await?;
-                        return Err(error);
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                        if let Err(settle_error) =
+                            settle_failed_event_waiter(pool, adapter, &claimed.task.lease, w).await
+                        {
+                            tracing::warn!(
+                                task_id = claimed.task.lease.task_id,
+                                error = %settle_error,
+                                "journey event waiter settlement failed"
+                            );
+                        }
+                        continue;
                     }
-                    settle_waiter_task(pool, adapter, &claimed.task.lease, w.run_id, &w.node_id)
-                        .await?;
+                    if let Err(error) =
+                        settle_waiter_task(pool, adapter, &claimed.task.lease, w.run_id, &w.node_id)
+                            .await
+                    {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                }
+                if let Some(error) = first_error {
+                    return Err(error);
                 }
             }
         }

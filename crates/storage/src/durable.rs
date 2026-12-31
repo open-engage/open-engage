@@ -1057,7 +1057,7 @@ async fn validate_outbox_message(
 /// Validate non-empty failure text and truncate it to [`MAX_ERROR_BYTES`] on a
 /// UTF-8 boundary. This is not a redaction or PII/secret scrubber; callers
 /// must keep sensitive data out of `Failure::error`.
-fn sanitize_failure(error: &str) -> Result<&str, RuntimeError> {
+pub(crate) fn sanitize_failure(error: &str) -> Result<&str, RuntimeError> {
     if error.trim().is_empty() {
         return Err(RuntimeError::invalid(
             "error",
