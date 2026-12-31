@@ -1,17 +1,36 @@
 # Database migration
 
-Status: **Recommended for owner review** (not owner-approved). Date: 2026-12-31.
-Repository state: HEAD `4606307`.
+Status: **Implemented by MIG-002** (owner-approved via ADR-017). Date: 2026-12-31.
+Completion evidence: [`docs/engineering/evidence/MIG-002.md`](../evidence/MIG-002.md).
 Task: `MIG-002` (M01); cleanup `LEG-004` (M12); decision ADR-017.
 
-This document defines how Open-Engage reaches a **single ordered, checksummed schema
+This document originated as the MIG-002 design blueprint against repository state HEAD
+`4606307`. It defines how Open-Engage reaches a **single ordered, checksummed schema
 migration chain**, preserves existing installations, and performs online schema changes
-safely. It is a research/design blueprint: no migration has been executed and no schema or
-production code was modified.
+safely. Sections 2–7 remain the design contract; section 1 is retained as historical
+pre-MIG-002 context.
 
-## 1. Verified current state (the two-path problem)
+Current implementation state:
 
-All facts below are **Verified** from the repository at HEAD `4606307`:
+- The runtime schema is the ordered, checksummed SQL chain
+  `crates/migrators/migrations/0001_initial_schema.sql` through
+  `0015_head_reconciliation.sql`, run by `crates/migrators/src/lib.rs::MigrationRunner`
+  with ledger `app.schema_migrations`, a dedicated advisory-lock session, bounded
+  lock/statement timeouts, checksum validation, and per-migration transaction handling.
+- `pub const DDL` and all 13 embedded `*_UPGRADE` SQL constants are removed.
+  `docs/specs/02-database-schema.sql` remains only as a legacy design reference until
+  `LEG-004`; it is not embedded, copied into the image, or used by runtime or readiness.
+- The 12 framework migrations under `apps/openengage/database/migrations/` were removed.
+  Existing framework installs are adopted after validating their `public.migrations`
+  prefix against structural probes; `public.migrations` is preserved through adoption and
+  pending migrations and dropped by `0015_head_reconciliation.sql` at head.
+- Readiness (`crates/storage/src/lib.rs::schema_ready`, `/readyz`, `migrate:status`,
+  `migrate --plan`/`--check`) derives from `MigrationRunner::status`.
+
+## 1. Pre-MIG-002 state (historical; verified at HEAD `4606307`)
+
+The facts below were **Verified** from the repository at HEAD `4606307` before MIG-002 was
+implemented and no longer describe the current code:
 
 1. **Embedded DDL path**: `crates/migrators/src/lib.rs` has
    `pub const DDL: &str = include_str!("../../../docs/specs/02-database-schema.sql");`

@@ -30,11 +30,13 @@ seen = set()
 for name in graph:
     visit(name, [name], seen)
 
+workspace_packages = {pkgs[member] for member in members}
 forbidden = {
     "open-engage-domain": {"sqlx", "reqwest", "laravel-rust", "open-engage-storage", "open-engage-engine"},
     "open-engage-contracts": {"sqlx", "reqwest", "laravel-rust", "open-engage-storage", "open-engage-engine"},
     "open-engage-connectors": {"sqlx", "open-engage-storage", "open-engage-engine"},
     "open-engage-formats": {"sqlx", "open-engage-storage", "open-engage-engine", "openengage"},
+    "open-engage-migrators": workspace_packages - {"open-engage-migrators"},
     "open-engage-storage": {"open-engage-engine", "open-engage-sdk", "openengage"},
     "open-engage-engine": {"openengage", "open-engage-sdk"},
 }

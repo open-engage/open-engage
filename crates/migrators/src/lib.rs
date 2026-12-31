@@ -719,7 +719,10 @@ const FRAMEWORK_MIGRATIONS: &[(&str, i64)] = &[
     ("2026_12_29_000003_third_party_connectors", 8),
     ("2026_12_29_000004_audience_lifecycle", 9),
     ("2026_12_29_000005_connector_activation", 10),
-    ("2026_12_29_000006_governance_roles", 11),
+    // 0011_governance_roles.sql is data-only and unprobed. History through this
+    // row implies structural version 10; adoption records 1..=10 and re-runs
+    // idempotent 0011 as pending.
+    ("2026_12_29_000006_governance_roles", 10),
     ("2026_12_30_000001_ingest_dedupe_fingerprint", 12),
     ("2026_12_30_000002_channel_integrations", 13),
 ];

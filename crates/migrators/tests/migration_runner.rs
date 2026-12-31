@@ -1117,6 +1117,64 @@ async fn framework_history_adoption_matches_fresh_and_drops_history_at_head() ->
 }
 
 #[tokio::test]
+async fn framework_history_stopping_at_governance_roles_adopts_and_reruns_0011_idempotently(
+) -> TestResult {
+    let fresh = fresh_catalog().await?;
+    exercise(|pool| async move {
+        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL).execute(&pool).await?;
+        apply_legacy_upgrades(&pool, 2..=10).await?;
+        sqlx::query(
+            "UPDATE app.role_permissions
+                SET can_admin = false, can_author = true, can_read = true,
+                    can_import = true, can_dlq_retry = false,
+                    can_privacy_erase = false, version = 1
+              WHERE role = 'growth'",
+        )
+        .execute(&pool)
+        .await?;
+        // Framework migration 10 (governance_roles) ran against the legacy row.
+        apply_legacy_upgrades(&pool, 11..=11).await?;
+        sqlx::raw_sql(LEGACY_FRAMEWORK_HISTORY)
+            .execute(&pool)
+            .await?;
+        sqlx::query("DELETE FROM public.migrations WHERE id > 10")
+            .execute(&pool)
+            .await?;
+        let governance_before: (bool, bool, i32) = sqlx::query_as(
+            "SELECT can_admin, can_author, version
+               FROM app.role_permissions WHERE role = 'growth'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(governance_before, (true, true, 2));
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.adopted, (1..=10).collect::<Vec<_>>());
+        assert_eq!(status.applied_now, (11..=15).collect::<Vec<_>>());
+        let governance_after: (bool, bool, i32) = sqlx::query_as(
+            "SELECT can_admin, can_author, version
+               FROM app.role_permissions WHERE role = 'growth'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            governance_after,
+            (true, true, 2),
+            "re-running 0011_governance_roles must be idempotent"
+        );
+        let framework_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('public.migrations')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(framework_table, None);
+        assert_catalog_parity(&catalog(&pool).await?, &fresh);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn framework_history_is_preserved_until_0015_succeeds() -> TestResult {
     exercise(|pool| async move {
         build_framework_schema(&pool).await?;
