@@ -1,0 +1,89 @@
+[2026-12-31T18:13:40.358369Z] stage all starting (runs=5, n=1000000, cross_n=100000, late_window=45000, late_count=45)
+[2026-12-31T18:14:03.433290Z] fixture reference n=1000000 constructed in 15.39s
+[2026-12-31T18:17:06.445919Z] fixture reference n=1000000 digests computed in 183.01s
+[2026-12-31T18:19:47.603209Z] row_log_1m_reference r0: WAL 1875.7 B/ev, DB 1055.5 B/ev, 123.2s
+[2026-12-31T18:22:34.904981Z] row_log_1m_reference r1: WAL 1853.3 B/ev, DB 1055.5 B/ev, 121.9s
+[2026-12-31T18:25:19.075459Z] row_log_1m_reference r2: WAL 1844.4 B/ev, DB 1055.5 B/ev, 123.7s
+[2026-12-31T18:28:34.491804Z] row_log_1m_reference r3: WAL 1451.1 B/ev, DB 1055.5 B/ev, 157.9s
+[2026-12-31T18:31:21.448295Z] row_log_1m_reference r4: WAL 1881.7 B/ev, DB 1055.5 B/ev, 127.9s
+[2026-12-31T18:31:22.521643Z] fixture sparse n=100000 constructed in 1.07s
+[2026-12-31T18:31:32.206804Z] fixture sparse n=100000 digests computed in 9.68s
+[2026-12-31T18:31:46.663704Z] row_log_100k_sparse r0: WAL 839.8 B/ev, DB 714.2 B/ev, 10.4s
+[2026-12-31T18:32:02.131406Z] row_log_100k_sparse r1: WAL 839.8 B/ev, DB 714.2 B/ev, 10.3s
+[2026-12-31T18:32:17.853972Z] row_log_100k_sparse r2: WAL 840.2 B/ev, DB 714.0 B/ev, 10.8s
+[2026-12-31T18:32:34.382727Z] row_log_100k_sparse r3: WAL 842.6 B/ev, DB 714.3 B/ev, 11.9s
+[2026-12-31T18:32:51.466213Z] row_log_100k_sparse r4: WAL 839.8 B/ev, DB 714.2 B/ev, 12.3s
+[2026-12-31T18:32:52.798350Z] fixture reference n=100000 constructed in 1.33s
+[2026-12-31T18:33:02.795503Z] fixture reference n=100000 digests computed in 10.00s
+[2026-12-31T18:33:18.744219Z] row_log_100k_reference r0: WAL 1158.5 B/ev, DB 1051.5 B/ev, 11.3s
+[2026-12-31T18:33:34.550054Z] row_log_100k_reference r1: WAL 1162.5 B/ev, DB 1051.6 B/ev, 10.9s
+[2026-12-31T18:33:50.617543Z] row_log_100k_reference r2: WAL 1157.9 B/ev, DB 1051.4 B/ev, 11.2s
+[2026-12-31T18:34:06.585637Z] row_log_100k_reference r3: WAL 1157.9 B/ev, DB 1051.4 B/ev, 11.2s
+[2026-12-31T18:34:22.354370Z] row_log_100k_reference r4: WAL 1157.9 B/ev, DB 1051.4 B/ev, 11.0s
+[2026-12-31T18:34:23.803935Z] fixture typical n=100000 constructed in 1.45s
+[2026-12-31T18:34:33.743341Z] fixture typical n=100000 digests computed in 9.94s
+[2026-12-31T18:34:52.039839Z] row_log_100k_typical r0: WAL 1784.2 B/ev, DB 1873.9 B/ev, 11.9s
+[2026-12-31T18:35:10.571982Z] row_log_100k_typical r1: WAL 1784.3 B/ev, DB 1873.9 B/ev, 11.9s
+[2026-12-31T18:35:28.621912Z] row_log_100k_typical r2: WAL 1784.3 B/ev, DB 1873.9 B/ev, 11.8s
+[2026-12-31T18:35:46.761398Z] row_log_100k_typical r3: WAL 1784.3 B/ev, DB 1873.9 B/ev, 11.8s
+[2026-12-31T18:36:04.882716Z] row_log_100k_typical r4: WAL 1784.3 B/ev, DB 1873.9 B/ev, 11.7s
+[2026-12-31T18:36:07.029677Z] fixture verbose n=100000 constructed in 2.14s
+[2026-12-31T18:36:32.225725Z] fixture verbose n=100000 digests computed in 25.19s
+[2026-12-31T18:37:09.254633Z] row_log_100k_verbose r0: WAL 2201.6 B/ev, DB 2281.0 B/ev, 21.2s
+[2026-12-31T18:37:43.639981Z] row_log_100k_verbose r1: WAL 2191.5 B/ev, DB 2281.0 B/ev, 19.3s
+[2026-12-31T18:38:18.006125Z] row_log_100k_verbose r2: WAL 2191.5 B/ev, DB 2280.9 B/ev, 19.4s
+[2026-12-31T18:38:52.063192Z] row_log_100k_verbose r3: WAL 2199.2 B/ev, DB 2285.1 B/ev, 19.4s
+[2026-12-31T18:39:26.395786Z] row_log_100k_verbose r4: WAL 2191.5 B/ev, DB 2281.0 B/ev, 19.4s
+[2026-12-31T18:40:15.797444Z] block_direct_external_1m_reference r0: WAL 97.3 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 41.19s
+[2026-12-31T18:41:06.979001Z] block_direct_external_1m_reference r1: WAL 97.3 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 43.10s
+[2026-12-31T18:42:08.442022Z] block_direct_external_1m_reference r2: WAL 97.3 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 53.57s
+[2026-12-31T18:43:24.932869Z] block_direct_external_1m_reference r3: WAL 97.5 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 62.08s
+[2026-12-31T18:44:56.148624Z] block_direct_external_1m_reference r4: WAL 97.3 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 81.73s
+[2026-12-31T18:46:06.226456Z] block_direct_extended_1m_reference r0: WAL 97.3 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 58.52s
+[2026-12-31T18:46:57.350752Z] block_direct_extended_1m_reference r1: WAL 97.3 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 44.26s
+[2026-12-31T18:47:44.479488Z] block_direct_extended_1m_reference r2: WAL 97.3 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 40.49s
+[2026-12-31T18:48:47.429198Z] block_direct_extended_1m_reference r3: WAL 97.9 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 53.89s
+[2026-12-31T18:50:35.643759Z] block_direct_extended_1m_reference r4: WAL 97.3 B/ev, DB 94.6 B/ev, compressed 91.0 B/ev, 93.90s
+[2026-12-31T18:50:48.862688Z] block_direct_external_100k_sparse r0: WAL 52.6 B/ev, DB 51.0 B/ev, compressed 48.4 B/ev, 6.49s
+[2026-12-31T18:51:03.159779Z] block_direct_external_100k_sparse r1: WAL 52.6 B/ev, DB 51.0 B/ev, compressed 48.4 B/ev, 8.90s
+[2026-12-31T18:51:14.779810Z] block_direct_external_100k_sparse r2: WAL 52.6 B/ev, DB 51.0 B/ev, compressed 48.4 B/ev, 5.94s
+[2026-12-31T18:51:26.096616Z] block_direct_external_100k_sparse r3: WAL 52.6 B/ev, DB 51.0 B/ev, compressed 48.4 B/ev, 6.82s
+[2026-12-31T18:51:36.571836Z] block_direct_external_100k_sparse r4: WAL 52.6 B/ev, DB 51.0 B/ev, compressed 48.4 B/ev, 5.51s
+[2026-12-31T18:51:51.271386Z] block_direct_external_100k_reference r0: WAL 98.5 B/ev, DB 95.7 B/ev, compressed 91.4 B/ev, 8.85s
+[2026-12-31T18:52:10.956615Z] block_direct_external_100k_reference r1: WAL 98.5 B/ev, DB 95.7 B/ev, compressed 91.4 B/ev, 13.07s
+[2026-12-31T18:52:31.155530Z] block_direct_external_100k_reference r2: WAL 98.5 B/ev, DB 95.7 B/ev, compressed 91.4 B/ev, 13.85s
+[2026-12-31T18:52:42.021932Z] block_direct_external_100k_reference r3: WAL 98.5 B/ev, DB 95.7 B/ev, compressed 91.4 B/ev, 7.37s
+[2026-12-31T18:52:49.973516Z] block_direct_external_100k_reference r4: WAL 98.5 B/ev, DB 95.7 B/ev, compressed 91.4 B/ev, 4.78s
+[2026-12-31T18:52:58.942533Z] block_direct_external_100k_typical r0: WAL 161.4 B/ev, DB 156.8 B/ev, compressed 150.4 B/ev, 5.63s
+[2026-12-31T18:53:07.128425Z] block_direct_external_100k_typical r1: WAL 161.4 B/ev, DB 156.8 B/ev, compressed 150.4 B/ev, 5.16s
+[2026-12-31T18:53:15.896289Z] block_direct_external_100k_typical r2: WAL 161.4 B/ev, DB 156.8 B/ev, compressed 150.4 B/ev, 5.12s
+[2026-12-31T18:53:25.264164Z] block_direct_external_100k_typical r3: WAL 161.4 B/ev, DB 156.8 B/ev, compressed 150.4 B/ev, 5.24s
+[2026-12-31T18:53:38.231591Z] block_direct_external_100k_typical r4: WAL 161.4 B/ev, DB 156.8 B/ev, compressed 150.4 B/ev, 7.05s
+[2026-12-31T18:53:51.988472Z] block_direct_external_100k_verbose r0: WAL 529.4 B/ev, DB 514.7 B/ev, compressed 495.4 B/ev, 8.62s
+[2026-12-31T18:54:02.510401Z] block_direct_external_100k_verbose r1: WAL 529.4 B/ev, DB 514.7 B/ev, compressed 495.4 B/ev, 6.73s
+[2026-12-31T18:54:24.379390Z] block_direct_external_100k_verbose r2: WAL 529.3 B/ev, DB 514.7 B/ev, compressed 495.4 B/ev, 12.91s
+[2026-12-31T18:54:53.262619Z] block_direct_external_100k_verbose r3: WAL 529.3 B/ev, DB 514.8 B/ev, compressed 495.4 B/ev, 22.47s
+[2026-12-31T18:55:14.941348Z] block_direct_external_100k_verbose r4: WAL 533.4 B/ev, DB 514.8 B/ev, compressed 495.4 B/ev, 14.68s
+[2026-12-31T18:56:59.299947Z] promoted columns: with 91.04 B/ev, without 89.33 B/ev, overhead 1.72 B/ev (1.92%)
+[2026-12-31T19:01:28.168454Z] hybrid_seal_1m_reference r0: job WAL 3190.3 B/ev, steady DB 94.6 B/ev, peak 1.09x pre / 11.26x steady, 187.0s
+[2026-12-31T19:04:46.287798Z] hybrid_seal_1m_reference r1: job WAL 3198.9 B/ev, steady DB 94.6 B/ev, peak 1.09x pre / 11.26x steady, 150.1s
+[2026-12-31T19:08:09.415633Z] hybrid_seal_1m_reference r2: job WAL 3198.5 B/ev, steady DB 94.6 B/ev, peak 1.09x pre / 11.26x steady, 152.4s
+[2026-12-31T19:11:32.520435Z] hybrid_seal_1m_reference r3: job WAL 3198.5 B/ev, steady DB 94.6 B/ev, peak 1.09x pre / 11.26x steady, 154.3s
+[2026-12-31T19:15:35.444604Z] hybrid_seal_1m_reference r4: job WAL 3155.1 B/ev, steady DB 94.6 B/ev, peak 1.09x pre / 11.26x steady, 174.2s
+[2026-12-31T19:15:36.950854Z] fixture reference n=131072 constructed in 1.49s
+[2026-12-31T19:15:49.790663Z] fixture reference n=131072 digests computed in 12.84s
+[2026-12-31T19:16:06.615993Z] level_merge r0: read amp 0.144, write amp 0.301, peak 1.60x pre / 1.60x steady, WAL 99.8 B/ev, 6.31s
+[2026-12-31T19:16:23.010418Z] level_merge r1: read amp 0.144, write amp 0.303, peak 1.60x pre / 1.60x steady, WAL 101.4 B/ev, 6.30s
+[2026-12-31T19:16:39.017288Z] level_merge r2: read amp 0.144, write amp 0.301, peak 1.60x pre / 1.60x steady, WAL 99.8 B/ev, 6.13s
+[2026-12-31T19:16:56.183459Z] level_merge r3: read amp 0.144, write amp 0.301, peak 1.60x pre / 1.60x steady, WAL 99.8 B/ev, 6.54s
+[2026-12-31T19:17:12.734108Z] level_merge r4: read amp 0.144, write amp 0.301, peak 1.60x pre / 1.60x steady, WAL 99.8 B/ev, 6.32s
+[2026-12-31T19:17:15.055643Z] late fixture window=45000 late=45 constructed in 2.13s
+[2026-12-31T19:17:25.465649Z] late_reseal r0: union=45045 rows, read amp 0.146, write amp 0.304, peak 1.34x pre / 1.35x steady, WAL 100.9 B/ev (101013 B/late event), 2.50s
+[2026-12-31T19:17:34.876374Z] late_reseal r1: union=45045 rows, read amp 0.146, write amp 0.304, peak 1.34x pre / 1.35x steady, WAL 101.0 B/ev (101104 B/late event), 2.50s
+[2026-12-31T19:17:44.680097Z] late_reseal r2: union=45045 rows, read amp 0.146, write amp 0.304, peak 1.34x pre / 1.35x steady, WAL 100.9 B/ev (101017 B/late event), 2.47s
+[2026-12-31T19:17:56.436034Z] late_reseal r3: union=45045 rows, read amp 0.146, write amp 0.304, peak 1.34x pre / 1.35x steady, WAL 101.0 B/ev (101104 B/late event), 4.19s
+[2026-12-31T19:18:06.538324Z] late_reseal r4: union=45045 rows, read amp 0.146, write amp 0.304, peak 1.34x pre / 1.35x steady, WAL 100.9 B/ev (101013 B/late event), 2.54s
+[2026-12-31T19:18:06.551938Z] fixture reference n=1000 constructed in 0.01s
+[2026-12-31T19:18:06.647299Z] fixture reference n=1000 digests computed in 0.09s
+[2026-12-31T19:18:10.241900Z] fault injection: A_building_before_manifest_delete_guard=PASS, B_mid_manifest_rollback=PASS, B_manifest_commit_visibility=PASS, C_partial_cleanup=PASS, D_checksum_corruption_and_delete_guard=PASS
+[2026-12-31T19:18:10.329603Z] finalize: checks 435/435 passed, required_failed=0, missing=0

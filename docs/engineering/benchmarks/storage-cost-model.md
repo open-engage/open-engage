@@ -5,15 +5,20 @@ Baseline repository state: HEAD `4606307`.
 
 This document turns the storage formulas in [`capacity-model.md`](capacity-model.md) into
 unit economics: cost per billion events retained/ingested per month, lifecycle components,
-tiering options and reduction levers. It contains **no new measurements**. Every cost below
-is **Calculated** from the stated formula and inputs or **Modelled** from **Assumption**
-prices; none is a vendor quote or a guarantee. Companion research is
+tiering options and reduction levers. It adds no measurements of its own: it uses
+**Measured (this goal)** EXP-002/EXP-004 reference coefficients where explicitly labelled,
+**Calculated** arithmetic and **Modelled** assumption inputs/prices; none is a vendor quote
+or a guarantee. Companion research is
 [`../research/storage-economics.md`](../research/storage-economics.md).
 
 Unless stated otherwise: decimal units (1 GB = 10^9 B, 1 TB = 10^12 B), reference payload
 **S = 512 B** (Assumption), default compression **r = 5×** and amplification **a = 2.5×**
-(Assumption, validate with `EXP-002`/`EXP-004`), giving **256 B/event** stored primary
-(Calculated). The historical row-log growth **1,124 B/event** is **Measured (historical)**
+(all-in **Assumption**, validate remaining full-schema amplification with `EXP-004`/workload
+measurement), giving **256 B/event** stored primary (Calculated **Modelled** default).
+EXP-004 separately measured **94.6 B/event block-only** (91.0 compressed, 512 B reference
+fixture; excludes dedupe/signals/consumers) and **1055.5 B/event direct row-log COPY**
+(excludes signals/dedupe/consumers/Rust engine); neither replaces the all-in 256 B/event
+default. The historical row-log growth **1,124 B/event** is **Measured (historical)**
 synthetic fixture growth, excludes WAL/backups, and is not a product guarantee.
 
 ## 1. Unit basis: one billion events
@@ -39,6 +44,17 @@ Billions per 30-day month            = R × 0.002592
 per month* and retained for one month, steady-state retained volume equals ingested volume.
 Longer retention multiplies retained volume (`D/30`), shorter retention divides it.
 
+**Measured reference (EXP-004, 1M events ×5; 512 B reference fixture):**
+
+| Quantity | Measured (this goal) | Scope |
+| --- | ---: | --- |
+| Block-direct primary DB bytes | 94.6 B/event (94.6 GB per 1B) | 65,536-row Parquet+Zstd3 blocks, `EXTERNAL`; compressed 91.0 B/event; block-only |
+| Direct row-log COPY DB bytes | 1055.5 B/event (1055.5 GB per 1B) | `events.events`-shaped, excludes signals/dedupe/consumers/Rust engine |
+| Effective block bytes/raw payload | 0.1847 DB (0.1778 compressed) | 94.6/512 and 91.0/512 |
+| Live WAL per event (reference) | 1853.3 row, 97.3 block, 3198.5 hybrid job (3403.1 incl maintenance) B/event | Live WAL delta, not archived WAL fraction `f_wal` |
+| Compaction peak (`peak_vs_pre`) | 1.60× level merge; 1.34× late re-seal; 1.09× pre-job hybrid (11.26× steady) | 2× headroom sufficient, 1.3× insufficient for merge |
+| Promoted columns overhead | 1.72 B/event (1.92%) | Deterministic size-only encoding; not query performance |
+
 ## 2. Equations
 
 ```
@@ -59,23 +75,29 @@ C_ingest(1B)     = C_ret(1B for one month) + WAL write + compaction encode/write
 ```
 
 Amplification `a` includes indexes, TOAST, manifests, projections, dedupe/signal rows and
-free space. `W_event` (WAL per event, Assumption **0.5–2 KB**, default 1 KB) and `f_wal`
-(archived WAL fraction, Assumption 0.2–0.5) are unmeasured; `EXP-004` replaces both.
-Compaction headroom `h_extra` is **1.3–2× peak** (temporary disk) over steady primary;
-`EXP-004` measures the actual peak. Never provision only the steady-state primary.
+free space; the model's 2.5× default is an all-in **Assumption**, not replaced by EXP-004's
+block-only 94.6 B/event (excludes dedupe/signals/consumers) or direct row-log 1055.5 B/event
+(excludes signals/dedupe/engine). Live WAL was measured at reference (row 1853.3, block
+97.3, hybrid job 3198.5, incl maintenance 3403.1 B/event), but `W_event` **0.5–2 KB**
+(default 1 KB) remains a full-schema assumption and archived WAL fraction `f_wal`
+(0.2–0.5) was not measured by EXP-004 (live WAL delta only). Compaction headroom `h_extra`:
+measured `peak_vs_pre` max 1.60× for one-level merge (2× sufficient, 1.3× insufficient),
+late re-seal 1.34×, and hybrid row-log+blocks co-residency `peak_vs_steady` 11.26×; the
+modelled 0.3–1.0 (1.3–2×) provisioning range remains a planning assumption. Never
+provision only the steady-state primary.
 
 ## 3. Parameters (all prices are Assumption, illustrative only)
 
 | Symbol | Meaning | Value used | Validation |
 | --- | --- | --- | --- |
-| `S` | reference payload bytes | 512 B (range 256 B–4 KB) | product / `EXP-002` |
-| `r` | Parquet+Zstd compression ratio | 3× / 5× / 10×; default 5× | `EXP-002` |
-| `a` | primary storage amplification | 1.5× / 2.5× / 4×; default 2.5× | `EXP-004` |
-| `W_event` | WAL bytes/event | 0.5–2 KB; default 1 KB | `EXP-004` |
-| `f_wal` | WAL retained/archived fraction | 0.2–0.5 | `EXP-004` / ops |
+| `S` | reference payload bytes | 512 B (range 256 B–4 KB) | product; EXP-002/EXP-004 reference fixture 512 B |
+| `r` | Parquet+Zstd compression ratio | 3× / 5× / 10×; default 5× | EXP-002 measured reference 91.0 B/ev compressed (65,536-row blocks); all-in default 5× remains assumption |
+| `a` | primary storage amplification | 1.5× / 2.5× / 4×; default 2.5× | EXP-004 measured block-only 94.6 B/ev and direct row-log 1055.5 B/ev; excludes dedupe/signals/consumers, so all-in 2.5× remains assumption |
+| `W_event` | WAL bytes/event | 0.5–2 KB; default 1 KB | EXP-004 measured reference row 1853.3, block 97.3, hybrid job 3198.5 (3403.1 incl maintenance) B/ev; full-schema default remains assumption |
+| `f_wal` | WAL retained/archived fraction | 0.2–0.5 | ops; EXP-004 measured live WAL only, not archived fraction |
 | `n_replica` | standby copies | 0–2; default 1 | ops / `OQ-11` |
 | `f_backup` | backup copy fraction of primary | 0.5–1.0 | `LIFE-004`/`EXP-008` |
-| `h_extra` | compaction/provisioning headroom | 0.3–1.0 (peak 1.3–2×) | `EXP-004`/`LIFE-001` |
+| `h_extra` | compaction/provisioning headroom | 0.3–1.0 (peak 1.3–2×) | EXP-004 measured merge `peak_vs_pre` max 1.60× (2× sufficient, 1.3× insufficient), late 1.34×, hybrid `peak_vs_steady` 11.26×; provisioning range remains assumption |
 | `p_hot` | block/hot NVMe or PG volume price | **$0.10–0.25/GB-month**, midpoint $0.125 | cloud quote per deployment |
 | `p_obj` | backup/object/WAL archive price | $0.02–0.05/GB-month | cloud quote |
 | `p_cold` | cold/archive object tier | $0.004–0.025/GB-month + retrieval | cloud quote |
@@ -88,10 +110,18 @@ Primary block storage only, `D = 30` days steady state:
 
 | Case | B/event | GB per 1B | @ $0.10/GB-mo | @ $0.15/GB-mo | @ $0.25/GB-mo |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Parquet default (r=5, a=2.5) | 256 | 256 | $25.60 | $38.40 | $64.00 |
-| Favorable (r=10, a=1.5) | 77 | 77 | $7.68 | $11.52 | $19.20 |
+| Parquet modelled all-in default (r=5, a=2.5) | 256 | 256 | $25.60 | $38.40 | $64.00 |
+| Measured EXP-004 block-direct reference (block-only) | 94.6 | 94.6 | $9.46 | $14.19 | $23.65 |
+| Measured EXP-004 direct row-log COPY reference | 1055.5 | 1055.5 | $105.55 | $158.32 | $263.87 |
+| Favorable modelled (r=10, a=1.5) | 77 | 77 | $7.68 | $11.52 | $19.20 |
 | Conservative (r=3, a=4.0) | 683 | 683 | $68.27 | $102.40 | $170.67 |
 | Row-log baseline (historical) | 1,124 | 1,124 | $112.40 | $168.60 | $281.00 |
+
+Measured rows use EXP-004 medians (block-only excludes dedupe/signals/consumers; direct
+row-log excludes signals/dedupe/Rust engine) and do **not** replace the modelled all-in
+256 B/event default. For scale only, the measured live WAL per 1B events is 1.853 TB
+direct row-log, 0.0973 TB block-direct and 3.1985 TB hybrid job (3.4031 TB incl
+maintenance) before the unmeasured archived fraction `f_wal`.
 
 **Fully provisioned cost per billion retained** adds standby (1 copy), archived WAL
 (0.2–0.5 TB), backup copy (0.5–1× primary at object price) and compaction headroom
@@ -136,14 +166,22 @@ illustrates the model, not a purchase plan; actual vendor pricing must be quoted
 deployment. Object-storage-only and serverless analytical costs are excluded here and
 compared qualitatively in §7.
 
+**Measured-reference sensitivity (Calculated from EXP-004):** at 1M/s for 30 days,
+block-direct reference **94.6 B/event = 245.14 TB primary** (~**$24,514–$61,286/month**
+hot at $0.10–0.25/GB-mo) versus direct row-log **1055.5 B/event = 2,735.79 TB primary**
+(~**$273,579–$683,947/month**); the modelled all-in default remains 663.552 TB /
+$66,355–$165,888. The measured block figure is block-only (excludes dedupe/signals/
+consumers) and the row figure excludes signals/Rust engine; neither includes replicas,
+backups, WAL archive, headroom or compute.
+
 ## 6. Lifecycle tiers, tablespaces and object storage
 
 ### 6.1 Hot / warm / cold
 
 | Tier | Data | Default location | Cost driver | Notes |
 | --- | --- | --- | --- | --- |
-| Hot (hours–days `H`) | row log `events.events` open partitions, dedupe, outbox/ledger, profiles | PostgreSQL primary NVMe | hot $/GB + WAL/IO | Required for point reads, dedupe, transactional consumers; 1,124 B/event historical |
-| Warm (days–months) | sealed Parquet blocks `BYTEA` + manifests + projections in PostgreSQL | PG primary volume (or cheaper block-volume tablespace) | warm $/GB | Compacted, immutable, crash-safe manifest; default 256 B/event modelled |
+| Hot (hours–days `H`) | row log `events.events` open partitions, dedupe, outbox/ledger, profiles | PostgreSQL primary NVMe | hot $/GB + WAL/IO | Required for point reads, dedupe, transactional consumers; 1,124 B/event historical, EXP-004 direct row-log 1055.5 B/event measured (excludes signals/dedupe/consumers) |
+| Warm (days–months) | sealed Parquet blocks `BYTEA` + manifests + projections in PostgreSQL | PG primary volume (or cheaper block-volume tablespace) | warm $/GB | Compacted, immutable, crash-safe manifest; default 256 B/event modelled all-in, EXP-004 block-only reference 94.6 B/event measured (91.0 compressed) |
 | Cold (optional) | copied immutable Parquet blocks in object storage; manifest/index remains in PG | object store | object $/GB + retrieval/egress + restore time | Only after `OQ-10`; adds restore/PITR scope (`EXP-008`), lifecycle and erasure complexity |
 | Backup/WAL archive | base backups + archived WAL | object store | object $/GB | Required for PITR, not optional; RPO/RTO measured by `EXP-008` |
 
@@ -219,8 +257,11 @@ collected in [`../research/storage-economics.md`](../research/storage-economics.
 
 ## 9. What would change the numbers
 
-- `EXP-002`/`EXP-004` replace `S`, `r`, `a`, `W_event`, `h_extra` with measured values and
-  may move default bytes/event from 256 B (range 77–683 B at 1M/s 30 d = 199–1,769 TB).
+- EXP-002/EXP-004 measured reference coefficients (91.0 compressed / 94.6 block-only DB;
+  live WAL row 1853.3 / block 97.3 / hybrid job 3198.5; merge peak 1.60×; promoted +1.92%)
+  are available for reference calculations, but full-schema all-in `a`, `W_event`, `f_wal`,
+  dedupe/signals/consumer/trigger growth and `EXP-003` whole-block layout still can move
+  the modelled default bytes/event from 256 B (range 77–683 B at 1M/s 30 d = 199–1,769 TB).
 - `EXP-008`/`LIFE-004` measure backup size/time and restore RTO, which can dominate cost at
   long retention (backup plus WAL archive).
 - `OQ-02`/`OQ-10` set retention defaults and whether cold/object tiering is in scope.

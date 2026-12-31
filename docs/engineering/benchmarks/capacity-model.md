@@ -4,14 +4,17 @@ Status: **Recommended for owner review** (not owner-approved). Date: 2026-12-31.
 Baseline repository state: HEAD `4606307`.
 
 This document gives explicit formulas and tier envelopes for Open-Engage on PostgreSQL 18.
-It contains **no new measurements**. Numbers are separated by label:
+It adds no measurements of its own; measured coefficients are cited from EXP-002/EXP-004
+artifacts. Numbers are separated by label:
 
 - **Verified** — repository facts (schema, limits, process shape).
+- **Measured (this goal)** — EXP-002/EXP-004 reference-fixture artifacts (cited in §1.1);
+  explicitly limited to the measured path/fixture, not a full-schema guarantee.
 - **Measured (historical)** — archived 2026-12-30 numbers; not re-run (`baseline.md`).
 - **Calculated** — derived from an explicit formula and stated inputs.
 - **Modelled** — derived from assumptions with sensitivity; **not a guarantee**.
-- **Assumption** — unvalidated input requiring experiment/owner decision (`EXP-002`,
-  `EXP-004`, `OQ-03`, `OQ-11`, `OQ-12`).
+- **Assumption** — unvalidated input requiring experiment/owner decision (`EXP-003`,
+  `EXP-008`, `OQ-03`, `OQ-11`, `OQ-12`).
 - **Aspirational** — target to validate, not a promise.
 
 No single PostgreSQL instance is claimed to support 1M events/s sustained or multi-petabyte
@@ -46,26 +49,52 @@ the schema's properties column is bounded at 32 KB, Verified). Decimal units are
 For comparison, row-only 30-day storage at 1,124 B/event is **Calculated**: 1k/s = 2.913 TB,
 10k/s = 29.13 TB, 100k/s = 291.3 TB, 1M/s = 2,913 TB. This is why the hybrid model matters.
 
-**Assumption parameters** (all require the named experiment before being treated as fact):
+### 1.1 Measured reference coefficients (EXP-002/EXP-004)
+
+**Measured (this goal)** on the synthetic 512 B reference fixture (1M events, 5 fresh
+PostgreSQL 18.7 runs for EXP-004; full evidence in [EXP-004.md](../evidence/EXP-004.md)
+and [artifact](../../../benchmarks/results/EXP-004/20261231T181339Z/README.md)):
+
+| Quantity | Measured (this goal) | Conditions / scope |
+| --- | ---: | --- |
+| Parquet+Zstd3 compressed block bytes | 91.0 B/event | 65,536-row blocks (16 blocks/1M); uncompressed 635.0 B/event; EXP-002 |
+| Block-direct DB growth | 94.6 B/event | `EXTERNAL` primary; `EXTENDED` matched medians; +~3.5 B/event vs compressed; block-only path |
+| Block-direct WAL | 97.3 B/event | write amp. 0.30; 5,720,842 B/commit |
+| Direct row-log COPY DB growth | 1055.5 B/event | `events.events`-shaped table, 250-row batches, excludes signals/dedupe/consumers/Rust engine |
+| Direct row-log COPY WAL | 1853.3 B/event | write amp. 4.58; 463,329 B/commit; historical 1,124 DB/3,375.2 BASE-001 WAL are context only |
+| Hybrid steady DB / job WAL | 94.6 / 3198.5 B/event | job write amp. 5.19; 3403.1 incl maintenance; peak 1.09× pre-job / 11.26× steady; steady DB is block-only |
+| Level-merge peak / amplification | 1.60× pre-job; read 0.144, write 0.301 | 2×65,536→131,072 rows; job WAL 99.8 B/event; one merge step |
+| Late re-seal peak / amplification | 1.34× pre-job; read 0.146, write 0.304 | 45 late/45k rows; job WAL 100.9 B/event (101,016.96 B/late event); daily extrapolation Modelled |
+| Promoted-column overhead | 1.72 B/event (1.92%) | deterministic size-only 1M-row block encoding; not query performance |
+| Effective block bytes/raw payload | 0.1847 DB (0.1778 compressed) | 94.6/512 and 91.0/512 |
+
+**Important distinction:** the model's default **256 B/event** (`S=512, r=5, a=2.5`) is an
+all-in **Modelled** assumption including indexes, TOAST, manifests, projections,
+dedupe/signals amortized and free space. EXP-004's **94.6 B/event block-only** (and hybrid
+steady 94.6) excludes dedupe/signals/consumers and is not a replacement for the 256 B/event
+all-in default. Direct row-log 1055.5 B/event also excludes signals/dedupe/consumers.
+
+**Assumption parameters** (remain modelled unless explicitly marked measured):
 
 | Symbol | Meaning | Values used (Assumption) | Validation |
 | --- | --- | --- | --- |
-| `S` | reference payload | 512 B (also test 256 B/1 KB/4 KB) | product/EXP-002 |
-| `r` | Parquet+Zstd compression ratio | 3× / 5× / 10×; default **5×** | EXP-002 |
-| `a` | primary amplification (indexes, TOAST, manifests, projections, dedupe/signals amortized, free space) | 1.5× / 2.5× / 4×; default **2.5×** | EXP-004 |
-| `h` | row-log bytes/event (historical synthetic) | 1,124 B/event | BASE-001 |
+| `S` | reference payload | 512 B (also test 256 B/1 KB/4 KB) | product; EXP-002/EXP-004 reference fixture 512 B |
+| `r` | Parquet+Zstd compression ratio | 3× / 5× / 10×; default **5×** | EXP-002 measured reference 91.0 B/ev compressed at 65,536-row blocks; all-in default r=5 remains assumption |
+| `a` | primary amplification (indexes, TOAST, manifests, projections, dedupe/signals amortized, free space) | 1.5× / 2.5× / 4×; default **2.5×** | EXP-004 measured block-only 94.6 B/ev and direct row-log 1055.5 B/ev on reference fixture; excludes dedupe/signals/consumers, so all-in `a` remains assumption |
+| `h` | row-log bytes/event (historical synthetic) | 1,124 B/event | BASE-001; EXP-004 direct COPY 1055.5 B/ev (excludes signals) |
 | `H` | hot log window (days) | 0–7; example 1 day | product/OQ-02 |
-| `W_event` | WAL bytes per event | 0.5–2 KB; default 1 KB | EXP-004 |
+| `W_event` | WAL bytes per event | 0.5–2 KB; default 1 KB | EXP-004 measured reference row 1853.3, block 97.3, hybrid job 3198.5 (3403.1 incl maintenance) B/ev; full-schema default remains assumption |
 | `n_replica` | synchronous/async standbys | 0–2; default 1 for HA | ops |
 | `f_backup` | backup copy fraction | 0.5–1.0 | ops/LIFE-004 |
-| `f_wal` | archived WAL fraction | 0.2–0.5 | EXP-004 |
-| `h_extra` | provisioning/compaction headroom | 0.3–1.0 (compaction peak 1.3–2×) | EXP-004 |
+| `f_wal` | archived WAL fraction | 0.2–0.5 | ops; EXP-004 measured live WAL only, not archived fraction |
+| `h_extra` | provisioning/compaction headroom | 0.3–1.0 (compaction peak 1.3–2×) | EXP-004 measured merge `peak_vs_pre` max 1.60× (2× sufficient, 1.3× insufficient); hybrid co-residency `peak_vs_steady` 11.26×; full provisioning headroom remains assumption |
 | `E_chunk` | max events per transaction chunk | 250 (Verified `CHUNK_SIZE`; request max 2,500) | Verified |
 | prices | compute $0.03–0.10/vCPU-h; hot storage $0.10–0.25/GB-mo; backup/object $0.02–0.05/GB-mo | illustrative only | ops |
 
 ## 2. Retention and sensitivity (modelled)
 
-Default assumptions: `S = 512 B`, `r = 5×`, `a = 2.5×` → **256 B/event** stored primary.
+Default assumptions: `S = 512 B`, `r = 5×`, `a = 2.5×` → **256 B/event** stored primary
+(all-in **Modelled** default; not the measured block-only 94.6 B/event from §1.1).
 All values below are **Modelled** (explicit formula, assumptions above), not measured.
 
 ### 2.1 Stored primary TB by rate and retention (default r=5, a=2.5)
@@ -80,6 +109,10 @@ All values below are **Modelled** (explicit formula, assumptions above), not mea
 
 For reference, 30-day row-only at 1,124 B/event (Measured (historical) coefficient) is
 2.913 TB (1k/s), 29.13 TB (10k/s), 291.3 TB (100k/s), 2,913 TB (1M/s) — Calculated.
+**Measured-reference sensitivity** (Calculated from EXP-004; block-only excludes
+dedupe/signals/consumers): at 1M/s for 30 days, 94.6 B/event gives **245.14 TB** primary
+versus **2,735.79 TB** at direct row-log 1055.5 B/event; the modelled all-in default above
+remains 663.552 TB at 256 B/event.
 
 ### 2.2 Sensitivity: compression ratio × amplification (30-day, 1M/s)
 
@@ -100,12 +133,21 @@ storage number without `r` and `a`.
 
 `86.4e9 × [1×1,124 + 29×256]` = **738.5 TB** primary (**Modelled**), vs 663.6 TB all-block.
 The first hot day adds ~75 TB at 1M/s; this is why the hot window `H` must be configurable
-(hours–days) and measured with EXP-004, not fixed by assumption.
+(hours–days) and measured, not fixed by assumption.
+
+**Measured-reference variant** (Calculated from EXP-004; direct row-log `h=1055.5` excludes
+signals/dedupe/engine and block-only `b=94.6` excludes dedupe/signals/consumers/triggers):
+`86.4e9 × [1×1055.5 + 29×94.6]` = **328.16 TB** primary (hot 91.19 TB + block 236.97 TB),
+versus **245.14 TB** all-block at 94.6 B/event; the modelled all-in example above remains
+738.5 TB. This is a reference-fixture sensitivity, not a full-schema capacity promise.
 
 ## 3. Tier envelope (modelled / aspirational)
 
 All CPU, memory, disk, network and cost numbers below are **Modelled** from the assumptions
 above, not measured guarantees, and require `PERF-001`/`PERF-002`/`SCALE-001` validation.
+EXP-004's **Measured (this goal)** reference WAL is 1853.3 B/event direct row-log and
+97.3 B/event block-direct (hybrid job 3198.5, incl maintenance 3403.1), but the tier
+envelopes below remain modelled all-in figures; the 1 KB/event WAL column is an assumption.
 Minimum disk shown is 30-day primary × ~2.5 provisioning factor (WAL/backups/replica/
 headroom; see `storage-cost-model.md`). Ack-latency targets are **Aspirational** pending
 `OQ-03`; the only measured latency anchor is historical engine batch p50/p95 28.35/35.97 ms
@@ -170,10 +212,13 @@ R_max ≈ min(
   group commit; `C_commit` ~100–1,000 commits/s per primary (Assumption). At 250 events/chunk
   the commit-only ceiling is ~25k–250k events/s; at single-event commits it collapses to
   ~100–1,000/s. Batch/chunk size is therefore a first-order capacity lever.
-- **WAL/IO**: `W_event` 0.5–2 KB (Assumption; EXP-004) at 1M/s implies 0.5–2 GB/s WAL plus
-  heap/index writes; sustained single-instance NVMe + checkpoint/vacuum headroom typically
-  cannot absorb that alongside random index work. Modelled single-instance WAL ceiling
-  ~100k–500k events/s only in ideal sequential conditions, not with full schema.
+- **WAL/IO**: `W_event` 0.5–2 KB remains a full-schema **Assumption**; EXP-004 measured
+  reference direct row-log COPY 1853.3 B/event, block-direct 97.3 B/event and hybrid job
+  3198.5 B/event (excluding dedupe/signals/Rust engine). At 1M/s the modelled 0.5–2 KB
+  envelope implies 0.5–2 GB/s WAL plus heap/index writes; sustained single-instance NVMe +
+  checkpoint/vacuum headroom typically cannot absorb that alongside random index work.
+  Modelled single-instance WAL ceiling ~100k–500k events/s only in ideal sequential
+  conditions, not with full schema.
 - **CPU**: historical 8,415 events/s suggests ~0.1–1 ms/event server+client cost on that
   machine. At 16–32 cores with batching, CPU-bound range ~20k–200k events/s (Assumption);
   JSON property size, schema validation, active connectors and journey fan-out move it down.
@@ -235,7 +280,10 @@ until then the threshold is **Unresolved** (`OQ-12`).
 - `PERF-001`/`PERF-002`: HTTP end-to-end mixed workload at 1k/s sustained and 5k/s burst
   (start targets), concurrent clients, new/mixed identities, engages consumers, WAL bytes,
   ack p95/p99, loss==0, disk peak, drain time.
-- `EXP-002`/`EXP-004`: replace modelled `r`, `a`, `W_event`, compaction amplification.
+- `EXP-002`/`EXP-004`: measured reference `r`/block size, WAL and block-only storage
+  (see §1.1); remaining full-schema all-in `a`, `W_event`, `f_wal`, archived WAL and
+  consumer/dedupe/signal growth still require workload validation. `EXP-003` covers
+  whole-block vs column-chunk retrieval.
 - `EXP-008`/`LIFE-004`: restore RTO/RPO at each tier; backup/restore may set the real limit.
 - `SCALE-001`: sharding threshold and multi-shard behavior.
 - `OQ-03`: which tiers are guaranteed and the accepted durable-ack latency; `OQ-02`:

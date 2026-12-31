@@ -1,0 +1,121 @@
+{
+  "artifact_path": "benchmarks/results/EXP-004/20261231T172626Z",
+  "cli_args": {
+    "cross_n": 100000,
+    "late_count": 45,
+    "late_window": 45000,
+    "n": 1000000,
+    "pg_container": "oe-pg18-exp004",
+    "pg_port": "55442",
+    "runs": 5
+  },
+  "created_at": "2026-12-31T17:26:26.636920Z",
+  "deviations": [
+    "Row-log baseline uses direct COPY in one psql session and excludes signals/dedupe/consumer tables and the Rust ingest engine; historical [H] includes signals.",
+    "Hybrid seal encodes the deterministic canonical fixture events after verifying row-log count/digest instead of reconstructing canonical 16-column events from legacy row-log columns; merge/late read bytes/IDs from PostgreSQL.",
+    "Blocks are 65,536 rows each (16 blocks at 1M rows) versus EXP-002 64 MiB blocks (15 blocks); minor framing overhead differs.",
+    "Daily late re-seal is extrapolated (Modelled) from hourly measured cost; not measured.",
+    "synchronous_commit=off is not measured per OQ-11 owner decision; all runs use on+fsync.",
+    "Fault injection runs at 1,000 rows once and is not a full PITR test."
+  ],
+  "environment": {
+    "co_tenant_containers": [
+      "oe-pg18-base002"
+    ],
+    "cpu_count": 8,
+    "git": {
+      "branch": "desxz/exp-004-wal-amplification",
+      "commit": "30a248e04dbf86cd79398bd58d44d44d6b4cfb8c",
+      "dirty": true
+    },
+    "numpy": "2.4.4",
+    "pg_settings": {
+      "autovacuum": "on",
+      "autovacuum_max_workers": "3",
+      "checkpoint_timeout": "300",
+      "fsync": "on",
+      "full_page_writes": "on",
+      "maintenance_work_mem": "65536",
+      "max_connections": "100",
+      "max_wal_size": "1024",
+      "min_wal_size": "80",
+      "shared_buffers": "16384",
+      "synchronous_commit": "on",
+      "version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+      "wal_compression": "off",
+      "wal_level": "replica",
+      "work_mem": "4096"
+    },
+    "pg_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "pyarrow": "24.0.0",
+    "python": "3.12.13"
+  },
+  "experiment": "EXP-004",
+  "fixture": {
+    "canonical_json": true,
+    "clock_anchor_utc": "2026-12-31T00:00:00+00:00",
+    "distributions": {
+      "reference": 512,
+      "sparse": 256,
+      "typical": 1024,
+      "verbose": 4096
+    },
+    "occurred_step_us": 80000,
+    "schema_fingerprint": "00ae6ff267ab45aa10bfad397fba6900ab3d5ad69b828f63d592189b49e9fdb5",
+    "seed": 20261231,
+    "synthetic": true
+  },
+  "protocol": {
+    "amplification_formulas": "read_amp = bytes_read / logical_uncompressed_input_bytes; write_amp = (bytes_written + job_wal_bytes) / logical_uncompressed_input_bytes; maintenance VACUUM FULL/TRUNCATE WAL recorded separately from job WAL",
+    "block_protocol": "insert building blocks (one tx per block) -> SQL sha256(data) verification -> single manifest tx marks ready + inserts epoch -> source cleanup only after manifest commit",
+    "block_rows_per_block": 65536,
+    "block_storage_primary": "EXTERNAL",
+    "block_storage_sensitivity": "EXTENDED",
+    "checkpoint": "CHECKPOINT before each run",
+    "database_isolation": "fresh database per run, dropped in finally",
+    "durability": "fsync=on, synchronous_commit=on (asserted per run)",
+    "hybrid_cleanup_batch_rows": 50000,
+    "hybrid_seal_source": "identical deterministic canonical fixture events; row-log row count and canonical JSONL digest verified before seal; level merge and late re-seal read block bytes and late IDs from PostgreSQL",
+    "late_rows": 45,
+    "late_window_rows": 45000,
+    "level_merge_rows": 131072,
+    "maintenance": "hybrid: VACUUM (ANALYZE) + TRUNCATE row_log; level merge: VACUUM FULL event_blocks; late reseal: VACUUM FULL event_blocks + TRUNCATE row_log; WAL recorded separately",
+    "parquet_config": "zstd level 3, row_group_size 65536, dictionary on, page checksum on, dictionary_pagesize_limit 1048576",
+    "peak_ratio_definition": "peak_vs_pre = peak DB during temporary rewrite / DB size just before job; peak_vs_steady = peak / final steady DB after cleanup and maintenance; database size includes ~7.5 MB cluster/catalog baseline",
+    "row_log_batch_rows": 250,
+    "row_log_table": "non-partitioned events.events shape: 9 columns, checks, PK (occurred_at,event_id), 2 B-tree indexes, fillfactor=100",
+    "statistics": "5 independent fresh-database runs per config; median and min-max; nearest-rank p50/p95 (p95=max for n=5)",
+    "synchronous_commit_off": "not measured: OQ-11 owner decision accepts synchronous_commit=on default; no relaxed durability default",
+    "wal_measurement": "pg_current_wal_lsn() delta and pg_stat_wal before/after per phase; pg_stat_checkpointer, pg_stat_io, pg_stat_database, autovacuum counters, process/child CPU recorded; track_io_timing=off so pg_stat_io time fields are 0"
+  },
+  "run_id": "20261231T172626Z",
+  "run_start": {
+    "disk_free_bytes": 11865722880,
+    "timestamp": "2026-12-31T17:26:26.639926Z"
+  },
+  "source": {
+    "combined_sha256": "b12fd8584a6fb8f713da11e22e57cab50714eaaeca2c0494d93a142146d84bc2",
+    "files": {
+      "experiments/EXP-004/exp004/__init__.py": "b3c529662fedf2e4c45193bf6ed200934d9ecc2adaf198fdfb07b6815ca0802e",
+      "experiments/EXP-004/exp004/blocks.py": "888ee3d5de7b529ee090b90ca743521353ffbbcd80c315839e30944d39a3ec89",
+      "experiments/EXP-004/exp004/finalize.py": "8434f7bdb7054f122e80ffe3e630f67232721063589f456b62f5085ec6d23713",
+      "experiments/EXP-004/exp004/measure.py": "4b2ac203fdcf3de08b80c773acf048215e7f92ba892c2ba6a39dadcdb9b379b9",
+      "experiments/EXP-004/exp004/model.py": "af109059cb7a4e31442a883a48d808f6444377a7cf92c3b9f0da12caec0c9997",
+      "experiments/EXP-004/exp004/pg.py": "e57fda3a9ce7350f17a6c1c394997014f3b22278ece8423782cf87466613b938",
+      "experiments/EXP-004/exp004/report.py": "c62f05f787e725aa8e39e7712af24381220ceb9a6eadbe0347379180526a25ed",
+      "experiments/EXP-004/exp004/variants.py": "bc39e269d26c367df86d1ad19b67598675733e5a707ce3a4ac157fda3ea58cbe",
+      "experiments/EXP-004/exp004/wal.py": "8f9d9a92806c04aff288f864778034970ecd68aaadc96a77338940fe505a3272",
+      "experiments/EXP-004/run.py": "024d124f05713ce32383e4f06cd583550713e6b3db71c1d3f24ece9d9c85e85f",
+      "experiments/EXP-004/tests/test_exp004.py": "5047948ab111c62d11b83c950b3c631d62e084e17c15b111734c7aed1c45bca5"
+    },
+    "reused_exp002": {
+      "experiments/EXP-002/exp002/__init__.py": "8012771e2197d5a8770e81d79c6e68a0d99b39f8a6143b4ddbaebce7f4f994fd",
+      "experiments/EXP-002/exp002/codecs.py": "1a263b5eb9cd2d455e155c30f108046d5c3e8cb58315919573a6aa843f7ff2a5",
+      "experiments/EXP-002/exp002/errors.py": "b1d087cca8def761d4773a3b463ce687f43ecfdbc0fbc75feedd0a4040b95936",
+      "experiments/EXP-002/exp002/fixture.py": "8bb4c78ee3c951dde644597a3b8badf2107cd9564e026a89851d6aac25e9c1cb",
+      "experiments/EXP-002/exp002/rowlog.py": "b6265c781f48b187f41be4899b25469eeba9e7f4903be87ab9d3983f213b431b"
+    },
+    "reused_exp002_combined_sha256": "29525aeaec6ec0f1165e2f05bdfddaba53361991651e67222d6b004a6ec2ae14"
+  }
+}

@@ -1,0 +1,7 @@
+[2026-12-31T18:13:40.358062Z] invoked: python3 experiments/EXP-004/run.py --stage all --out-dir benchmarks/results/EXP-004/20261231T181339Z --runs 5 --n 1000000 --cross-n 100000 --late-window 45000 --late-count 45 --pg-container oe-pg18-exp004 --pg-port 55442
+# reproduce:
+cd "$(git rev-parse --show-toplevel)"
+python3 experiments/EXP-004/run.py --stage all --out-dir benchmarks/results/EXP-004/20261231T181339Z --runs 5 --n 1000000 --cross-n 100000 --late-window 45000 --late-count 45 --pg-container oe-pg18-exp004 --pg-port 55442
+# disposable PG18 setup/teardown:
+OPENENGAGE_PG18_CONTAINER=oe-pg18-exp004 OPENENGAGE_PG18_PORT=55442 bash bench/postgres18/disposable.sh up
+OPENENGAGE_PG18_CONTAINER=oe-pg18-exp004 OPENENGAGE_PG18_PORT=55442 bash bench/postgres18/disposable.sh down
