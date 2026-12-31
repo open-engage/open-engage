@@ -1,0 +1,2238 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.79s
+     Running unittests src/lib.rs (target/debug/build/open-engage-connectors/a8a8940c5a763142/out/open_engage_connectors-a8a8940c5a763142)
+
+running 157 tests
+test channels::official::email::tests::adapters_are_send_sync ... ok
+test channels::official::email::tests::mailgun_validation_rejects_bad_domain_region_and_key ... ok
+test channels::official::email::tests::adapters_expose_all_four_email_manifests ... ok
+test channels::official::email::tests::message_validation_rejects_missing_subject_body_and_bad_recipient ... ok
+test channels::official::email::tests::debug_context_and_messages_never_expose_secrets ... ok
+test channels::official::email::tests::postmark_parses_delivery_bounce_complaint_and_subscription_events ... ok
+test channels::official::email::tests::mailgun_webhook_rejects_invalid_and_stale ... ok
+test channels::official::email::tests::mailgun_webhook_verification_and_event_parsing ... ok
+test channels::official::email::tests::postmark_validation_rejects_half_webhook_credentials ... ok
+test channels::official::email::tests::postmark_webhook_uses_basic_auth_and_never_pretends_hmac ... ok
+test channels::official::email::tests::postmark_probe_uses_safe_server_endpoint ... ok
+test channels::official::email::tests::mailgun_send_uses_basic_auth_form_and_extracts_id ... ok
+test channels::official::email::tests::mailgun_probe_never_calls_send_endpoint ... ok
+test channels::official::email::tests::resend_parses_event_mappings ... ok
+test channels::official::email::tests::postmark_send_uses_server_token_json_and_extracts_message_id ... ok
+test channels::official::email::tests::resend_validation_rejects_bad_config_and_secret ... ok
+test channels::official::email::tests::resend_svix_verification_valid_invalid_stale_and_multi_signature ... ok
+test channels::official::email::tests::resend_idempotent_replay_metadata_is_reported ... ok
+test channels::official::email::tests::resend_send_uses_bearer_idempotency_key_and_extracts_id ... ok
+test channels::official::email::tests::resend_probe_uses_domains_endpoint_only ... ok
+test channels::official::email::tests::sendgrid_probe_never_calls_send_endpoint_and_maps_errors ... ok
+test channels::official::email::tests::sendgrid_validation_rejects_bad_config ... ok
+test channels::official::email::tests::sendgrid_sandbox_mode_and_missing_message_id_is_ambiguous ... ok
+test channels::official::email::tests::sendgrid_webhook_rejects_invalid_and_stale_signatures ... ok
+test channels::official::email::tests::sendgrid_webhook_verification_and_event_parsing ... ok
+test channels::official::email::tests::sendgrid_send_uses_bearer_json_and_extracts_message_id ... ok
+test channels::official::push::tests::apns_config_validation_and_config_only_probe ... ok
+test channels::official::push::tests::apns_background_payload_uses_content_available_and_priority_five ... ok
+test channels::official::push::tests::apns_403_expired_token_refreshes_and_retries_once ... ok
+test channels::official::push::tests::apns_preflight_rejects_bad_token_and_oversized_payload_without_network ... ok
+test channels::official::email::tests::resend_error_classification_and_redaction ... ok
+test channels::official::push::tests::apns_send_maps_payload_headers_and_es256_token ... ok
+test channels::official::push::tests::expo_config_validation_and_config_only_probe ... ok
+test channels::official::email::tests::mailgun_error_classification_including_420_and_retry_seconds ... ok
+test channels::official::email::tests::postmark_error_classification_and_suppression ... ok
+test channels::official::push::tests::apns_token_cache_reuses_and_refreshes_provider_token ... ok
+test channels::official::email::tests::sendgrid_error_classification_and_redaction ... ok
+test channels::official::push::tests::expo_payload_limit_and_unsupported_callbacks ... ok
+test channels::official::push::tests::expo_send_maps_ticket_object_and_array ... ok
+test channels::official::push::tests::async_token_cache_single_flight_and_invalidation ... ok
+test channels::official::push::tests::fcm_payload_limit_and_empty_token_make_no_requests ... ok
+test channels::official::push::tests::fcm_401_refreshes_token_and_retries_once ... ok
+test channels::official::push::tests::fcm_cache_reuses_tokens_and_refresh_credentials_forces_exchange ... ok
+test channels::official::push::tests::fcm_probe_exchanges_rs256_assertion_without_sending ... ok
+test channels::official::push::tests::loopback_overrides_are_blocked_by_default_ssrf_policy ... ok
+test channels::official::push::tests::manifests_match_push_contracts_and_validate ... ok
+test channels::official::push::tests::fcm_send_maps_http_v1_payload_and_response ... ok
+test channels::official::push::tests::onesignal_callback_maps_kinds_and_flags_unsubscribed_as_stale ... ok
+test channels::official::push::tests::onesignal_callback_rejects_invalid_payloads ... ok
+test channels::official::push::tests::onesignal_callback_verification ... ok
+test channels::official::push::tests::onesignal_callback_parses_nested_flat_and_batches ... ok
+test channels::official::push::tests::onesignal_config_validation_and_probe ... ok
+test channels::official::push::tests::fcm_short_lived_token_is_not_reused ... ok
+test channels::official::push::tests::expo_http_error_mapping_and_redaction ... ok
+test channels::official::push::tests::onesignal_send_maps_notification_and_redacts_capture ... ok
+test channels::official::sms::tests::config_validation_and_refresh_are_enforced_without_network ... ok
+test channels::official::sms::tests::manifests_expose_truthful_capabilities_and_logos ... ok
+test channels::official::sms::tests::plivo_callback_parses_dlr_opt_out_inbound_and_query_fallback ... ok
+test channels::official::push::tests::apns_error_mapping_and_redaction ... ok
+test channels::official::push::tests::onesignal_target_prefixes_and_empty_target_handling ... ok
+test channels::official::sms::tests::plivo_v3_callback_signature_canonicalization_and_rejections ... ok
+test channels::official::sms::tests::plivo_send_probe_payload_callback_and_capture ... ok
+test channels::official::push::tests::expo_ticket_error_mapping ... ok
+test channels::official::sms::tests::vonage_callback_jwt_verification_and_event_parsing ... ok
+test channels::official::sms::tests::vonage_basic_send_probe_capture_and_number_normalization ... ok
+test channels::tests::credential_helpers_redaction_and_rotation ... ok
+test channels::tests::custom_http_callback_hmac_verification_and_parsing ... ok
+test channels::official::push::tests::onesignal_no_recipients_and_send_error_mapping ... ok
+test channels::official::sms::tests::vonage_jwt_send_and_probe_use_rs256_bearer ... ok
+test channels::official::sms::tests::plivo_errors_map_to_provider_taxonomy_with_retry_after_and_redaction ... ok
+test channels::official::push::tests::onesignal_probe_error_mapping ... ok
+test channels::tests::custom_http_probe_never_calls_send_and_config_only_sends_nothing ... ok
+test channels::tests::custom_provider_validation_and_template_strictness ... ok
+test channels::tests::custom_http_ssrf_rejects_private_and_insecure_endpoints ... ok
+test channels::tests::in_app_and_signed_webhook_bridge_adapters ... ok
+test channels::tests::manifest_validation_rejects_unsafe_or_inconsistent_manifests ... ok
+test channels::tests::oauth_authorize_url_and_status_helpers ... ok
+test channels::tests::environment_credential_resolver_mapping ... ok
+test channels::tests::oauth_state_signing_and_rejections ... ok
+test channels::tests::registry_alias_resolution_and_duplicate_registration ... ok
+test channels::tests::registry_custom_provider_registration_and_disabled_filtering ... ok
+test channels::tests::registry_integrity_and_official_seams ... ok
+test channels::tests::refresh_hook_expiry_and_rotation_validation ... ok
+test channels::tests::custom_http_send_template_response_mapping_and_redaction ... ok
+test channels::tests::twilio_callback_verification_and_parsing ... ok
+test providers::common::tests::classify_maps_statuses ... ok
+test providers::common::tests::email_phone_normalization ... ok
+test providers::common::tests::md5_known_vectors ... ok
+test providers::common::tests::template_and_event_matching ... ok
+test providers::ga4::tests::client_id_format_and_determinism ... ok
+test providers::ga4::tests::client_id_property_priority ... ok
+test providers::ga4::tests::params_param_mapping_skips_pii ... ok
+test providers::ga4::tests::params_strip_pii_and_ensure_engagement ... ok
+test providers::google_ads::tests::customer_id_cleaning ... ok
+test providers::google_ads::tests::error_mapping_auth_vs_customer ... ok
+test providers::google_ads::tests::error_mapping_rate_limit_and_developer_token ... ok
+test providers::google_ads::tests::gaql_sanitize_strips_quotes ... ok
+test providers::google_ads::tests::identifier_priority_email_first ... ok
+test providers::google_ads::tests::membership_clamp ... ok
+test providers::google_ads::tests::operation_shapes ... ok
+test providers::google_ads::tests::partial_failure_parse ... ok
+test providers::hubspot::tests::api_version_validation_and_defaults ... ok
+test providers::hubspot::tests::contact_properties_maps_and_skips_missing ... ok
+test providers::hubspot::tests::error_mapping_403_scope_and_429_retry ... ok
+test providers::hubspot::tests::mask_emails_redacts_tokens ... ok
+test providers::mailchimp::tests::dc_extraction_and_prefix_precedence ... ok
+test providers::mailchimp::tests::list_id_and_preview_masking ... ok
+test providers::mailchimp::tests::mailchimp_error_mapping ... ok
+test providers::mailchimp::tests::mask_emails_redacts_tokens ... ok
+test providers::mailchimp::tests::merge_fields_source_to_destination_and_email_tag_skipped ... ok
+test providers::mailchimp::tests::subscriber_hash_is_md5_of_normalized_email ... ok
+test providers::meta::tests::ad_account_normalization ... ok
+test providers::meta::tests::appsecret_proof_vector ... ok
+test providers::meta::tests::audience_grouping_by_best_identifier ... ok
+test providers::meta::tests::capi_event_shaping_and_no_plaintext ... ok
+test providers::meta::tests::capi_event_without_user_data_is_filtered ... ok
+test providers::meta::tests::custom_data_param_mapping_skips_pii_keys ... ok
+test providers::meta::tests::hashing_vectors ... ok
+test providers::meta::tests::meta_error_classification ... ok
+test providers::slack::tests::slack_error_maps_auth_invalid ... ok
+test providers::slack::tests::slack_error_maps_channel_not_found ... ok
+test providers::slack::tests::slack_error_maps_ratelimited_and_429 ... ok
+test providers::tiktok::tests::calculate_type_prefers_phone_priority ... ok
+test providers::tiktok::tests::envelope_auth_code_is_auth_invalid ... ok
+test providers::tiktok::tests::envelope_min_size_is_audience_min_size ... ok
+test providers::tiktok::tests::envelope_rate_limit_code_is_retryable ... ok
+test providers::tiktok::tests::envelope_success_code_zero_is_none ... ok
+test providers::tiktok::tests::envelope_unparseable_body_is_invalid_response ... ok
+test providers::tiktok::tests::event_body_hashes_user_and_maps_props ... ok
+test providers::tiktok::tests::hash_building_dedupes_and_skips_missing ... ok
+test providers::tiktok::tests::phone_hash_building_uses_digits ... ok
+test ses::tests::crlf_stripped_from_subject ... ok
+test ses::tests::limbs_roundtrip_and_modpow_small ... ok
+test ses::tests::retry_after_parsing ... ok
+test ses::tests::ses_config_missing_is_typed_error ... ok
+test ses::tests::sigv4_shape_and_determinism ... ok
+test ses::tests::sns_cert_url_validation ... ok
+test channels::official::sms::tests::vonage_errors_map_to_provider_taxonomy_with_retry_after_and_redaction ... ok
+test ses::tests::sns_string_to_sign_order ... ok
+test twilio::tests::form_roundtrip ... ok
+test twilio::tests::twilio_01_worked_signature_vector ... ok
+test twilio::tests::twilio_config_missing_is_typed_error ... ok
+test webhooks::tests::api_017_one_byte_tamper_fails ... ok
+test webhooks::tests::api_017_worked_vector_signature ... ok
+test webhooks::tests::mock_destination_records_and_deletes ... ok
+test webhooks::tests::sec_002_blocked_vectors ... ok
+test webhooks::tests::sec_002_dev_loopback_http_allowed_only ... ok
+test webhooks::tests::sec_002_mixed_answers_and_allowlist ... ok
+test webhooks::tests::sha1_known_vectors ... ok
+test webhooks::tests::webhook_backoff_schedule ... ok
+test channels::tests::legacy_push_payloads_and_error_mapping ... ok
+test channels::tests::oauth_code_exchange_refresh_mapping_and_error_redaction ... ok
+test channels::tests::twilio_adapter_auth_form_probe_and_error_mapping ... ok
+test channels::official::push::tests::fcm_error_mapping_and_redaction ... ok
+test channels::tests::ses_adapter_request_shape_probe_and_error_classification ... ok
+test channels::official::email::tests::sendgrid_timeout_is_ambiguous_and_connect_failure_retryable ... ok
+test ses::tests::sns_rsa_verify_sha256_and_sha1_vectors ... ok
+
+test result: ok. 157 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-contracts/34039abae3738f0f/out/open_engage_contracts-34039abae3738f0f)
+
+running 3 tests
+test tests::problem_details_serializes_rfc9457_shape ... ok
+test tests::limits_json_parses ... ok
+test tests::openapi_has_expected_info ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/wire.rs (target/debug/build/open-engage-contracts/626c7df30c881983/out/wire-626c7df30c881983)
+
+running 10 tests
+test scopes_and_roles_match_the_shared_wire_fixture ... ok
+test every_public_error_code_is_in_the_fixture ... ok
+test receipts_v2_partial_is_a_valid_negotiated_receipt ... ok
+test receipts_v2_id_conflict_and_multi_field_examples_validate ... ok
+test receipt_fixtures_distinguish_partial_acceptance_from_invalid_totals ... ok
+test receipts_v2_invalid_examples_fail_validation ... ok
+test v1_receipt_fixture_stays_v1_compatible ... ok
+test financial_catalog_events_require_trusted_backend_source ... ok
+test v2_receipt_validation_allows_v1_fallback_only_when_both_v2_fields_absent ... ok
+test event_catalog_covers_the_five_canonical_events ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-domain/34b32677a27ee5d4/out/open_engage_domain-34b32677a27ee5d4)
+
+running 7 tests
+test tests::backoff_jitter_applies_after_cap ... ok
+test channel::tests::direct_send_and_event_webhook_predicates ... ok
+test channel::tests::in_app_webhook_is_only_a_read_filter_alias ... ok
+test channel::tests::all_contains_the_five_canonical_channels_in_order ... ok
+test channel::tests::serde_round_trips_lowercase_snake_case ... ok
+test channel::tests::invalid_values_and_in_app_webhook_alias_are_rejected_as_writes ... ok
+test channel::tests::display_and_from_str_round_trip ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/domain_tests.rs (target/debug/build/open-engage-domain/e09b3d4ac7fa0c05/out/domain_tests-e09b3d4ac7fa0c05)
+
+running 6 tests
+test role_ceilings_match_spec ... ok
+test scope_round_trips ... ok
+test scope_parses_exactly_five_values ... ok
+test backoff_grows_and_caps ... ok
+test scopes_use_wire_names_in_json ... ok
+test predicate_evaluates_attrs_and_counts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-engine/79905f67a5a02eb2/out/open_engage_engine-79905f67a5a02eb2)
+
+running 118 tests
+test connectors::tests::backoff_secs_bounds ... ok
+test crypto::tests::ct_eq_and_b64url ... ok
+test connectors::tests::event_occurred_at_parses_rfc3339_and_unix ... ok
+test connectors::tests::extract_user_ids_variants ... ok
+test connectors::tests::notification_vars_merges_scalar_properties ... ok
+test delivery::tests::message_id_formulas ... ok
+test crypto::tests::hmac_sha256_matches_rfc_4231_vector ... ok
+test delivery::tests::cursor_roundtrip_and_tamper ... ok
+test delivery::tests::template_escape_email_body_default_and_idempotent ... ok
+test delivery::tests::template_filters_more ... ok
+test delivery::tests::secret_encrypt_roundtrip_and_prefix ... ok
+test delivery::tests::template_validation_errors ... ok
+test delivery::tests::unsubscribe_token_roundtrip_and_tamper ... ok
+test delivery::tests::window_hours_parsing ... ok
+test delivery::tests::template_golden_renders ... ok
+test delivery::tests::template_loop_limit_and_capture ... ok
+test identity::tests::normalization_rules ... ok
+test identity::tests::consents_effective_latest_and_validation ... ok
+test import_engine::tests::all_presets_validate ... ok
+test identity::tests::conflicting_identified_profiles_quarantine_not_merge ... ok
+test identity::tests::deterministic_anonymous_merge_keeps_identified_profile ... ok
+test accounts::tests::console_actor_api_key_audit ... ok
+test identity::tests::suppression_uses_hashes_and_is_idempotent ... ok
+test import_engine::tests::dsl_validation_codes ... ok
+test import_engine::tests::map_row_strips_classified_keys_at_any_depth ... ok
+test import_engine::tests::malformed_and_oversize_rows_dlq ... ok
+test import_engine::tests::preset_catalog_exposes_generic_presets_with_required_ids ... ok
+test import_engine::tests::checksum_tamper_fails_job ... ok
+test import_engine::tests::dry_run_writes_nothing ... ok
+test import_engine::tests::dry_run_gate_errors ... ok
+test import_engine::tests::sanitize_and_glob_and_dates ... ok
+test import_engine::tests::worked_example_event_ids_match_spec ... ok
+test accounts::tests::api_key_lifecycle_and_scope_ceiling ... ok
+test accounts::tests::console_actor_lifecycle_and_enable ... ok
+test ingestion::tests::batch_partial_errors_shape ... ok
+test accounts::tests::user_role_and_last_owner_guard ... ok
+test ingestion::tests::classified_keys_do_not_bypass_scrubbing_in_deep_import_values ... ok
+test ingestion::tests::anonymous_to_known_association_keeps_profile ... ok
+test ingestion::tests::classified_walker_strips_and_redacts_at_any_depth ... ok
+test import_engine::tests::real_run_parity_pass_then_delete_fails ... ok
+test import_engine::tests::purge_import_deletes_tagged_events_only ... ok
+test import_engine::tests::pause_resume_checkpoint_no_duplicates ... ok
+test ingestion::single::single_retry_tests::retryable_record_failure_charges_quota_once ... ok
+test import_engine::tests::rerun_is_idempotent ... ok
+test ingestion::tests::dedupe_tests::content_fingerprint_normalizes_uuid_spelling_time_and_ignores_pii ... ok
+test ingestion::tests::blocked_identifier_and_vault_plaintext_guards ... ok
+test ingestion::tests::dedupe_tests::normalized_uuid_spellings_dedupe_and_conflict_on_changed_content ... ok
+test ingestion::tests::dedupe_tests::concurrent_64_changed_content_races_yield_one_effect_and_conflicts ... ok
+test ingestion::tests::dedupe_tests::concurrent_64_batches_with_uuid_spellings_accept_once ... ok
+test ingestion::tests::dedupe_tests::concurrent_64_single_and_batch_race_accept_once ... ok
+test ingestion::tests::dedupe_tests::fast_and_slow_paths_store_same_fingerprint_and_ignore_pii_values ... ok
+test ingestion::tests::dedupe_tests::default_24h_window_and_retained_evidence_after_expiry ... ok
+test ingestion::tests::dedupe_tests::rollback_discards_dedupe_reservation_and_retry_succeeds ... ok
+test ingestion::tests::erased_identifier_reingests_as_new_profile_suppression_kept ... ok
+test ingestion::tests::dedupe_tests::v2_reports_id_conflict_while_v1_and_legacy_rows_keep_duplicate_event ... ok
+test ingestion::tests::dedupe_tests::purged_dedupe_evidence_allows_new_effect_after_cleanup ... ok
+test ingestion::tests::duplicate_message_id_three_times_yields_one_event ... ok
+test ingestion::tests::dedupe_tests::unattempted_25h_event_and_lost_ack_25h_are_distinct_cases ... ok
+test ingestion::tests::fast_track_tests::fast_track_chunk_accepts_existing_profiles_with_matching_side_effects ... ok
+test ingestion::tests::concurrent_identify_and_track_one_profile ... ok
+test ingestion::tests::fast_track_tests::fast_track_preserves_input_signal_order_despite_dedupe_sorting ... ok
+test ingestion::tests::fast_track_tests::fast_track_chunk_boundary_and_invalid_items_keep_original_chunking ... ok
+test ingestion::tests::fast_track_tests::fast_track_signal_conflict_rolls_back_speculative_writes ... ok
+test ingestion::tests::parse_rejects_missing_identity_and_bad_timestamps ... ok
+test ingestion::tests::fast_track_tests::fast_track_replay_and_intra_chunk_duplicates_roll_back_for_original_path ... ok
+test ingestion::tests::fast_track_tests::fast_track_falls_back_for_active_connector_flow_and_preserves_fanout ... ok
+test ingestion::tests::retention_window_is_configurable_and_bounded ... ok
+test ingestion::tests::retryable_classification_matches_transient_conflicts ... ok
+test ingestion::tests::fast_track_tests::fast_track_falls_back_for_strict_schema_quarantine_and_corrected_resubmission ... ok
+test ingestion::tests::fast_track_tests::fast_track_concurrent_batches_and_replays_are_safe ... ok
+test ingestion::tests::fast_track_tests::fast_track_falls_back_for_mixed_unknown_nested_pii_and_inactive_profiles ... ok
+test ingestion::tests::quarantine_redacts_nested_classified_values ... ok
+test ingestion::tests::merge_dry_run_writes_nothing_then_unmerge_restores ... ok
+test ingestion::tests::nested_classified_pii_never_persisted ... ok
+test ingestion::tests::schema_quarantine_tests::batch_schema_rejection_writes_only_quarantine_then_recovers ... ok
+test ingestion::tests::quota_tiny_limit_returns_429 ... ok
+test ingestion::tests::shared_email_claim_quarantines_without_merge ... ok
+test ingestion::tests::schema_quarantine_tests::single_schema_rejection_writes_only_quarantine_then_recovers ... ok
+test ingestion::tests::strict_schema_violation_quarantines ... ok
+test journeys::tests::ab_split_deterministic_and_message_id ... ok
+test journeys::tests::validate_reports_codes ... ok
+test journeys::tests::reentry_blocked_while_active ... ok
+test security::tests::aes256_block_matches_fips197 ... ok
+test journeys::tests::journey_timer_wake_advances_and_sends_once ... ok
+test security::tests::csv_formula_escape_cases ... ok
+test journeys::tests::static_segment_enter_rejected_but_scheduled_static_allowed ... ok
+test journeys::tests::event_wait_matched_advances ... ok
+test security::tests::identifier_hashes_normalize ... ok
+test security::tests::kw_wrap_unwrap_roundtrip_and_tamper ... ok
+test security::tests::masks_match_spec_examples ... ok
+test ingestion::tests::versioned_console_limit_update_throttles_live_admission ... ok
+test journeys::tests::event_wait_exit_via_signal_no_send ... ok
+test maintenance::tests::creates_missing_partition_and_drains_default ... ok
+test security::tests::session_sign_verify_roundtrip_and_tamper ... ok
+test maintenance::tests::lookahead_partitions_exist_after_tick ... ok
+test security::tests::dsar_export_contents_exact_keys_and_no_other_user ... ok
+test security::tests::retention_purge_dry_run_then_execute ... ok
+test segments::tests::eval_rule_native_eq_counts ... ok
+test segments::tests::event_filter_validation_and_native_eq ... ok
+test segments::tests::absence_sweep_enters_and_exits ... ok
+test security::tests::audit_append_verify_and_tamper_detection ... ok
+test security::tests::erasure_saga_end_to_end ... ok
+test segments::tests::consent_predicates_use_consents_not_profile_attributes_and_reevaluate ... ok
+test security::tests::vault_roundtrip_destroy_and_restore_replay ... ok
+test segments::tests::export_job_writes_csv ... ok
+test segments::tests::list_segments_enriches_in_batches ... ok
+test segments::tests::merged_descendant_events_count_for_root_and_unmerge_removes ... ok
+test segments::tests::event_filters_missing_null_types_nested_and_exists_false ... ok
+test segments::tests::event_filters_same_occurrence_distinct_aggregates_preview_reconcile ... ok
+test segments::tests::dirty_user_membership_attribute_count_absence ... ok
+test segments::tests::membership_apply_is_atomic_under_concurrency ... ok
+test segments::tests::retention_window_validation_explicit_days ... ok
+test segments::tests::rule_validation_codes ... ok
+test security::tests::password_hash_and_verify ... ok
+test segments::tests::upsert_dirty_unions_affected_segments ... ok
+test segments::tests::reconcile_converges_after_rule_change ... ok
+test segments::tests::static_csv_import_batches_and_classifies ... ok
+test segments::tests::preview_reports_zero_bounded_500_and_501_with_reachability ... ok
+
+test result: ok. 118 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.91s
+
+     Running tests/audience_batch.rs (target/debug/build/open-engage-engine/56e6c5afe6fe67db/out/audience_batch-56e6c5afe6fe67db)
+
+running 4 tests
+test batched_and_individual_input_reads_are_equivalent ... ok
+test targeted_dirty_claim_stays_narrow ... ok
+test superseded_user_stays_queued_while_batch_peers_publish ... ok
+test ordinary_dirty_batch_preserves_filters_consent_lineage_and_stale_exits ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+
+     Running tests/audience_lifecycle.rs (target/debug/build/open-engage-engine/2961071e6ee3d9cb/out/audience_lifecycle-2961071e6ee3d9cb)
+
+running 11 tests
+test csv_lists_accept_active_only_and_keep_atomic_counts ... ok
+test merge_and_unmerge_correct_static_membership ... ok
+test absence_sweep_bumps_epoch_and_fences_stale_reconcile_page ... ok
+test reclaimed_lease_and_abandoned_run_fences ... ok
+test reconcile_recount_uses_fresh_statement_after_definition_lock ... ok
+test rule_capture_publishes_canonical_identity_after_concurrent_merge ... ok
+test rule_capture_goes_beyond_preview_and_freezes_membership ... ok
+test scheduled_journey_defers_pending_audience_and_preserves_resumed_snapshot ... ok
+test source_snapshot_requires_ready_version_and_keeps_provenance ... ok
+test stale_evaluation_and_erasure_cannot_resurrect_membership ... ok
+test source_snapshot_serializes_with_concurrent_merge ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.49s
+
+     Running tests/bench_smoke.rs (target/debug/build/open-engage-engine/481c59046ae0223a/out/bench_smoke-481c59046ae0223a)
+
+running 1 test
+test smoke_seed_empty_duplicate_and_missing_record_contracts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running tests/channel_dispatch_matrix.rs (target/debug/build/open-engage-engine/c665480c0fff24ff/out/channel_dispatch_matrix-c665480c0fff24ff)
+
+running 6 tests
+test accepted_first_short_circuits_fallback_candidates ... ok
+test push_zero_devices_and_no_compatible_candidates_fail_cleanly ... ok
+test push_device_routing_prefers_connection_and_accepts_partial_success ... ok
+test retryable_rate_limited_fallback_and_replay_duplicate_skips ... ok
+test callback_transitions_bounce_complaint_and_failed_reasons ... ok
+test opt_out_suppresses_across_provider_switch_sms_unaffected_and_opt_in_restores ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.05s
+
+     Running tests/channel_env_dispatch.rs (target/debug/build/open-engage-engine/ad4baa08c72c3900/out/channel_env_dispatch-ad4baa08c72c3900)
+
+running 1 test
+test environment_channels_bootstrap_dispatch_rotate_and_disable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+
+     Running tests/channel_integrations.rs (target/debug/build/open-engage-engine/096027364ec5ed94/out/channel_integrations-096027364ec5ed94)
+
+running 9 tests
+test build_registry_includes_builtins_and_custom_providers ... ok
+test segment_preview_reachability_includes_in_app_five_channels ... ok
+test journey_validation_and_routed_ledger_for_push_in_app ... ok
+test twilio_sent_is_persisted_and_maps_accepted ... ok
+test two_provider_fallback_same_ledger_attempts_and_caps_once ... ok
+test push_multi_device_partial_and_invalid_token_invalidated ... ok
+test generic_callbacks_verify_first_dedupe_per_connection_and_channel_scoped_optout ... ok
+test ambiguous_and_pinned_never_fallback ... ok
+test refresh_worker_rotates_credentials_and_redacts_failure_detail ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.99s
+
+     Running tests/delivery_recipient.rs (target/debug/build/open-engage-engine/d37c9fe40888080b/out/delivery_recipient-d37c9fe40888080b)
+
+running 2 tests
+test opt_out_suppresses_actual_normalized_sms_hash ... ok
+test dispatch_blocks_stale_hash_suppressed_recipient_and_allows_current ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+     Running tests/delivery_recovery.rs (target/debug/build/open-engage-engine/249fab13ce487bb1/out/delivery_recovery-249fab13ce487bb1)
+
+running 10 tests
+test channel_limit_hold_has_accurate_reason_and_does_not_charge_cap ... ok
+test ambiguous_dispatch_is_never_resent_and_stale_rows_are_visible ... ok
+test deferred_rate_limit_retries_do_not_block_each_other ... ok
+test channel_limit_decisions_serialize_on_limit_row ... ok
+test channel_limit_job_reason_and_fresh_admission_clear_stale_policy_state ... ok
+test admitted_retry_clears_permission_atomically_and_crash_is_not_resent ... ok
+test concurrent_first_claims_respect_user_cap_and_charge_once ... ok
+test retry_rechecks_channel_capacity_without_self_block_or_second_charge ... ok
+test retry_reevaluates_quiet_hours_and_stays_deferred_until_due ... ok
+test retry_rechecks_revocation_suppression_and_erasure ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.06s
+
+     Running tests/event_volume_retention.rs (target/debug/build/open-engage-engine/05811ff8e647e6c8/out/event_volume_retention-05811ff8e647e6c8)
+
+running 1 test
+test partition_and_rollup_day_commit_or_rollback_together ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+     Running tests/import_mapping.rs (target/debug/build/open-engage-engine/bda498bd95268824/out/import_mapping-bda498bd95268824)
+
+running 9 tests
+test mapping_parse_reports_invalid_utf8_unknown_and_missing_fields ... ok
+test truncated_utf8_rows_fail_with_malformed_code ... ok
+test validation_preserves_field_error_order_and_paths ... ok
+test redaction_handles_nested_json_and_truncation ... ok
+test scanner_handles_quoted_multiline_and_oversized_records ... ok
+test presets_match_original_bytes_and_validate ... ok
+test redaction_removes_pii_from_csv_json_and_lossy_rows ... ok
+test fingerprint_is_stable_and_sensitive_to_inputs ... ok
+test mapping_preview_is_bounded_redacted_and_uses_existing_parser ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/import_recovery.rs (target/debug/build/open-engage-engine/3b81755a5e0ef8da/out/import_recovery-3b81755a5e0ef8da)
+
+running 1 test
+test expired_processing_lease_reclaims_and_exhausted_retries_dead_letter ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.40s
+
+     Running tests/ingest_identity.rs (target/debug/build/open-engage-engine/2feddc2b9ebe2dba/out/ingest_identity-2feddc2b9ebe2dba)
+
+running 4 tests
+test blocked_identifier_is_rejected_before_profile_creation ... ok
+test merge_then_unmerge_restores_both_profiles ... ok
+test batch_reports_partial_rejection_without_losing_valid_rows ... ok
+test concurrent_duplicate_messages_persist_once ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+     Running tests/journey_recovery.rs (target/debug/build/open-engage-engine/97bd2dabfc866949/out/journey_recovery-97bd2dabfc866949)
+
+running 2 tests
+test waiting_runs_rotate_and_user_scan_is_not_blocked_by_global_waiters ... ok
+test scheduled_fanout_preserves_snapshot_and_dedupes_replayed_occurrence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests/marketplace_db_worker.rs (target/debug/build/open-engage-engine/05ef739f361ad62a/out/marketplace_db_worker-05ef739f361ad62a)
+
+running 16 tests
+test snapshot_expansion_aggregates_children_and_reconciles_removals ... ok
+test journey_partner_sync_queueing_lease_and_missing_flow ... ok
+test migration_fresh_db_reupgrade_is_already_applied ... ok
+test tracked_event_fanout_scrubs_pii_and_dedupes ... ok
+test worker_auth_invalid_pauses_flow_and_dead_letters ... ok
+test segment_fanout_enter_exit_dedupe_and_erasure ... ok
+test storage_connection_and_flow_invariants ... ok
+test migration_fresh_then_idempotent_upgrades ... ok
+test worker_eligibility_gating_all_and_mixed ... ok
+test worker_erasure_removal_paused_flow_and_action_required ... ok
+test worker_google_ads_consent_and_remove_target_preflight ... ok
+test worker_membership_fence_stale_add_and_retained_remove ... ok
+test worker_meta_auto_create_audience_and_delivers ... ok
+test worker_replay_guards_and_expired_job_recovery ... ok
+test worker_retryable_429_reschedules_without_hammering ... ok
+test worker_stale_fingerprint_after_rotation_cancels_without_sending ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.66s
+
+     Running tests/marketplace_wire_meta_tiktok.rs (target/debug/build/open-engage-engine/ca94c2683d4adbec/out/marketplace_wire_meta_tiktok-ca94c2683d4adbec)
+
+running 1 test
+test meta_and_tiktok_wire_tests ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/marketplace_wire_other.rs (target/debug/build/open-engage-engine/4633fb425fbf6944/out/marketplace_wire_other-4633fb425fbf6944)
+
+running 1 test
+test marketplace_wire_other ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+     Running tests/privacy_connectors.rs (target/debug/build/open-engage-engine/e0e85af82b56aa16/out/privacy_connectors-e0e85af82b56aa16)
+
+running 4 tests
+test flow_policy_mapping_is_explicit ... ok
+test dispatch_gate_enforces_ad_and_non_ad_consent_suppression_and_identity ... ok
+test erasure_saga_queues_hashed_removals_cleans_connector_rows_and_reports_obligations ... ok
+test hashed_removal_and_google_consent_payloads_never_include_raw_identifiers ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.23s
+
+     Running tests/privacy_recovery.rs (target/debug/build/open-engage-engine/45be3ff9db8c31b2/out/privacy_recovery-45be3ff9db8c31b2)
+
+running 2 tests
+test retention_reclaims_expired_claim_and_fences_completion ... ok
+test interrupted_erasure_step_is_reclaimed_and_saga_completes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.58s
+
+     Running tests/template_contract.rs (target/debug/build/open-engage-engine/bf609f37698c4cbc/out/template_contract-bf609f37698c4cbc)
+
+running 4 tests
+test template_rendering_preserves_escaping_modes_and_missing_variables ... ok
+test template_filters_and_control_flow_match_the_contract ... ok
+test template_validation_rejects_invalid_syntax_and_depth ... ok
+test template_rendering_enforces_loop_and_output_limits ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/workflows.rs (target/debug/build/open-engage-engine/3807103e0e5bfccb/out/workflows-3807103e0e5bfccb)
+
+running 9 tests
+test durations_follow_the_same_grammar_as_the_builder ... ok
+test csv_uses_logical_records_and_unescapes_quoted_fields ... ok
+test new_work_supersedes_a_claim_instead_of_being_acknowledged_by_it ... ok
+test journey_webhook_is_targeted_and_fenced_and_consent_is_rechecked ... ok
+test webhook_lease_expiry_retries_or_dead_letters_both_rows ... ok
+test failed_backfill_enqueue_rolls_back_the_segment ... ok
+test each_membership_transition_queues_a_deliverable_event_per_subscriber ... ok
+test absence_sweep_visits_nonmembers_and_wraps_without_new_events ... ok
+test draft_preview_and_multi_page_reconcile_share_window_semantics ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.02s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-migrators/988676ebc2983c40/out/open_engage_migrators-988676ebc2983c40)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/channel_integrations.rs (target/debug/build/open-engage-migrators/8fd21d381bcfb853/out/channel_integrations-8fd21d381bcfb853)
+
+running 2 tests
+test upgrade_from_previous_schema_preserves_rows_and_is_idempotent ... ok
+test fresh_install_and_upgrade_apply_channel_integrations ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+
+     Running tests/event_volume_rollup.rs (target/debug/build/open-engage-migrators/d6725156a5a10157/out/event_volume_rollup-d6725156a5a10157)
+
+running 5 tests
+test schema_ready_requires_rollup_table_and_triggers ... ok
+test cross_partition_multi_row_moves_keep_rollup_exact ... ok
+test fresh_install_maintains_rollup_through_insert_update_delete_and_rollback ... ok
+test upgrade_backfills_all_history_removes_legacy_scale_and_is_idempotent ... ok
+test concurrent_inserts_into_one_bucket_keep_exact_counts ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.98s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-sdk/f87001c8c215c5bd/out/open_engage_sdk-f87001c8c215c5bd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/client.rs (target/debug/build/open-engage-sdk/9a2aea8c08518976/out/client-9a2aea8c08518976)
+
+running 30 tests
+test batch_oversized_item_reported_mates_succeed ... ok
+test alias_wire_shape_previous_first ... ok
+test batch_negotiates_v2_and_applies_shared_partial_fixture ... ok
+test batch_requires_a_complete_receipt ... ok
+test consent_success_returns_all_records ... ok
+test consent_sequential_stop_on_first_error_with_partial ... ok
+test duplicate_409_surfaced_without_retry ... ok
+test concurrent_calls_on_cloned_client ... ok
+test flush_and_reset_are_noop_no_network ... ok
+test identify_sends_x_write_key_and_envelope ... ok
+test batch_whole_409_is_ambiguous_for_single_multi_and_empty_bodies ... ok
+test multi_field_schema_rejections_settle_once_for_v1_and_v2 ... ok
+test group_and_screen_and_page_envelopes ... ok
+test batch_chunks_at_250_and_rebases_indexes ... ok
+test retry_budget_separates_ambiguous_deadline_from_unattempted_ttl ... ok
+test problem_400_no_retry_typed_fields ... ok
+test read_key_403_insufficient_scope_once ... ok
+test batch_non_202_receipt_like_json_never_confirms_and_recovers_on_202 ... ok
+test send_item_anonymous_with_options_and_batch_header_absent_on_single ... ok
+test single_202_quarantine_carries_typed_errors_and_409_duplicate_is_typed ... ok
+test single_empty_and_missing_2xx_are_never_positive_acks ... ok
+test v1_fallback_valid_only_when_both_v2_fields_absent_and_indexes_valid ... ok
+test v2_id_conflict_is_terminal_rejected_not_duplicate_or_success ... ok
+test v2_invalid_fixtures_leave_every_row_ambiguous_and_never_retry ... ok
+test v2_contradictory_codes_errors_and_partial_v2_fields_are_invalid ... ok
+test batch_partial_second_chunk_ack_loss_preserves_ids_and_skips_rest ... ok
+test retry_after_429_honoured ... ok
+test generated_message_ids_distinct_per_call_and_stable_on_retry ... ok
+test single_call_options_preserve_id_timestamp_context_and_retry_envelope ... ok
+test retries_500_then_succeeds_three_attempts ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.27s
+
+     Running tests/outbox_pg.rs (target/debug/build/open-engage-sdk/8fdfae3fea18f5f3/out/outbox_pg-8fdfae3fea18f5f3)
+
+running 5 tests
+test atomic_order_transition_freeze_and_rollback ... ok
+test ambiguous_budget_id_conflict_terminal_and_unattempted_ttl ... ok
+test lease_claim_crash_reclaim_and_sent_completion ... ok
+test concurrent_replay_and_conflicting_order_transitions_are_atomic ... ok
+test business_transition_binding_rejects_mismatch_and_preserves_orders ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.98s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-storage/5fd16f0b308015bc/out/open_engage_storage-5fd16f0b308015bc)
+
+running 9 tests
+test delivery::connectors::tests::match_lifecycle_record_notification_and_event_forward ... ok
+test delivery::connectors::tests::sanitize_drops_secrets_and_truncates ... ok
+test delivery::connectors::tests::match_lifecycle_audience_enter_exit_and_erasure ... ok
+test channels::tests::secret_field_filter_removes_nested_secret_like_keys ... ok
+test delivery::connectors::tests::fingerprint_stable_and_secret_version_sensitive ... ok
+test channels::tests::environment_parser_modern_providers_never_expose_secrets ... ok
+test delivery::model::tests::storage_record_types_construct ... ok
+test channels::tests::credential_encryption_round_trip_and_wrong_key ... ok
+test channels::tests::bootstrap_crud_routes_providers_attempts_summary_and_secret_safety ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-testkit/e0ad7be92acc846f/out/open_engage_testkit-e0ad7be92acc846f)
+
+running 1 test
+test tests::with_dbname_replaces_path ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/lifecycle.rs (target/debug/build/open-engage-testkit/4045fd91d3be1a26/out/lifecycle-4045fd91d3be1a26)
+
+running 4 tests
+test failed_setup_reports_an_error ... ok
+test cleanup_errors_are_surfaced ... ok
+test repeat_upgrade_keeps_the_schema_ready ... ok
+test fresh_database_is_migrated_and_isolated ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.78s
+
+     Running tests/missing_url.rs (target/debug/build/open-engage-testkit/4bc806e5d0cb1b05/out/missing_url-4bc806e5d0cb1b05)
+
+running 1 test
+test missing_database_url_fails_instead_of_skipping ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/openengage/48c5e7cce3c22a37/out/app-48c5e7cce3c22a37)
+
+running 60 tests
+test app::worker_readiness_requires_a_recent_successful_pass ... ok
+test analytics::tests::dense_buckets_fill_zero_hours_and_sort ... ok
+test config::runtime::tests::missing_or_empty_database_url_is_rejected ... ok
+test http::auth::tests::effective_scopes_intersect_role_ceiling ... ok
+test config::runtime::tests::config_applies_documented_defaults_and_overrides ... ok
+test config::runtime::tests::config_validates_secrets_without_echoing_values ... ok
+test config::runtime::tests::database_url_prefers_openengage_then_database_url ... ok
+test http::auth::tests::auth_extraction_precedence_and_scoping ... ok
+test http::auth::tests::key_format_matches_spec_regex ... ok
+test http::auth::tests::key_scopes_cannot_be_widened_by_console_overrides ... ok
+test http::auth::tests::overrides_are_single_edit_scope_and_cannot_widen_role_ceiling ... ok
+test http::auth::tests::owner_is_fixed_and_non_owner_overrides_are_ceiling_clamped ... ok
+test http::auth::tests::role_permission_payload_normalizes_author_and_dlq_into_edit ... ok
+test http::handlers::analytics::tests::hours_parser_is_strictly_digits_and_bounded ... ok
+test http::handlers::common::tests::b64_accepts_standard_and_url_safe ... ok
+test http::handlers::common::tests::offset_cursor_roundtrips ... ok
+test http::handlers::common::tests::percent_decode_handles_plus_and_escapes ... ok
+test http::handlers::connectors::flows::tests::audience_sync_without_segment_rejected ... ok
+test http::handlers::connectors::flows::tests::event_forward_with_segment_rejected ... ok
+test http::handlers::connectors::flows::tests::google_ads_event_forward_rejected ... ok
+test http::handlers::connectors::flows::tests::mailchimp_missing_list_id_rejected ... ok
+test http::handlers::admin::tests::b64url_roundtrip_and_cursor ... ok
+test http::handlers::connectors::flows::tests::meta_audience_sync_ok_with_segment ... ok
+test http::handlers::connectors::flows::tests::record_sync_token_source_key_rejected ... ok
+test http::handlers::connectors::flows::tests::slack_channel_required ... ok
+test http::handlers::connectors::oauth::tests::state_roundtrip_tamper_and_expiry ... ok
+test http::handlers::console_accounts::tests::create_key_body_requires_name_and_valid_scopes ... ok
+test http::handlers::console_accounts::tests::create_user_body_validates_role_and_password ... ok
+test http::handlers::console_accounts::tests::rotate_body_accepts_default_or_bounded_grace ... ok
+test http::handlers::console_accounts::tests::set_role_body_requires_known_role ... ok
+test http::handlers::console_accounts::tests::update_limit_body_validates_key_value_and_version ... ok
+test http::handlers::dashboard::governance::tests::owner_metadata_visible_only_to_owner_console_sessions ... ok
+test http::handlers::dashboard::governance::tests::audit_ts_filter_parses_valid_and_rejects_malformed ... ok
+test http::handlers::dashboard::governance::tests::role_matrix_separates_owner_only_capabilities_from_admin ... ok
+test http::handlers::dashboard::governance::tests::role_matrix_reports_effective_scopes_and_clamps_legacy_overrides ... ok
+test http::handlers::dashboard::integrations::tests::channel_cards_map_summary_statuses ... ok
+test http::handlers::dashboard::tests::request_preview_uses_allowlist_and_masks_identifiers ... ok
+test http::handlers::dashboard::tests::safe_endpoint_omits_userinfo_query_and_fragment ... ok
+test http::handlers::dashboard::integrations::tests::webhook_status_distinguishes_active_and_last_test ... ok
+test http::handlers::ingest::financial::tests::detects_forced_track_and_batch_track_only ... ok
+test http::handlers::ops::readiness_reports_every_failed_check ... ok
+test http::handlers::ingest::financial::tests::allowlist_requires_non_empty_uuid_identifiers ... ok
+test http::handlers::profiles::tests::b64url_matches_rfc4648_vectors ... ok
+test http::handlers::profiles::tests::user_id_format_enforced ... ok
+test http::middleware::idempotency::tests::applies_mirrors_axum_scope ... ok
+test http::handlers::profiles::tests::cursor_round_trip ... ok
+test http::middleware::idempotency::tests::key_validation_matches_spec ... ok
+test http::middleware::idempotency::tests::replay_identity_includes_actor_access_and_request ... ok
+test http::middleware::idempotency::tests::in_flight_requests_serialize_only_matching_keys ... ok
+test http::handlers::dashboard::integrations::tests::connector_cards_flag_flow_errors_even_when_connected ... ok
+test http::handlers::dashboard::integrations::tests::registry_sound_when_summary_unreadable ... ok
+test http::handlers::dashboard::integrations::tests::registry_sound_when_nothing_configured ... ok
+test http::throttle::tests::sliding_window_limits_and_resets ... ok
+test metrics::tests::histogram_buckets_are_cumulative ... ok
+test http::handlers::dashboard::integrations::tests::connector_cards_reflect_configured_and_attention ... ok
+test metrics::tests::counter_and_histogram_rendering ... ok
+test metrics::tests::label_values_are_escaped ... ok
+test services::tests::configuration_errors_keep_their_source_and_hide_secrets ... ok
+test metrics::tests::in_process_counters_and_histograms_render ... ok
+test http::throttle::tests::expired_hits_are_pruned ... ok
+
+test result: ok. 60 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s
+
+     Running unittests src/main.rs (target/debug/build/openengage/84319cb334cfcafd/out/openengage-84319cb334cfcafd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/analytics_volume_http.rs (target/debug/build/openengage/254a33159827ffd8/out/analytics_volume_http-254a33159827ffd8)
+
+running 2 tests
+Server running at `http://127.0.0.1:49935`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:49937`. Press Ctrl+C to stop.
+GET     503  /readyz  72.9ms
+GET     503  /readyz  78.3ms
+2026-12-31T09:50:43.446087Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:50:43.452444Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:43.452530Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+2026-12-31T09:50:43.469316Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:50:43.473340Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:43.473429Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  37.3ms
+GET     200  /readyz  48.4ms
+GET     401  /v1/analytics/event-volume  0.5ms
+GET     401  /v1/analytics/event-volume  1.8ms
+GET     403  /v1/analytics/event-volume  5.0ms
+GET     422  /v1/analytics/event-volume  4.7ms
+GET     200  /v1/analytics/event-volume  7.7ms
+GET     422  /v1/analytics/event-volume  5.8ms
+GET     422  /v1/analytics/event-volume  3.6ms
+GET     503  /v1/analytics/event-volume  7.2ms
+GET     422  /v1/analytics/event-volume  3.0ms
+GET     422  /v1/analytics/event-volume  2.9ms
+GET     200  /v1/analytics/event-volume  6.1ms
+GET     422  /v1/analytics/event-volume  2.3ms
+GET     422  /v1/analytics/event-volume  8.3ms
+GET     200  /v1/analytics/event-volume  5.5ms
+GET     200  /v1/analytics/event-volume  6.7ms
+GET     200  /v1/analytics/event-volume  13.1ms
+GET     200  /v1/analytics/event-volume  11.0ms
+GET     200  /v1/analytics/event-volume  12.0ms
+test event_volume_returns_503_when_rollup_storage_fails ... ok
+test event_volume_auth_bounds_dense_counts_and_shape ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.04s
+
+     Running tests/audience_http.rs (target/debug/build/openengage/9ae6b2a31e6bdd8d/out/audience_http-9ae6b2a31e6bdd8d)
+
+running 2 tests
+Migrating `0001_01_01_000000_create_openengage_schema`...
+2026-12-31T09:50:47.466514Z  INFO tokio_postgres::connection: NOTICE: trigger "profiles_sync_static_identity_move" for relation "identity.profiles" does not exist, skipping
+2026-12-31T09:50:47.791374Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_insert" for relation "events.events" does not exist, skipping
+2026-12-31T09:50:47.793945Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_delete" for relation "events.events" does not exist, skipping
+2026-12-31T09:50:47.796818Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_update" for relation "events.events" does not exist, skipping
+Migrating `2026_12_28_000001_upgrade_background_workers`...
+2026-12-31T09:50:47.845820Z  INFO tokio_postgres::connection: NOTICE: relation "sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000002_journey_waiting_sweep_cursor`...
+2026-12-31T09:50:47.852820Z  INFO tokio_postgres::connection: NOTICE: relation "waiting_sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000003_journey_scheduled_fanout`...
+2026-12-31T09:50:47.859658Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_progress" already exists, skipping
+2026-12-31T09:50:47.859729Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members" already exists, skipping
+2026-12-31T09:50:47.859767Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members_pending_idx" already exists, skipping
+Migrating `2026_12_29_000001_dashboard_parity`...
+2026-12-31T09:50:47.866843Z  INFO tokio_postgres::connection: NOTICE: column "tags" of relation "profiles" already exists, skipping
+2026-12-31T09:50:47.866899Z  INFO tokio_postgres::connection: NOTICE: column "version" of relation "limits" already exists, skipping
+2026-12-31T09:50:47.866925Z  INFO tokio_postgres::connection: NOTICE: relation "operator_dispositions" already exists, skipping
+Migrating `2026_12_29_000002_stitch_workflows`...
+2026-12-31T09:50:47.880767Z  INFO tokio_postgres::connection: NOTICE: relation "devices" already exists, skipping
+2026-12-31T09:50:47.880830Z  INFO tokio_postgres::connection: NOTICE: column "token_ciphertext" of relation "devices" already exists, skipping
+2026-12-31T09:50:47.880847Z  INFO tokio_postgres::connection: NOTICE: column "token_nonce" of relation "devices" already exists, skipping
+2026-12-31T09:50:47.881118Z  INFO tokio_postgres::connection: NOTICE: relation "devices_user_idx" already exists, skipping
+2026-12-31T09:50:47.881221Z  INFO tokio_postgres::connection: NOTICE: constraint "send_ledger_provider_check" of relation "send_ledger" does not exist, skipping
+2026-12-31T09:50:47.881490Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:50:47.881865Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+2026-12-31T09:50:47.887369Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses" already exists, skipping
+2026-12-31T09:50:47.887435Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_record_idx" already exists, skipping
+Migrating `2026_12_29_000003_third_party_connectors`...
+2026-12-31T09:50:47.895251Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections" already exists, skipping
+2026-12-31T09:50:47.895342Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections_provider_status_idx" already exists, skipping
+2026-12-31T09:50:47.895360Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows" already exists, skipping
+2026-12-31T09:50:47.896188Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_connection_status_idx" already exists, skipping
+2026-12-31T09:50:47.896253Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_segment_idx" already exists, skipping
+2026-12-31T09:50:47.896292Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries" already exists, skipping
+2026-12-31T09:50:47.896325Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_created_idx" already exists, skipping
+2026-12-31T09:50:47.896460Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_flow_created_idx" already exists, skipping
+2026-12-31T09:50:47.896488Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_status_due_idx" already exists, skipping
+Migrating `2026_12_29_000004_audience_lifecycle`...
+2026-12-31T09:50:47.902848Z  INFO tokio_postgres::connection: NOTICE: column "membership_origin" of relation "segment_defs" already exists, skipping
+2026-12-31T09:50:47.902897Z  INFO tokio_postgres::connection: NOTICE: column "membership_status" of relation "segment_defs" already exists, skipping
+2026-12-31T09:50:47.902908Z  INFO tokio_postgres::connection: NOTICE: column "captured_at" of relation "segment_defs" already exists, skipping
+2026-12-31T09:50:47.902918Z  INFO tokio_postgres::connection: NOTICE: column "capture_error" of relation "segment_defs" already exists, skipping
+2026-12-31T09:50:47.906357Z  INFO tokio_postgres::connection: NOTICE: column "capture_kind" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:50:47.906408Z  INFO tokio_postgres::connection: NOTICE: column "source_rule" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:50:47.906425Z  INFO tokio_postgres::connection: NOTICE: constraint "segment_snapshots_segment_id_fkey" of relation "segment_snapshots" does not exist, skipping
+2026-12-31T09:50:47.910277Z  INFO tokio_postgres::connection: NOTICE: relation "segment_snapshots_target_idx" already exists, skipping
+2026-12-31T09:50:47.910321Z  INFO tokio_postgres::connection: NOTICE: relation "segment_user_epochs" already exists, skipping
+2026-12-31T09:50:47.918974Z  INFO tokio_postgres::connection: NOTICE: relation "segment_identity_moves" already exists, skipping
+Migrating `2026_12_29_000005_connector_activation`...
+2026-12-31T09:50:47.935756Z  INFO tokio_postgres::connection: NOTICE: column "last_success_at" of relation "connector_flows" already exists, skipping
+2026-12-31T09:50:47.935802Z  INFO tokio_postgres::connection: NOTICE: column "last_success_status" of relation "connector_flows" already exists, skipping
+2026-12-31T09:50:47.935820Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_snapshot_parent_idx" already exists, skipping
+2026-12-31T09:50:47.935834Z  INFO tokio_postgres::connection: NOTICE: relation "connector_jobs_delivery_idx" already exists, skipping
+Migrating `2026_12_29_000006_governance_roles`...
+Migrating `2026_12_30_000001_ingest_dedupe_fingerprint`...
+2026-12-31T09:50:47.953154Z  INFO tokio_postgres::connection: NOTICE: column "content_version" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:50:47.953206Z  INFO tokio_postgres::connection: NOTICE: column "content_hash" of relation "ingest_dedupe" already exists, skipping
+Migrating `2026_12_30_000002_channel_integrations`...
+2026-12-31T09:50:47.966245Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections" already exists, skipping
+2026-12-31T09:50:47.966323Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_env_uidx" already exists, skipping
+2026-12-31T09:50:47.966340Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_channel_status_idx" already exists, skipping
+2026-12-31T09:50:47.967906Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes" already exists, skipping
+2026-12-31T09:50:47.967971Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes_default_uidx" already exists, skipping
+2026-12-31T09:50:47.968422Z  INFO tokio_postgres::connection: NOTICE: relation "custom_providers" already exists, skipping
+2026-12-31T09:50:47.968440Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts" already exists, skipping
+2026-12-31T09:50:47.968755Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts_connection_idx" already exists, skipping
+2026-12-31T09:50:47.968774Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "send_ledger" already exists, skipping
+2026-12-31T09:50:47.968785Z  INFO tokio_postgres::connection: NOTICE: column "allow_fallback" of relation "send_ledger" already exists, skipping
+2026-12-31T09:50:47.969035Z  INFO tokio_postgres::connection: NOTICE: relation "send_ledger_connection_idx" already exists, skipping
+2026-12-31T09:50:47.969079Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "templates" already exists, skipping
+2026-12-31T09:50:47.969292Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:50:47.969307Z  INFO tokio_postgres::connection: NOTICE: column "event_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:50:47.969319Z  INFO tokio_postgres::connection: NOTICE: constraint "provider_events_provider_check" of relation "provider_events" does not exist, skipping
+2026-12-31T09:50:47.969565Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_event_uidx" already exists, skipping
+2026-12-31T09:50:47.969578Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_legacy_provider_event_uidx" already exists, skipping
+2026-12-31T09:50:47.969646Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_idx" already exists, skipping
+2026-12-31T09:50:47.969667Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_responses" already exists, skipping
+2026-12-31T09:50:47.969678Z  INFO tokio_postgres::connection: NOTICE: column "provider_key" of relation "provider_responses" already exists, skipping
+2026-12-31T09:50:47.969784Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_connection_idx" already exists, skipping
+2026-12-31T09:50:47.969796Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "devices" already exists, skipping
+2026-12-31T09:50:47.969864Z  INFO tokio_postgres::connection: NOTICE: relation "devices_connection_idx" already exists, skipping
+12 migrations ran.
+test upgrade_backfills_snapshot_immutability_and_survives_source_delete ... ok
+Server running at `http://127.0.0.1:50011`. Press Ctrl+C to stop.
+2026-12-31T09:50:49.975276Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:50:49.984583Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:49.984641Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  32.8ms
+POST    201  /v1/segments  60.2ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  24.8ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  25.9ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  34.7ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  26.3ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  19.7ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  23.8ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  40.9ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  6.6ms
+GET     200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a  19.4ms
+POST    200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a/preview  15.3ms
+POST    200  /v1/segments/01a2cb82-64f0-7fe1-83ff-7e551a40337a/preview  23.0ms
+POST    200  /v1/segments/preview  24.1ms
+POST    201  /v1/segments  24.6ms
+POST    202  /v1/segments/01a2cb82-699e-70dd-9a27-639b1b9f6908/members  27.9ms
+POST    201  /v1/segments  22.9ms
+GET     200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539  4.5ms
+GET     200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539  17.1ms
+GET     200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539  7.6ms
+GET     200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539  9.6ms
+GET     200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539  23.9ms
+GET     200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539  6.4ms
+GET     200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539  15.3ms
+GET     200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539  6.8ms
+POST    200  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539/preview  17.9ms
+POST    409  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539/members  6.2ms
+POST    409  /v1/segments/01a2cb82-69d8-7bb6-995c-53d43f132539/reconcile  6.8ms
+test previews_are_read_only_and_static_rule_capture_is_frozen ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.45s
+
+     Running tests/channel_matrix_http.rs (target/debug/build/openengage/9afdd7660be9c822/out/channel_matrix_http-9afdd7660be9c822)
+
+running 1 test
+Server running at `http://127.0.0.1:50032`. Press Ctrl+C to stop.
+2026-12-31T09:50:53.839694Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:50:53.842958Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:53.843122Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  28.1ms
+POST    201  /v1/channels/custom-providers  35.1ms
+POST    201  /v1/channels/webhook/connections  38.6ms
+GET     200  /v1/channels/connections/01a2cb82-7e1d-781c-9aa7-f8ae67b4ad3c  16.5ms
+POST    200  /webhooks/providers/custom_hmac_ops/01a2cb82-7e1d-781c-9aa7-f8ae67b4ad3c  27.8ms
+POST    200  /webhooks/providers/custom_hmac_ops/01a2cb82-7e1d-781c-9aa7-f8ae67b4ad3c  36.8ms
+POST    401  /webhooks/providers/custom_hmac_ops/01a2cb82-7e1d-781c-9aa7-f8ae67b4ad3c  26.1ms
+POST    401  /webhooks/providers/custom_hmac_ops/01a2cb82-7e1d-781c-9aa7-f8ae67b4ad3c  21.8ms
+POST    400  /webhooks/providers/resend/01a2cb82-7e1d-781c-9aa7-f8ae67b4ad3c  26.1ms
+POST    404  /webhooks/providers/custom_hmac_ops/e8166597-2b64-431a-93d2-753f7331448a  20.0ms
+POST    400  /webhooks/providers/custom_hmac_ops/01a2cb82-7e1d-781c-9aa7-f8ae67b4ad3c  15.4ms
+POST    200  /v1/channels/connections/01a2cb82-7e1d-781c-9aa7-f8ae67b4ad3c/test  34.8ms
+test custom_hmac_callbacks_and_config_only_test_are_safe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.71s
+
+     Running tests/channels_http.rs (target/debug/build/openengage/09776be41e013609/out/channels_http-09776be41e013609)
+
+running 5 tests
+Server running at `http://127.0.0.1:50061`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50063`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50065`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50066`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50070`. Press Ctrl+C to stop.
+2026-12-31T09:50:59.073563Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:50:59.089222Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:59.089275Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     503  /readyz  43.1ms
+GET     503  /readyz  74.8ms
+2026-12-31T09:50:59.193349Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:50:59.200461Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:59.200539Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+2026-12-31T09:50:59.210412Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:50:59.213068Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:59.213124Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+2026-12-31T09:50:59.213288Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:50:59.214762Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:59.214804Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     503  /readyz  213.6ms
+GET     503  /readyz  226.8ms
+2026-12-31T09:50:59.415230Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+GET     503  /readyz  332.7ms
+GET     503  /readyz  90.4ms
+GET     503  /readyz  101.5ms
+2026-12-31T09:50:59.449693Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:50:59.449763Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  40.5ms
+GET     200  /readyz  42.7ms
+GET     200  /readyz  47.9ms
+GET     200  /readyz  145.0ms
+GET     200  /readyz  143.8ms
+POST    200  /v1/channels/custom-providers/validate  8.8ms
+POST    422  /v1/channels/custom-providers/validate  6.1ms
+POST    422  /v1/channels/custom-providers/validate  6.8ms
+POST    422  /v1/channels/custom-providers/validate  3.6ms
+POST    422  /v1/channels/custom-providers/validate  5.6ms
+GET     200  /v1/channels  17.0ms
+POST    422  /v1/channels/custom-providers/validate  3.4ms
+GET     200  /v1/channels/connections/01a2cb82-95c6-782f-8929-fb83c1add234  12.5ms
+POST    201  /v1/channels/custom-providers  18.1ms
+PATCH   409  /v1/channels/connections/01a2cb82-95c6-782f-8929-fb83c1add234  12.2ms
+POST    409  /v1/channels/custom-providers  4.3ms
+GET     401  /v1/channels/oauth/postmark/start  0.3ms
+DELETE  409  /v1/channels/connections/01a2cb82-95c6-782f-8929-fb83c1add234  6.9ms
+GET     200  /v1/channels/custom-providers/custom_acme  8.0ms
+POST    409  /v1/channels/connections/01a2cb82-95c6-782f-8929-fb83c1add234/disable  4.7ms
+GET     422  /v1/channels/oauth/postmark/start  8.8ms
+POST    409  /v1/channels/connections/01a2cb82-95c6-782f-8929-fb83c1add234/enable  3.7ms
+GET     200  /v1/channels/custom-providers  6.2ms
+GET     422  /v1/channels/oauth/postmark/start  5.5ms
+GET     200  /v1/channels/email/providers  7.4ms
+GET     422  /v1/channels/oauth/unknown/start  6.1ms
+POST    201  /v1/channels/push/connections  17.0ms
+GET     422  /v1/channels/oauth/postmark/start  8.5ms
+GET     302  /v1/channels/oauth/callback  0.2ms
+GET     302  /v1/channels/oauth/callback  0.3ms
+GET     302  /v1/channels/oauth/callback  0.5ms
+GET     401  /v1/channels  0.4ms
+POST    401  /v1/channels/email/connections  0.6ms
+GET     302  /v1/channels/oauth/callback  2.7ms
+GET     302  /v1/channels/oauth/callback  0.3ms
+GET     302  /v1/channels/oauth/callback  0.3ms
+GET     302  /integrations/oauth/callback  0.2ms
+PATCH   200  /v1/channels/custom-providers/custom_acme  39.7ms
+POST    200  /v1/channels/connections/01a2cb82-9617-7060-8f46-7e1a84775c4d/test  34.0ms
+GET     200  /v1/channels  25.3ms
+GET     200  /v1/channels/custom-providers/custom_acme/validate  6.0ms
+POST    201  /v1/channels/push/connections  12.7ms
+GET     200  /v1/channels/email/providers  9.0ms
+POST    200  /v1/channels/custom-providers/custom_acme/validate  7.0ms
+GET     422  /v1/channels/in_app_webhook/providers  5.5ms
+POST    422  /v1/channels/custom-providers/custom_acme/validate  9.2ms
+GET     422  /v1/channels/in_app_webhook/connections  6.7ms
+POST    200  /v1/channels/connections/01a2cb82-964c-7550-bd93-71326a4e39f0/test  17.7ms
+POST    201  /v1/channels/custom-providers  14.0ms
+GET     422  /v1/channels/in_app_webhook/route  11.1ms
+GET     422  /v1/channels/bogus/connections  3.6ms
+POST    422  /v1/channels/email/connections  7.0ms
+POST    403  /v1/channels/email/connections  8.2ms
+PATCH   403  /v1/channels/connections/bb843c25-22a7-489e-a975-764b26c1178c  2.8ms
+DELETE  403  /v1/channels/connections/bb843c25-22a7-489e-a975-764b26c1178c  9.2ms
+POST    403  /v1/channels/connections/bb843c25-22a7-489e-a975-764b26c1178c/test  7.5ms
+PUT     200  /v1/channels/push/route  50.3ms
+POST    403  /v1/channels/connections/bb843c25-22a7-489e-a975-764b26c1178c/disable  8.1ms
+POST    201  /v1/channels/email/connections  56.0ms
+POST    403  /v1/channels/connections/bb843c25-22a7-489e-a975-764b26c1178c/enable  5.9ms
+POST    201  /v1/channels/custom-providers  47.2ms
+GET     200  /v1/channels/push/route  17.9ms
+PUT     403  /v1/channels/email/route  4.3ms
+POST    422  /v1/channels/email/connections  9.1ms
+POST    403  /v1/channels/custom-providers  4.4ms
+PUT     422  /v1/channels/push/route  7.8ms
+POST    403  /v1/channels/custom-providers/validate  4.4ms
+PUT     404  /v1/channels/push/route  5.8ms
+PATCH   403  /v1/channels/custom-providers/custom_acme  4.5ms
+POST    200  /webhooks/providers/resend/01a2cb82-9680-73ca-804c-d2a3d06cf003  29.4ms
+DELETE  403  /v1/channels/custom-providers/custom_acme  6.2ms
+PUT     422  /v1/channels/push/route  7.2ms
+POST    403  /v1/channels/custom-providers/custom_acme/validate  3.6ms
+GET     403  /v1/channels/oauth/postmark/start  4.1ms
+POST    200  /webhooks/providers/resend/01a2cb82-9680-73ca-804c-d2a3d06cf003  12.9ms
+GET     200  /v1/channels/email/connections  6.7ms
+POST    201  /v1/channels/custom-providers  40.3ms
+GET     200  /v1/channels/email/route  18.3ms
+GET     200  /v1/channels/custom-providers  3.6ms
+POST    401  /webhooks/providers/resend/01a2cb82-9680-73ca-804c-d2a3d06cf003  36.2ms
+POST    201  /v1/channels/push/connections  64.7ms
+POST    422  /v1/channels/in_app/connections  24.3ms
+POST    422  /v1/channels/webhook/connections  7.4ms
+POST    422  /v1/channels/email/connections  5.1ms
+POST    400  /webhooks/providers/postmark/01a2cb82-9680-73ca-804c-d2a3d06cf003  36.2ms
+POST    201  /v1/channels/webhook/connections  66.0ms
+DELETE  409  /v1/channels/custom-providers/custom_hook  13.0ms
+POST    404  /webhooks/providers/resend/b21f2c7c-94ee-48b0-843f-57c98e7bfca0  25.5ms
+POST    200  /v1/channels/connections/01a2cb82-96ce-7ef3-b56f-0ea1862a137e/disable  63.2ms
+POST    400  /webhooks/providers/resend/01a2cb82-9680-73ca-804c-d2a3d06cf003  15.5ms
+POST    409  /v1/channels/connections/01a2cb82-96ce-7ef3-b56f-0ea1862a137e/test  5.6ms
+PUT     422  /v1/channels/push/route  3.0ms
+DELETE  200  /v1/channels/connections/01a2cb82-96ea-7ce0-adf3-f3fdf699d730  38.7ms
+GET     200  /v1/channels/push/connections  5.5ms
+POST    413  /webhooks/providers/resend/01a2cb82-9680-73ca-804c-d2a3d06cf003  13.1ms
+GET     200  /v1/channels/push/connections  5.6ms
+POST    503  /webhooks/providers/ses  2.4ms
+POST    503  /webhooks/providers/twilio  1.6ms
+DELETE  200  /v1/channels/custom-providers/custom_hook  30.7ms
+POST    200  /v1/channels/connections/01a2cb82-96ce-7ef3-b56f-0ea1862a137e/enable  22.6ms
+GET     404  /v1/channels/custom-providers/custom_hook  3.5ms
+PUT     422  /v1/channels/push/route  5.0ms
+PUT     200  /v1/channels/push/route  26.8ms
+POST    200  /v1/channels/connections/01a2cb82-96ce-7ef3-b56f-0ea1862a137e/test  20.0ms
+POST    200  /v1/channels/connections/01a2cb82-9617-7060-8f46-7e1a84775c4d/disable  16.1ms
+GET     200  /v1/channels/push/route  3.4ms
+PATCH   200  /v1/channels/connections/01a2cb82-964c-7550-bd93-71326a4e39f0  12.0ms
+POST    201  /v1/channels/email/connections  9.6ms
+PATCH   200  /v1/channels/connections/01a2cb82-97da-7443-8f06-d2df75615bcd  12.6ms
+POST    422  /v1/channels/email/connections  3.5ms
+POST    422  /v1/channels/email/connections  2.3ms
+POST    422  /v1/channels/email/connections  1.6ms
+POST    201  /v1/channels/push/connections  10.3ms
+DELETE  200  /v1/channels/connections/01a2cb82-97fc-76e9-9d0c-27f87f08fb59  13.9ms
+GET     404  /v1/channels/connections/01a2cb82-97fc-76e9-9d0c-27f87f08fb59  3.7ms
+GET     200  /v1/channels  3.7ms
+test oauth_start_and_callback_redirects ... ok
+test provider_callbacks_scoped_verification_and_legacy_routes ... ok
+test auth_matrix_summary_and_provider_catalog ... ok
+test custom_providers_crud_validation_and_delete_conflict ... ok
+test connection_lifecycle_routes_and_audits ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.35s
+
+     Running tests/channels_sends_http.rs (target/debug/build/openengage/b2d3de37af13ca3c/out/channels_sends_http-b2d3de37af13ca3c)
+
+running 2 tests
+Server running at `http://127.0.0.1:50142`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50141`. Press Ctrl+C to stop.
+2026-12-31T09:51:05.122733Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:05.126332Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:05.126582Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+2026-12-31T09:51:05.133142Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:05.134223Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:05.135161Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  39.6ms
+GET     200  /readyz  42.5ms
+POST    201  /v1/channels/push/connections  16.1ms
+POST    422  /v1/templates  4.9ms
+POST    422  /v1/templates  3.8ms
+POST    422  /v1/templates  5.1ms
+POST    422  /v1/templates  3.6ms
+POST    200  /v1/channels/connections/01a2cb82-a54b-7234-8aae-269a1185fe03/test  17.5ms
+POST    201  /v1/templates  11.2ms
+POST    201  /v1/channels/email/connections  12.4ms
+POST    201  /v1/templates  10.2ms
+POST    201  /v1/templates  6.5ms
+GET     200  /console/nav  15.5ms
+POST    422  /v1/messages/send  13.5ms
+2026-12-31T09:51:06.650312Z ERROR request{id="e71df05a450e2cdf8122d63f215eedce" method="GET" path="/integrations" route="/integrations"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /integrations  17.9ms
+2026-12-31T09:51:06.655974Z  INFO request{id="1096dda1cbf49899dc17cdc1d621b633" method="POST" path="/v1/messages/send" route="/v1/messages/send"}: app::http::handlers::delivery::sends: send rejected: channel unconfigured detail="no provider connection configured for channel 'push'"
+POST    422  /v1/messages/send  15.9ms
+POST    422  /v1/messages/send  7.4ms
+POST    201  /v1/channels/push/connections  10.7ms
+2026-12-31T09:51:06.680632Z ERROR request{id="a999f915bf67b0dbcc0b62bb25c81885" method="GET" path="/usage" route="/usage"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /usage  24.3ms
+POST    200  /v1/channels/connections/01a2cb82-a5af-7376-a0fd-b2ac824d87f5/test  15.8ms
+POST    201  /v1/channels/push/connections  8.3ms
+POST    200  /v1/channels/connections/01a2cb82-a5ca-7f5d-b9e8-9d79b7debb16/test  8.9ms
+POST    201  /v1/channels/push/connections  8.8ms
+POST    200  /v1/channels/connections/01a2cb82-a5dd-7cda-8da5-fa0eee62e80c/disable  9.7ms
+POST    422  /v1/templates  6.0ms
+POST    422  /v1/templates  2.6ms
+POST    422  /v1/templates  8.5ms
+POST    201  /v1/templates  7.9ms
+GET     200  /v1/templates/01a2cb82-a605-7311-808b-a1f167140962  6.5ms
+GET     200  /v1/templates  3.8ms
+GET     422  /v1/templates  2.1ms
+POST    200  /v1/templates/01a2cb82-a605-7311-808b-a1f167140962/preview  2.8ms
+GET     200  /v1/messages  4.5ms
+POST    422  /v1/messages/send  6.7ms
+POST    422  /v1/messages/send  10.3ms
+POST    422  /v1/messages/send  13.0ms
+POST    422  /v1/messages/send  13.5ms
+POST    202  /v1/messages/send  20.1ms
+POST    202  /v1/messages/send  2.7ms
+POST    409  /v1/messages/send  1.7ms
+POST    202  /v1/messages/send  16.9ms
+POST    202  /v1/messages/send  21.7ms
+POST    202  /v1/messages/send  17.8ms
+POST    202  /v1/messages/send  20.9ms
+POST    202  /v1/messages/send  16.3ms
+POST    202  /v1/messages/send  19.4ms
+GET     200  /v1/messages  3.0ms
+GET     200  /v1/messages  4.5ms
+GET     422  /v1/messages  1.5ms
+GET     200  /v1/messages  4.2ms
+GET     200  /v1/messages  7.6ms
+GET     422  /v1/messages  1.7ms
+2026-12-31T09:51:07.009257Z ERROR request{id="44f611cf11f66fcc3caac3e45f1bd212" method="GET" path="/sends" route="/sends"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /sends  6.4ms
+2026-12-31T09:51:07.014784Z ERROR request{id="beb4de5356352ddd72144c06dce4dfb9" method="GET" path="/sends" route="/sends"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /sends  4.8ms
+2026-12-31T09:51:07.019435Z ERROR request{id="d014ed0952d6435a89a163f38ec6c4a7" method="GET" path="/sends" route="/sends"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     422  /sends  3.3ms
+2026-12-31T09:51:07.035411Z ERROR request{id="600c4d9160cf6377e57f3c3bf3b2825f" method="GET" path="/delivery-logs" route="/delivery-logs"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /delivery-logs  15.2ms
+2026-12-31T09:51:07.050462Z ERROR request{id="9c3fea17ee26e9a5d5eb0c2b596afd13" method="GET" path="/delivery-logs" route="/delivery-logs"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /delivery-logs  13.7ms
+2026-12-31T09:51:07.059752Z ERROR request{id="32fdc58132b319412f4584c527bf0496" method="GET" path="/delivery-logs" route="/delivery-logs"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /delivery-logs  8.6ms
+2026-12-31T09:51:07.063015Z ERROR request{id="b8d18697e640f8e6868f74a94709b596" method="GET" path="/delivery-logs" route="/delivery-logs"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     422  /delivery-logs  2.5ms
+POST    200  /v1/channels/connections/01a2cb82-a5af-7376-a0fd-b2ac824d87f5/disable  15.1ms
+POST    200  /v1/channels/connections/01a2cb82-a5ca-7f5d-b9e8-9d79b7debb16/disable  13.5ms
+2026-12-31T09:51:07.103690Z  INFO request{id="33edc46d64436f9cc6b909a1ba953efe" method="POST" path="/v1/messages/send" route="/v1/messages/send"}: app::http::handlers::delivery::sends: send rejected: no healthy provider detail="no eligible healthy provider for channel 'push'"
+POST    422  /v1/messages/send  13.5ms
+test sends_templates_and_canonical_filters ... ok
+POST    200  /console/login  1.44s
+POST    200  /console/login  1.28s
+GET     200  /console/session  1.2ms
+PUT     422  /console/channel-limits/in_app_webhook  0.9ms
+PUT     200  /console/channel-limits/webhook  9.6ms
+test nav_marketplace_governance_and_webhooks ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.98s
+
+     Running tests/configuration.rs (target/debug/build/openengage/3a3c07fda6c90375/out/configuration-3a3c07fda6c90375)
+
+running 1 test
+Migrating `0001_01_01_000000_create_openengage_schema`...
+2026-12-31T09:51:10.460532Z  INFO tokio_postgres::connection: NOTICE: trigger "profiles_sync_static_identity_move" for relation "identity.profiles" does not exist, skipping
+2026-12-31T09:51:10.566256Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_insert" for relation "events.events" does not exist, skipping
+2026-12-31T09:51:10.567470Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_delete" for relation "events.events" does not exist, skipping
+2026-12-31T09:51:10.568491Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_update" for relation "events.events" does not exist, skipping
+Migrating `2026_12_28_000001_upgrade_background_workers`...
+2026-12-31T09:51:10.588651Z  INFO tokio_postgres::connection: NOTICE: relation "sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000002_journey_waiting_sweep_cursor`...
+2026-12-31T09:51:10.591633Z  INFO tokio_postgres::connection: NOTICE: relation "waiting_sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000003_journey_scheduled_fanout`...
+2026-12-31T09:51:10.593399Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_progress" already exists, skipping
+2026-12-31T09:51:10.593427Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members" already exists, skipping
+2026-12-31T09:51:10.593630Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members_pending_idx" already exists, skipping
+Migrating `2026_12_29_000001_dashboard_parity`...
+2026-12-31T09:51:10.595595Z  INFO tokio_postgres::connection: NOTICE: column "tags" of relation "profiles" already exists, skipping
+2026-12-31T09:51:10.596061Z  INFO tokio_postgres::connection: NOTICE: column "version" of relation "limits" already exists, skipping
+2026-12-31T09:51:10.596082Z  INFO tokio_postgres::connection: NOTICE: relation "operator_dispositions" already exists, skipping
+Migrating `2026_12_29_000002_stitch_workflows`...
+2026-12-31T09:51:10.604587Z  INFO tokio_postgres::connection: NOTICE: relation "devices" already exists, skipping
+2026-12-31T09:51:10.604641Z  INFO tokio_postgres::connection: NOTICE: column "token_ciphertext" of relation "devices" already exists, skipping
+2026-12-31T09:51:10.604727Z  INFO tokio_postgres::connection: NOTICE: column "token_nonce" of relation "devices" already exists, skipping
+2026-12-31T09:51:10.604759Z  INFO tokio_postgres::connection: NOTICE: relation "devices_user_idx" already exists, skipping
+2026-12-31T09:51:10.604961Z  INFO tokio_postgres::connection: NOTICE: constraint "send_ledger_provider_check" of relation "send_ledger" does not exist, skipping
+2026-12-31T09:51:10.605203Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:51:10.605457Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+2026-12-31T09:51:10.609074Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses" already exists, skipping
+2026-12-31T09:51:10.609157Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_record_idx" already exists, skipping
+Migrating `2026_12_29_000003_third_party_connectors`...
+2026-12-31T09:51:10.612889Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections" already exists, skipping
+2026-12-31T09:51:10.613025Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections_provider_status_idx" already exists, skipping
+2026-12-31T09:51:10.613043Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows" already exists, skipping
+2026-12-31T09:51:10.613104Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_connection_status_idx" already exists, skipping
+2026-12-31T09:51:10.613118Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_segment_idx" already exists, skipping
+2026-12-31T09:51:10.613130Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries" already exists, skipping
+2026-12-31T09:51:10.613214Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_created_idx" already exists, skipping
+2026-12-31T09:51:10.613232Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_flow_created_idx" already exists, skipping
+2026-12-31T09:51:10.613260Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_status_due_idx" already exists, skipping
+Migrating `2026_12_29_000004_audience_lifecycle`...
+2026-12-31T09:51:10.617211Z  INFO tokio_postgres::connection: NOTICE: column "membership_origin" of relation "segment_defs" already exists, skipping
+2026-12-31T09:51:10.617300Z  INFO tokio_postgres::connection: NOTICE: column "membership_status" of relation "segment_defs" already exists, skipping
+2026-12-31T09:51:10.617353Z  INFO tokio_postgres::connection: NOTICE: column "captured_at" of relation "segment_defs" already exists, skipping
+2026-12-31T09:51:10.617441Z  INFO tokio_postgres::connection: NOTICE: column "capture_error" of relation "segment_defs" already exists, skipping
+2026-12-31T09:51:10.617535Z  INFO tokio_postgres::connection: NOTICE: column "capture_kind" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:51:10.617552Z  INFO tokio_postgres::connection: NOTICE: column "source_rule" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:51:10.617568Z  INFO tokio_postgres::connection: NOTICE: constraint "segment_snapshots_segment_id_fkey" of relation "segment_snapshots" does not exist, skipping
+2026-12-31T09:51:10.618405Z  INFO tokio_postgres::connection: NOTICE: relation "segment_snapshots_target_idx" already exists, skipping
+2026-12-31T09:51:10.618430Z  INFO tokio_postgres::connection: NOTICE: relation "segment_user_epochs" already exists, skipping
+2026-12-31T09:51:10.618443Z  INFO tokio_postgres::connection: NOTICE: relation "segment_identity_moves" already exists, skipping
+Migrating `2026_12_29_000005_connector_activation`...
+2026-12-31T09:51:10.623835Z  INFO tokio_postgres::connection: NOTICE: column "last_success_at" of relation "connector_flows" already exists, skipping
+2026-12-31T09:51:10.623873Z  INFO tokio_postgres::connection: NOTICE: column "last_success_status" of relation "connector_flows" already exists, skipping
+2026-12-31T09:51:10.623973Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_snapshot_parent_idx" already exists, skipping
+2026-12-31T09:51:10.623994Z  INFO tokio_postgres::connection: NOTICE: relation "connector_jobs_delivery_idx" already exists, skipping
+Migrating `2026_12_29_000006_governance_roles`...
+Migrating `2026_12_30_000001_ingest_dedupe_fingerprint`...
+2026-12-31T09:51:10.628777Z  INFO tokio_postgres::connection: NOTICE: column "content_version" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:51:10.628815Z  INFO tokio_postgres::connection: NOTICE: column "content_hash" of relation "ingest_dedupe" already exists, skipping
+Migrating `2026_12_30_000002_channel_integrations`...
+2026-12-31T09:51:10.632529Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections" already exists, skipping
+2026-12-31T09:51:10.632801Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_env_uidx" already exists, skipping
+2026-12-31T09:51:10.632824Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_channel_status_idx" already exists, skipping
+2026-12-31T09:51:10.632890Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes" already exists, skipping
+2026-12-31T09:51:10.632911Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes_default_uidx" already exists, skipping
+2026-12-31T09:51:10.632996Z  INFO tokio_postgres::connection: NOTICE: relation "custom_providers" already exists, skipping
+2026-12-31T09:51:10.633033Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts" already exists, skipping
+2026-12-31T09:51:10.633115Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts_connection_idx" already exists, skipping
+2026-12-31T09:51:10.633128Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "send_ledger" already exists, skipping
+2026-12-31T09:51:10.633194Z  INFO tokio_postgres::connection: NOTICE: column "allow_fallback" of relation "send_ledger" already exists, skipping
+2026-12-31T09:51:10.633408Z  INFO tokio_postgres::connection: NOTICE: relation "send_ledger_connection_idx" already exists, skipping
+2026-12-31T09:51:10.633644Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "templates" already exists, skipping
+2026-12-31T09:51:10.633860Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:51:10.633874Z  INFO tokio_postgres::connection: NOTICE: column "event_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:51:10.634373Z  INFO tokio_postgres::connection: NOTICE: constraint "provider_events_provider_check" of relation "provider_events" does not exist, skipping
+2026-12-31T09:51:10.634463Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_event_uidx" already exists, skipping
+2026-12-31T09:51:10.634478Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_legacy_provider_event_uidx" already exists, skipping
+2026-12-31T09:51:10.634489Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_idx" already exists, skipping
+2026-12-31T09:51:10.634580Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_responses" already exists, skipping
+2026-12-31T09:51:10.634590Z  INFO tokio_postgres::connection: NOTICE: column "provider_key" of relation "provider_responses" already exists, skipping
+2026-12-31T09:51:10.634691Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_connection_idx" already exists, skipping
+2026-12-31T09:51:10.634934Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "devices" already exists, skipping
+2026-12-31T09:51:10.635022Z  INFO tokio_postgres::connection: NOTICE: relation "devices_connection_idx" already exists, skipping
+12 migrations ran.
+test cli_migrate_requires_only_the_database_url ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+     Running tests/dashboard_parity.rs (target/debug/build/openengage/3b9da407fb55a00f/out/dashboard_parity-3b9da407fb55a00f)
+
+running 8 tests
+test overview_metrics_bucket_lookups_preserve_sub_microsecond_now ... ok
+test overview_metrics_journey_goals_are_consolidated_with_cutoffs_and_unavailable_fallback ... ok
+test profiles_support_consent_attribute_filters_and_atomic_tags ... ok
+test overview_metrics_bucket_boundaries_late_receipts_and_nulls_are_preserved ... ok
+test discard_serializes_races_rejects_leases_and_rolls_back_audit_failure ... ok
+test overview_metrics_use_utc_half_open_windows_and_handle_unavailable_reads ... ok
+test limits_are_versioned_conflict_safe_and_audited ... ok
+test delivery_logs_bounded_filters_cursor_ties_and_sources ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.61s
+
+     Running tests/dashboard_reads.rs (target/debug/build/openengage/708f58954bb9d5e1/out/dashboard_reads-708f58954bb9d5e1)
+
+running 2 tests
+test setup_and_segment_suggestions_follow_live_evidence ... ok
+test dashboard_reads_cover_empty_populated_pagination_and_failures ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests/external_consent_http.rs (target/debug/build/openengage/bd414f1da91a4436/out/external_consent_http-bd414f1da91a4436)
+
+running 4 tests
+Server running at `http://127.0.0.1:50234`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50237`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50239`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50241`. Press Ctrl+C to stop.
+2026-12-31T09:51:15.934217Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:15.949838Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:15.962946Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:15.963457Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     503  /readyz  65.2ms
+2026-12-31T09:51:16.021640Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:16.026961Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+GET     503  /readyz  64.3ms
+2026-12-31T09:51:16.036635Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:16.036687Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+2026-12-31T09:51:16.043288Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:16.043382Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     503  /readyz  107.3ms
+2026-12-31T09:51:16.068195Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:16.068246Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     503  /readyz  145.3ms
+GET     200  /readyz  3.3ms
+GET     200  /readyz  37.5ms
+GET     200  /readyz  26.4ms
+GET     200  /readyz  26.4ms
+POST    404  /v1/profiles/by-external-id/customer-erase-race/consents  39.9ms
+POST    401  /v1/profiles/by-external-id/customer-42/consents  0.5ms
+POST    403  /v1/profiles/by-external-id/customer-42/consents  5.4ms
+POST    401  /v1/profiles/by-external-id/customer-42/consents  0.2ms
+POST    403  /v1/profiles/by-external-id/customer-42/consents  4.7ms
+POST    201  /v1/profiles/by-external-id/customer-42/consents  54.3ms
+GET     200  /v1/profiles/usr_00000000000000000000000000000001/consents  12.5ms
+POST    201  /v1/profiles/by-external-id/customer-42/consents  78.9ms
+POST    201  /v1/profiles/by-external-id/customer-move-race/consents  172.1ms
+POST    201  /v1/profiles/by-external-id/customer-42/consents  14.9ms
+GET     200  /v1/profiles/usr_00000000000000000000000000000001/consents  4.6ms
+POST    404  /v1/profiles/by-external-id/customer-unknown/consents  4.9ms
+POST    404  /v1/profiles/by-external-id/usr_00000000000000000000000000000001/consents  4.8ms
+POST    201  /v1/profiles/by-external-id/customer-merge-race/consents  165.8ms
+POST    410  /v1/profiles/by-external-id/customer-erased/consents  11.1ms
+POST    410  /v1/profiles/by-external-id/customer-erased-race/consents  31.4ms
+POST    409  /v1/profiles/by-external-id/customer-cycle/consents  13.9ms
+POST    409  /v1/profiles/by-external-id/customer-broken/consents  7.4ms
+POST    404  /v1/profiles/by-external-id/customer-expired/consents  4.5ms
+POST    422  /v1/profiles/by-external-id/unknown/consents  4.7ms
+POST    422  /v1/profiles/by-external-id/customer-42/consents  2.3ms
+POST    403  /v1/profiles/usr_00000000000000000000000000000001/consents  3.3ms
+POST    201  /v1/profiles/usr_00000000000000000000000000000001/consents  6.1ms
+test external_consent_raced_erase_fails_closed_without_write ... ok
+test external_consent_raced_merge_resolves_new_canonical ... ok
+test external_consent_bridge_admin_only_and_fail_closed ... ok
+test external_consent_revalidates_after_profile_lock_wait ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.89s
+
+     Running tests/financial_source_http.rs (target/debug/build/openengage/cb6a87a4a37356eb/out/financial_source_http-cb6a87a4a37356eb)
+
+running 3 tests
+Server running at `http://127.0.0.1:50302`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50301`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50305`. Press Ctrl+C to stop.
+2026-12-31T09:51:21.284800Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:21.306350Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:21.306410Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+2026-12-31T09:51:21.312862Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+GET     503  /readyz  41.3ms
+GET     503  /readyz  37.7ms
+2026-12-31T09:51:21.336407Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:21.337197Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+2026-12-31T09:51:21.374075Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:21.376677Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:21.376727Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  107.2ms
+POST    403  /v1/track  6.3ms
+POST    200  /v1/track  19.3ms
+Server running at `http://127.0.0.1:50339`. Press Ctrl+C to stop.
+GET     200  /readyz  1.8ms
+GET     200  /readyz  25.6ms
+POST    200  /v1/track  61.9ms
+POST    200  /v1/track  50.0ms
+POST    202  /v1/batch  26.8ms
+POST    200  /v1/track  24.6ms
+GET     200  /readyz  20.7ms
+POST    403  /v1/track  3.1ms
+POST    202  /v1/batch  12.7ms
+POST    403  /v1/track  3.5ms
+POST    403  /v1/track  4.7ms
+POST    403  /v1/track  2.8ms
+POST    403  /v1/track  2.8ms
+POST    403  /v1/track  5.6ms
+POST    200  /v1/track  53.5ms
+POST    200  /v1/page  52.0ms
+Server running at `http://127.0.0.1:50351`. Press Ctrl+C to stop.
+POST    200  /v1/identify  22.7ms
+POST    403  /v1/batch  2.0ms
+POST    403  /v1/batch  3.2ms
+POST    200  /v1/track  24.2ms
+GET     200  /readyz  31.2ms
+POST    403  /v1/track  3.4ms
+POST    202  /v1/batch  93.4ms
+POST    200  /v1/track  23.5ms
+Server running at `http://127.0.0.1:50363`. Press Ctrl+C to stop.
+GET     200  /readyz  25.0ms
+POST    403  /v1/track  3.7ms
+POST    200  /v1/track  20.5ms
+Server running at `http://127.0.0.1:50373`. Press Ctrl+C to stop.
+GET     200  /readyz  22.8ms
+POST    403  /v1/track  2.7ms
+test unset_config_preserves_legacy_and_does_not_validate_catalog_schema ... ok
+POST    200  /v1/track  20.8ms
+test allowlist_enforces_authenticated_key_id_and_rejects_whole_batch ... ok
+Server running at `http://127.0.0.1:50384`. Press Ctrl+C to stop.
+GET     200  /readyz  20.3ms
+POST    403  /v1/track  2.9ms
+POST    200  /v1/track  18.1ms
+Server running at `http://127.0.0.1:50395`. Press Ctrl+C to stop.
+GET     200  /readyz  19.3ms
+POST    403  /v1/track  2.8ms
+POST    200  /v1/track  18.4ms
+test configured_empty_malformed_or_secret_values_fail_closed_for_financial_events ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.74s
+
+     Running tests/governance_http.rs (target/debug/build/openengage/c56e072521e73530/out/governance_http-c56e072521e73530)
+
+running 2 tests
+Server running at `http://127.0.0.1:50414`. Press Ctrl+C to stop.
+2026-12-31T09:51:25.567903Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:25.570916Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:25.571650Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  35.0ms
+POST    422  /v1/journeys  9.9ms
+POST    201  /v1/journeys  12.2ms
+POST    200  /v1/journeys/01a2cb82-f015-7adb-93ea-30168287c3b3/activate  9.8ms
+POST    201  /v1/journeys  5.0ms
+POST    422  /v1/journeys/01a2cb82-f026-7bf2-adf4-516fb0f16b18/activate  4.3ms
+PUT     200  /v1/journeys/01a2cb82-f026-7bf2-adf4-516fb0f16b18  7.8ms
+POST    422  /v1/journeys/01a2cb82-f026-7bf2-adf4-516fb0f16b18/activate  5.1ms
+PUT     200  /v1/journeys/01a2cb82-f026-7bf2-adf4-516fb0f16b18  6.2ms
+POST    200  /v1/journeys/01a2cb82-f026-7bf2-adf4-516fb0f16b18/activate  7.7ms
+test journey_publish_rejects_static_enter_and_unready_audience_but_saves_drafts ... ok
+Server running at `http://127.0.0.1:50429`. Press Ctrl+C to stop.
+2026-12-31T09:51:30.806756Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:30.810333Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:30.810907Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  59.4ms
+POST    200  /console/login  1.28s
+2026-12-31T09:51:33.446321Z  WARN tick{tick="journeys"}: sqlx::query: slow statement: execution time exceeded alert threshold summary="COMMIT" db.statement="" rows_affected=0 rows_returned=0 elapsed=1.20814175s elapsed_secs=1.20814175 slow_threshold=1s
+POST    200  /console/login  1.24s
+GET     200  /console/session  1.6ms
+POST    200  /console/login  1.25s
+POST    200  /console/login  1.24s
+GET     200  /console/session  2.1ms
+POST    200  /console/login  1.64s
+POST    200  /console/login  1.65s
+GET     200  /console/session  2.0ms
+POST    200  /console/login  1.42s
+POST    200  /console/login  1.56s
+GET     200  /console/session  2.6ms
+POST    200  /console/login  1.41s
+POST    200  /console/login  1.38s
+GET     200  /console/session  1.9ms
+GET     200  /console/session  2.1ms
+POST    201  /v1/segments  11.2ms
+GET     200  /v1/segments  6.5ms
+POST    403  /v1/segments  1.2ms
+2026-12-31T09:51:45.080859Z ERROR request{id="79b85816e187712fa7de796d753c14b1" method="GET" path="/audit" route="/audit"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /audit  7.2ms
+2026-12-31T09:51:45.088598Z ERROR request{id="9174cb963922f64d26c31d4cceb84be2" method="GET" path="/audit" route="/audit"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /audit  6.9ms
+POST    403  /v1/privacy/retention/purge  2.0ms
+POST    200  /v1/privacy/retention/purge  17.3ms
+POST    422  /console/role-permissions/owner  1.4ms
+POST    200  /console/role-permissions/growth  6.4ms
+POST    403  /v1/segments  1.5ms
+GET     200  /v1/segments  4.7ms
+POST    403  /v1/delivery-logs/discard  1.7ms
+POST    200  /console/role-permissions/growth  7.9ms
+POST    201  /v1/segments  6.8ms
+POST    403  /v1/delivery-logs/discard  2.2ms
+POST    200  /console/role-permissions/growth  8.5ms
+POST    200  /v1/delivery-logs/discard  2.7ms
+POST    200  /console/role-permissions/analyst  9.5ms
+POST    403  /v1/segments  2.1ms
+POST    200  /console/role-permissions/analyst  6.8ms
+2026-12-31T09:51:45.182008Z ERROR request{id="8922e7b6710b1cd17ac9c04a628a8a2f" method="GET" path="/profiles" route="/profiles"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /profiles  2.0ms
+GET     200  /console/session  1.2ms
+POST    403  /v1/segments  1.4ms
+2026-12-31T09:51:45.192978Z ERROR request{id="6b156ab8fdcad3f57f4d30f9714b639f" method="GET" path="/audit" route="/audit"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /audit  4.5ms
+POST    200  /console/role-permissions/admin  6.6ms
+GET     200  /console/session  1.8ms
+POST    201  /v1/segments  8.1ms
+GET     200  /console/session  1.1ms
+POST    200  /console/role-permissions/member  8.3ms
+POST    403  /v1/segments  1.4ms
+POST    200  /console/role-permissions/member  6.6ms
+GET     200  /console/session  1.2ms
+2026-12-31T09:51:45.234759Z ERROR request{id="b80de68fe7ab8a8ac50f2fcd51a9927d" method="GET" path="/profiles" route="/profiles"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /profiles  1.6ms
+POST    200  /console/role-permissions/member  6.5ms
+GET     200  /v1/segments  6.6ms
+test ordinary_sessions_enforce_edit_dlq_ceiling_and_audit_reads ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.67s
+
+     Running tests/marketplace_http.rs (target/debug/build/openengage/ecd2fd21c5d7e7af/out/marketplace_http-ecd2fd21c5d7e7af)
+
+running 4 tests
+Server running at `http://127.0.0.1:50462`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50463`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50469`. Press Ctrl+C to stop.
+Server running at `http://127.0.0.1:50467`. Press Ctrl+C to stop.
+2026-12-31T09:51:46.849634Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:46.852031Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:46.856797Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+2026-12-31T09:51:46.886767Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:46.888542Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:46.888676Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     503  /readyz  24.9ms
+GET     503  /readyz  25.4ms
+GET     503  /readyz  38.3ms
+2026-12-31T09:51:46.972098Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:46.975143Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:46.975471Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     503  /readyz  82.9ms
+2026-12-31T09:51:46.988656Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:46.989553Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:46.989581Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  2.5ms
+GET     200  /readyz  42.3ms
+GET     200  /readyz  44.0ms
+GET     200  /readyz  37.3ms
+POST    201  /v1/connectors/connections  16.4ms
+POST    201  /v1/connectors/connections  16.6ms
+POST    200  /v1/connectors/connections/01a2cb83-4a1f-77ca-8268-e310a52e095f/test  24.0ms
+GET     401  /v1/connectors/catalog  0.2ms
+POST    201  /v1/connectors/flows  12.8ms
+GET     200  /v1/connectors/catalog  7.6ms
+POST    403  /v1/connectors/connections  5.7ms
+POST    200  /v1/connectors/connections/01a2cb83-4a1f-77ca-8268-e310a52e095f/test  36.8ms
+POST    200  /v1/connectors/flows/01a2cb83-4a47-700c-9761-406325780281/test  38.4ms
+POST    201  /v1/connectors/connections  24.4ms
+POST    200  /v1/connectors/connections/01a2cb83-4a1f-77ca-8268-e310a52e095f/test  20.9ms
+GET     200  /v1/connectors/connections  6.2ms
+GET     200  /v1/connectors/connections/01a2cb83-4a6b-720f-8f5b-de9bdae5ed67  5.4ms
+POST    422  /v1/connectors/connections  2.8ms
+POST    201  /v1/connectors/flows  13.1ms
+POST    422  /v1/connectors/connections  2.5ms
+PATCH   200  /v1/connectors/flows/01a2cb83-4a47-700c-9761-406325780281  23.0ms
+PATCH   200  /v1/connectors/connections/01a2cb83-4a6b-720f-8f5b-de9bdae5ed67  12.3ms
+POST    409  /v1/connectors/flows/01a2cb83-4a47-700c-9761-406325780281/sync  12.2ms
+PATCH   409  /v1/connectors/flows/01a2cb83-4a84-7682-8c75-174e10109a49  13.8ms
+PATCH   200  /v1/connectors/connections/01a2cb83-4a6b-720f-8f5b-de9bdae5ed67  10.7ms
+POST    200  /v1/connectors/flows/01a2cb83-4a84-7682-8c75-174e10109a49/test  21.6ms
+POST    202  /v1/connectors/flows/01a2cb83-4a47-700c-9761-406325780281/sync  19.5ms
+PATCH   200  /v1/connectors/connections/01a2cb83-4a36-7ad2-9764-7f5f836f8151  13.0ms
+PATCH   200  /v1/connectors/flows/01a2cb83-4a84-7682-8c75-174e10109a49  21.8ms
+GET     200  /v1/connectors/flows/01a2cb83-4a47-700c-9761-406325780281  6.0ms
+PATCH   409  /v1/connectors/flows/01a2cb83-4a47-700c-9761-406325780281  10.3ms
+POST    202  /v1/connectors/flows/01a2cb83-4a84-7682-8c75-174e10109a49/sync  18.3ms
+POST    409  /v1/connectors/deliveries/01a2cb83-4ad4-73e4-9ca8-ea874e698a55/replay  5.1ms
+GET     200  /v1/connectors/deliveries  10.4ms
+GET     200  /v1/connectors/deliveries/01a2cb83-4ad2-743e-96eb-1d54900b2ef8  4.9ms
+PATCH   200  /v1/connectors/flows/01a2cb83-4a84-7682-8c75-174e10109a49  40.3ms
+GET     200  /v1/connectors/flows  7.1ms
+GET     200  /v1/connectors/flows  8.0ms
+GET     422  /v1/connectors/deliveries  4.2ms
+GET     200  /v1/connectors/deliveries  8.8ms
+GET     200  /v1/connectors/deliveries/01a2cb83-4b66-7612-bbe2-e31c7d165547  5.9ms
+POST    201  /v1/connectors/connections  10.3ms
+POST    201  /v1/connectors/flows  10.1ms
+PATCH   422  /v1/connectors/flows/01a2cb83-4ba6-7571-a387-3aec6bb3e740  13.3ms
+PATCH   200  /v1/connectors/flows/01a2cb83-4ba6-7571-a387-3aec6bb3e740  12.2ms
+PATCH   409  /v1/connectors/flows/01a2cb83-4ba6-7571-a387-3aec6bb3e740  7.6ms
+PATCH   422  /v1/connectors/flows/01a2cb83-4ba6-7571-a387-3aec6bb3e740  3.7ms
+test auth_matrix_connection_crud_and_secret_non_leakage ... ok
+test activation_reliability_http_checks ... ok
+test mock_backed_tests_activation_gate_sync_and_deliveries ... ok
+POST    200  /console/login  1.63s
+POST    200  /console/login  2.05s
+GET     200  /console/session  3.3ms
+GET     302  /v1/connectors/oauth/meta/start  3.4ms
+GET     422  /v1/connectors/oauth/tiktok/start  2.7ms
+GET     302  /integrations/oauth/callback  0.3ms
+GET     302  /integrations/oauth/callback  0.4ms
+GET     302  /v1/connectors/oauth/meta/start  3.7ms
+GET     302  /integrations/oauth/callback  6.7ms
+GET     302  /v1/connectors/oauth/meta/start  7.3ms
+GET     302  /integrations/oauth/callback  32.6ms
+GET     200  /v1/connectors/connections/01a2cb83-58cc-720d-aeec-528c13a167f8  5.5ms
+2026-12-31T09:51:52.571985Z ERROR request{id="0901d2d5d497687736cc1167c672af63" method="GET" path="/integrations" route="/integrations"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /integrations  32.3ms
+2026-12-31T09:51:52.593100Z ERROR request{id="1582ac01119fa9134c08fc7694b2bc3b" method="GET" path="/integrations/setup" route="/integrations/setup"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /integrations/setup  14.2ms
+2026-12-31T09:51:52.617183Z ERROR request{id="973414bea751b3f81c7e4b89f07f06d4" method="GET" path="/integrations/sync-runs" route="/integrations/sync-runs"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /integrations/sync-runs  17.8ms
+test oauth_redirects_and_inertia_pages ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.60s
+
+     Running tests/overview_usage_http.rs (target/debug/build/openengage/86afb16fea50d3e6/out/overview_usage_http-86afb16fea50d3e6)
+
+running 1 test
+Server running at `http://127.0.0.1:50527`. Press Ctrl+C to stop.
+2026-12-31T09:51:54.336729Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:54.340542Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:54.340592Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  31.8ms
+2026-12-31T09:51:56.154928Z ERROR request{id="f0886f2dafb59cb3725e522d185e6cdf" method="GET" path="/console/overview" route="/console/overview"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /console/overview  90.3ms
+2026-12-31T09:51:56.217925Z ERROR request{id="3bf2aadf7e6430b152df748a02da9bcc" method="GET" path="/usage" route="/usage"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /usage  62.4ms
+GET     200  /v1/usage  27.7ms
+2026-12-31T09:51:56.383007Z  WARN request{id="a0a38afd418baaadb95b6488a82482b0" method="GET" path="/console/overview" route="/console/overview"}: app::http::handlers::dashboard::overview: workspace setup progress unavailable error="database error: error returned from database: relation \"events.events\" does not exist"
+2026-12-31T09:51:56.384867Z ERROR request{id="a0a38afd418baaadb95b6488a82482b0" method="GET" path="/console/overview" route="/console/overview"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /console/overview  121.1ms
+2026-12-31T09:51:56.400345Z ERROR request{id="fa89736ebf54c3a49f8a9d7ffe5a89a4" method="GET" path="/usage" route="/usage"}: app::http::handlers::dashboard: dashboard usage read failed error="database error: error returned from database: relation \"events.events\" does not exist"
+2026-12-31T09:51:56.400661Z ERROR request{id="fa89736ebf54c3a49f8a9d7ffe5a89a4" method="GET" path="/usage" route="/usage"}: laravel::errors: Server Error type="laravel::error::HttpError" location=apps/openengage/src/http/handlers/dashboard.rs:248:13
+2026-12-31T09:51:56.401514Z ERROR request{id="fa89736ebf54c3a49f8a9d7ffe5a89a4" method="GET" path="/usage" route="/usage"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     500  /usage  14.2ms
+GET     500  /v1/usage  5.4ms
+test overview_loads_counters_only_while_governance_and_api_stay_exact ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.76s
+
+     Running tests/profile_timeline_http.rs (target/debug/build/openengage/96e60b86a27dc4eb/out/profile_timeline_http-96e60b86a27dc4eb)
+
+running 1 test
+Server running at `http://127.0.0.1:50543`. Press Ctrl+C to stop.
+2026-12-31T09:51:57.824719Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:51:57.827676Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:51:57.827733Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  65.6ms
+2026-12-31T09:52:00.074924Z ERROR request{id="81fd2138043e03deb55f97f41aa59ac4" method="GET" path="/profiles/usr_00000000000000000000000000000001" route="/profiles/{user_id}"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     422  /profiles/usr_00000000000000000000000000000001  11.5ms
+2026-12-31T09:52:00.087044Z ERROR request{id="a9ed9bbd6df3a46e6e6be2a8782a0236" method="GET" path="/profiles/usr_00000000000000000000000000000001" route="/profiles/{user_id}"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     422  /profiles/usr_00000000000000000000000000000001  11.8ms
+2026-12-31T09:52:00.133909Z ERROR request{id="cf3e8f187a38fdafeec62a8840dd1e4f" method="GET" path="/profiles/usr_00000000000000000000000000000001" route="/profiles/{user_id}"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /profiles/usr_00000000000000000000000000000001  45.3ms
+2026-12-31T09:52:00.181755Z ERROR request{id="e5a9d18e18167b28a0c2e23d468d10b3" method="GET" path="/profiles/usr_00000000000000000000000000000001" route="/profiles/{user_id}"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /profiles/usr_00000000000000000000000000000001  43.7ms
+2026-12-31T09:52:00.209420Z ERROR request{id="d52780b21aecca4dd87b45243098525c" method="GET" path="/profiles/usr_00000000000000000000000000000001" route="/profiles/{user_id}"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /profiles/usr_00000000000000000000000000000001  23.9ms
+test profile_event_filters_validate_and_sends_paginate ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.91s
+
+     Running tests/receipt_http.rs (target/debug/build/openengage/8eb59d582a492474/out/receipt_http-8eb59d582a492474)
+
+running 2 tests
+test wire_fixture_receipts_v2_shape_matches_server_invariants ... ok
+Migrating `0001_01_01_000000_create_openengage_schema`...
+2026-12-31T09:52:01.906533Z  INFO tokio_postgres::connection: NOTICE: trigger "profiles_sync_static_identity_move" for relation "identity.profiles" does not exist, skipping
+2026-12-31T09:52:02.207616Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_insert" for relation "events.events" does not exist, skipping
+2026-12-31T09:52:02.209785Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_delete" for relation "events.events" does not exist, skipping
+2026-12-31T09:52:02.212064Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_update" for relation "events.events" does not exist, skipping
+Migrating `2026_12_28_000001_upgrade_background_workers`...
+2026-12-31T09:52:02.250341Z  INFO tokio_postgres::connection: NOTICE: relation "sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000002_journey_waiting_sweep_cursor`...
+2026-12-31T09:52:02.256489Z  INFO tokio_postgres::connection: NOTICE: relation "waiting_sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000003_journey_scheduled_fanout`...
+2026-12-31T09:52:02.261533Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_progress" already exists, skipping
+2026-12-31T09:52:02.261628Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members" already exists, skipping
+2026-12-31T09:52:02.261985Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members_pending_idx" already exists, skipping
+Migrating `2026_12_29_000001_dashboard_parity`...
+2026-12-31T09:52:02.266894Z  INFO tokio_postgres::connection: NOTICE: column "tags" of relation "profiles" already exists, skipping
+2026-12-31T09:52:02.267658Z  INFO tokio_postgres::connection: NOTICE: column "version" of relation "limits" already exists, skipping
+2026-12-31T09:52:02.267776Z  INFO tokio_postgres::connection: NOTICE: relation "operator_dispositions" already exists, skipping
+Migrating `2026_12_29_000002_stitch_workflows`...
+2026-12-31T09:52:02.282767Z  INFO tokio_postgres::connection: NOTICE: relation "devices" already exists, skipping
+2026-12-31T09:52:02.282820Z  INFO tokio_postgres::connection: NOTICE: column "token_ciphertext" of relation "devices" already exists, skipping
+2026-12-31T09:52:02.282836Z  INFO tokio_postgres::connection: NOTICE: column "token_nonce" of relation "devices" already exists, skipping
+2026-12-31T09:52:02.282848Z  INFO tokio_postgres::connection: NOTICE: relation "devices_user_idx" already exists, skipping
+2026-12-31T09:52:02.283098Z  INFO tokio_postgres::connection: NOTICE: constraint "send_ledger_provider_check" of relation "send_ledger" does not exist, skipping
+2026-12-31T09:52:02.283965Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:52:02.284081Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+2026-12-31T09:52:02.290516Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses" already exists, skipping
+2026-12-31T09:52:02.290604Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_record_idx" already exists, skipping
+Migrating `2026_12_29_000003_third_party_connectors`...
+2026-12-31T09:52:02.298989Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections" already exists, skipping
+2026-12-31T09:52:02.299197Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections_provider_status_idx" already exists, skipping
+2026-12-31T09:52:02.299227Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows" already exists, skipping
+2026-12-31T09:52:02.299387Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_connection_status_idx" already exists, skipping
+2026-12-31T09:52:02.299455Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_segment_idx" already exists, skipping
+2026-12-31T09:52:02.299495Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries" already exists, skipping
+2026-12-31T09:52:02.299534Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_created_idx" already exists, skipping
+2026-12-31T09:52:02.299591Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_flow_created_idx" already exists, skipping
+2026-12-31T09:52:02.299624Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_status_due_idx" already exists, skipping
+Migrating `2026_12_29_000004_audience_lifecycle`...
+2026-12-31T09:52:02.305944Z  INFO tokio_postgres::connection: NOTICE: column "membership_origin" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:02.305993Z  INFO tokio_postgres::connection: NOTICE: column "membership_status" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:02.306005Z  INFO tokio_postgres::connection: NOTICE: column "captured_at" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:02.306015Z  INFO tokio_postgres::connection: NOTICE: column "capture_error" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:02.306240Z  INFO tokio_postgres::connection: NOTICE: column "capture_kind" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:02.306379Z  INFO tokio_postgres::connection: NOTICE: column "source_rule" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:02.306493Z  INFO tokio_postgres::connection: NOTICE: constraint "segment_snapshots_segment_id_fkey" of relation "segment_snapshots" does not exist, skipping
+2026-12-31T09:52:02.308964Z  INFO tokio_postgres::connection: NOTICE: relation "segment_snapshots_target_idx" already exists, skipping
+2026-12-31T09:52:02.309021Z  INFO tokio_postgres::connection: NOTICE: relation "segment_user_epochs" already exists, skipping
+2026-12-31T09:52:02.311121Z  INFO tokio_postgres::connection: NOTICE: relation "segment_identity_moves" already exists, skipping
+Migrating `2026_12_29_000005_connector_activation`...
+2026-12-31T09:52:02.316771Z  INFO tokio_postgres::connection: NOTICE: column "last_success_at" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:02.316811Z  INFO tokio_postgres::connection: NOTICE: column "last_success_status" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:02.316830Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_snapshot_parent_idx" already exists, skipping
+2026-12-31T09:52:02.316844Z  INFO tokio_postgres::connection: NOTICE: relation "connector_jobs_delivery_idx" already exists, skipping
+Migrating `2026_12_29_000006_governance_roles`...
+Migrating `2026_12_30_000001_ingest_dedupe_fingerprint`...
+2026-12-31T09:52:02.326416Z  INFO tokio_postgres::connection: NOTICE: column "content_version" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:52:02.326609Z  INFO tokio_postgres::connection: NOTICE: column "content_hash" of relation "ingest_dedupe" already exists, skipping
+Migrating `2026_12_30_000002_channel_integrations`...
+2026-12-31T09:52:02.334100Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections" already exists, skipping
+2026-12-31T09:52:02.334293Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_env_uidx" already exists, skipping
+2026-12-31T09:52:02.334314Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_channel_status_idx" already exists, skipping
+2026-12-31T09:52:02.334902Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes" already exists, skipping
+2026-12-31T09:52:02.334988Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes_default_uidx" already exists, skipping
+2026-12-31T09:52:02.335256Z  INFO tokio_postgres::connection: NOTICE: relation "custom_providers" already exists, skipping
+2026-12-31T09:52:02.335282Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts" already exists, skipping
+2026-12-31T09:52:02.335465Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts_connection_idx" already exists, skipping
+2026-12-31T09:52:02.335521Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:02.335606Z  INFO tokio_postgres::connection: NOTICE: column "allow_fallback" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:02.335640Z  INFO tokio_postgres::connection: NOTICE: relation "send_ledger_connection_idx" already exists, skipping
+2026-12-31T09:52:02.335754Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "templates" already exists, skipping
+2026-12-31T09:52:02.336295Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:02.336362Z  INFO tokio_postgres::connection: NOTICE: column "event_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:02.337871Z  INFO tokio_postgres::connection: NOTICE: constraint "provider_events_provider_check" of relation "provider_events" does not exist, skipping
+2026-12-31T09:52:02.337915Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_event_uidx" already exists, skipping
+2026-12-31T09:52:02.337927Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_legacy_provider_event_uidx" already exists, skipping
+2026-12-31T09:52:02.337940Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_idx" already exists, skipping
+2026-12-31T09:52:02.337952Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:02.337962Z  INFO tokio_postgres::connection: NOTICE: column "provider_key" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:02.338137Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_connection_idx" already exists, skipping
+2026-12-31T09:52:02.338482Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "devices" already exists, skipping
+2026-12-31T09:52:02.338600Z  INFO tokio_postgres::connection: NOTICE: relation "devices_connection_idx" already exists, skipping
+12 migrations ran.
+Server running at `http://127.0.0.1:50560`. Press Ctrl+C to stop.
+GET     503  /readyz  43.1ms
+2026-12-31T09:52:04.514532Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:52:04.515969Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:52:04.516427Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  24.0ms
+POST    202  /v1/batch  57.7ms
+POST    202  /v1/batch  28.5ms
+POST    202  /v1/batch  23.0ms
+POST    400  /v1/batch  4.6ms
+POST    202  /v1/batch  21.6ms
+POST    202  /v1/batch  54.4ms
+POST    202  /v1/batch  46.2ms
+POST    202  /v1/batch  118.4ms
+POST    202  /v1/batch  77.9ms
+POST    202  /v1/batch  46.5ms
+POST    202  /v1/batch  36.7ms
+POST    202  /v1/batch  2.78s
+POST    202  /v1/batch  3.43s
+test batch_receipt_v2_negotiation_partial_replay_and_multichunk ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.44s
+
+     Running tests/runtime.rs (target/debug/build/openengage/e4d8e70449390fbd/out/runtime-e4d8e70449390fbd)
+
+running 6 tests
+Migrating `0001_01_01_000000_create_openengage_schema`...
+Migrating `0001_01_01_000000_create_openengage_schema`...
+Migrating `0001_01_01_000000_create_openengage_schema`...
+Migrating `2026_12_28_000001_upgrade_background_workers`...
+Migrating `2026_12_28_000002_journey_waiting_sweep_cursor`...
+2026-12-31T09:52:14.019771Z  INFO tokio_postgres::connection: NOTICE: relation "waiting_sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000003_journey_scheduled_fanout`...
+2026-12-31T09:52:14.029961Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_progress" already exists, skipping
+2026-12-31T09:52:14.030069Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members" already exists, skipping
+2026-12-31T09:52:14.030328Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members_pending_idx" already exists, skipping
+Migrating `2026_12_29_000001_dashboard_parity`...
+2026-12-31T09:52:14.040420Z  INFO tokio_postgres::connection: NOTICE: column "tags" of relation "profiles" already exists, skipping
+2026-12-31T09:52:14.042908Z  INFO tokio_postgres::connection: NOTICE: column "version" of relation "limits" already exists, skipping
+2026-12-31T09:52:14.042960Z  INFO tokio_postgres::connection: NOTICE: relation "operator_dispositions" already exists, skipping
+Migrating `2026_12_29_000002_stitch_workflows`...
+2026-12-31T09:52:14.055329Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.055455Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.055496Z  INFO tokio_postgres::connection: NOTICE: relation "role_permissions" already exists, skipping
+2026-12-31T09:52:14.055566Z  INFO tokio_postgres::connection: NOTICE: relation "invitations" already exists, skipping
+2026-12-31T09:52:14.055730Z  INFO tokio_postgres::connection: NOTICE: relation "invitations_email_idx" already exists, skipping
+2026-12-31T09:52:14.055779Z  INFO tokio_postgres::connection: NOTICE: relation "invitations_pending_idx" already exists, skipping
+2026-12-31T09:52:14.055823Z  INFO tokio_postgres::connection: NOTICE: relation "identity_providers" already exists, skipping
+2026-12-31T09:52:14.055859Z  INFO tokio_postgres::connection: NOTICE: relation "user_mfa" already exists, skipping
+2026-12-31T09:52:14.055891Z  INFO tokio_postgres::connection: NOTICE: relation "devices" already exists, skipping
+2026-12-31T09:52:14.056015Z  INFO tokio_postgres::connection: NOTICE: column "token_ciphertext" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.056079Z  INFO tokio_postgres::connection: NOTICE: column "token_nonce" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.056155Z  INFO tokio_postgres::connection: NOTICE: relation "devices_user_idx" already exists, skipping
+2026-12-31T09:52:14.056178Z  INFO tokio_postgres::connection: NOTICE: constraint "send_ledger_provider_check" of relation "send_ledger" does not exist, skipping
+2026-12-31T09:52:14.056437Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.056517Z  INFO tokio_postgres::connection: NOTICE: column "fallback_locale" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.056532Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.056545Z  INFO tokio_postgres::connection: NOTICE: relation "in_app_messages" already exists, skipping
+2026-12-31T09:52:14.056556Z  INFO tokio_postgres::connection: NOTICE: relation "in_app_messages_user_idx" already exists, skipping
+2026-12-31T09:52:14.056650Z  INFO tokio_postgres::connection: NOTICE: relation "channel_limits" already exists, skipping
+2026-12-31T09:52:14.056665Z  INFO tokio_postgres::connection: NOTICE: relation "engagement_events" already exists, skipping
+2026-12-31T09:52:14.056775Z  INFO tokio_postgres::connection: NOTICE: relation "engagement_events_user_idx" already exists, skipping
+2026-12-31T09:52:14.056793Z  INFO tokio_postgres::connection: NOTICE: relation "engagement_events_type_idx" already exists, skipping
+2026-12-31T09:52:14.056953Z  INFO tokio_postgres::connection: NOTICE: relation "engagement_events_message_idx" already exists, skipping
+2026-12-31T09:52:14.057021Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.057055Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_record_idx" already exists, skipping
+2026-12-31T09:52:14.057299Z  INFO tokio_postgres::connection: NOTICE: relation "journey_entry_limits" already exists, skipping
+Migrating `2026_12_29_000003_third_party_connectors`...
+2026-12-31T09:52:14.095136Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections" already exists, skipping
+2026-12-31T09:52:14.095194Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections_provider_status_idx" already exists, skipping
+2026-12-31T09:52:14.095210Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.095599Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_connection_status_idx" already exists, skipping
+2026-12-31T09:52:14.095664Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_segment_idx" already exists, skipping
+2026-12-31T09:52:14.095702Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries" already exists, skipping
+2026-12-31T09:52:14.095734Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_created_idx" already exists, skipping
+2026-12-31T09:52:14.095788Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_flow_created_idx" already exists, skipping
+2026-12-31T09:52:14.095825Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_status_due_idx" already exists, skipping
+Migrating `2026_12_29_000004_audience_lifecycle`...
+2026-12-31T09:52:14.105509Z  INFO tokio_postgres::connection: NOTICE: column "membership_origin" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.105591Z  INFO tokio_postgres::connection: NOTICE: column "membership_status" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.105621Z  INFO tokio_postgres::connection: NOTICE: column "captured_at" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.105651Z  INFO tokio_postgres::connection: NOTICE: column "capture_error" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.106415Z  INFO tokio_postgres::connection: NOTICE: column "capture_kind" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:14.106489Z  INFO tokio_postgres::connection: NOTICE: column "source_rule" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:14.106528Z  INFO tokio_postgres::connection: NOTICE: constraint "segment_snapshots_segment_id_fkey" of relation "segment_snapshots" does not exist, skipping
+2026-12-31T09:52:14.106564Z  INFO tokio_postgres::connection: NOTICE: relation "segment_snapshots_target_idx" already exists, skipping
+2026-12-31T09:52:14.106595Z  INFO tokio_postgres::connection: NOTICE: relation "segment_user_epochs" already exists, skipping
+2026-12-31T09:52:14.106629Z  INFO tokio_postgres::connection: NOTICE: relation "segment_identity_moves" already exists, skipping
+Migrating `2026_12_29_000005_connector_activation`...
+2026-12-31T09:52:14.120767Z  INFO tokio_postgres::connection: NOTICE: column "last_success_at" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.120821Z  INFO tokio_postgres::connection: NOTICE: column "last_success_status" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.120841Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_snapshot_parent_idx" already exists, skipping
+2026-12-31T09:52:14.120855Z  INFO tokio_postgres::connection: NOTICE: relation "connector_jobs_delivery_idx" already exists, skipping
+Migrating `2026_12_29_000006_governance_roles`...
+Migrating `2026_12_30_000001_ingest_dedupe_fingerprint`...
+2026-12-31T09:52:14.141269Z  INFO tokio_postgres::connection: NOTICE: column "content_version" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:52:14.141315Z  INFO tokio_postgres::connection: NOTICE: column "content_hash" of relation "ingest_dedupe" already exists, skipping
+Migrating `2026_12_30_000002_channel_integrations`...
+2026-12-31T09:52:14.164277Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections" already exists, skipping
+2026-12-31T09:52:14.164337Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_env_uidx" already exists, skipping
+2026-12-31T09:52:14.164354Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_channel_status_idx" already exists, skipping
+2026-12-31T09:52:14.164581Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes" already exists, skipping
+2026-12-31T09:52:14.164593Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes_default_uidx" already exists, skipping
+2026-12-31T09:52:14.164688Z  INFO tokio_postgres::connection: NOTICE: relation "custom_providers" already exists, skipping
+2026-12-31T09:52:14.164700Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts" already exists, skipping
+2026-12-31T09:52:14.164987Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts_connection_idx" already exists, skipping
+2026-12-31T09:52:14.165056Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:14.165088Z  INFO tokio_postgres::connection: NOTICE: column "allow_fallback" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:14.165328Z  INFO tokio_postgres::connection: NOTICE: relation "send_ledger_connection_idx" already exists, skipping
+2026-12-31T09:52:14.165539Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.165606Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:14.165619Z  INFO tokio_postgres::connection: NOTICE: column "event_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:14.165632Z  INFO tokio_postgres::connection: NOTICE: constraint "provider_events_provider_check" of relation "provider_events" does not exist, skipping
+2026-12-31T09:52:14.165743Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_event_uidx" already exists, skipping
+2026-12-31T09:52:14.165765Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_legacy_provider_event_uidx" already exists, skipping
+2026-12-31T09:52:14.166019Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_idx" already exists, skipping
+2026-12-31T09:52:14.166035Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.166045Z  INFO tokio_postgres::connection: NOTICE: column "provider_key" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.166141Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_connection_idx" already exists, skipping
+2026-12-31T09:52:14.168275Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.168366Z  INFO tokio_postgres::connection: NOTICE: relation "devices_connection_idx" already exists, skipping
+12 migrations ran.
+2026-12-31T09:52:14.264415Z  INFO tokio_postgres::connection: NOTICE: trigger "profiles_sync_static_identity_move" for relation "identity.profiles" does not exist, skipping
+2026-12-31T09:52:14.306335Z  INFO tokio_postgres::connection: NOTICE: trigger "profiles_sync_static_identity_move" for relation "identity.profiles" does not exist, skipping
+2026-12-31T09:52:14.710301Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_insert" for relation "events.events" does not exist, skipping
+2026-12-31T09:52:14.715640Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_delete" for relation "events.events" does not exist, skipping
+2026-12-31T09:52:14.722961Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_update" for relation "events.events" does not exist, skipping
+Migrating `2026_12_28_000001_upgrade_background_workers`...
+2026-12-31T09:52:14.769152Z  INFO tokio_postgres::connection: NOTICE: relation "sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000002_journey_waiting_sweep_cursor`...
+2026-12-31T09:52:14.773923Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_insert" for relation "events.events" does not exist, skipping
+2026-12-31T09:52:14.774992Z  INFO tokio_postgres::connection: NOTICE: relation "waiting_sweep_cursor" already exists, skipping
+2026-12-31T09:52:14.776236Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_delete" for relation "events.events" does not exist, skipping
+Migrating `2026_12_28_000003_journey_scheduled_fanout`...
+2026-12-31T09:52:14.777718Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_update" for relation "events.events" does not exist, skipping
+2026-12-31T09:52:14.779766Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_progress" already exists, skipping
+2026-12-31T09:52:14.779839Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members" already exists, skipping
+2026-12-31T09:52:14.779856Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members_pending_idx" already exists, skipping
+Migrating `2026_12_29_000001_dashboard_parity`...
+2026-12-31T09:52:14.787999Z  INFO tokio_postgres::connection: NOTICE: column "tags" of relation "profiles" already exists, skipping
+2026-12-31T09:52:14.788368Z  INFO tokio_postgres::connection: NOTICE: column "version" of relation "limits" already exists, skipping
+2026-12-31T09:52:14.788405Z  INFO tokio_postgres::connection: NOTICE: relation "operator_dispositions" already exists, skipping
+Migrating `2026_12_29_000002_stitch_workflows`...
+2026-12-31T09:52:14.801929Z  INFO tokio_postgres::connection: NOTICE: relation "devices" already exists, skipping
+2026-12-31T09:52:14.802076Z  INFO tokio_postgres::connection: NOTICE: column "token_ciphertext" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.802221Z  INFO tokio_postgres::connection: NOTICE: column "token_nonce" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.802345Z  INFO tokio_postgres::connection: NOTICE: relation "devices_user_idx" already exists, skipping
+2026-12-31T09:52:14.805847Z  INFO tokio_postgres::connection: NOTICE: constraint "send_ledger_provider_check" of relation "send_ledger" does not exist, skipping
+2026-12-31T09:52:14.805908Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.806226Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.809147Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.809201Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_record_idx" already exists, skipping
+Migrating `2026_12_28_000001_upgrade_background_workers`...
+2026-12-31T09:52:14.816695Z  INFO tokio_postgres::connection: NOTICE: relation "sweep_cursor" already exists, skipping
+Migrating `2026_12_29_000003_third_party_connectors`...
+2026-12-31T09:52:14.820024Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections" already exists, skipping
+2026-12-31T09:52:14.820102Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections_provider_status_idx" already exists, skipping
+2026-12-31T09:52:14.820119Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.820370Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_connection_status_idx" already exists, skipping
+2026-12-31T09:52:14.820426Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_segment_idx" already exists, skipping
+2026-12-31T09:52:14.820461Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries" already exists, skipping
+Migrating `2026_12_28_000002_journey_waiting_sweep_cursor`...
+2026-12-31T09:52:14.820634Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_created_idx" already exists, skipping
+2026-12-31T09:52:14.820679Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_flow_created_idx" already exists, skipping
+2026-12-31T09:52:14.820712Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_status_due_idx" already exists, skipping
+2026-12-31T09:52:14.822950Z  INFO tokio_postgres::connection: NOTICE: relation "waiting_sweep_cursor" already exists, skipping
+Migrating `2026_12_29_000004_audience_lifecycle`...
+2026-12-31T09:52:14.827029Z  INFO tokio_postgres::connection: NOTICE: column "membership_origin" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.827080Z  INFO tokio_postgres::connection: NOTICE: column "membership_status" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.827091Z  INFO tokio_postgres::connection: NOTICE: column "captured_at" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.827101Z  INFO tokio_postgres::connection: NOTICE: column "capture_error" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.827119Z  INFO tokio_postgres::connection: NOTICE: column "capture_kind" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:14.827129Z  INFO tokio_postgres::connection: NOTICE: column "source_rule" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:14.827143Z  INFO tokio_postgres::connection: NOTICE: constraint "segment_snapshots_segment_id_fkey" of relation "segment_snapshots" does not exist, skipping
+Migrating `2026_12_28_000003_journey_scheduled_fanout`...
+2026-12-31T09:52:14.831104Z  INFO tokio_postgres::connection: NOTICE: relation "segment_snapshots_target_idx" already exists, skipping
+2026-12-31T09:52:14.831154Z  INFO tokio_postgres::connection: NOTICE: relation "segment_user_epochs" already exists, skipping
+2026-12-31T09:52:14.831263Z  INFO tokio_postgres::connection: NOTICE: relation "segment_identity_moves" already exists, skipping
+2026-12-31T09:52:14.832818Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_progress" already exists, skipping
+2026-12-31T09:52:14.832926Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members" already exists, skipping
+2026-12-31T09:52:14.832943Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members_pending_idx" already exists, skipping
+Migrating `2026_12_29_000001_dashboard_parity`...
+Migrating `2026_12_29_000005_connector_activation`...
+2026-12-31T09:52:14.838621Z  INFO tokio_postgres::connection: NOTICE: column "tags" of relation "profiles" already exists, skipping
+2026-12-31T09:52:14.838690Z  INFO tokio_postgres::connection: NOTICE: column "version" of relation "limits" already exists, skipping
+2026-12-31T09:52:14.838709Z  INFO tokio_postgres::connection: NOTICE: relation "operator_dispositions" already exists, skipping
+2026-12-31T09:52:14.839233Z  INFO tokio_postgres::connection: NOTICE: column "last_success_at" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.839289Z  INFO tokio_postgres::connection: NOTICE: column "last_success_status" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.839541Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_snapshot_parent_idx" already exists, skipping
+2026-12-31T09:52:14.839561Z  INFO tokio_postgres::connection: NOTICE: relation "connector_jobs_delivery_idx" already exists, skipping
+Migrating `2026_12_29_000002_stitch_workflows`...
+Migrating `2026_12_29_000006_governance_roles`...
+Migrating `2026_12_30_000001_ingest_dedupe_fingerprint`...
+2026-12-31T09:52:14.857179Z  INFO tokio_postgres::connection: NOTICE: column "content_version" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:52:14.857258Z  INFO tokio_postgres::connection: NOTICE: column "content_hash" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:52:14.857334Z  INFO tokio_postgres::connection: NOTICE: relation "devices" already exists, skipping
+2026-12-31T09:52:14.857578Z  INFO tokio_postgres::connection: NOTICE: column "token_ciphertext" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.857609Z  INFO tokio_postgres::connection: NOTICE: column "token_nonce" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.857625Z  INFO tokio_postgres::connection: NOTICE: relation "devices_user_idx" already exists, skipping
+2026-12-31T09:52:14.858243Z  INFO tokio_postgres::connection: NOTICE: constraint "send_ledger_provider_check" of relation "send_ledger" does not exist, skipping
+2026-12-31T09:52:14.858443Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.859381Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+Migrating `2026_12_30_000002_channel_integrations`...
+2026-12-31T09:52:14.863913Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections" already exists, skipping
+2026-12-31T09:52:14.864076Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_env_uidx" already exists, skipping
+2026-12-31T09:52:14.864095Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_channel_status_idx" already exists, skipping
+2026-12-31T09:52:14.864151Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes" already exists, skipping
+2026-12-31T09:52:14.864166Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes_default_uidx" already exists, skipping
+2026-12-31T09:52:14.864182Z  INFO tokio_postgres::connection: NOTICE: relation "custom_providers" already exists, skipping
+2026-12-31T09:52:14.864195Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts" already exists, skipping
+2026-12-31T09:52:14.864226Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts_connection_idx" already exists, skipping
+2026-12-31T09:52:14.864256Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:14.864267Z  INFO tokio_postgres::connection: NOTICE: column "allow_fallback" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:14.864947Z  INFO tokio_postgres::connection: NOTICE: relation "send_ledger_connection_idx" already exists, skipping
+2026-12-31T09:52:14.865221Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.866150Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:14.866183Z  INFO tokio_postgres::connection: NOTICE: column "event_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:14.867422Z  INFO tokio_postgres::connection: NOTICE: constraint "provider_events_provider_check" of relation "provider_events" does not exist, skipping
+2026-12-31T09:52:14.867616Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_event_uidx" already exists, skipping
+2026-12-31T09:52:14.867762Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_legacy_provider_event_uidx" already exists, skipping
+2026-12-31T09:52:14.867828Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_idx" already exists, skipping
+2026-12-31T09:52:14.867944Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.868063Z  INFO tokio_postgres::connection: NOTICE: column "provider_key" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.868558Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.868995Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_connection_idx" already exists, skipping
+2026-12-31T09:52:14.868733Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_record_idx" already exists, skipping
+2026-12-31T09:52:14.870957Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.871694Z  INFO tokio_postgres::connection: NOTICE: relation "devices_connection_idx" already exists, skipping
+Migrating `2026_12_29_000003_third_party_connectors`...
+2026-12-31T09:52:14.876990Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections" already exists, skipping
+2026-12-31T09:52:14.877051Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections_provider_status_idx" already exists, skipping
+2026-12-31T09:52:14.877067Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.877220Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_connection_status_idx" already exists, skipping
+2026-12-31T09:52:14.877236Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_segment_idx" already exists, skipping
+2026-12-31T09:52:14.877286Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries" already exists, skipping
+2026-12-31T09:52:14.877299Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_created_idx" already exists, skipping
+2026-12-31T09:52:14.877392Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_flow_created_idx" already exists, skipping
+2026-12-31T09:52:14.877413Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_status_due_idx" already exists, skipping
+12 migrations ran.
+Migrating `2026_12_29_000004_audience_lifecycle`...
+2026-12-31T09:52:14.889805Z  INFO tokio_postgres::connection: NOTICE: column "membership_origin" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.889859Z  INFO tokio_postgres::connection: NOTICE: column "membership_status" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.889870Z  INFO tokio_postgres::connection: NOTICE: column "captured_at" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.889880Z  INFO tokio_postgres::connection: NOTICE: column "capture_error" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:14.889900Z  INFO tokio_postgres::connection: NOTICE: column "capture_kind" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:14.889968Z  INFO tokio_postgres::connection: NOTICE: column "source_rule" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:14.890041Z  INFO tokio_postgres::connection: NOTICE: constraint "segment_snapshots_segment_id_fkey" of relation "segment_snapshots" does not exist, skipping
+2026-12-31T09:52:14.890161Z  INFO tokio_postgres::connection: NOTICE: relation "segment_snapshots_target_idx" already exists, skipping
+2026-12-31T09:52:14.890174Z  INFO tokio_postgres::connection: NOTICE: relation "segment_user_epochs" already exists, skipping
+2026-12-31T09:52:14.890186Z  INFO tokio_postgres::connection: NOTICE: relation "segment_identity_moves" already exists, skipping
+Migrating `2026_12_29_000005_connector_activation`...
+2026-12-31T09:52:14.896428Z  INFO tokio_postgres::connection: NOTICE: column "last_success_at" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.896473Z  INFO tokio_postgres::connection: NOTICE: column "last_success_status" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:14.896775Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_snapshot_parent_idx" already exists, skipping
+2026-12-31T09:52:14.896845Z  INFO tokio_postgres::connection: NOTICE: relation "connector_jobs_delivery_idx" already exists, skipping
+Migrating `2026_12_29_000006_governance_roles`...
+Migrating `2026_12_30_000001_ingest_dedupe_fingerprint`...
+2026-12-31T09:52:14.905846Z  INFO tokio_postgres::connection: NOTICE: column "content_version" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:52:14.905928Z  INFO tokio_postgres::connection: NOTICE: column "content_hash" of relation "ingest_dedupe" already exists, skipping
+Migrating `2026_12_30_000002_channel_integrations`...
+2026-12-31T09:52:14.911851Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections" already exists, skipping
+2026-12-31T09:52:14.912424Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_env_uidx" already exists, skipping
+2026-12-31T09:52:14.912442Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_channel_status_idx" already exists, skipping
+2026-12-31T09:52:14.912908Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes" already exists, skipping
+2026-12-31T09:52:14.912933Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes_default_uidx" already exists, skipping
+2026-12-31T09:52:14.913176Z  INFO tokio_postgres::connection: NOTICE: relation "custom_providers" already exists, skipping
+2026-12-31T09:52:14.913194Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts" already exists, skipping
+2026-12-31T09:52:14.913278Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts_connection_idx" already exists, skipping
+2026-12-31T09:52:14.913292Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:14.913302Z  INFO tokio_postgres::connection: NOTICE: column "allow_fallback" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:14.913347Z  INFO tokio_postgres::connection: NOTICE: relation "send_ledger_connection_idx" already exists, skipping
+2026-12-31T09:52:14.913359Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "templates" already exists, skipping
+2026-12-31T09:52:14.913401Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:14.913412Z  INFO tokio_postgres::connection: NOTICE: column "event_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:14.914726Z  INFO tokio_postgres::connection: NOTICE: constraint "provider_events_provider_check" of relation "provider_events" does not exist, skipping
+2026-12-31T09:52:14.914773Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_event_uidx" already exists, skipping
+2026-12-31T09:52:14.914974Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_legacy_provider_event_uidx" already exists, skipping
+2026-12-31T09:52:14.914989Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_idx" already exists, skipping
+2026-12-31T09:52:14.915030Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.915041Z  INFO tokio_postgres::connection: NOTICE: column "provider_key" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:14.915929Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_connection_idx" already exists, skipping
+2026-12-31T09:52:14.916849Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "devices" already exists, skipping
+2026-12-31T09:52:14.917009Z  INFO tokio_postgres::connection: NOTICE: relation "devices_connection_idx" already exists, skipping
+12 migrations ran.
+Migrating `2026_12_29_000006_governance_roles`...
+1 migration ran.
+Migrating `2026_12_29_000006_governance_roles`...
+1 migration ran.
+test embedded_migrator_upgrade_normalizes_existing_growth_seed_idempotently ... ok
+test upgrade_restores_readiness_on_an_older_event_catalogue ... ok
+test cli_migrate_upgrades_existing_domain_schema_without_migration_rows ... ok
+test dedupe_fingerprint_upgrade_is_additive_and_keeps_legacy_rows ... ok
+test governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_overrides ... ok
+Server running at `http://127.0.0.1:50587`. Press Ctrl+C to stop.
+2026-12-31T09:52:17.187671Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:52:17.190914Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:52:17.191010Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  28.9ms
+2026-12-31T09:52:17.334955Z ERROR request{id="695d1b9bc1c4e2e55305724ed8f8cca6" method="GET" path="/profiles" route="/profiles"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /profiles  17.0ms
+2026-12-31T09:52:17.337202Z ERROR request{id="5891dfe9b7857e6f14848ad728d844df" method="GET" path="/profiles" route="/profiles"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /profiles  1.0ms
+2026-12-31T09:52:17.369999Z ERROR request{id="2515f1acb8394a5183fb046616125280" method="GET" path="/profiles" route="/profiles"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /profiles  8.4ms
+2026-12-31T09:52:17.371573Z ERROR request{id="b576bee55d5dde87acaeeb01fa351e1f" method="GET" path="/integrations" route="/integrations"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /integrations  0.9ms
+2026-12-31T09:52:17.388523Z ERROR request{id="4b61f45db35000c25ddd2ae0f28170f5" method="GET" path="/integrations" route="/integrations"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /integrations  16.7ms
+2026-12-31T09:52:17.391782Z ERROR request{id="d6cc5fb1c2bba43a22dd7baa4ae5a9cc" method="GET" path="/console/integrations" route="/console/integrations"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /console/integrations  1.0ms
+2026-12-31T09:52:17.411301Z ERROR request{id="96aaf5d20713f6a7c612f388c7771290" method="GET" path="/console/integrations" route="/console/integrations"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /console/integrations  19.2ms
+2026-12-31T09:52:17.415571Z ERROR request{id="1dad146f498495dbbc2e8da2e98b62c9" method="GET" path="/channels" route="/channels"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /channels  1.2ms
+2026-12-31T09:52:17.426528Z ERROR request{id="1a8603f3c52ab7a0539d25bcfbabf7a2" method="GET" path="/channels" route="/channels"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /channels  10.6ms
+2026-12-31T09:52:17.432397Z ERROR request{id="fbfd4f8056f0b99e290f42837770f680" method="GET" path="/console/channels" route="/console/channels"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /console/channels  1.0ms
+2026-12-31T09:52:17.439584Z ERROR request{id="2dbb920054573350268ea09aa3f5f2a0" method="GET" path="/console/channels" route="/console/channels"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /console/channels  6.8ms
+2026-12-31T09:52:17.441618Z ERROR request{id="4e237cbe805c060663c453ac15d3417e" method="GET" path="/channels/email/setup" route="/channels/{channel}/setup"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /channels/email/setup  1.0ms
+2026-12-31T09:52:17.448752Z ERROR request{id="110a486522e13e60955756231674d764" method="GET" path="/channels/email/setup" route="/channels/{channel}/setup"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /channels/email/setup  5.9ms
+2026-12-31T09:52:17.450260Z ERROR request{id="4776d4b4fc1971b4cfeb9d5ef8b884c0" method="GET" path="/console/channels/email/setup" route="/console/channels/{channel}/setup"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     401  /console/channels/email/setup  0.9ms
+2026-12-31T09:52:17.454191Z ERROR request{id="ea54bf50587253696fda32a41fb77607" method="GET" path="/console/channels/email/setup" route="/console/channels/{channel}/setup"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /console/channels/email/setup  3.5ms
+2026-12-31T09:52:17.478206Z ERROR request{id="cb34a57be1ebac4f4669e01317ebd883" method="GET" path="/usage" route="/usage"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /usage  23.6ms
+GET     200  /v1/limits  2.0ms
+2026-12-31T09:52:17.485955Z ERROR request{id="2c7518d86660a99def433ca04bd8cf10" method="GET" path="/audit" route="/audit"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     422  /audit  3.6ms
+2026-12-31T09:52:17.490584Z ERROR request{id="9c0ebaf4862f82ca2aa1d2bbfa9dc522" method="GET" path="/audit" route="/audit"}: vite: unable to read the Vite manifest; run `npm run build` or `npm run dev` path=./public/build/.vite/manifest.json error="No such file or directory (os error 2)"
+GET     200  /audit  4.1ms
+POST    201  /v1/segments  47.0ms
+POST    201  /v1/segments  50.9ms
+POST    409  /v1/segments  2.5ms
+POST    401  /v1/segments  0.3ms
+POST    201  /v1/segments  32.5ms
+POST    422  /v1/segments/preview  2.1ms
+POST    422  /v1/segments/preview  2.7ms
+POST    200  /v1/segments/preview  10.2ms
+POST    200  /v1/segments/preview  5.7ms
+test migrated_server_replays_concurrent_writes_and_previews_unsaved_rules ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.87s
+
+     Running tests/sdk_pipeline.rs (target/debug/build/openengage/033466795102371b/out/sdk_pipeline-033466795102371b)
+
+running 10 tests
+test web_sdk_live_http_pipeline_reconciles_against_postgres ... ignored, opt-in live: requires Node; run with --ignored web_sdk_live
+test web_sdk_smoke_produces_genuine_envelopes ... ignored, opt-in: requires Node; run with --ignored web_sdk_smoke
+test envelope_shape_mirrors_web_sdk ... ok
+test wire_fixture_receipts_v2_shape_when_present ... ok
+test bench_manifest_matches_rust_manifest ... ok
+test checker_accepts_exact_manifest_match ... ok
+test checker_catches_balanced_loss_plus_duplicate ... ok
+test checker_catches_rejected_side_effects_and_wrong_profile ... ok
+test receipt_validator_enforces_v2_and_rejects_malformed ... ok
+Migrating `0001_01_01_000000_create_openengage_schema`...
+2026-12-31T09:52:19.412475Z  INFO tokio_postgres::connection: NOTICE: trigger "profiles_sync_static_identity_move" for relation "identity.profiles" does not exist, skipping
+2026-12-31T09:52:19.660257Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_insert" for relation "events.events" does not exist, skipping
+2026-12-31T09:52:19.664739Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_delete" for relation "events.events" does not exist, skipping
+2026-12-31T09:52:19.665852Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_update" for relation "events.events" does not exist, skipping
+Migrating `2026_12_28_000001_upgrade_background_workers`...
+2026-12-31T09:52:19.689127Z  INFO tokio_postgres::connection: NOTICE: relation "sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000002_journey_waiting_sweep_cursor`...
+2026-12-31T09:52:19.694114Z  INFO tokio_postgres::connection: NOTICE: relation "waiting_sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000003_journey_scheduled_fanout`...
+2026-12-31T09:52:19.697865Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_progress" already exists, skipping
+2026-12-31T09:52:19.697914Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members" already exists, skipping
+2026-12-31T09:52:19.697928Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members_pending_idx" already exists, skipping
+Migrating `2026_12_29_000001_dashboard_parity`...
+2026-12-31T09:52:19.702692Z  INFO tokio_postgres::connection: NOTICE: column "tags" of relation "profiles" already exists, skipping
+2026-12-31T09:52:19.702761Z  INFO tokio_postgres::connection: NOTICE: column "version" of relation "limits" already exists, skipping
+2026-12-31T09:52:19.702777Z  INFO tokio_postgres::connection: NOTICE: relation "operator_dispositions" already exists, skipping
+Migrating `2026_12_29_000002_stitch_workflows`...
+2026-12-31T09:52:19.720126Z  INFO tokio_postgres::connection: NOTICE: relation "devices" already exists, skipping
+2026-12-31T09:52:19.720183Z  INFO tokio_postgres::connection: NOTICE: column "token_ciphertext" of relation "devices" already exists, skipping
+2026-12-31T09:52:19.720238Z  INFO tokio_postgres::connection: NOTICE: column "token_nonce" of relation "devices" already exists, skipping
+2026-12-31T09:52:19.720336Z  INFO tokio_postgres::connection: NOTICE: relation "devices_user_idx" already exists, skipping
+2026-12-31T09:52:19.720353Z  INFO tokio_postgres::connection: NOTICE: constraint "send_ledger_provider_check" of relation "send_ledger" does not exist, skipping
+2026-12-31T09:52:19.720589Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:52:19.720904Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+2026-12-31T09:52:19.725747Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses" already exists, skipping
+2026-12-31T09:52:19.725798Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_record_idx" already exists, skipping
+Migrating `2026_12_29_000003_third_party_connectors`...
+2026-12-31T09:52:19.734298Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections" already exists, skipping
+2026-12-31T09:52:19.734362Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections_provider_status_idx" already exists, skipping
+2026-12-31T09:52:19.734379Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows" already exists, skipping
+2026-12-31T09:52:19.734649Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_connection_status_idx" already exists, skipping
+2026-12-31T09:52:19.734664Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_segment_idx" already exists, skipping
+2026-12-31T09:52:19.734770Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries" already exists, skipping
+2026-12-31T09:52:19.734782Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_created_idx" already exists, skipping
+2026-12-31T09:52:19.734912Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_flow_created_idx" already exists, skipping
+2026-12-31T09:52:19.734928Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_status_due_idx" already exists, skipping
+Migrating `2026_12_29_000004_audience_lifecycle`...
+2026-12-31T09:52:19.741809Z  INFO tokio_postgres::connection: NOTICE: column "membership_origin" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:19.741854Z  INFO tokio_postgres::connection: NOTICE: column "membership_status" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:19.741865Z  INFO tokio_postgres::connection: NOTICE: column "captured_at" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:19.741875Z  INFO tokio_postgres::connection: NOTICE: column "capture_error" of relation "segment_defs" already exists, skipping
+2026-12-31T09:52:19.741893Z  INFO tokio_postgres::connection: NOTICE: column "capture_kind" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:19.741903Z  INFO tokio_postgres::connection: NOTICE: column "source_rule" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:52:19.741917Z  INFO tokio_postgres::connection: NOTICE: constraint "segment_snapshots_segment_id_fkey" of relation "segment_snapshots" does not exist, skipping
+2026-12-31T09:52:19.743940Z  INFO tokio_postgres::connection: NOTICE: relation "segment_snapshots_target_idx" already exists, skipping
+2026-12-31T09:52:19.744005Z  INFO tokio_postgres::connection: NOTICE: relation "segment_user_epochs" already exists, skipping
+2026-12-31T09:52:19.744021Z  INFO tokio_postgres::connection: NOTICE: relation "segment_identity_moves" already exists, skipping
+Migrating `2026_12_29_000005_connector_activation`...
+2026-12-31T09:52:19.753941Z  INFO tokio_postgres::connection: NOTICE: column "last_success_at" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:19.753983Z  INFO tokio_postgres::connection: NOTICE: column "last_success_status" of relation "connector_flows" already exists, skipping
+2026-12-31T09:52:19.754055Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_snapshot_parent_idx" already exists, skipping
+2026-12-31T09:52:19.754071Z  INFO tokio_postgres::connection: NOTICE: relation "connector_jobs_delivery_idx" already exists, skipping
+Migrating `2026_12_29_000006_governance_roles`...
+Migrating `2026_12_30_000001_ingest_dedupe_fingerprint`...
+2026-12-31T09:52:19.763485Z  INFO tokio_postgres::connection: NOTICE: column "content_version" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:52:19.763578Z  INFO tokio_postgres::connection: NOTICE: column "content_hash" of relation "ingest_dedupe" already exists, skipping
+Migrating `2026_12_30_000002_channel_integrations`...
+2026-12-31T09:52:19.771846Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections" already exists, skipping
+2026-12-31T09:52:19.771910Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_env_uidx" already exists, skipping
+2026-12-31T09:52:19.771928Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_channel_status_idx" already exists, skipping
+2026-12-31T09:52:19.772573Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes" already exists, skipping
+2026-12-31T09:52:19.772603Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes_default_uidx" already exists, skipping
+2026-12-31T09:52:19.772673Z  INFO tokio_postgres::connection: NOTICE: relation "custom_providers" already exists, skipping
+2026-12-31T09:52:19.772686Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts" already exists, skipping
+2026-12-31T09:52:19.772740Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts_connection_idx" already exists, skipping
+2026-12-31T09:52:19.772754Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:19.772764Z  INFO tokio_postgres::connection: NOTICE: column "allow_fallback" of relation "send_ledger" already exists, skipping
+2026-12-31T09:52:19.772776Z  INFO tokio_postgres::connection: NOTICE: relation "send_ledger_connection_idx" already exists, skipping
+2026-12-31T09:52:19.772786Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "templates" already exists, skipping
+2026-12-31T09:52:19.772797Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:19.772806Z  INFO tokio_postgres::connection: NOTICE: column "event_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:52:19.772819Z  INFO tokio_postgres::connection: NOTICE: constraint "provider_events_provider_check" of relation "provider_events" does not exist, skipping
+2026-12-31T09:52:19.772829Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_event_uidx" already exists, skipping
+2026-12-31T09:52:19.772840Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_legacy_provider_event_uidx" already exists, skipping
+2026-12-31T09:52:19.772850Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_idx" already exists, skipping
+2026-12-31T09:52:19.772887Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:19.772897Z  INFO tokio_postgres::connection: NOTICE: column "provider_key" of relation "provider_responses" already exists, skipping
+2026-12-31T09:52:19.773263Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_connection_idx" already exists, skipping
+2026-12-31T09:52:19.773684Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "devices" already exists, skipping
+2026-12-31T09:52:19.773815Z  INFO tokio_postgres::connection: NOTICE: relation "devices_connection_idx" already exists, skipping
+12 migrations ran.
+Server running at `http://127.0.0.1:50622`. Press Ctrl+C to stop.
+2026-12-31T09:52:21.655370Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:52:21.656321Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:52:21.656546Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  49.5ms
+POST    202  /v1/batch  73.3ms
+POST    401  /v1/profiles/by-external-id/buyer_v01_001/consents  0.3ms
+POST    403  /v1/profiles/by-external-id/buyer_v01_001/consents  3.4ms
+POST    401  /v1/profiles/by-external-id/buyer_v01_001/consents  0.3ms
+POST    201  /v1/profiles/by-external-id/buyer_v01_001/consents  28.7ms
+POST    201  /v1/profiles/by-external-id/buyer_v01_001/consents  22.3ms
+POST    202  /v1/batch  78.7ms
+POST    202  /v1/batch  26.1ms
+POST    202  /v1/batch  36.8ms
+test http_pipeline_reconciles_manifest_against_postgres ... ok
+
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 3.43s
+
+   Doc-tests open_engage_connectors
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests open_engage_contracts
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests open_engage_domain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests open_engage_engine
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests open_engage_migrators
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests open_engage_sdk
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests open_engage_storage
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests open_engage_testkit
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests app
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -9,6 +9,12 @@ Repository state: HEAD `4606307` (branch `desxz/melusine`).
 READMEs; it must be reproduced by `BASE-001` before being used for capacity commitments.
 See [`limitations.md`](limitations.md).
 
+**Update 2026-12-31 (BASE-001):** the historical numbers in §4 are unchanged and remain
+labelled Measured (historical). BASE-001 executed the existing harnesses on a disposable
+PostgreSQL 18 environment at repository HEAD `9887bf8` (product code identical to
+`4606307`); reproduction verdicts and measured artifacts are in §7 and
+[`benchmarks/results/BASE-001/20261231T094230Z/`](../../../benchmarks/results/BASE-001/20261231T094230Z/README.md).
+
 ## 1. Evidence boundary
 
 | Category | Status in this research goal |
@@ -198,3 +204,91 @@ and either reproduce the 2026-12-30 numbers or mark them unreproduced.
 `OQ-03` (target tiers/ack latency), `OQ-11` (durability setting). Baseline defaults use
 `synchronous_commit=on` and unchanged deployment admission limits; any test-only override
 must be recorded.
+
+
+## 7. BASE-001 reproduction results (Measured (this goal))
+
+**Run artifact:** [`benchmarks/results/BASE-001/20261231T094230Z/`](../../../benchmarks/results/BASE-001/20261231T094230Z/README.md)
+(`environment.txt`, `config.json`, `fixture-manifest.json`, `raw/`, `summary.json`, `summary.md`).
+**Measured commit:** `9887bf8` (product code identical to `4606307`; docs-only range).
+**Environment (Verified/Measured):** Apple M1, macOS 26.6.2 (25G83), Darwin 25.6.0 arm64,
+8 logical CPUs / 16 GiB host RAM; Docker 29.10.2 linux/aarch64 VM 8 CPUs / 8,424,591,360 B
+(7.85 GiB) RAM; PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5, `postgres:18` image
+`sha256:6ffe8a1f...`); `fsync=on`, `synchronous_commit=on`, `shared_buffers=128MB`,
+`work_mem=4MB`, `maintenance_work_mem=64MB`, `max_connections=100`, `wal_compression=off`,
+`max_wal_size=1024MB`, `autovacuum=on`; loopback Docker port `127.0.0.1:55433->5432`;
+cargo/rustc 1.100.1, node v25.8.0; release scale binary sha256
+`9dfd7c5bead250ba2eb6ce507042b15a0d0169e97fc0eb72f5111e10ad405b30`. No production
+data, schema, source, tests or dependencies changed.
+
+**Harness results:** `bench/v0.1` 5/5 runs passed (preview median 8 ms, range 7–10 ms;
+audience 25/100); `bench/sdk-pipeline` baseline 8 passed / 0 failed / 2 ignored and
+`--ignored` 2 passed (live real binary + Node web SDK, web SDK smoke); `bench/scale`
+defaults smoke passed, 5 fresh short-batch runs passed (median 8,223.8 events/s, range
+7,739.9–8,393.9; median p50 30.19 ms, median p95 34.53 ms), and the configured 1M run
+passed (7,301.3 events/s engine, 7,125.2 wall; 1,000,000 events/dedupe/track IDs/signals,
+100,000 orders, 10,000 profiles/dirty users, 0 duplicates/rejections; DB growth
+1,153,794,048 B = 1,154 B/event; WAL 3,375,169,568 B; bulk seed 19.043 s; batch p50
+32.81 ms / p95 41.52 ms). `cargo test --workspace` 570 passed / 0 failed / 2 ignored
+(64 binaries) using `OPENENGAGE_PSQL=bench/postgres18/psql.sh`; Clippy exit 0 and
+dependency checks passed. `./scripts/check-quality.sh required` stopped at pre-existing
+`cargo fmt --check` drift (12 diffs in `crates/storage` under rustfmt 1.11.0, no source
+reformatted); dashboard npm checks were skipped because `apps/openengage/node_modules`
+was absent.
+
+**Classification tolerance:** ±30% per §6.3 (applied to all numeric measurements;
+hardware/PG settings are the same class). **Shared environment delta:** historical =
+Apple M1, Docker 8 CPUs / 7.85 GiB, PostgreSQL 18.7, `fsync`/`synchronous_commit` on,
+loopback Docker port, shared development machine. This run is the same hardware/PG class;
+recorded deltas are macOS 26.6.2, Docker 29.10.2, Rust 1.100.1 (versions were not recorded
+historically), two unrelated co-tenant containers running on the same Docker VM
+(`open-engage-app-1`, `open-engage-postgres-1`, idle state unverified), and 9.3 GiB free
+host disk at capture. Historical figures are not overwritten. Scope note: the 2026-12-30
+plan's calculated workload-sizing tables (arrival rates, 30-day bytes, admission defaults)
+are Calculated/Verified, not benchmark measurements, and are not reclassified here; all
+Measured (historical) values in §4.1–§4.4 are covered below.
+
+| ID | Metric | Historical (H) | Measured (this goal) | Delta | Verdict | Note |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| H-4.1-before-median | Short-batch before median committed events/s | 451.7 | — | — | **unreproduced** | Historical 'before' was an uncommitted worktree before set-based ingestion; code state absent from 9887bf8/4606307 (out of scope to revert). |
+| H-4.1-before-range | Short-batch before observed range events/s | 410.7-471.0 | — | — | **unreproduced** | Historical 'before' was an uncommitted worktree before set-based ingestion; code state absent from 9887bf8/4606307 (out of scope to revert). |
+| H-4.1-before-p50 | Short-batch before batch p50 ms | 490.45 | — | — | **unreproduced** | Historical 'before' was an uncommitted worktree before set-based ingestion; code state absent from 9887bf8/4606307 (out of scope to revert). |
+| H-4.1-before-p95 | Short-batch before batch p95 ms | 691.96 | — | — | **unreproduced** | Historical 'before' was an uncommitted worktree before set-based ingestion; code state absent from 9887bf8/4606307 (out of scope to revert). |
+| H-4.1-final-median | Short-batch final median committed events/s (5 runs) | 8875.9 | 8223.8 | -7.35% | **reproduced** | Same class; within ±30%. |
+| H-4.1-final-range | Short-batch final observed events/s range (5 runs) | 8285.3-9246.3 | 7739.9-8393.9 | low -6.58%, high -9.22% | **reproduced** | Same class; within ±30%. |
+| H-4.1-final-p50 | Short-batch final median batch p50 ms (median of 5 per-run p50s) | 27.5 | 30.19 | +9.78% | **reproduced** | Same class; within ±30%. |
+| H-4.1-final-p95 | Short-batch final median batch p95 ms (median of 5 per-run p95s) | 33.82 | 34.53 | +2.10% | **reproduced** | Same class; within ±30%. |
+| H-4.2-engine-time | 1M engine time seconds | 118.83 | 136.96 | +15.26% | **reproduced** | Same class; within ±30%. |
+| H-4.2-throughput | 1M engine throughput events/s | 8415 | 7301.3 | -13.23% | **reproduced** | Same class; within ±30%. |
+| H-4.2-wall-time | 1M wall time incl. payload construction seconds | 122.14 | 140.35 | +14.91% | **reproduced** | Same class; within ±30%. |
+| H-4.2-wall-throughput | 1M wall throughput events/s | 8187 | 7125.2 | -12.97% | **reproduced** | Same class; within ±30%. |
+| H-4.2-p50 | 1M batch p50 ms | 28.35 | 32.81 | +15.73% | **reproduced** | Same class; within ±30%. |
+| H-4.2-p95 | 1M batch p95 ms | 35.97 | 41.52 | +15.43% | **reproduced** | Same class; within ±30%. |
+| H-4.2-duplicates-rejections | 1M duplicates / rejections | 0 / 0 | 0 / 0 | — | **reproduced** | Same class; within ±30%. |
+| H-4.2-verified | 1M verified DB contents (events, distinct message IDs, dedupe, journey signals, dirty users) | 1,000,000 / 1,000,000 / 1,000,000 / 1,000,000 / 10,000 | 1,000,000 / 1,000,000 / 1,000,000 / 1,000,000 / 10,000 | — | **reproduced** | Same class; within ±30%. |
+| H-4.2-db-growth-bytes | 1M pg_database_size growth bytes | 1124229120 | 1153794048 | +2.63% | **reproduced** | Same class; within ±30%. |
+| H-4.2-db-growth-per-event | 1M database growth bytes/event | 1124 | 1154 | +2.67% | **reproduced** | Same class; within ±30%. |
+| H-4.3-seed | 1M bulk SQL fixture seed time seconds | 16.92 | 19.043 | +12.55% | **reproduced** | Same class; within ±30%. |
+| H-4.3-timeline-p50 | Timeline, 50 rows for one profile p50 ms | 0.76 | 0.7 | -7.89% | **reproduced** | Same class; within ±30%. |
+| H-4.3-timeline-p95 | Timeline, 50 rows for one profile p95 ms | 1.18 | 1.15 | -2.54% | **reproduced** | Same class; within ±30%. |
+| H-4.3-order-stats-p50 | Order statistics for one profile p50 ms | 0.53 | 0.58 | +9.43% | **reproduced** | Same class; within ±30%. |
+| H-4.3-order-stats-p95 | Order statistics for one profile p95 ms | 0.78 | 0.85 | +8.97% | **reproduced** | Same class; within ±30%. |
+| H-4.3-segment-catalog-p50 | Segment field suggestions / segment_catalog p50 ms | 1.14 | 1.15 | +0.88% | **reproduced** | Same class; within ±30%. |
+| H-4.3-segment-catalog-p95 | Segment field suggestions / segment_catalog p95 ms | 3.08 | 1.43 | -53.57% | **unreproduced** | p95 -53.57% (>30% threshold); n=10 p95 equals max sample; p50 matched (+0.88%). |
+| H-4.3-profile-directory-p50 | Profile directory, 50 rows p50 ms | 22.02 | 22.11 | +0.41% | **reproduced** | Same class; within ±30%. |
+| H-4.3-profile-directory-p95 | Profile directory, 50 rows p95 ms | 26.95 | 25.17 | -6.60% | **reproduced** | Same class; within ±30%. |
+| H-4.3-segment-preview-p50 | Segment evaluation inputs (500-profile preview, 7-day order predicate) p50 ms | 79.13 | 92.04 | +16.31% | **reproduced** | Same class; within ±30%. |
+| H-4.3-segment-preview-p95 | Segment evaluation inputs (500-profile preview, 7-day order predicate) p95 ms | 92.4 | 109.31 | +18.30% | **reproduced** | Same class; within ±30%. |
+| H-4.3-aggregate-sql-p50 | Aggregate SQL (GROUP BY type, distinct users) p50 ms | 508.06 | 533.44 | +5.00% | **reproduced** | Same class; within ±30%. |
+| H-4.3-aggregate-sql-p95 | Aggregate SQL (GROUP BY type, distinct users) p95 ms | 634.73 | 854.57 | +34.64% | **unreproduced** | p95 +34.64% (>30% threshold); n=10 p95 equals max sample; p50 matched (+5.00%). |
+| H-4.4-overview-before | Reporting: overview_metrics median before ms (120k profiles/120k sends/...) | 1043 | — | — | **unreproduced** | No committed reporting harness/fixture (temporary 120k-profile comparison absent); current overview fixture is different, not comparable. |
+| H-4.4-overview-after | Reporting: overview_metrics median after ms (120k profiles/120k sends/...) | 327.2 | — | — | **unreproduced** | No committed reporting harness/fixture (temporary 120k-profile comparison absent); current overview fixture is different, not comparable. |
+
+**Unreproduced summary:** the four "before" short-batch numbers come from an uncommitted
+worktree before the set-based ingestion change and are absent from `9887bf8`/`4606307`;
+`segment_catalog` p95 (-53.57%) and `aggregate_sql` p95 (+34.64%) exceed ±30% but their
+p50s matched (+0.88% / +5.00%) — both p95s are the maximum of n=10 samples, and no tail
+beyond p95 is measured; the two reporting `overview_metrics` numbers have no committed
+harness or fixture (the historical separate temporary test is not in the repository).
+Newly measured but not in historical figures: cluster WAL delta (3,375,169,568 B on the
+1M run), dashboard overview/rollup reads, and `pg_event_volume_24h`.

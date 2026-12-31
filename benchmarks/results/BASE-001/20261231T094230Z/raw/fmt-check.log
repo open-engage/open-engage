@@ -1,0 +1,121 @@
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/channels.rs:11:
+ use chrono::{DateTime, Utc};
+ use open_engage_domain::ChannelKind;
+ use serde::{Deserialize, Serialize};
+-use serde_json::{Map, Value, json};
++use serde_json::{json, Map, Value};
+ use sqlx::{PgPool, Row};
+ use uuid::Uuid;
+ 
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/channels.rs:38:
+ pub const WEBHOOK_BRIDGE_PROVIDER_KEY: &str = "signed_webhook";
+ pub const ENV_CONNECTION_CREATED_BY: &str = "environment";
+ 
+-const CONNECTION_SAFE_SELECT: &str = "c.connection_id, c.channel, c.provider_key, c.name, c.status, \
++const CONNECTION_SAFE_SELECT: &str =
++    "c.connection_id, c.channel, c.provider_key, c.name, c.status, \
+     c.credential_source, c.auth_type, c.secret_version, c.public_config, \
+     (c.credentials_ciphertext IS NOT NULL) AS has_credentials, \
+     c.oauth_expires_at, c.oauth_scopes, c.last_tested_at, c.last_test_status, \
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/channels.rs:50:
+ const CONNECTION_FROM_JOIN: &str = "FROM delivery.channel_connections c \
+     LEFT JOIN delivery.channel_routes r ON r.channel = c.channel AND r.connection_id = c.connection_id";
+ 
+-const ROUTE_SELECT: &str = "r.channel, r.connection_id, c.provider_key, c.name AS connection_name, \
++const ROUTE_SELECT: &str =
++    "r.channel, r.connection_id, c.provider_key, c.name AS connection_name, \
+     r.priority, r.is_default, r.enabled, r.created_at FROM delivery.channel_routes r \
+     JOIN delivery.channel_connections c ON c.connection_id = r.connection_id";
+ 
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/channels_tests.rs:1:
+ use super::*;
+ use crate::delivery::{
+-    NewLedger, get_ledger, insert_ledger_with_routing, insert_provider_response,
+-    insert_scoped_provider_event, insert_scoped_provider_response, latest_scoped_provider_response,
+-    mark_scoped_provider_event_processed,
++    get_ledger, insert_ledger_with_routing, insert_provider_response, insert_scoped_provider_event,
++    insert_scoped_provider_response, latest_scoped_provider_response,
++    mark_scoped_provider_event_processed, NewLedger,
+ };
+ use crate::workflows::{
+     active_devices, register_device, register_device_with_connection,
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/channels_tests.rs:193:
+     let legacy_specs = parse_environment_channels(&legacy);
+     assert_eq!(legacy_specs.len(), 2);
+     assert!(legacy_specs.iter().all(|s| s.legacy));
+-    assert!(
+-        legacy_specs
+-            .iter()
+-            .all(|s| s.public_config["deprecated"] == true)
+-    );
++    assert!(legacy_specs
++        .iter()
++        .all(|s| s.public_config["deprecated"] == true));
+     let serialized = serde_json::to_string(&legacy_specs)?;
+     assert!(!serialized.contains("legacy-fcm-secret"));
+     assert!(!serialized.contains("legacy-apns-secret"));
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/dashboard.rs:249:
+     pub has_more: bool,
+ }
+ 
+-const LATEST_CONSENT: &str = "(SELECT DISTINCT ON (c.channel, c.purpose) c.channel, c.purpose, c.status \
++const LATEST_CONSENT: &str =
++    "(SELECT DISTINCT ON (c.channel, c.purpose) c.channel, c.purpose, c.status \
+     FROM identity.consents c WHERE c.user_id = p.user_id \
+     ORDER BY c.channel, c.purpose, c.occurred_at DESC, c.recorded_at DESC, c.consent_id DESC)";
+ 
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/delivery/connectors.rs:4:
+ //! the caller's transaction from the outbox / ingestion choke points.
+ 
+ use chrono::{DateTime, Utc};
+-use serde_json::{Value, json};
++use serde_json::{json, Value};
+ use sha2::{Digest, Sha256};
+ use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+ use uuid::Uuid;
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/identity.rs:4:
+ 
+ use chrono::{DateTime, Utc};
+ use serde_json::Value;
+-use sqlx::Row;
+ use sqlx::postgres::{PgConnection, PgPool};
++use sqlx::Row;
+ use uuid::Uuid;
+ 
+ use crate::Result;
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/ingestion.rs:6:
+ 
+ use chrono::{DateTime, Utc};
+ use serde_json::Value;
+-use sqlx::Row;
+ use sqlx::postgres::PgConnection;
++use sqlx::Row;
+ use uuid::Uuid;
+ 
+ use crate::Result;
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/security/erasure.rs:1:
+ use chrono::{DateTime, Utc};
+ use serde_json::Value;
+-use sqlx::PgConnection;
+ use sqlx::postgres::PgPool;
++use sqlx::PgConnection;
+ 
+ use crate::{Result, StorageError};
+ 
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/security/vault.rs:1:
+ use chrono::{DateTime, Utc};
+-use sqlx::PgConnection;
+ use sqlx::postgres::PgPool;
++use sqlx::PgConnection;
+ 
+ use crate::Result;
+ 
+Diff in /Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage/src/workflows.rs:3:
+ //! channel limits and provider responses.
+ 
+ use chrono::{DateTime, Utc};
+-use serde_json::{Value, json};
++use serde_json::{json, Value};
+ use sha2::{Digest, Sha256};
+ use sqlx::{PgConnection, PgPool};
+ use uuid::Uuid;

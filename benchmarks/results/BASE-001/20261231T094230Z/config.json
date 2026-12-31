@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "task": "BASE-001",
+  "run_id": "20261231T094230Z",
+  "methodology": "docs/engineering/benchmarks/methodology.md",
+  "repository_commit": "9887bf8dded816e4ff802d735cf414967e885a2f",
+  "product_code_commit": "4606307",
+  "branch": "desxz/base-001-baseline",
+  "dirty_tree_at_measurement": "untracked BASE-001 helper and artifact files only; no tracked source modified; 0 non-doc files differ between 4606307 and 9887bf8",
+  "admin_database_url": "postgres://openengage:***@127.0.0.1:55433/postgres (disposable test-only credentials in bench/postgres18/disposable.sh)",
+  "disposable_environment": {
+    "script": "bench/postgres18/disposable.sh",
+    "psql_wrapper": "bench/postgres18/psql.sh",
+    "container": "oe-bench-pg18",
+    "image": "postgres:18",
+    "image_id": "sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc",
+    "volume": "none (--rm ephemeral container)",
+    "port_publish": "127.0.0.1:55433:5432"
+  },
+  "lockfile_sha256": "fdb60609716d099b1ee2965c57d719eacab9381d434137e9be172d5e8acad208",
+  "harnesses": {
+    "bench_v0_1": {
+      "command": "./bench/v0.1/smoke.sh",
+      "runs": 5,
+      "build_profile": "debug (cargo test)",
+      "seed": "bench/v0.1/seed.sql",
+      "seed_sha256": "95c6e1fa94304291b3127ce8dd5806683c7ff5d2a7a45220e7763d9c32622a06",
+      "concurrency": 1,
+      "fixture": "100 profiles, 150 events, audience preview 25/100",
+      "rss_measurement": "/usr/bin/time -l around smoke.sh (run1 includes compile; warmed runs ~105-106 MiB)"
+    },
+    "sdk_pipeline": {
+      "baseline_command": "cargo test --locked -p openengage --test sdk_pipeline -- --nocapture",
+      "ignored_command": "cargo test --locked -p openengage --test sdk_pipeline -- --ignored --nocapture",
+      "build_profile": "debug (cargo test)",
+      "manifest": "bench/sdk-pipeline/manifest.json",
+      "manifest_sha256": "a4fbe13db264e25475a164132b085e4e49bc35bc6311633ab2617acc6f887fb5",
+      "node_version": "v25.8.0",
+      "concurrency": "single sequential client; bounded phase times <=10s per phase, <=120s total"
+    },
+    "scale": {
+      "binary": "target/release/examples/engagement_scale",
+      "binary_size_bytes": 7707376,
+      "binary_sha256": "9dfd7c5bead250ba2eb6ce507042b15a0d0169e97fc0eb72f5111e10ad405b30",
+      "build_command": "cargo build --release -p open-engage-engine --example engagement_scale",
+      "build_profile": "release (lto=thin)",
+      "source": "crates/engine/examples/engagement_scale.rs",
+      "source_sha256": "ec711a10b629ddbde95ff47e59b736c678acf3c88b1885a9d151fe7d6932c265",
+      "concurrency": 1,
+      "fixture_only_quota_override": {
+        "app_limits": 1000000000,
+        "keys": [
+          "ingest.events_per_second",
+          "ingest.events_per_minute",
+          "ingest.events_per_hour",
+          "ingest.batch_requests_per_minute"
+        ],
+        "scope": "disposable ingestion DB only; deployment defaults unchanged"
+      },
+      "smoke_config": {
+        "ingest_events": 5000,
+        "batch_size": 250,
+        "users": 250,
+        "bulk_events": 20000,
+        "bulk_users": 200,
+        "read_runs": 10
+      },
+      "short_batch_config": {
+        "ingest_events": 5000,
+        "batch_size": 250,
+        "users": 250,
+        "bulk_events": 20000,
+        "bulk_users": 200,
+        "read_runs": 10
+      },
+      "short_batch_runs": 5,
+      "full_1m_config": {
+        "ingest_events": 1000000,
+        "batch_size": 250,
+        "users": 10000,
+        "bulk_events": 1000000,
+        "bulk_users": 10000,
+        "read_runs": 10
+      },
+      "full_1m_runs": 1,
+      "env_vars_full_1m": {
+        "OPENENGAGE_SCALE_INGEST_EVENTS": "1000000",
+        "OPENENGAGE_SCALE_USERS": "10000",
+        "OPENENGAGE_SCALE_BULK_EVENTS": "1000000"
+      }
+    }
+  },
+  "environment_file": "environment.txt",
+  "no_production_data_or_secrets": true
+}

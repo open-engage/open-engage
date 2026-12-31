@@ -1,0 +1,115 @@
+=== run metadata ===
+run_id: 20261231T094230Z
+captured_at_utc: 2026-12-31T09:43:00Z
+repository_commit: 9887bf8dded816e4ff802d735cf414967e885a2f
+product_code_commit: 4606307
+branch: desxz/base-001-baseline
+tracked_worktree_diff: 
+untracked_at_capture: bench/postgres18/,benchmarks/
+toolchain: cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew); rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew); node v25.8.0
+lockfile_sha256: fdb60609716d099b1ee2965c57d719eacab9381d434137e9be172d5e8acad208
+seed_sql_sha256: 95c6e1fa94304291b3127ce8dd5806683c7ff5d2a7a45220e7763d9c32622a06
+sdk_manifest_sha256: a4fbe13db264e25475a164132b085e4e49bc35bc6311633ab2617acc6f887fb5
+scale_example_sha256: ec711a10b629ddbde95ff47e59b736c678acf3c88b1885a9d151fe7d6932c265
+bench_smoke_sha256: 54b4ee08d5fbb350773cfd2c37f83a9c5a45655c71ee7e54c73036dfcd8cefd2
+sdk_pipeline_test_sha256: 2c648361fe7aafa3dad31945858aaf2f58ff84c6d5f8244a696edef188138996
+
+=== host hardware / OS ===
+ProductName:		macOS
+ProductVersion:		26.6.2
+BuildVersion:		25G83
+Darwin Murats-MacBook-Pro.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:17:12 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8103 arm64
+cpu: Apple M1
+host_logical_cpus: 8
+host_memory_bytes: 17179869184
+disk_free_before: 9.3Gi
+
+=== docker runtime ===
+Docker version 29.10.2, build 57d3ebd
+server_version=29.10.2 os_type=linux arch=aarch64 ncpu=8 mem_total_bytes=8424591360 driver=overlayfs
+image_id=sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc repo_digests=["postgres@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"] created=2026-12-19T02:35:03.548675777Z
+co_tenant_container=oe-bench-pg18 image=postgres:18 status=Up 34 seconds ports=127.0.0.1:55433->5432/tcp
+co_tenant_container=open-engage-app-1 image=open-engage-app status=Up 5 hours ports=127.0.0.1:8080->8080/tcp
+co_tenant_container=open-engage-postgres-1 image=postgres:18 status=Up 2 days (healthy) ports=127.0.0.1:5433->5432/tcp
+
+=== disposable postgres container ===
+container: oe-bench-pg18 image=postgres:18 publish=127.0.0.1:55433:5432
+test_url: postgres://openengage:***@127.0.0.1:55433/postgres (disposable test credentials defined in bench/postgres18/disposable.sh)
+client_server_topology: local Rust process -> host loopback 127.0.0.1:55433 -> Docker port forward -> container postgres 5432
+container_nproc: 8
+container_meminfo: MemTotal:        8227140 kB
+container_disk_free: 8.9G
+
+=== postgres version ===
+PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+
+=== required postgres settings ===
+              name               | setting | unit |       source       
+---------------------------------+---------+------+--------------------
+ autovacuum                      | on      |      | default
+ autovacuum_max_workers          | 3       |      | default
+ autovacuum_naptime              | 60      | s    | default
+ checkpoint_completion_target    | 0.9     |      | default
+ checkpoint_timeout              | 300     | s    | default
+ default_toast_compression       | pglz    |      | default
+ effective_cache_size            | 524288  | 8kB  | default
+ fsync                           | on      |      | default
+ full_page_writes                | on      |      | default
+ maintenance_work_mem            | 65536   | kB   | default
+ max_connections                 | 100     |      | configuration file
+ max_parallel_workers            | 8       |      | default
+ max_parallel_workers_per_gather | 2       |      | default
+ max_wal_size                    | 1024    | MB   | configuration file
+ min_wal_size                    | 80      | MB   | configuration file
+ random_page_cost                | 4       |      | default
+ shared_buffers                  | 16384   | 8kB  | configuration file
+ synchronous_commit              | on      |      | default
+ wal_buffers                     | 512     | 8kB  | default
+ wal_compression                 | off     |      | default
+ wal_level                       | replica |      | default
+ work_mem                        | 4096    | kB   | default
+(22 rows)
+
+
+=== non-default postgres settings ===
+            name            |      setting       | unit |       source       
+----------------------------+--------------------+------+--------------------
+ application_name           | psql               |      | client
+ autovacuum_worker_slots    | 16                 |      | configuration file
+ DateStyle                  | ISO, MDY           |      | configuration file
+ default_text_search_config | pg_catalog.english |      | configuration file
+ dynamic_shared_memory_type | posix              |      | configuration file
+ lc_messages                | en_US.utf8         |      | configuration file
+ lc_monetary                | en_US.utf8         |      | configuration file
+ lc_numeric                 | en_US.utf8         |      | configuration file
+ lc_time                    | en_US.utf8         |      | configuration file
+ listen_addresses           | *                  |      | configuration file
+ log_timezone               | Etc/UTC            |      | configuration file
+ max_connections            | 100                |      | configuration file
+ max_wal_size               | 1024               | MB   | configuration file
+ min_wal_size               | 80                 | MB   | configuration file
+ shared_buffers             | 16384              | 8kB  | configuration file
+ TimeZone                   | Etc/UTC            |      | configuration file
+(16 rows)
+
+
+=== release binary (scale harness) ===
+path: target/release/examples/engagement_scale
+size_bytes: 7707376
+sha256: 9dfd7c5bead250ba2eb6ce507042b15a0d0169e97fc0eb72f5111e10ad405b30
+build_profile: release (lto=thin)
+build_command: cargo build --release -p open-engage-engine --example engagement_scale
+
+=== post-run postgres settings check ===
+on|on|128MB|4MB|100|18.7 (Debian 18.7-1.pgdg13+5)
+
+=== environment delta notes ===
+host_macos: 26.6.2 (build 25G83); Darwin kernel 25.6.0
+docker_engine: 29.10.2 (linux/aarch64 VM, 8 CPUs, 8424591360 bytes = 7.85 GiB); historical engine version/platform details not recorded in 2026-12-30 plan
+toolchain: cargo/rustc 1.100.1 (Homebrew); historical toolchain not recorded in 2026-12-30 plan; CI uses dtolnay/rust-toolchain@stable
+co_tenant_containers: open-engage-app-1 and open-engage-postgres-1 were running on the same Docker VM (idle/unverified) during measurements; historical run was on a shared development machine with other jobs for part of the run
+host_disk_free_before: 9.3 GiB (after cargo build caches/targets ~2.7 GiB, freed target/debug before 1M run); container disk free 8.9 GiB at start
+code_state: repository HEAD 9887bf8dded816e4ff802d735cf414967e885a2f; product code identical to 4606307 (docs-only commit range 4606307..9887bf8; 0 non-docs files differ)
+local_psql_absent: host had no psql/libpq client; workspace tests used bench/postgres18/psql.sh wrapper through the disposable container (OPENENGAGE_PSQL)
+pre_existing_fmt_drift: cargo fmt --all -- --check fails on 12 pre-existing diffs in crates/storage under rustfmt 1.11.0 / rustc 1.100.1; no source formatted or changed by BASE-001
+existing_harness_verbosity: scale harness emits aggregate metrics only (no per-batch/request raw samples); bench/v0.1 emits one preview_ms sample per run; raw JSONL records one entry per observed harness phase/run

@@ -1,0 +1,119 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s
+     Running tests/sdk_pipeline.rs (target/debug/build/openengage/033466795102371b/out/sdk_pipeline-033466795102371b)
+
+running 10 tests
+test web_sdk_live_http_pipeline_reconciles_against_postgres ... ignored, opt-in live: requires Node; run with --ignored web_sdk_live
+test web_sdk_smoke_produces_genuine_envelopes ... ignored, opt-in: requires Node; run with --ignored web_sdk_smoke
+test envelope_shape_mirrors_web_sdk ... ok
+test wire_fixture_receipts_v2_shape_when_present ... ok
+test bench_manifest_matches_rust_manifest ... ok
+test receipt_validator_enforces_v2_and_rejects_malformed ... ok
+test checker_accepts_exact_manifest_match ... ok
+test checker_catches_rejected_side_effects_and_wrong_profile ... ok
+test checker_catches_balanced_loss_plus_duplicate ... ok
+Migrating `0001_01_01_000000_create_openengage_schema`...
+2026-12-31T09:53:25.592475Z  INFO tokio_postgres::connection: NOTICE: trigger "profiles_sync_static_identity_move" for relation "identity.profiles" does not exist, skipping
+2026-12-31T09:53:25.680068Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_insert" for relation "events.events" does not exist, skipping
+2026-12-31T09:53:25.681155Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_delete" for relation "events.events" does not exist, skipping
+2026-12-31T09:53:25.682104Z  INFO tokio_postgres::connection: NOTICE: trigger "events_event_volume_update" for relation "events.events" does not exist, skipping
+Migrating `2026_12_28_000001_upgrade_background_workers`...
+2026-12-31T09:53:25.698044Z  INFO tokio_postgres::connection: NOTICE: relation "sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000002_journey_waiting_sweep_cursor`...
+2026-12-31T09:53:25.700645Z  INFO tokio_postgres::connection: NOTICE: relation "waiting_sweep_cursor" already exists, skipping
+Migrating `2026_12_28_000003_journey_scheduled_fanout`...
+2026-12-31T09:53:25.702712Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_progress" already exists, skipping
+2026-12-31T09:53:25.702734Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members" already exists, skipping
+2026-12-31T09:53:25.702964Z  INFO tokio_postgres::connection: NOTICE: relation "schedule_fanout_members_pending_idx" already exists, skipping
+Migrating `2026_12_29_000001_dashboard_parity`...
+2026-12-31T09:53:25.704803Z  INFO tokio_postgres::connection: NOTICE: column "tags" of relation "profiles" already exists, skipping
+2026-12-31T09:53:25.705259Z  INFO tokio_postgres::connection: NOTICE: column "version" of relation "limits" already exists, skipping
+2026-12-31T09:53:25.705277Z  INFO tokio_postgres::connection: NOTICE: relation "operator_dispositions" already exists, skipping
+Migrating `2026_12_29_000002_stitch_workflows`...
+2026-12-31T09:53:25.713221Z  INFO tokio_postgres::connection: NOTICE: relation "devices" already exists, skipping
+2026-12-31T09:53:25.713264Z  INFO tokio_postgres::connection: NOTICE: column "token_ciphertext" of relation "devices" already exists, skipping
+2026-12-31T09:53:25.713297Z  INFO tokio_postgres::connection: NOTICE: column "token_nonce" of relation "devices" already exists, skipping
+2026-12-31T09:53:25.713315Z  INFO tokio_postgres::connection: NOTICE: relation "devices_user_idx" already exists, skipping
+2026-12-31T09:53:25.713461Z  INFO tokio_postgres::connection: NOTICE: constraint "send_ledger_provider_check" of relation "send_ledger" does not exist, skipping
+2026-12-31T09:53:25.713666Z  INFO tokio_postgres::connection: NOTICE: column "locale" of relation "templates" already exists, skipping
+2026-12-31T09:53:25.713836Z  INFO tokio_postgres::connection: NOTICE: column "translations" of relation "templates" already exists, skipping
+2026-12-31T09:53:25.716404Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses" already exists, skipping
+2026-12-31T09:53:25.716421Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_record_idx" already exists, skipping
+Migrating `2026_12_29_000003_third_party_connectors`...
+2026-12-31T09:53:25.719418Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections" already exists, skipping
+2026-12-31T09:53:25.719511Z  INFO tokio_postgres::connection: NOTICE: relation "connector_connections_provider_status_idx" already exists, skipping
+2026-12-31T09:53:25.719528Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows" already exists, skipping
+2026-12-31T09:53:25.719596Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_connection_status_idx" already exists, skipping
+2026-12-31T09:53:25.719624Z  INFO tokio_postgres::connection: NOTICE: relation "connector_flows_segment_idx" already exists, skipping
+2026-12-31T09:53:25.719636Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries" already exists, skipping
+2026-12-31T09:53:25.719711Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_created_idx" already exists, skipping
+2026-12-31T09:53:25.719725Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_flow_created_idx" already exists, skipping
+2026-12-31T09:53:25.719738Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_status_due_idx" already exists, skipping
+Migrating `2026_12_29_000004_audience_lifecycle`...
+2026-12-31T09:53:25.722201Z  INFO tokio_postgres::connection: NOTICE: column "membership_origin" of relation "segment_defs" already exists, skipping
+2026-12-31T09:53:25.722220Z  INFO tokio_postgres::connection: NOTICE: column "membership_status" of relation "segment_defs" already exists, skipping
+2026-12-31T09:53:25.722231Z  INFO tokio_postgres::connection: NOTICE: column "captured_at" of relation "segment_defs" already exists, skipping
+2026-12-31T09:53:25.722243Z  INFO tokio_postgres::connection: NOTICE: column "capture_error" of relation "segment_defs" already exists, skipping
+2026-12-31T09:53:25.722396Z  INFO tokio_postgres::connection: NOTICE: column "capture_kind" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:53:25.722410Z  INFO tokio_postgres::connection: NOTICE: column "source_rule" of relation "segment_snapshots" already exists, skipping
+2026-12-31T09:53:25.722426Z  INFO tokio_postgres::connection: NOTICE: constraint "segment_snapshots_segment_id_fkey" of relation "segment_snapshots" does not exist, skipping
+2026-12-31T09:53:25.723350Z  INFO tokio_postgres::connection: NOTICE: relation "segment_snapshots_target_idx" already exists, skipping
+2026-12-31T09:53:25.723377Z  INFO tokio_postgres::connection: NOTICE: relation "segment_user_epochs" already exists, skipping
+2026-12-31T09:53:25.723391Z  INFO tokio_postgres::connection: NOTICE: relation "segment_identity_moves" already exists, skipping
+Migrating `2026_12_29_000005_connector_activation`...
+2026-12-31T09:53:25.727469Z  INFO tokio_postgres::connection: NOTICE: column "last_success_at" of relation "connector_flows" already exists, skipping
+2026-12-31T09:53:25.727505Z  INFO tokio_postgres::connection: NOTICE: column "last_success_status" of relation "connector_flows" already exists, skipping
+2026-12-31T09:53:25.727572Z  INFO tokio_postgres::connection: NOTICE: relation "connector_deliveries_snapshot_parent_idx" already exists, skipping
+2026-12-31T09:53:25.727591Z  INFO tokio_postgres::connection: NOTICE: relation "connector_jobs_delivery_idx" already exists, skipping
+Migrating `2026_12_29_000006_governance_roles`...
+Migrating `2026_12_30_000001_ingest_dedupe_fingerprint`...
+2026-12-31T09:53:25.731499Z  INFO tokio_postgres::connection: NOTICE: column "content_version" of relation "ingest_dedupe" already exists, skipping
+2026-12-31T09:53:25.731529Z  INFO tokio_postgres::connection: NOTICE: column "content_hash" of relation "ingest_dedupe" already exists, skipping
+Migrating `2026_12_30_000002_channel_integrations`...
+2026-12-31T09:53:25.733414Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections" already exists, skipping
+2026-12-31T09:53:25.733559Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_env_uidx" already exists, skipping
+2026-12-31T09:53:25.733591Z  INFO tokio_postgres::connection: NOTICE: relation "channel_connections_channel_status_idx" already exists, skipping
+2026-12-31T09:53:25.733604Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes" already exists, skipping
+2026-12-31T09:53:25.733657Z  INFO tokio_postgres::connection: NOTICE: relation "channel_routes_default_uidx" already exists, skipping
+2026-12-31T09:53:25.733725Z  INFO tokio_postgres::connection: NOTICE: relation "custom_providers" already exists, skipping
+2026-12-31T09:53:25.733742Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts" already exists, skipping
+2026-12-31T09:53:25.733801Z  INFO tokio_postgres::connection: NOTICE: relation "send_attempts_connection_idx" already exists, skipping
+2026-12-31T09:53:25.733889Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "send_ledger" already exists, skipping
+2026-12-31T09:53:25.733902Z  INFO tokio_postgres::connection: NOTICE: column "allow_fallback" of relation "send_ledger" already exists, skipping
+2026-12-31T09:53:25.734111Z  INFO tokio_postgres::connection: NOTICE: relation "send_ledger_connection_idx" already exists, skipping
+2026-12-31T09:53:25.734351Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "templates" already exists, skipping
+2026-12-31T09:53:25.734564Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:53:25.734579Z  INFO tokio_postgres::connection: NOTICE: column "event_id" of relation "provider_events" already exists, skipping
+2026-12-31T09:53:25.735185Z  INFO tokio_postgres::connection: NOTICE: constraint "provider_events_provider_check" of relation "provider_events" does not exist, skipping
+2026-12-31T09:53:25.735270Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_event_uidx" already exists, skipping
+2026-12-31T09:53:25.735289Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_legacy_provider_event_uidx" already exists, skipping
+2026-12-31T09:53:25.735355Z  INFO tokio_postgres::connection: NOTICE: relation "provider_events_connection_idx" already exists, skipping
+2026-12-31T09:53:25.735372Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "provider_responses" already exists, skipping
+2026-12-31T09:53:25.735384Z  INFO tokio_postgres::connection: NOTICE: column "provider_key" of relation "provider_responses" already exists, skipping
+2026-12-31T09:53:25.735478Z  INFO tokio_postgres::connection: NOTICE: relation "provider_responses_connection_idx" already exists, skipping
+2026-12-31T09:53:25.735758Z  INFO tokio_postgres::connection: NOTICE: column "connection_id" of relation "devices" already exists, skipping
+2026-12-31T09:53:25.735833Z  INFO tokio_postgres::connection: NOTICE: relation "devices_connection_idx" already exists, skipping
+12 migrations ran.
+Server running at `http://127.0.0.1:50679`. Press Ctrl+C to stop.
+2026-12-31T09:53:27.176395Z  INFO tick{tick="security"}: sqlx::postgres::notice: schema "identity" already exists, skipping
+2026-12-31T09:53:27.178749Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger" already exists, skipping
+2026-12-31T09:53:27.178774Z  INFO tick{tick="security"}: sqlx::postgres::notice: relation "key_destruction_ledger_user_idx" already exists, skipping
+GET     200  /readyz  34.3ms
+POST    202  /v1/batch  43.2ms
+POST    401  /v1/profiles/by-external-id/buyer_v01_001/consents  0.5ms
+POST    403  /v1/profiles/by-external-id/buyer_v01_001/consents  2.8ms
+POST    401  /v1/profiles/by-external-id/buyer_v01_001/consents  0.2ms
+POST    201  /v1/profiles/by-external-id/buyer_v01_001/consents  12.7ms
+POST    201  /v1/profiles/by-external-id/buyer_v01_001/consents  10.0ms
+POST    202  /v1/batch  21.8ms
+POST    202  /v1/batch  10.9ms
+POST    202  /v1/batch  11.2ms
+v01 metric phase=batch_v2 ms=44 request_bytes=1571
+v01 metric phase=consent_delivery ms=103 request_bytes=0
+v01 metric phase=batch_v2 ms=22 request_bytes=704
+v01 metric phase=batch_v2 ms=12 request_bytes=704
+v01 metric phase=batch_v1 ms=11 request_bytes=705
+v01 metric phase=total_ms=5963
+test http_pipeline_reconciles_manifest_against_postgres ... ok
+
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 5.97s
+

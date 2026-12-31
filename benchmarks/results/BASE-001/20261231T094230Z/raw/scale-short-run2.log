@@ -1,0 +1,18 @@
+scale benchmark config ingest_events=5000 batch_size=250 users=250 bulk_events=20000 bulk_users=200 read_runs=10
+ingest_batch records=5000 batch_size=250 batches=20 users=250 accepted=5000 duplicates=0 rejected=0
+ingest_batch throughput_events_per_sec=8356.3 wall_events_per_sec=8147.7 engine_ms=598.4 wall_ms=613.7
+ingest_batch batch_latency_ms p50=29.62 p95=32.31 p99=35.16 min=27.35 max=35.16 cluster_wal_bytes=13768464
+ingest_batch verified events=5000 dedupe=5000 track_message_ids=5000 orders=500 profiles=250 external_ids=250 journey_signals=5000 dirty_users=250
+ingest_batch db_growth bytes_before=12940991 bytes_after=19628559 growth_bytes=6687568 growth_mb=6.38 growth_bytes_per_event=1338
+controls phase=ingest isolated_fresh_db=true preidentified_users=250 sequential_single_client=true quota_override=1000000000 debug_build=false
+bulk_seed events=20000 users=200 seed_ms=225.0 rows_per_sec=88890
+bulk_seed verified events=20000 profiles=200 distinct_users=200 orders=2000 sample_user_events=100 sample_user_orders=10
+read dashboard_overview p50_ms=4.45 p95_ms=5.42 min_ms=3.20 max_ms=5.42 runs=10
+read dashboard_profiles p50_ms=13.09 p95_ms=16.33 min_ms=12.65 max_ms=16.33 runs=10
+read event_browser_profile_timeline p50_ms=0.73 p95_ms=2.02 min_ms=0.72 max_ms=2.02 runs=10 rows=50
+read profile_order_stats p50_ms=0.61 p95_ms=0.78 min_ms=0.53 max_ms=0.78 runs=10 orders=10
+read segment_catalog p50_ms=1.21 p95_ms=1.48 min_ms=1.09 max_ms=1.48 runs=10
+read segment_evaluation_preview p50_ms=13.29 p95_ms=13.93 min_ms=12.53 max_ms=13.93 runs=10 profiles=200 predicate=order_completed window=7d
+aggregate_sql event_type_analytics_7d p50_ms=35.83 p95_ms=37.68 min_ms=35.36 max_ms=37.68 runs=10 total=20000 order_completed=2000
+read pg_event_volume_24h p50_ms=1.04 p95_ms=1.69 runs=10 rows=5 total=16679
+controls phase=reads isolated_fresh_db=true bulk_seed=generate_series read_runs=10 debug_build=false

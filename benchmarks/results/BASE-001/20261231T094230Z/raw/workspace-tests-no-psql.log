@@ -1,0 +1,958 @@
+   Compiling typenum v1.20.1
+   Compiling rand_core v0.10.1
+   Compiling serde_core v1.0.230
+   Compiling stable_deref_trait v1.2.1
+   Compiling zerofrom v0.1.8
+   Compiling writeable v0.6.4
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.35
+   Compiling tracing-core v0.1.37
+   Compiling getrandom v0.4.4
+   Compiling yoke v0.8.4
+   Compiling futures-sink v0.3.34
+   Compiling zeroize v1.9.2
+   Compiling litemap v0.8.3
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling foldhash v0.2.0
+   Compiling slab v0.4.12
+   Compiling tracing v0.1.45
+   Compiling futures-util v0.3.34
+   Compiling rustls-pki-types v1.16.0
+   Compiling aws-lc-sys v0.48.0
+   Compiling ring v0.17.14
+   Compiling form_urlencoded v1.2.3
+   Compiling num-traits v0.2.19
+   Compiling futures-channel v0.3.34
+   Compiling webpki-roots v1.0.12
+   Compiling aws-lc-rs v1.20.0
+   Compiling byteorder v1.5.1
+   Compiling generic-array v0.14.7
+   Compiling http v1.6.0
+   Compiling tinystr v0.8.5
+   Compiling icu_locale_core v2.4.0
+   Compiling potential_utf v0.1.6
+   Compiling crypto-common v0.1.7
+   Compiling icu_collections v2.4.0
+   Compiling base64 v0.23.1
+   Compiling http-body v1.1.0
+   Compiling tower-service v0.3.3
+   Compiling sync_wrapper v1.0.3
+   Compiling tower-layer v0.3.3
+   Compiling tokio-util v0.7.20
+   Compiling rustls-webpki v0.103.17
+   Compiling http-body-util v0.1.5
+   Compiling fnv v1.0.7
+   Compiling httparse v1.10.1
+   Compiling serde v1.0.230
+   Compiling indexmap v2.15.0
+   Compiling uuid v1.30.0
+   Compiling icu_provider v2.4.0
+   Compiling rustls v0.23.49
+   Compiling smallvec v1.16.7
+   Compiling icu_properties v2.4.0
+   Compiling either v1.19.0
+   Compiling block-buffer v0.10.4
+   Compiling ipnet v2.12.3
+   Compiling httpdate v1.0.4
+   Compiling atomic-waker v1.1.2
+   Compiling icu_normalizer v2.4.0
+   Compiling parking_lot_core v0.9.12
+   Compiling try-lock v0.2.5
+   Compiling digest v0.10.7
+   Compiling want v0.3.2
+   Compiling serde_json v1.0.157
+   Compiling parking_lot v0.12.5
+   Compiling h2 v0.4.21
+   Compiling base64 v0.22.1
+   Compiling chrono v0.4.46
+   Compiling ryu v1.0.23
+   Compiling tower v0.5.3
+   Compiling serde_urlencoded v0.7.1
+   Compiling open-engage-domain v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/domain)
+   Compiling sha2 v0.10.9
+   Compiling hmac v0.12.1
+   Compiling inout v0.1.4
+   Compiling idna_adapter v1.2.2
+   Compiling cipher v0.4.4
+   Compiling idna v1.1.0
+   Compiling futures-intrusive v0.5.0
+   Compiling universal-hash v0.5.1
+   Compiling webpki-roots v0.26.11
+   Compiling polyval v0.6.2
+   Compiling hkdf v0.12.4
+   Compiling md-5 v0.10.6
+   Compiling url v2.5.9
+   Compiling atoi v2.0.0
+   Compiling ghash v0.5.1
+   Compiling aes v0.8.4
+   Compiling ctr v0.9.2
+   Compiling aead v0.5.2
+   Compiling hybrid-array v0.4.16
+   Compiling cmov v0.5.4
+   Compiling open-engage-contracts v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/contracts)
+   Compiling aes-gcm v0.10.3
+   Compiling base64ct v1.8.3
+   Compiling ctutils v0.4.9
+   Compiling blake2 v0.10.6
+   Compiling csv-core v0.1.13
+   Compiling tower-http v0.6.11
+   Compiling password-hash v0.5.0
+   Compiling unsafe-libyaml v0.2.11
+   Compiling csv v1.4.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.3
+   Compiling argon2 v0.5.3
+   Compiling cpufeatures v0.3.2
+   Compiling sha1 v0.10.7
+   Compiling block-padding v0.4.2
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling const-oid v0.10.3
+   Compiling inout v0.2.6
+   Compiling chacha20 v0.10.2
+   Compiling mime v0.3.18
+   Compiling aho-corasick v1.1.5
+   Compiling rustix v1.1.7
+   Compiling rand v0.10.5
+   Compiling icu_locale_fallback_data v2.4.0
+   Compiling icu_locale_fallback v2.4.0
+   Compiling digest v0.11.3
+   Compiling cipher v0.5.3
+   Compiling hmac v0.13.0
+   Compiling sha2 v0.11.3
+   Compiling cpubits v0.1.1
+   Compiling tokio-rustls v0.26.6
+   Compiling sqlx-core v0.8.6
+   Compiling regex-automata v0.4.19
+   Compiling universal-hash v0.6.1
+   Compiling num-integer v0.1.47
+   Compiling hyper v1.13.1
+   Compiling jiff-tzdb v1.0.0
+   Compiling powerfmt v0.2.1
+   Compiling deranged v0.5.9
+   Compiling lazy_static v1.5.1
+   Compiling jiff-core v1.1.1
+   Compiling sharded-slab v0.1.7
+   Compiling polyval v0.7.3
+   Compiling axum-core v0.5.6
+   Compiling tracing-serde v0.2.1
+   Compiling tracing-log v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling time v0.3.55
+   Compiling gimli v0.34.1
+   Compiling nu-ansi-term v0.50.3
+   Compiling hyper-util v0.1.22
+   Compiling sqlx-postgres v0.8.6
+   Compiling jiff v1.1.1
+   Compiling adler2 v2.0.1
+   Compiling miniz_oxide v0.9.1
+   Compiling ghash v0.6.0
+   Compiling matchers v0.2.0
+   Compiling tracing-subscriber v0.3.24
+   Compiling regex v1.13.2
+   Compiling hyper-rustls v0.27.11
+   Compiling icu_plurals_data v2.4.0
+   Compiling libm v0.2.16
+   Compiling reqwest v0.12.28
+   Compiling num-bigint v0.4.8
+   Compiling addr2line v0.27.1
+   Compiling aes v0.9.4
+   Compiling blowfish v0.10.0
+   Compiling ctr v0.10.1
+   Compiling aead v0.6.1
+   Compiling fixed_decimal v0.7.3
+   Compiling core-foundation v0.10.1
+   Compiling security-framework-sys v2.17.0
+   Compiling object v0.40.0
+   Compiling deunicode v1.6.2
+   Compiling rustc-demangle v0.1.28
+   Compiling security-framework v3.7.0
+   Compiling async-stream v0.3.6
+   Compiling icu_plurals v2.4.0
+   Compiling bigdecimal v0.4.11
+   Compiling sqlx v0.8.6
+   Compiling open-engage-storage v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/storage)
+   Compiling open-engage-connectors v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/connectors)
+   Compiling aes-gcm v0.11.1
+   Compiling bcrypt v0.19.3
+   Compiling cookie v0.18.4
+   Compiling laravel-rust-inflector v0.7.0
+   Compiling anyhow v1.0.105
+   Compiling cbc v0.2.1
+   Compiling ulid v3.0.0
+   Compiling sha1 v0.11.0
+   Compiling inventory v0.3.29
+   Compiling mime_guess v2.0.5
+   Compiling md-5 v0.11.0
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling objc2-core-foundation v0.3.2
+   Compiling siphasher v1.0.6
+   Compiling flagset v0.4.7
+   Compiling fallible-iterator v0.2.0
+   Compiling unicode-width v0.2.3
+   Compiling const-oid v0.9.6
+   Compiling reqwest v0.13.5
+   Compiling objc2-system-configuration v0.3.2
+   Compiling phf_shared v0.13.1
+   Compiling postgres-protocol v0.6.13
+   Compiling serde_path_to_error v0.1.20
+   Compiling utf8parse v0.2.2
+   Compiling simdutf8 v0.1.5
+   Compiling matchit v0.8.4
+   Compiling postgres-types v0.2.15
+   Compiling anstyle-parse v1.0.1
+   Compiling axum v0.8.9
+   Compiling phf v0.13.1
+   Compiling der v0.7.10
+   Compiling io-lifetimes v3.0.2
+   Compiling whoami v2.1.3
+   Compiling icu_segmenter_data v2.4.0
+   Compiling io-lifetimes v2.0.4
+   Compiling anstyle-query v1.1.6
+   Compiling colorchoice v1.0.6
+   Compiling fastrand v2.5.0
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling strsim v0.11.1
+   Compiling anstyle v1.0.15
+   Compiling spki v0.7.3
+   Compiling anstream v1.0.1
+   Compiling x509-cert v0.2.5
+   Compiling tempfile v3.27.0
+   Compiling fs-set-times v0.20.4
+   Compiling tokio-postgres v0.7.19
+   Compiling icu_segmenter v2.4.0
+   Compiling backtrace v0.3.77
+   Compiling io-extras v0.19.1
+   Compiling portable-atomic v1.15.0
+   Compiling console v0.16.8
+   Compiling laravel-rust-core v0.7.0
+   Compiling terminal_size v0.4.4
+   Compiling unit-prefix v0.5.2
+   Compiling smawk v0.3.3
+   Compiling clap_lex v1.1.2
+   Compiling ambient-authority v0.0.2
+   Compiling maybe-owned v0.3.4
+   Compiling clap_builder v4.6.10
+   Compiling textwrap v0.16.4
+   Compiling cap-primitives v4.0.3
+   Compiling inertia-laravel-rust v0.1.2
+   Compiling tokio-postgres-rustls v0.14.0
+   Compiling indicatif v0.18.6
+   Compiling encoding_rs v0.8.44
+   Compiling crossterm v0.29.0
+   Compiling rustls-native-certs v0.8.5
+   Compiling fake v5.1.0
+   Compiling cfb v0.7.3
+   Compiling spin v0.9.9
+   Compiling unicode-segmentation v1.14.0
+   Compiling http-range-header v0.4.2
+   Compiling memo-map v0.3.4
+   Compiling tower-http v0.7.1
+   Compiling minijinja v2.24.0
+   Compiling multer v4.0.0-rc.1
+   Compiling comfy-table v7.2.2
+   Compiling infer v0.19.0
+   Compiling open-engage-migrators v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/migrators)
+   Compiling open-engage-engine v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/engine)
+   Compiling clap v4.6.10
+   Compiling open-engage-testkit v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/crates/testkit)
+   Compiling cliclack v0.5.8
+   Compiling signal-hook v0.3.18
+   Compiling cap-std v4.0.3
+   Compiling crc32fast v1.5.6
+   Compiling num-bigint v0.5.1
+   Compiling laravel-rust-redis v0.7.0
+   Compiling laravel-rust-client v0.7.0
+   Compiling laravel-rust-cache v0.7.0
+   Compiling laravel-rust-database v0.7.0
+   Compiling laravel-vite-rust v0.1.2
+   Compiling qrcode v0.14.1
+   Compiling email_address v0.2.10
+   Compiling laravel-rust-http v0.7.0
+   Compiling laravel-rust-console v0.7.0
+   Compiling encodify v1.0.4
+   Compiling cronexpr v2.0.0
+   Compiling crossbeam-channel v0.5.17
+   Compiling symlink v0.1.0
+   Compiling tracing-appender v0.2.6
+   Compiling mail-builder v2.1.0
+   Compiling openengage v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/apps/openengage)
+   Compiling open-engage-sdk v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/base-001-baseline/sdks/server-rust)
+   Compiling laravel-rust-queue v0.7.0
+   Compiling laravel-rust-events v0.7.0
+   Compiling laravel-rust-notifications v0.7.0
+   Compiling laravel-rust-workflow v0.7.0
+   Compiling laravel-rust-schedule v0.7.0
+   Compiling laravel-rust-feature v0.7.0
+   Compiling laravel-rust v0.7.0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 11s
+     Running unittests src/lib.rs (target/debug/build/open-engage-connectors/a8a8940c5a763142/out/open_engage_connectors-a8a8940c5a763142)
+
+running 157 tests
+test channels::official::email::tests::adapters_are_send_sync ... ok
+test channels::official::email::tests::mailgun_validation_rejects_bad_domain_region_and_key ... ok
+test channels::official::email::tests::adapters_expose_all_four_email_manifests ... ok
+test channels::official::email::tests::message_validation_rejects_missing_subject_body_and_bad_recipient ... ok
+test channels::official::email::tests::debug_context_and_messages_never_expose_secrets ... ok
+test channels::official::email::tests::mailgun_webhook_rejects_invalid_and_stale ... ok
+test channels::official::email::tests::mailgun_webhook_verification_and_event_parsing ... ok
+test channels::official::email::tests::postmark_validation_rejects_half_webhook_credentials ... ok
+test channels::official::email::tests::postmark_parses_delivery_bounce_complaint_and_subscription_events ... ok
+test channels::official::email::tests::postmark_webhook_uses_basic_auth_and_never_pretends_hmac ... ok
+test channels::official::email::tests::mailgun_send_uses_basic_auth_form_and_extracts_id ... ok
+test channels::official::email::tests::mailgun_probe_never_calls_send_endpoint ... ok
+test channels::official::email::tests::resend_parses_event_mappings ... ok
+test channels::official::email::tests::postmark_probe_uses_safe_server_endpoint ... ok
+test channels::official::email::tests::resend_svix_verification_valid_invalid_stale_and_multi_signature ... ok
+test channels::official::email::tests::postmark_send_uses_server_token_json_and_extracts_message_id ... ok
+test channels::official::email::tests::resend_validation_rejects_bad_config_and_secret ... ok
+test channels::official::email::tests::resend_idempotent_replay_metadata_is_reported ... ok
+test channels::official::email::tests::resend_probe_uses_domains_endpoint_only ... ok
+test channels::official::email::tests::resend_send_uses_bearer_idempotency_key_and_extracts_id ... ok
+test channels::official::email::tests::sendgrid_probe_never_calls_send_endpoint_and_maps_errors ... ok
+test channels::official::email::tests::sendgrid_validation_rejects_bad_config ... ok
+test channels::official::email::tests::sendgrid_send_uses_bearer_json_and_extracts_message_id ... ok
+test channels::official::email::tests::sendgrid_sandbox_mode_and_missing_message_id_is_ambiguous ... ok
+test channels::official::email::tests::sendgrid_webhook_verification_and_event_parsing ... ok
+test channels::official::email::tests::sendgrid_webhook_rejects_invalid_and_stale_signatures ... ok
+test channels::official::push::tests::apns_config_validation_and_config_only_probe ... ok
+test channels::official::push::tests::apns_403_expired_token_refreshes_and_retries_once ... ok
+test channels::official::push::tests::apns_background_payload_uses_content_available_and_priority_five ... ok
+test channels::official::push::tests::apns_preflight_rejects_bad_token_and_oversized_payload_without_network ... ok
+test channels::official::push::tests::apns_send_maps_payload_headers_and_es256_token ... ok
+test channels::official::email::tests::resend_error_classification_and_redaction ... ok
+test channels::official::push::tests::expo_config_validation_and_config_only_probe ... ok
+test channels::official::email::tests::mailgun_error_classification_including_420_and_retry_seconds ... ok
+test channels::official::email::tests::postmark_error_classification_and_suppression ... ok
+test channels::official::push::tests::apns_token_cache_reuses_and_refreshes_provider_token ... ok
+test channels::official::push::tests::expo_payload_limit_and_unsupported_callbacks ... ok
+test channels::official::email::tests::sendgrid_error_classification_and_redaction ... ok
+test channels::official::push::tests::expo_send_maps_ticket_object_and_array ... ok
+test channels::official::push::tests::async_token_cache_single_flight_and_invalidation ... ok
+test channels::official::push::tests::fcm_payload_limit_and_empty_token_make_no_requests ... ok
+test channels::official::push::tests::fcm_401_refreshes_token_and_retries_once ... ok
+test channels::official::push::tests::fcm_probe_exchanges_rs256_assertion_without_sending ... ok
+test channels::official::push::tests::fcm_cache_reuses_tokens_and_refresh_credentials_forces_exchange ... ok
+test channels::official::push::tests::loopback_overrides_are_blocked_by_default_ssrf_policy ... ok
+test channels::official::push::tests::manifests_match_push_contracts_and_validate ... ok
+test channels::official::push::tests::onesignal_callback_maps_kinds_and_flags_unsubscribed_as_stale ... ok
+test channels::official::push::tests::onesignal_callback_parses_nested_flat_and_batches ... ok
+test channels::official::push::tests::onesignal_callback_rejects_invalid_payloads ... ok
+test channels::official::push::tests::onesignal_callback_verification ... ok
+test channels::official::push::tests::fcm_send_maps_http_v1_payload_and_response ... ok
+test channels::official::push::tests::onesignal_config_validation_and_probe ... ok
+test channels::official::push::tests::expo_http_error_mapping_and_redaction ... ok
+test channels::official::push::tests::fcm_short_lived_token_is_not_reused ... ok
+test channels::official::push::tests::onesignal_send_maps_notification_and_redacts_capture ... ok
+test channels::official::sms::tests::config_validation_and_refresh_are_enforced_without_network ... ok
+test channels::official::sms::tests::manifests_expose_truthful_capabilities_and_logos ... ok
+test channels::official::sms::tests::plivo_callback_parses_dlr_opt_out_inbound_and_query_fallback ... ok
+test channels::official::push::tests::apns_error_mapping_and_redaction ... ok
+test channels::official::push::tests::onesignal_target_prefixes_and_empty_target_handling ... ok
+test channels::official::sms::tests::plivo_v3_callback_signature_canonicalization_and_rejections ... ok
+test channels::official::sms::tests::plivo_send_probe_payload_callback_and_capture ... ok
+test channels::official::push::tests::expo_ticket_error_mapping ... ok
+test channels::official::sms::tests::vonage_callback_jwt_verification_and_event_parsing ... ok
+test channels::official::sms::tests::vonage_basic_send_probe_capture_and_number_normalization ... ok
+test channels::tests::credential_helpers_redaction_and_rotation ... ok
+test channels::tests::custom_http_callback_hmac_verification_and_parsing ... ok
+test channels::official::sms::tests::plivo_errors_map_to_provider_taxonomy_with_retry_after_and_redaction ... ok
+test channels::tests::custom_http_probe_never_calls_send_and_config_only_sends_nothing ... ok
+test channels::tests::custom_http_ssrf_rejects_private_and_insecure_endpoints ... ok
+test channels::tests::custom_provider_validation_and_template_strictness ... ok
+test channels::tests::environment_credential_resolver_mapping ... ok
+test channels::tests::in_app_and_signed_webhook_bridge_adapters ... ok
+test channels::official::push::tests::onesignal_no_recipients_and_send_error_mapping ... ok
+test channels::tests::manifest_validation_rejects_unsafe_or_inconsistent_manifests ... ok
+test channels::tests::oauth_authorize_url_and_status_helpers ... ok
+test channels::official::push::tests::onesignal_probe_error_mapping ... ok
+test channels::tests::oauth_state_signing_and_rejections ... ok
+test channels::official::sms::tests::vonage_jwt_send_and_probe_use_rs256_bearer ... ok
+test channels::tests::registry_alias_resolution_and_duplicate_registration ... ok
+test channels::tests::registry_custom_provider_registration_and_disabled_filtering ... ok
+test channels::tests::refresh_hook_expiry_and_rotation_validation ... ok
+test channels::tests::registry_integrity_and_official_seams ... ok
+test channels::tests::custom_http_send_template_response_mapping_and_redaction ... ok
+test channels::tests::twilio_callback_verification_and_parsing ... ok
+test providers::common::tests::classify_maps_statuses ... ok
+test providers::common::tests::email_phone_normalization ... ok
+test providers::common::tests::md5_known_vectors ... ok
+test providers::common::tests::template_and_event_matching ... ok
+test providers::ga4::tests::client_id_format_and_determinism ... ok
+test providers::ga4::tests::client_id_property_priority ... ok
+test providers::ga4::tests::params_param_mapping_skips_pii ... ok
+test providers::ga4::tests::params_strip_pii_and_ensure_engagement ... ok
+test providers::google_ads::tests::customer_id_cleaning ... ok
+test providers::google_ads::tests::error_mapping_auth_vs_customer ... ok
+test providers::google_ads::tests::error_mapping_rate_limit_and_developer_token ... ok
+test providers::google_ads::tests::gaql_sanitize_strips_quotes ... ok
+test providers::google_ads::tests::identifier_priority_email_first ... ok
+test providers::google_ads::tests::membership_clamp ... ok
+test providers::google_ads::tests::operation_shapes ... ok
+test providers::google_ads::tests::partial_failure_parse ... ok
+test providers::hubspot::tests::api_version_validation_and_defaults ... ok
+test providers::hubspot::tests::contact_properties_maps_and_skips_missing ... ok
+test providers::hubspot::tests::error_mapping_403_scope_and_429_retry ... ok
+test providers::hubspot::tests::mask_emails_redacts_tokens ... ok
+test providers::mailchimp::tests::dc_extraction_and_prefix_precedence ... ok
+test providers::mailchimp::tests::list_id_and_preview_masking ... ok
+test providers::mailchimp::tests::mailchimp_error_mapping ... ok
+test providers::mailchimp::tests::mask_emails_redacts_tokens ... ok
+test providers::mailchimp::tests::merge_fields_source_to_destination_and_email_tag_skipped ... ok
+test providers::mailchimp::tests::subscriber_hash_is_md5_of_normalized_email ... ok
+test providers::meta::tests::ad_account_normalization ... ok
+test providers::meta::tests::appsecret_proof_vector ... ok
+test providers::meta::tests::audience_grouping_by_best_identifier ... ok
+test providers::meta::tests::capi_event_shaping_and_no_plaintext ... ok
+test providers::meta::tests::capi_event_without_user_data_is_filtered ... ok
+test providers::meta::tests::custom_data_param_mapping_skips_pii_keys ... ok
+test providers::meta::tests::hashing_vectors ... ok
+test providers::meta::tests::meta_error_classification ... ok
+test providers::slack::tests::slack_error_maps_auth_invalid ... ok
+test providers::slack::tests::slack_error_maps_channel_not_found ... ok
+test providers::slack::tests::slack_error_maps_ratelimited_and_429 ... ok
+test providers::tiktok::tests::calculate_type_prefers_phone_priority ... ok
+test providers::tiktok::tests::envelope_auth_code_is_auth_invalid ... ok
+test providers::tiktok::tests::envelope_min_size_is_audience_min_size ... ok
+test providers::tiktok::tests::envelope_rate_limit_code_is_retryable ... ok
+test providers::tiktok::tests::envelope_success_code_zero_is_none ... ok
+test providers::tiktok::tests::envelope_unparseable_body_is_invalid_response ... ok
+test providers::tiktok::tests::event_body_hashes_user_and_maps_props ... ok
+test providers::tiktok::tests::hash_building_dedupes_and_skips_missing ... ok
+test providers::tiktok::tests::phone_hash_building_uses_digits ... ok
+test ses::tests::crlf_stripped_from_subject ... ok
+test ses::tests::limbs_roundtrip_and_modpow_small ... ok
+test ses::tests::retry_after_parsing ... ok
+test ses::tests::ses_config_missing_is_typed_error ... ok
+test channels::tests::legacy_push_payloads_and_error_mapping ... ok
+test ses::tests::sns_cert_url_validation ... ok
+test ses::tests::sigv4_shape_and_determinism ... ok
+test ses::tests::sns_string_to_sign_order ... ok
+test twilio::tests::form_roundtrip ... ok
+test twilio::tests::twilio_01_worked_signature_vector ... ok
+test twilio::tests::twilio_config_missing_is_typed_error ... ok
+test webhooks::tests::api_017_one_byte_tamper_fails ... ok
+test webhooks::tests::api_017_worked_vector_signature ... ok
+test webhooks::tests::mock_destination_records_and_deletes ... ok
+test webhooks::tests::sec_002_blocked_vectors ... ok
+test webhooks::tests::sec_002_dev_loopback_http_allowed_only ... ok
+test webhooks::tests::sec_002_mixed_answers_and_allowlist ... ok
+test webhooks::tests::sha1_known_vectors ... ok
+test webhooks::tests::webhook_backoff_schedule ... ok
+test channels::official::sms::tests::vonage_errors_map_to_provider_taxonomy_with_retry_after_and_redaction ... ok
+test channels::tests::oauth_code_exchange_refresh_mapping_and_error_redaction ... ok
+test channels::tests::twilio_adapter_auth_form_probe_and_error_mapping ... ok
+test channels::tests::ses_adapter_request_shape_probe_and_error_classification ... ok
+test channels::official::push::tests::fcm_error_mapping_and_redaction ... ok
+test channels::official::email::tests::sendgrid_timeout_is_ambiguous_and_connect_failure_retryable ... ok
+test ses::tests::sns_rsa_verify_sha256_and_sha1_vectors ... ok
+
+test result: ok. 157 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-contracts/34039abae3738f0f/out/open_engage_contracts-34039abae3738f0f)
+
+running 3 tests
+test tests::limits_json_parses ... ok
+test tests::problem_details_serializes_rfc9457_shape ... ok
+test tests::openapi_has_expected_info ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/wire.rs (target/debug/build/open-engage-contracts/626c7df30c881983/out/wire-626c7df30c881983)
+
+running 10 tests
+test scopes_and_roles_match_the_shared_wire_fixture ... ok
+test financial_catalog_events_require_trusted_backend_source ... ok
+test receipts_v2_id_conflict_and_multi_field_examples_validate ... ok
+test receipts_v2_invalid_examples_fail_validation ... ok
+test every_public_error_code_is_in_the_fixture ... ok
+test receipt_fixtures_distinguish_partial_acceptance_from_invalid_totals ... ok
+test receipts_v2_partial_is_a_valid_negotiated_receipt ... ok
+test v1_receipt_fixture_stays_v1_compatible ... ok
+test v2_receipt_validation_allows_v1_fallback_only_when_both_v2_fields_absent ... ok
+test event_catalog_covers_the_five_canonical_events ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-domain/34b32677a27ee5d4/out/open_engage_domain-34b32677a27ee5d4)
+
+running 7 tests
+test channel::tests::all_contains_the_five_canonical_channels_in_order ... ok
+test channel::tests::direct_send_and_event_webhook_predicates ... ok
+test channel::tests::display_and_from_str_round_trip ... ok
+test channel::tests::in_app_webhook_is_only_a_read_filter_alias ... ok
+test channel::tests::invalid_values_and_in_app_webhook_alias_are_rejected_as_writes ... ok
+test channel::tests::serde_round_trips_lowercase_snake_case ... ok
+test tests::backoff_jitter_applies_after_cap ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/domain_tests.rs (target/debug/build/open-engage-domain/e09b3d4ac7fa0c05/out/domain_tests-e09b3d4ac7fa0c05)
+
+running 6 tests
+test backoff_grows_and_caps ... ok
+test role_ceilings_match_spec ... ok
+test scope_parses_exactly_five_values ... ok
+test scopes_use_wire_names_in_json ... ok
+test scope_round_trips ... ok
+test predicate_evaluates_attrs_and_counts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-engine/79905f67a5a02eb2/out/open_engage_engine-79905f67a5a02eb2)
+
+running 118 tests
+test connectors::tests::backoff_secs_bounds ... ok
+test connectors::tests::event_occurred_at_parses_rfc3339_and_unix ... ok
+test connectors::tests::extract_user_ids_variants ... ok
+test crypto::tests::ct_eq_and_b64url ... ok
+test connectors::tests::notification_vars_merges_scalar_properties ... ok
+test crypto::tests::hmac_sha256_matches_rfc_4231_vector ... ok
+test delivery::tests::message_id_formulas ... ok
+test delivery::tests::cursor_roundtrip_and_tamper ... ok
+test delivery::tests::template_filters_more ... ok
+test delivery::tests::template_escape_email_body_default_and_idempotent ... ok
+test delivery::tests::secret_encrypt_roundtrip_and_prefix ... ok
+test delivery::tests::template_validation_errors ... ok
+test delivery::tests::template_golden_renders ... ok
+test delivery::tests::window_hours_parsing ... ok
+test delivery::tests::unsubscribe_token_roundtrip_and_tamper ... ok
+test delivery::tests::template_loop_limit_and_capture ... ok
+test identity::tests::normalization_rules ... ok
+test identity::tests::consents_effective_latest_and_validation ... ok
+test import_engine::tests::all_presets_validate ... ok
+test identity::tests::suppression_uses_hashes_and_is_idempotent ... ok
+test identity::tests::conflicting_identified_profiles_quarantine_not_merge ... ok
+test accounts::tests::console_actor_api_key_audit ... ok
+test identity::tests::deterministic_anonymous_merge_keeps_identified_profile ... ok
+test import_engine::tests::dsl_validation_codes ... ok
+test import_engine::tests::map_row_strips_classified_keys_at_any_depth ... ok
+test import_engine::tests::malformed_and_oversize_rows_dlq ... ok
+test import_engine::tests::preset_catalog_exposes_generic_presets_with_required_ids ... ok
+test accounts::tests::console_actor_lifecycle_and_enable ... ok
+test import_engine::tests::dry_run_gate_errors ... ok
+test import_engine::tests::pause_resume_checkpoint_no_duplicates ... ok
+test import_engine::tests::sanitize_and_glob_and_dates ... ok
+test import_engine::tests::worked_example_event_ids_match_spec ... ok
+test accounts::tests::api_key_lifecycle_and_scope_ceiling ... ok
+test import_engine::tests::checksum_tamper_fails_job ... ok
+test import_engine::tests::dry_run_writes_nothing ... ok
+test accounts::tests::user_role_and_last_owner_guard ... ok
+test ingestion::tests::classified_keys_do_not_bypass_scrubbing_in_deep_import_values ... ok
+test ingestion::tests::classified_walker_strips_and_redacts_at_any_depth ... ok
+test ingestion::single::single_retry_tests::retryable_record_failure_charges_quota_once ... ok
+test import_engine::tests::purge_import_deletes_tagged_events_only ... ok
+test import_engine::tests::real_run_parity_pass_then_delete_fails ... ok
+test ingestion::tests::blocked_identifier_and_vault_plaintext_guards ... ok
+test ingestion::tests::dedupe_tests::content_fingerprint_normalizes_uuid_spelling_time_and_ignores_pii ... ok
+test ingestion::tests::anonymous_to_known_association_keeps_profile ... ok
+test ingestion::tests::batch_partial_errors_shape ... ok
+test import_engine::tests::rerun_is_idempotent ... ok
+test ingestion::tests::dedupe_tests::default_24h_window_and_retained_evidence_after_expiry ... ok
+test ingestion::tests::dedupe_tests::purged_dedupe_evidence_allows_new_effect_after_cleanup ... ok
+test ingestion::tests::dedupe_tests::concurrent_64_batches_with_uuid_spellings_accept_once ... ok
+test ingestion::tests::dedupe_tests::fast_and_slow_paths_store_same_fingerprint_and_ignore_pii_values ... ok
+test ingestion::tests::dedupe_tests::normalized_uuid_spellings_dedupe_and_conflict_on_changed_content ... ok
+test ingestion::tests::dedupe_tests::concurrent_64_single_and_batch_race_accept_once ... ok
+test ingestion::tests::dedupe_tests::concurrent_64_changed_content_races_yield_one_effect_and_conflicts ... ok
+test ingestion::tests::fast_track_tests::fast_track_chunk_accepts_existing_profiles_with_matching_side_effects ... ok
+test ingestion::tests::duplicate_message_id_three_times_yields_one_event ... ok
+test ingestion::tests::dedupe_tests::v2_reports_id_conflict_while_v1_and_legacy_rows_keep_duplicate_event ... ok
+test ingestion::tests::fast_track_tests::fast_track_chunk_boundary_and_invalid_items_keep_original_chunking ... ok
+test ingestion::tests::dedupe_tests::unattempted_25h_event_and_lost_ack_25h_are_distinct_cases ... ok
+test ingestion::tests::erased_identifier_reingests_as_new_profile_suppression_kept ... ok
+test ingestion::tests::dedupe_tests::rollback_discards_dedupe_reservation_and_retry_succeeds ... ok
+test ingestion::tests::concurrent_identify_and_track_one_profile ... ok
+test ingestion::tests::fast_track_tests::fast_track_falls_back_for_mixed_unknown_nested_pii_and_inactive_profiles ... ok
+test ingestion::tests::fast_track_tests::fast_track_replay_and_intra_chunk_duplicates_roll_back_for_original_path ... ok
+test ingestion::tests::parse_rejects_missing_identity_and_bad_timestamps ... ok
+test ingestion::tests::fast_track_tests::fast_track_falls_back_for_strict_schema_quarantine_and_corrected_resubmission ... ok
+test ingestion::tests::fast_track_tests::fast_track_preserves_input_signal_order_despite_dedupe_sorting ... ok
+test ingestion::tests::retention_window_is_configurable_and_bounded ... ok
+test ingestion::tests::retryable_classification_matches_transient_conflicts ... ok
+test ingestion::tests::fast_track_tests::fast_track_falls_back_for_active_connector_flow_and_preserves_fanout ... ok
+test ingestion::tests::fast_track_tests::fast_track_signal_conflict_rolls_back_speculative_writes ... ok
+test ingestion::tests::fast_track_tests::fast_track_concurrent_batches_and_replays_are_safe ... ok
+test ingestion::tests::nested_classified_pii_never_persisted ... ok
+test ingestion::tests::quota_tiny_limit_returns_429 ... ok
+test journeys::tests::ab_split_deterministic_and_message_id ... ok
+test ingestion::tests::schema_quarantine_tests::batch_schema_rejection_writes_only_quarantine_then_recovers ... ok
+test ingestion::tests::quarantine_redacts_nested_classified_values ... ok
+test ingestion::tests::shared_email_claim_quarantines_without_merge ... ok
+test ingestion::tests::strict_schema_violation_quarantines ... ok
+test ingestion::tests::schema_quarantine_tests::single_schema_rejection_writes_only_quarantine_then_recovers ... ok
+test ingestion::tests::merge_dry_run_writes_nothing_then_unmerge_restores ... ok
+test journeys::tests::validate_reports_codes ... ok
+test ingestion::tests::versioned_console_limit_update_throttles_live_admission ... ok
+test security::tests::aes256_block_matches_fips197 ... ok
+test journeys::tests::static_segment_enter_rejected_but_scheduled_static_allowed ... ok
+test security::tests::csv_formula_escape_cases ... ok
+test journeys::tests::event_wait_exit_via_signal_no_send ... ok
+test maintenance::tests::creates_missing_partition_and_drains_default ... ok
+test security::tests::identifier_hashes_normalize ... ok
+test security::tests::kw_wrap_unwrap_roundtrip_and_tamper ... ok
+test security::tests::masks_match_spec_examples ... ok
+test journeys::tests::reentry_blocked_while_active ... ok
+test journeys::tests::journey_timer_wake_advances_and_sends_once ... ok
+test security::tests::session_sign_verify_roundtrip_and_tamper ... ok
+test journeys::tests::event_wait_matched_advances ... ok
+test maintenance::tests::lookahead_partitions_exist_after_tick ... ok
+test security::tests::erasure_saga_end_to_end ... ok
+test security::tests::dsar_export_contents_exact_keys_and_no_other_user ... ok
+test segments::tests::eval_rule_native_eq_counts ... ok
+test segments::tests::event_filter_validation_and_native_eq ... ok
+test security::tests::audit_append_verify_and_tamper_detection ... ok
+test security::tests::retention_purge_dry_run_then_execute ... ok
+test segments::tests::absence_sweep_enters_and_exits ... ok
+test segments::tests::consent_predicates_use_consents_not_profile_attributes_and_reevaluate ... ok
+test security::tests::vault_roundtrip_destroy_and_restore_replay ... ok
+test segments::tests::list_segments_enriches_in_batches ... ok
+test segments::tests::event_filters_missing_null_types_nested_and_exists_false ... ok
+test segments::tests::event_filters_same_occurrence_distinct_aggregates_preview_reconcile ... ok
+test segments::tests::dirty_user_membership_attribute_count_absence ... ok
+test segments::tests::export_job_writes_csv ... ok
+test segments::tests::retention_window_validation_explicit_days ... ok
+test segments::tests::rule_validation_codes ... ok
+test segments::tests::membership_apply_is_atomic_under_concurrency ... ok
+test security::tests::password_hash_and_verify ... ok
+test segments::tests::upsert_dirty_unions_affected_segments ... ok
+test segments::tests::static_csv_import_batches_and_classifies ... ok
+test segments::tests::reconcile_converges_after_rule_change ... ok
+test segments::tests::merged_descendant_events_count_for_root_and_unmerge_removes ... ok
+test segments::tests::preview_reports_zero_bounded_500_and_501_with_reachability ... ok
+
+test result: ok. 118 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.26s
+
+     Running tests/audience_batch.rs (target/debug/build/open-engage-engine/56e6c5afe6fe67db/out/audience_batch-56e6c5afe6fe67db)
+
+running 4 tests
+test batched_and_individual_input_reads_are_equivalent ... ok
+test targeted_dirty_claim_stays_narrow ... ok
+test ordinary_dirty_batch_preserves_filters_consent_lineage_and_stale_exits ... ok
+test superseded_user_stays_queued_while_batch_peers_publish ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+
+     Running tests/audience_lifecycle.rs (target/debug/build/open-engage-engine/2961071e6ee3d9cb/out/audience_lifecycle-2961071e6ee3d9cb)
+
+running 11 tests
+test reclaimed_lease_and_abandoned_run_fences ... ok
+test merge_and_unmerge_correct_static_membership ... ok
+test rule_capture_goes_beyond_preview_and_freezes_membership ... ok
+test rule_capture_publishes_canonical_identity_after_concurrent_merge ... ok
+test csv_lists_accept_active_only_and_keep_atomic_counts ... ok
+test absence_sweep_bumps_epoch_and_fences_stale_reconcile_page ... ok
+test reconcile_recount_uses_fresh_statement_after_definition_lock ... ok
+test scheduled_journey_defers_pending_audience_and_preserves_resumed_snapshot ... ok
+test source_snapshot_requires_ready_version_and_keeps_provenance ... ok
+test stale_evaluation_and_erasure_cannot_resurrect_membership ... ok
+test source_snapshot_serializes_with_concurrent_merge ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.91s
+
+     Running tests/bench_smoke.rs (target/debug/build/open-engage-engine/481c59046ae0223a/out/bench_smoke-481c59046ae0223a)
+
+running 1 test
+test smoke_seed_empty_duplicate_and_missing_record_contracts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running tests/channel_dispatch_matrix.rs (target/debug/build/open-engage-engine/c665480c0fff24ff/out/channel_dispatch_matrix-c665480c0fff24ff)
+
+running 6 tests
+test push_zero_devices_and_no_compatible_candidates_fail_cleanly ... ok
+test accepted_first_short_circuits_fallback_candidates ... ok
+test opt_out_suppresses_across_provider_switch_sms_unaffected_and_opt_in_restores ... ok
+test push_device_routing_prefers_connection_and_accepts_partial_success ... ok
+test callback_transitions_bounce_complaint_and_failed_reasons ... ok
+test retryable_rate_limited_fallback_and_replay_duplicate_skips ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.18s
+
+     Running tests/channel_env_dispatch.rs (target/debug/build/open-engage-engine/ad4baa08c72c3900/out/channel_env_dispatch-ad4baa08c72c3900)
+
+running 1 test
+test environment_channels_bootstrap_dispatch_rotate_and_disable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running tests/channel_integrations.rs (target/debug/build/open-engage-engine/096027364ec5ed94/out/channel_integrations-096027364ec5ed94)
+
+running 9 tests
+test build_registry_includes_builtins_and_custom_providers ... ok
+test segment_preview_reachability_includes_in_app_five_channels ... ok
+test journey_validation_and_routed_ledger_for_push_in_app ... ok
+test push_multi_device_partial_and_invalid_token_invalidated ... ok
+test generic_callbacks_verify_first_dedupe_per_connection_and_channel_scoped_optout ... ok
+test ambiguous_and_pinned_never_fallback ... ok
+test refresh_worker_rotates_credentials_and_redacts_failure_detail ... ok
+test two_provider_fallback_same_ledger_attempts_and_caps_once ... ok
+test twilio_sent_is_persisted_and_maps_accepted ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.47s
+
+     Running tests/delivery_recipient.rs (target/debug/build/open-engage-engine/d37c9fe40888080b/out/delivery_recipient-d37c9fe40888080b)
+
+running 2 tests
+test opt_out_suppresses_actual_normalized_sms_hash ... ok
+test dispatch_blocks_stale_hash_suppressed_recipient_and_allows_current ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+
+     Running tests/delivery_recovery.rs (target/debug/build/open-engage-engine/249fab13ce487bb1/out/delivery_recovery-249fab13ce487bb1)
+
+running 10 tests
+test channel_limit_hold_has_accurate_reason_and_does_not_charge_cap ... ok
+test ambiguous_dispatch_is_never_resent_and_stale_rows_are_visible ... ok
+test channel_limit_decisions_serialize_on_limit_row ... ok
+test channel_limit_job_reason_and_fresh_admission_clear_stale_policy_state ... ok
+test deferred_rate_limit_retries_do_not_block_each_other ... ok
+test concurrent_first_claims_respect_user_cap_and_charge_once ... ok
+test retry_rechecks_channel_capacity_without_self_block_or_second_charge ... ok
+test admitted_retry_clears_permission_atomically_and_crash_is_not_resent ... ok
+test retry_reevaluates_quiet_hours_and_stays_deferred_until_due ... ok
+test retry_rechecks_revocation_suppression_and_erasure ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.96s
+
+     Running tests/event_volume_retention.rs (target/debug/build/open-engage-engine/05811ff8e647e6c8/out/event_volume_retention-05811ff8e647e6c8)
+
+running 1 test
+test partition_and_rollup_day_commit_or_rollback_together ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running tests/import_mapping.rs (target/debug/build/open-engage-engine/bda498bd95268824/out/import_mapping-bda498bd95268824)
+
+running 9 tests
+test truncated_utf8_rows_fail_with_malformed_code ... ok
+test validation_preserves_field_error_order_and_paths ... ok
+test redaction_removes_pii_from_csv_json_and_lossy_rows ... ok
+test redaction_handles_nested_json_and_truncation ... ok
+test fingerprint_is_stable_and_sensitive_to_inputs ... ok
+test mapping_parse_reports_invalid_utf8_unknown_and_missing_fields ... ok
+test scanner_handles_quoted_multiline_and_oversized_records ... ok
+test presets_match_original_bytes_and_validate ... ok
+test mapping_preview_is_bounded_redacted_and_uses_existing_parser ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/import_recovery.rs (target/debug/build/open-engage-engine/3b81755a5e0ef8da/out/import_recovery-3b81755a5e0ef8da)
+
+running 1 test
+test expired_processing_lease_reclaims_and_exhausted_retries_dead_letter ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running tests/ingest_identity.rs (target/debug/build/open-engage-engine/2feddc2b9ebe2dba/out/ingest_identity-2feddc2b9ebe2dba)
+
+running 4 tests
+test blocked_identifier_is_rejected_before_profile_creation ... ok
+test merge_then_unmerge_restores_both_profiles ... ok
+test concurrent_duplicate_messages_persist_once ... ok
+test batch_reports_partial_rejection_without_losing_valid_rows ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+
+     Running tests/journey_recovery.rs (target/debug/build/open-engage-engine/97bd2dabfc866949/out/journey_recovery-97bd2dabfc866949)
+
+running 2 tests
+test waiting_runs_rotate_and_user_scan_is_not_blocked_by_global_waiters ... ok
+test scheduled_fanout_preserves_snapshot_and_dedupes_replayed_occurrence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+     Running tests/marketplace_db_worker.rs (target/debug/build/open-engage-engine/05ef739f361ad62a/out/marketplace_db_worker-05ef739f361ad62a)
+
+running 16 tests
+test journey_partner_sync_queueing_lease_and_missing_flow ... ok
+test segment_fanout_enter_exit_dedupe_and_erasure ... ok
+test tracked_event_fanout_scrubs_pii_and_dedupes ... ok
+test migration_fresh_db_reupgrade_is_already_applied ... ok
+test storage_connection_and_flow_invariants ... ok
+test worker_auth_invalid_pauses_flow_and_dead_letters ... ok
+test snapshot_expansion_aggregates_children_and_reconciles_removals ... ok
+test migration_fresh_then_idempotent_upgrades ... ok
+test worker_eligibility_gating_all_and_mixed ... ok
+test worker_erasure_removal_paused_flow_and_action_required ... ok
+test worker_google_ads_consent_and_remove_target_preflight ... ok
+test worker_membership_fence_stale_add_and_retained_remove ... ok
+test worker_meta_auto_create_audience_and_delivers ... ok
+test worker_replay_guards_and_expired_job_recovery ... ok
+test worker_retryable_429_reschedules_without_hammering ... ok
+test worker_stale_fingerprint_after_rotation_cancels_without_sending ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.95s
+
+     Running tests/marketplace_wire_meta_tiktok.rs (target/debug/build/open-engage-engine/ca94c2683d4adbec/out/marketplace_wire_meta_tiktok-ca94c2683d4adbec)
+
+running 1 test
+test meta_and_tiktok_wire_tests ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/marketplace_wire_other.rs (target/debug/build/open-engage-engine/4633fb425fbf6944/out/marketplace_wire_other-4633fb425fbf6944)
+
+running 1 test
+test marketplace_wire_other ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests/privacy_connectors.rs (target/debug/build/open-engage-engine/e0e85af82b56aa16/out/privacy_connectors-e0e85af82b56aa16)
+
+running 4 tests
+test flow_policy_mapping_is_explicit ... ok
+test dispatch_gate_enforces_ad_and_non_ad_consent_suppression_and_identity ... ok
+test erasure_saga_queues_hashed_removals_cleans_connector_rows_and_reports_obligations ... ok
+test hashed_removal_and_google_consent_payloads_never_include_raw_identifiers ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+
+     Running tests/privacy_recovery.rs (target/debug/build/open-engage-engine/45be3ff9db8c31b2/out/privacy_recovery-45be3ff9db8c31b2)
+
+running 2 tests
+test retention_reclaims_expired_claim_and_fences_completion ... ok
+test interrupted_erasure_step_is_reclaimed_and_saga_completes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+     Running tests/template_contract.rs (target/debug/build/open-engage-engine/bf609f37698c4cbc/out/template_contract-bf609f37698c4cbc)
+
+running 4 tests
+test template_rendering_preserves_escaping_modes_and_missing_variables ... ok
+test template_validation_rejects_invalid_syntax_and_depth ... ok
+test template_filters_and_control_flow_match_the_contract ... ok
+test template_rendering_enforces_loop_and_output_limits ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/workflows.rs (target/debug/build/open-engage-engine/3807103e0e5bfccb/out/workflows-3807103e0e5bfccb)
+
+running 9 tests
+test durations_follow_the_same_grammar_as_the_builder ... ok
+test csv_uses_logical_records_and_unescapes_quoted_fields ... ok
+test new_work_supersedes_a_claim_instead_of_being_acknowledged_by_it ... ok
+test failed_backfill_enqueue_rolls_back_the_segment ... ok
+test webhook_lease_expiry_retries_or_dead_letters_both_rows ... ok
+test absence_sweep_visits_nonmembers_and_wraps_without_new_events ... ok
+test draft_preview_and_multi_page_reconcile_share_window_semantics ... ok
+test each_membership_transition_queues_a_deliverable_event_per_subscriber ... ok
+test journey_webhook_is_targeted_and_fenced_and_consent_is_rechecked ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.90s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-migrators/988676ebc2983c40/out/open_engage_migrators-988676ebc2983c40)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/channel_integrations.rs (target/debug/build/open-engage-migrators/8fd21d381bcfb853/out/channel_integrations-8fd21d381bcfb853)
+
+running 2 tests
+test upgrade_from_previous_schema_preserves_rows_and_is_idempotent ... ok
+test fresh_install_and_upgrade_apply_channel_integrations ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+     Running tests/event_volume_rollup.rs (target/debug/build/open-engage-migrators/d6725156a5a10157/out/event_volume_rollup-d6725156a5a10157)
+
+running 5 tests
+test schema_ready_requires_rollup_table_and_triggers ... ok
+test upgrade_backfills_all_history_removes_legacy_scale_and_is_idempotent ... ok
+test concurrent_inserts_into_one_bucket_keep_exact_counts ... ok
+test cross_partition_multi_row_moves_keep_rollup_exact ... ok
+test fresh_install_maintains_rollup_through_insert_update_delete_and_rollback ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.08s
+
+     Running unittests src/lib.rs (target/debug/build/open-engage-sdk/f87001c8c215c5bd/out/open_engage_sdk-f87001c8c215c5bd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/client.rs (target/debug/build/open-engage-sdk/9a2aea8c08518976/out/client-9a2aea8c08518976)
+
+running 30 tests
+test alias_wire_shape_previous_first ... ok
+test batch_negotiates_v2_and_applies_shared_partial_fixture ... ok
+test batch_oversized_item_reported_mates_succeed ... ok
+test batch_requires_a_complete_receipt ... ok
+test consent_sequential_stop_on_first_error_with_partial ... ok
+test duplicate_409_surfaced_without_retry ... ok
+test consent_success_returns_all_records ... ok
+test flush_and_reset_are_noop_no_network ... ok
+test identify_sends_x_write_key_and_envelope ... ok
+test batch_whole_409_is_ambiguous_for_single_multi_and_empty_bodies ... ok
+test concurrent_calls_on_cloned_client ... ok
+test group_and_screen_and_page_envelopes ... ok
+test problem_400_no_retry_typed_fields ... ok
+test read_key_403_insufficient_scope_once ... ok
+test retry_budget_separates_ambiguous_deadline_from_unattempted_ttl ... ok
+test batch_non_202_receipt_like_json_never_confirms_and_recovers_on_202 ... ok
+test multi_field_schema_rejections_settle_once_for_v1_and_v2 ... ok
+test send_item_anonymous_with_options_and_batch_header_absent_on_single ... ok
+test single_202_quarantine_carries_typed_errors_and_409_duplicate_is_typed ... ok
+test single_empty_and_missing_2xx_are_never_positive_acks ... ok
+test v1_fallback_valid_only_when_both_v2_fields_absent_and_indexes_valid ... ok
+test v2_id_conflict_is_terminal_rejected_not_duplicate_or_success ... ok
+test batch_chunks_at_250_and_rebases_indexes ... ok
+test v2_invalid_fixtures_leave_every_row_ambiguous_and_never_retry ... ok
+test v2_contradictory_codes_errors_and_partial_v2_fields_are_invalid ... ok
+test batch_partial_second_chunk_ack_loss_preserves_ids_and_skips_rest ... ok
+test retry_after_429_honoured ... ok
+test generated_message_ids_distinct_per_call_and_stable_on_retry ... ok
+test single_call_options_preserve_id_timestamp_context_and_retry_envelope ... ok
+test retries_500_then_succeeds_three_attempts ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.11s
+
+     Running tests/outbox_pg.rs (target/debug/build/open-engage-sdk/8fdfae3fea18f5f3/out/outbox_pg-8fdfae3fea18f5f3)
+
+running 5 tests
+test business_transition_binding_rejects_mismatch_and_preserves_orders ... FAILED
+test concurrent_replay_and_conflicting_order_transitions_are_atomic ... FAILED
+test lease_claim_crash_reclaim_and_sent_completion ... FAILED
+test ambiguous_budget_id_conflict_terminal_and_unattempted_ttl ... FAILED
+test atomic_order_transition_freeze_and_rollback ... FAILED
+
+failures:
+
+---- business_transition_binding_rejects_mismatch_and_preserves_orders stdout ----
+
+thread 'business_transition_binding_rejects_mismatch_and_preserves_orders' (246239584) panicked at sdks/server-rust/tests/outbox_pg.rs:38:13:
+OPENENGAGE_TEST_DATABASE_URL is set but `psql` was not found; install psql or set OPENENGAGE_PSQL
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- concurrent_replay_and_conflicting_order_transitions_are_atomic stdout ----
+
+thread 'concurrent_replay_and_conflicting_order_transitions_are_atomic' (246239585) panicked at sdks/server-rust/tests/outbox_pg.rs:38:13:
+OPENENGAGE_TEST_DATABASE_URL is set but `psql` was not found; install psql or set OPENENGAGE_PSQL
+
+---- lease_claim_crash_reclaim_and_sent_completion stdout ----
+
+thread 'lease_claim_crash_reclaim_and_sent_completion' (246239586) panicked at sdks/server-rust/tests/outbox_pg.rs:38:13:
+OPENENGAGE_TEST_DATABASE_URL is set but `psql` was not found; install psql or set OPENENGAGE_PSQL
+
+---- ambiguous_budget_id_conflict_terminal_and_unattempted_ttl stdout ----
+
+thread 'ambiguous_budget_id_conflict_terminal_and_unattempted_ttl' (246239582) panicked at sdks/server-rust/tests/outbox_pg.rs:38:13:
+OPENENGAGE_TEST_DATABASE_URL is set but `psql` was not found; install psql or set OPENENGAGE_PSQL
+
+---- atomic_order_transition_freeze_and_rollback stdout ----
+
+thread 'atomic_order_transition_freeze_and_rollback' (246239583) panicked at sdks/server-rust/tests/outbox_pg.rs:38:13:
+OPENENGAGE_TEST_DATABASE_URL is set but `psql` was not found; install psql or set OPENENGAGE_PSQL
+
+
+failures:
+    ambiguous_budget_id_conflict_terminal_and_unattempted_ttl
+    atomic_order_transition_freeze_and_rollback
+    business_transition_binding_rejects_mismatch_and_preserves_orders
+    concurrent_replay_and_conflicting_order_transitions_are_atomic
+    lease_claim_crash_reclaim_and_sent_completion
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p open-engage-sdk --test outbox_pg`
