@@ -1,6 +1,6 @@
 # Implementation status and quality gates
 
-Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `69fa70c`,
+Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `8342023`,
 baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
@@ -9,19 +9,22 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 8 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-002` (block-format benchmark, Parquet+Zstd read as default evidence) |
-| In review | 0 | None in graph; `BASE-002` revised v2 and `EXP-001` (`6bafa08`) are in independent re-review prior to integration |
-| Pending | 72 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 11 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository) |
+| In review | 0 | None in graph; `BASE-002` revised v2 re-review pending; `DUR-001` needs-changes fixes in progress; `EXP-004` implementing |
+| Pending | 69 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | Gated tasks have unmet `depends_on` only |
 
 **Validated:** 80 tasks, no missing dependencies, no cycles, max depth 17. `CORE-004` completed
 and integrated (SQL drain at `c8278b9` + Low-note fixes at `b422bb9`) unblocks `STO-001`,
 `ING-001`, `DUR-001` and `SRCH-001`; `FMT-005` completed at `12bfca5`; `EXP-002` completed and
-integrated at `69fa70c`, unblocking `FMT-002`. In-flight work: `STO-001` and `DUR-001`
-implementation workers, `BASE-002` revised v2 in re-review, and `EXP-001` (`6bafa08`) in
-independent review. `EXP-003…EXP-008` remain open experiments (`FMT-002`, `DUR-002`,
-`SRCH-002`, `ANA-001`, `SEG-003`, `LIFE-004` gated accordingly).
+integrated at `69fa70c`, unblocking `FMT-002`; `EXP-001` completed and integrated at `ea360ea`
+(provisional DataFusion retained; Rust integration gate open, `ANA-001` gated on the gate);
+`EXP-007` completed and integrated at `8342023`, unblocking `DUR-002`; `STO-001` completed and
+integrated at `c3c4a1c`, unblocking `ING-001`. In-flight work: `DUR-001` needs-changes fixes,
+`BASE-002` revised v2 in re-review, and `EXP-004` implementing. `EXP-003`, `EXP-005`,
+`EXP-006` and `EXP-008` remain open experiments (`SRCH-002`, `SEG-003`, `LIFE-004` gated
+accordingly).
 
 ## Completed tasks and evidence
 
@@ -82,6 +85,33 @@ independent review. `EXP-003…EXP-008` remain open experiments (`FMT-002`, `DUR
   required/0 required failures after exclusion). Integrated at `69fa70c`; independent re-review
   approved `c189b9b` with two Low documentation/regeneration notes recorded in evidence.
   `FMT-002` is now unblocked; no Parquet Rust implementation exists yet.
+- **EXP-001** — Analytics engine bake-off. Evidence:
+  [`evidence/EXP-001.md`](evidence/EXP-001.md); artifacts
+  [`benchmarks/results/EXP-001/20261231T162427Z/`](../../benchmarks/results/EXP-001/20261231T162427Z/README.md).
+  Python-binding harness on a deterministic 1M-event Parquet fixture; parity PASS for 6 queries
+  across DataFusion 56.0.0 / DuckDB 1.5.2 / pyarrow. Latency is provisional (methodology §4
+  run-to-run variance); provisional DataFusion retained in ADR-008 with a bounded Rust
+  integration gate still open (binary build, PG `TableProvider`, memory limits, cancellation,
+  hybrid joins, concurrency, license audit). Integrated at `ea360ea`; independent review
+  approved with findings addressed in `6922ae1`. `ANA-001` remains gated on the Rust gate.
+- **EXP-007** — Durable checkpoint commit-order concurrency and fault prototype. Evidence:
+  [`evidence/EXP-007.md`](evidence/EXP-007.md); artifacts
+  [`benchmarks/results/EXP-007/20261231T165716Z/`](../../benchmarks/results/EXP-007/20261231T165716Z/README.md).
+  115 scenario runs on disposable PostgreSQL 18.7: bare sequence/xid cursors skipped committed
+  work in every run, while row-state claims and snapshot-horizon watermark protocols showed
+  0 skipped committed / 0 duplicate effects across 50 runs each with 20 stale/conflict
+  rejections each. ADR-007 hybrid recommendation confirmed; wraparound/failover and
+  latency/throughput measurements remain untested and disclosed. Integrated at `8342023`;
+  independent review approved. `DUR-002` is now unblocked.
+- **STO-001** — Event log repository and transactional append API. Evidence:
+  [`evidence/STO-001.md`](evidence/STO-001.md). `EventLogRepo::append_chunk` writes dedupe,
+  `events.events`, journey signal/connector delivery/job fan-out and segment dirty/epoch
+  markers in one caller-owned transaction/savepoint, with deterministic ordering, per-event
+  accepted/duplicate/rejected dispositions, winner `event_id` on duplicates, typed sanitized
+  errors with explicit retryability, and bounded chunks (250 rows / 512,000-byte estimate).
+  No new migration (spec `events.event_log` documented as alias of `events.events`); legacy
+  ingestion untouched. Verified with 10 PG18 integration tests + 1 unit test. Integrated at
+  `c3c4a1c`; independent review approved with follow-up `46345b8`. `ING-001` is now unblocked.
 
 ## Quality gate results
 
@@ -91,10 +121,10 @@ independent review. `EXP-003…EXP-008` remain open experiments (`FMT-002`, `DUR
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004` and `EXP-002` complete; `STO-001`/`DUR-001` implementing; `BASE-002` and `EXP-001` in review |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007` and `STO-001` complete; `DUR-001` needs-changes fixes; `BASE-002` re-review; `EXP-004` implementing |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
-| Experiments EXP-001…008 | **NOT EXECUTED** | Headless/disposable PostgreSQL 18 runs required; defaults stay provisional |
+| Experiments EXP-001…008 | **PARTIAL** | EXP-001 (Python harness, Rust gate open), EXP-002 and EXP-007 measured; EXP-003…EXP-006 and EXP-008 pending; gated defaults stay provisional |
 | Legacy removal | **NOT STARTED** | Gated by parity/migration tasks |
 
 ## Genuine gaps and blockers (not waived)
@@ -103,8 +133,9 @@ independent review. `EXP-003…EXP-008` remain open experiments (`FMT-002`, `DUR
    within ±30% and marked 8 unreproduced (absent historical "before" code state, two read
    p95 outliers, two reporting numbers with no committed harness); OQ-03 SLOs stay
    provisional until `PERF-001`. Pre-existing `cargo fmt --check` drift remains unfixed.
-2. **Experiment-gated choices:** OQ-04…OQ-08 and EXP-001…EXP-008 remain open/provisional
-   (DataFusion vs DuckDB, Parquet parameters, column chunks, Tantivy sizing, bitmaps).
+2. **Experiment-gated choices:** OQ-04…OQ-08 remain open/provisional (DataFusion Rust
+   integration gate, Parquet parameters pending EXP-004, column chunks, Tantivy sizing,
+   bitmaps); EXP-003…EXP-006 and EXP-008 are pending.
 3. **Open/deferred product/ops decisions:** OQ-10, OQ-12…OQ-20 are tracked in
    [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md); none is silently waived.
 4. **Migration/parity:** existing dashboard/product paths are still on legacy architecture
@@ -114,9 +145,9 @@ independent review. `EXP-003…EXP-008` remain open experiments (`FMT-002`, `DUR
 
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
-   `STO-001`, `ING-001`, `DUR-001` and `SRCH-001` are now unblocked.
-3. Integrate reviewed `BASE-002` and `EXP-001` work, continue `STO-001`/`DUR-001`, dispatch
-   `FMT-002` and `SRCH-001`, and update evidence files and this status after each completed task.
+   `ING-001`, `DUR-001`, `DUR-002`, `FMT-002` and `SRCH-001` are now unblocked.
+3. Integrate reviewed `BASE-002` work, finish `DUR-001` fixes and `EXP-004`, dispatch `FMT-002`
+   and `ING-001`, and update evidence files and this status after each completed task.
 
 ## Stop condition
 
