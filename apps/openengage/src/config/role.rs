@@ -94,48 +94,53 @@ impl Role {
         matches!(self, Self::AllInOne | Self::Analytics)
     }
 
-    /// Resolve the role from CLI arguments (without argv[0]) and an optional
-    /// environment value. `--role X` / `--role=X` overrides `OPENENGAGE_ROLE`;
-    /// unrelated arguments are left for the framework CLI. A malformed CLI
-    /// role fails even when a valid environment value is present; a valid CLI
-    /// role wins over an invalid environment value.
-    pub fn from_env_and_args<I, S>(args: I, env: Option<&str>) -> Result<Self, RoleError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let args = args.into_iter().map(|arg| OsString::from(arg.as_ref()));
-        let env = env.map(OsString::from);
-        Self::from_os_args(args, env.as_deref())
-    }
-
-    /// OsString variant used by the entry point so non-UTF-8 input fails
-    /// loudly instead of panicking or silently falling back to the default.
-    pub fn from_os_args<I, S>(args: I, env: Option<&OsStr>) -> Result<Self, RoleError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let mut args = args.into_iter();
+    /// Split leading global `--role` options from argv (excluding argv[0]).
+    ///
+    /// Only options before the first positional argument (or `--`) are process
+    /// role flags. Anything after a subcommand is left intact for that command,
+    /// so `user create --role owner` and `user set-role --role admin` keep
+    /// their existing meaning.
+    pub fn split_cli_role(
+        args: &[OsString],
+    ) -> Result<(Option<Self>, Vec<OsString>, bool), RoleError> {
+        let mut kept = Vec::with_capacity(args.len());
         let mut cli_role = None;
-        while let Some(arg) = args.next() {
-            let arg = arg.as_ref();
+        let mut stripped = false;
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
             if arg == OsStr::new("--") {
+                kept.extend_from_slice(&args[index..]);
                 break;
             }
             if arg == OsStr::new("--role") {
-                let value = args.next().ok_or(RoleError::MissingValue)?;
-                cli_role = Some(Self::parse_os(value.as_ref())?);
-            } else if arg.as_encoded_bytes().starts_with(b"--role=") {
+                let value = args.get(index + 1).ok_or(RoleError::MissingValue)?;
+                cli_role = Some(Self::parse_os(value)?);
+                stripped = true;
+                index += 2;
+                continue;
+            }
+            if arg.as_encoded_bytes().starts_with(b"--role=") {
                 let text = arg
                     .to_str()
                     .ok_or(RoleError::InvalidUtf8("role argument"))?;
                 cli_role = Some(Self::parse(&text["--role=".len()..])?);
+                stripped = true;
+                index += 1;
+                continue;
             }
+            if !arg.as_encoded_bytes().starts_with(b"-") {
+                kept.extend_from_slice(&args[index..]);
+                break;
+            }
+            kept.push(arg.clone());
+            index += 1;
         }
-        if let Some(role) = cli_role {
-            return Ok(role);
-        }
+        Ok((cli_role, kept, stripped))
+    }
+
+    /// Resolve the role from an optional environment value.
+    pub fn from_env(env: Option<&OsStr>) -> Result<Self, RoleError> {
         match env {
             Some(value) => {
                 let value = value
@@ -152,23 +157,58 @@ impl Role {
         }
     }
 
-    fn parse_os(value: &OsStr) -> Result<Self, RoleError> {
-        let value = value
-            .to_str()
-            .ok_or(RoleError::InvalidUtf8("role argument"))?;
-        Self::parse(value)
-    }
-
-    /// Read the process environment plus `.env`, matching the framework's
-    /// environment precedence. Non-UTF-8 `OPENENGAGE_ROLE` is rejected.
-    pub fn from_process() -> Result<Self, RoleError> {
+    /// Resolve the role from the process environment plus `.env`, matching the
+    /// framework's environment precedence. Non-UTF-8 `OPENENGAGE_ROLE` is rejected.
+    pub fn from_process_env() -> Result<Self, RoleError> {
         let env = match std::env::var_os("OPENENGAGE_ROLE") {
             Some(value) => Some(value),
             None => laravel::config::Env::from_process()
                 .get::<String>("OPENENGAGE_ROLE")
                 .map(OsString::from),
         };
-        Self::from_os_args(std::env::args_os().skip(1), env.as_deref())
+        Self::from_env(env.as_deref())
+    }
+
+    /// Resolve the role from CLI arguments (without argv[0]) and an optional
+    /// environment value. Leading `--role X` / `--role=X` overrides
+    /// `OPENENGAGE_ROLE`; unrelated or subcommand arguments are left for the
+    /// framework CLI. A malformed CLI role fails even when a valid environment
+    /// value is present; a valid CLI role wins over an invalid environment.
+    pub fn from_env_and_args<I, S>(args: I, env: Option<&str>) -> Result<Self, RoleError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let args: Vec<OsString> = args
+            .into_iter()
+            .map(|arg| OsString::from(arg.as_ref()))
+            .collect();
+        Self::from_os_args(args, env.map(OsString::from).as_deref())
+    }
+
+    /// OsString variant used by tests and callers so non-UTF-8 input fails
+    /// loudly instead of panicking or silently falling back to the default.
+    pub fn from_os_args<I, S>(args: I, env: Option<&OsStr>) -> Result<Self, RoleError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let args: Vec<OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_os_string())
+            .collect();
+        let (cli_role, _, _) = Self::split_cli_role(&args)?;
+        if let Some(role) = cli_role {
+            return Ok(role);
+        }
+        Self::from_env(env)
+    }
+
+    fn parse_os(value: &OsStr) -> Result<Self, RoleError> {
+        let value = value
+            .to_str()
+            .ok_or(RoleError::InvalidUtf8("role argument"))?;
+        Self::parse(value)
     }
 }
 

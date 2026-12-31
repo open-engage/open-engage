@@ -62,6 +62,102 @@ fn cli_role_flag_overrides_env_and_supports_both_forms() {
     );
 }
 
+#[test]
+fn subcommand_role_flags_are_not_treated_as_process_role() {
+    use std::ffi::OsString;
+
+    let argv: Vec<OsString> = ["user", "create", "--role", "owner"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let (role, kept, stripped) = Role::split_cli_role(&argv).unwrap();
+    assert!(role.is_none());
+    assert!(!stripped);
+    assert_eq!(kept, argv);
+
+    let set_role: Vec<OsString> = ["user", "set-role", "--role", "admin"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let (role, kept, stripped) = Role::split_cli_role(&set_role).unwrap();
+    assert!(role.is_none());
+    assert!(!stripped);
+    assert_eq!(kept, set_role);
+
+    assert_eq!(
+        Role::from_env_and_args(["user", "create", "--role", "owner"], None).unwrap(),
+        Role::AllInOne
+    );
+    assert_eq!(
+        Role::from_env_and_args(["user", "set-role", "--role", "admin"], Some("worker")).unwrap(),
+        Role::Worker
+    );
+    assert_eq!(
+        Role::from_env_and_args(["user", "create", "--role", "worker"], Some("compaction"))
+            .unwrap(),
+        Role::Compaction
+    );
+}
+
+#[test]
+fn leading_process_role_is_stripped_before_subcommand_arguments() {
+    use std::ffi::OsString;
+
+    let argv: Vec<OsString> = ["--role", "compaction", "user", "create", "--role", "owner"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let (role, kept, stripped) = Role::split_cli_role(&argv).unwrap();
+    assert_eq!(role, Some(Role::Compaction));
+    assert!(stripped);
+    assert_eq!(
+        kept,
+        ["user", "create", "--role", "owner"]
+            .into_iter()
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn binary_preserves_user_cli_role_flag() {
+    let dir = std::env::temp_dir().join(format!("openengage-role-cli-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    for args in [
+        vec![
+            "user",
+            "create",
+            "--email",
+            "owner@example.com",
+            "--role",
+            "owner",
+            "--password-stdin",
+        ],
+        vec![
+            "user",
+            "set-role",
+            "--user-id",
+            "00000000-0000-0000-0000-000000000000",
+            "--role",
+            "admin",
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_openengage"))
+            .args(&args)
+            .env_remove("OPENENGAGE_ROLE")
+            .env_remove("OPENENGAGE_DATABASE_URL")
+            .env_remove("DATABASE_URL")
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run openengage binary");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_ne!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(!stderr.contains("unknown role"), "{args:?}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn non_utf8_role_input_is_rejected_loudly() {

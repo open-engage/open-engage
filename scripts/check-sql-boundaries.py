@@ -16,6 +16,12 @@ import re
 import sys
 
 SQL_NAMES = (
+    "query_file_scalar_unchecked",
+    "query_file_as_unchecked",
+    "query_file_unchecked",
+    "query_scalar_unchecked",
+    "query_as_unchecked",
+    "query_unchecked",
     "query_file_scalar",
     "query_file_as",
     "query_file",
@@ -35,6 +41,11 @@ SQLX_GLOB = re.compile(r"\bsqlx\s*::\s*\*")
 CRATE_ALIAS_PATTERNS = (
     re.compile(r"\buse\s+sqlx\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"),
     re.compile(r"\buse\s+sqlx\s*::\s*\{\s*self\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*\}\s*;"),
+    re.compile(r"\bextern\s+crate\s+sqlx\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"),
+)
+EXTERN_CRATE_STMT = re.compile(r"\bextern\s+crate\s+[^;]+;")
+IMPORT_NAME_PATTERN = re.compile(
+    rf"\b({SQL_NAMES_ALT})\b(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?"
 )
 CFG_CALL = re.compile(r"#\s*\[\s*cfg\s*\(")
 
@@ -414,28 +425,50 @@ def blank_ranges(text: str, ranges: list[tuple[int, int]]) -> str:
     return "".join(out)
 
 
-def _is_sql_import(stmt: str) -> bool:
-    if not SQLX_PATH.search(stmt):
-        return False
-    return bool(SQL_IMPORT_NAME.search(stmt) or SQLX_GLOB.search(stmt))
+def _imports_sqlx(stmt: str, aliases: set[str]) -> bool:
+    if SQLX_PATH.search(stmt):
+        return True
+    return any(re.search(rf"\b{re.escape(alias)}\s*::", stmt) for alias in aliases)
 
 
 def count_sql_sites(prod: str) -> int:
     hits = 0
     aliases: set[str] = set()
     covered: list[tuple[int, int]] = []
-    for match in USE_STMT.finditer(prod):
-        stmt = match.group(0)
+    use_matches = list(USE_STMT.finditer(prod))
+    for match in use_matches:
         for pattern in CRATE_ALIAS_PATTERNS:
-            aliases.update(pattern.findall(stmt))
-        if _is_sql_import(stmt):
-            hits += 1
+            aliases.update(pattern.findall(match.group(0)))
+    alias_statements = list(EXTERN_CRATE_STMT.finditer(prod))
+    for match in alias_statements:
+        for pattern in CRATE_ALIAS_PATTERNS:
+            aliases.update(pattern.findall(match.group(0)))
+        if "sqlx" in match.group(0):
             covered.append((match.start(), match.end()))
+
+    imported_locals: set[str] = set()
+    for match in use_matches:
+        stmt = match.group(0)
+        if not _imports_sqlx(stmt, aliases):
+            continue
+        covered.append((match.start(), match.end()))
+        if SQLX_GLOB.search(stmt) or re.search(r"\bprelude\b", stmt):
+            # A wildcard/prelude import exposes SQL traits such as Executor
+            # without naming call sites; keep it as one conservative site.
+            hits += 1
+            continue
+        for name_match in IMPORT_NAME_PATTERN.finditer(stmt):
+            local = name_match.group(2) or name_match.group(1)
+            imported_locals.add(local)
+
     remaining = blank_ranges(prod, covered)
     hits += len(DIRECT_SQLX.findall(remaining))
     for alias in sorted(aliases):
         alias_path = re.compile(rf"\b{re.escape(alias)}\s*::\s*(?:{SQL_NAMES_ALT})\b")
         hits += len(alias_path.findall(remaining))
+    for local in sorted(imported_locals):
+        local_ref = re.compile(rf"(?<![:\w.]){re.escape(local)}\b")
+        hits += len(local_ref.findall(remaining))
     return hits
 
 

@@ -18,8 +18,8 @@
    - **Gap:** production SQL is not fully confined today. The checker pins **73 legacy production SQL sites across 26 files** outside `crates/storage`/`crates/migrators` in `scripts/legacy-sql-allowlist.txt` per ADR-022 (`apps/openengage`: 10 files/15 sites; `crates/engine`: 16 files/58 sites; 0 unallowlisted). New or grown SQL fails; moving these sites is incremental `LEG-*`/`STO-*` work, not done here.
 3. **Role-selectable entry point design (api/worker/compaction/analytics) documented and stubbed behind flags — met for stub scope.**
    - `apps/openengage/src/config/role.rs` defines `Role::{AllInOne, ServeApi, Worker, Compaction, Analytics}` with `DEFAULT = AllInOne`, capability methods (`runs_api`, `runs_workers`, `runs_compaction`, `runs_analytics`), and `as_str`.
-   - Selection: `--role <name>` / `--role=<name>` (CLI wins, including over invalid env) or `OPENENGAGE_ROLE` from process env or `.env` (matching framework precedence). Unknown/missing/non-UTF-8 values print an error listing valid roles and exit status 2.
-   - The framework console rereads process argv, so `main` strips role args and re-executes the binary with `OPENENGAGE_ROLE` set; unrelated args/help/framework commands work (`--role worker --help` and `--role=worker --help` exit 0).
+   - Selection: leading global `--role <name>` / `--role=<name>` (before the first positional argument/subcommand; CLI wins, including over invalid env) or `OPENENGAGE_ROLE` from process env or `.env` (matching framework precedence). Unknown/missing/non-UTF-8 values print an error listing valid roles and exit status 2. Subcommand flags such as `user create --role owner` and `user set-role --role admin` are preserved untouched.
+   - The framework console rereads process argv, so `main` strips leading role args and re-executes the binary with `OPENENGAGE_ROLE` set; unrelated args/help/framework commands work (`--role worker --help` and `--role=worker --help` exit 0).
    - `app::configure_for_role(role)` gates app routes and app middleware to API roles and worker/compaction ticks to their roles; `app::configure()` delegates to `AllInOne` with the original builder order. Non-API roles omit app routes/middleware/out-of-role ticks.
    - **Limitations:** flag/stub only, not process isolation. Non-API roles still use the framework's default HTTP listener when launched with no explicit command; per-role pool/queue/memory budgets, separate command/process handling, and role-aware readiness belong to RES-001. Readiness still requires recent worker beats, so a `serve-api`-only process reports not-ready until RES-001. `analytics` is a reserved capability with no analytics tick yet.
 
@@ -35,9 +35,9 @@
 - `apps/openengage/src/main.rs` — role resolution, argv role stripping + re-exec, exit code 2 on usage errors.
 - `apps/openengage/src/lib.rs` — export `configure_for_role`.
 - `apps/openengage/src/http/handlers/analytics.rs` — handler uses `ProjectionStore`.
-- `apps/openengage/tests/role_flags.rs` — role parsing, precedence, capabilities, routing, binary flag/`.env`/non-UTF-8 tests.
+- `apps/openengage/tests/role_flags.rs` — role parsing, precedence, capabilities, routing, subcommand `--role` preservation, binary flag/`.env`/non-UTF-8 tests.
 - `scripts/check-sql-boundaries.py` — code/literal-aware SQL boundary checker.
-- `scripts/test_sql_boundaries.py` — 19 checker self-tests.
+- `scripts/test_sql_boundaries.py` — 21 checker self-tests (including unchecked macros, per-call-site import counting, `extern crate` alias).
 - `scripts/legacy-sql-allowlist.txt` — exact per-file legacy SQL counts (26 files, 73 sites).
 - `scripts/check-dependencies.sh` — forbidden edges + SQL checker/self-tests.
 - `docs/engineering/DEPENDENCY_DIRECTION.md` — current crate edges, SQL status, trait seams, role stub/limitations.
@@ -47,33 +47,39 @@
 ## TDD evidence
 
 - **Storage traits RED → GREEN:** `cargo test -p open-engage-storage --test storage_traits` and `cargo test -p open-engage-engine --test storage_traits` failed before implementation with unresolved `EventStore`/`EventReader`/`ProjectionStore`/adapter symbols; after implementation storage tests passed 6/6 and engine delegation test passed 1/1 on disposable PG18 (`OPENENGAGE_PG18_CONTAINER=oe-pg18-core004 OPENENGAGE_PG18_PORT=55436`).
-- **SQL boundary RED → GREEN:** initial self-tests failed before the checker existed (missing script); review-hardening self-tests failed 6 cases on old checker (whitespace/word-boundary detection, imported/aliased/grouped/prelude SQL, cfg(test) in comments/strings hiding production SQL, cfg(all(test,...)) exclusion, field-attribute safety, string-literal false positives). After rewrite, `python3 scripts/test_sql_boundaries.py` passed 19/19 and repo check reports 73 allowlisted sites/26 files, 0 unallowlisted.
-- **Role stub RED → GREEN:** initial `cargo test -p openengage --test role_flags` failed unresolved `app::config::role`, `Role`, `configure_for_role`; review-hardening RED failed compile with missing `Role::from_os_args` for non-UTF-8 tests. After implementation (including argv-strip re-exec and `.env`/non-UTF-8 handling), role tests passed 11/11.
+- **SQL boundary RED → GREEN:** initial self-tests failed before the checker existed (missing script); review-hardening self-tests failed 6 cases on old checker (whitespace/word-boundary detection, imported/aliased/grouped/prelude SQL, cfg(test) in comments/strings hiding production SQL, cfg(all(test,...)) exclusion, field-attribute safety, string-literal false positives). A second review found unchecked macros, per-import counting, and `extern crate sqlx as` alias bypasses; new self-tests failed against the old checker, then after the fix `python3 scripts/test_sql_boundaries.py` passed 21/21 and the repo check reports 73 allowlisted sites/26 files, 0 unallowlisted.
+- **Role stub RED → GREEN:** initial `cargo test -p openengage --test role_flags` failed unresolved `app::config::role`, `Role`, `configure_for_role`; review-hardening RED failed compile with missing `Role::from_os_args` for non-UTF-8 tests. A second review found the greedy `--role` parser stripped `user create --role owner`; the new scoping/CLI regression tests failed against the old parser and pass after the fix. Role tests: 14/14.
 
 ## Review record
 
-Independent read-only review (general subagent) findings and fixes:
+Independent read-only reviews (general subagents) found and drove these fixes:
 
-1. **High — `--role` flag unusable with framework argv parser; `.env` role ignored.** Fixed by stripping role args and re-executing the binary with `OPENENGAGE_ROLE`, CLI-first precedence over invalid env, and using framework `Env::from_process()` for `.env` fallback. Regression tests added for valid `--role`/`--help`, CLI-overrides-invalid-env, `.env` role, non-UTF-8 env/arg.
-2. **High/Medium — non-API roles still registered middleware and used default HTTP listener.** Middleware moved inside the API-role branch; docs/task/evidence now state the framework default listener limitation until RES-001 (no process-isolation claim).
-3. **Medium — SQL checker bypasses (`use sqlx::query`/aliases/grouped/prelude, whitespace, identifier prefixes).** Checker now masks non-code, detects imports/aliases/grouped SQL imports/prelude/crate aliases with word boundaries and whitespace tolerance; self-tests added. Legacy baseline unchanged at 73/26.
-4. **Medium — `strip_cfg_test_items` raw-text/comment/string/byte-string hazards and `cfg(all(test,...))`.** Checker now masks comments and string/char/byte/C/raw literals single-pass, strips only test-only cfg items including `all(test, ...)` (not `not(test)`/`any(...)`), and does not hide production after non-item field attributes; self-tests added and passing.
-5. **Low — non-UTF-8 role input silent fallback/panic.** Uses `args_os`/`var_os`/`OsString` and returns `RoleError::InvalidUtf8`; tests added.
+1. **Initial implementation review (before `dc6c49f`):**
+   - High — role flag unusable with framework argv parser / `.env` role ignored: fixed with leading role-arg re-exec, CLI-first precedence, framework `Env::from_process()` fallback, non-UTF-8-safe parsing; regression tests added.
+   - High/Medium — non-API roles still registered middleware and used default HTTP listener: middleware moved inside the API branch; framework default-listener limitation documented for RES-001.
+   - Medium — SQL checker missed imports/aliases/grouped/prelude, whitespace, identifier prefixes: code-masking checker with word boundaries/import detection added.
+   - Medium — `strip_cfg_test_items` comment/string/byte hazards and `cfg(all(test,...))`: single-pass masking and strict test-only cfg stripping added; `not(test)`/field attributes stay scanned.
+2. **Post-commit review of `dc6c49f` (follow-up fixes):**
+   - **High — `--role` collided with `user create --role owner` / `user set-role --role admin`.** Fixed: `Role::split_cli_role` only treats leading options before the first positional argument or `--` as process-role flags; main relaunch uses the same split; subcommand `--role` is preserved. Regression tests cover both split helpers and binary execution of `user create`/`user set-role` (new count: 14 role tests).
+   - **Medium — SQL checker bypasses (unchecked sqlx macros, per-import counting, `extern crate sqlx as` alias).** Fixed: added all six `*_unchecked!` macro names, per-call/reference counting for imported/aliased SQL names, and `extern crate` alias detection. Self-tests added (`2` new tests, total 21); legacy baseline unchanged at 73 sites/26 files because existing legacy files use direct `sqlx::` paths.
+   - **Low — role-gating tests only verified route registration.** Partially addressed: capability matrix and route registration are tested, plus binary/CLI role tests; middleware omission and actual tick-registration branches are still verified by code inspection rather than a direct test assertion (framework `Application` does not expose middleware/tick lists publicly). This remains a test-coverage limitation, not a behavior claim.
 
 ## Verification commands/results (final state)
 
-- `python3 scripts/test_sql_boundaries.py` — **OK (19 tests)**.
-- `./scripts/check-dependencies.sh` — **dependency checks ok: 10 workspace packages, 44 reviewed duplicate versions**; **sql boundary check ok: 73 allowlisted legacy production SQL site(s) across 26 file(s); 0 unallowlisted**; self-tests **OK (19 tests)**.
+- `python3 scripts/test_sql_boundaries.py` — **OK (21 tests)**.
+- `./scripts/check-dependencies.sh` — **dependency checks ok: 10 workspace packages, 44 reviewed duplicate versions**; **sql boundary check ok: 73 allowlisted legacy production SQL site(s) across 26 file(s); 0 unallowlisted**; self-tests **OK (21 tests)**.
 - `cargo test -p open-engage-storage --test storage_traits` — **6 passed, 0 failed**.
-- `cargo test -p openengage --test role_flags` — **11 passed, 0 failed**.
-- `cargo check -p open-engage-storage -p open-engage-engine -p openengage` — **pass**.
-- `cargo clippy -p open-engage-storage -p open-engage-engine -p openengage --all-targets -- -D warnings` — **pass**.
-- Scoped `rustfmt --edition {2021,2024} --config skip_children=true --check` on all changed Rust files — **pass**. (`cargo fmt --all -- --check` still reports pre-existing drift only in unrelated baseline `crates/storage/src/{channels,channels_tests,dashboard,delivery/connectors,identity,ingestion,security/erasure,security/vault,workflows}.rs`; not reformatted.)
-- Earlier in this worktree with disposable PostgreSQL 18 (`oe-pg18-core004`, port `55436`): `cargo test --workspace` — **607 passed, 0 failed, 2 ignored across 71 binaries** (includes `crates/engine/tests/storage_traits.rs`), and workspace `cargo check`/`cargo clippy --workspace --all-targets -- -D warnings` passed. Final re-run of the DB-backed engine test was blocked by the local OrbStack Docker socket returning `EOF`; direct run without `OPENENGAGE_TEST_DATABASE_URL` fails with `MissingUrl` (not bypassed). Storage adapter code was unchanged after the passing PG18 run.
+- `cargo test -p openengage --test role_flags` — **14 passed, 0 failed** (rerun after scoping fix).
+- `cargo clippy -p open-engage-storage -p open-engage-engine -p openengage --all-targets -- -D warnings` — **pass** (rerun after scoping fix; includes the rerun `cargo test -p open-engage-storage` build in the same target).
+- Scoped `rustfmt --edition 2021 --config skip_children=true` on changed files (`apps/openengage/src/config/role.rs`, `src/main.rs`, `tests/role_flags.rs`) — **pass**. Pre-existing unrelated `crates/storage/src/*` fmt drift untouched.
+- `OPENENGAGE_PG18_CONTAINER=oe-pg18-core004 OPENENGAGE_PG18_PORT=55436 cargo test -p open-engage-engine --test storage_traits` with disposable PostgreSQL 18 — **1 passed, 0 failed** (rerun after post-review fixes).
+- Earlier in this worktree with disposable PostgreSQL 18 (`oe-pg18-core004`, port `55436`): `cargo test --workspace` — **607 passed, 0 failed, 2 ignored across 71 binaries**, and workspace `cargo check`/`cargo clippy --workspace --all-targets -- -D warnings` passed. Storage adapter code is unchanged since that run; post-review changes touched only role parsing/relaunch, SQL checker/self-tests, and docs.
 
 ## Risks / remaining work
 
 - Criterion 2 is not fully met: 73 legacy SQL sites across 26 files remain allowlisted; remove incrementally under ADR-022 `LEG-*`/`STO-*`, updating exact counts per file.
 - Role stub does not isolate processes/listeners; non-API roles still start framework default HTTP listener and shared migrations/schema/CLI commands; readiness is worker-centric. RES-001 owns these plus per-role budgets and process binaries.
+- Process role selection must be leading (before subcommand); placing `--role` after a subcommand intentionally belongs to that subcommand.
+- Middleware omission and tick-registration branches for roles are verified by inspection; tests assert capability matrix and route registration, not the framework's private middleware/tick lists.
 - Role `.env` resolution reads `.env` from process cwd at startup (same as framework); non-UTF-8 `.env` cannot be parsed and falls through to framework env validation, while non-UTF-8 process `OPENENGAGE_ROLE`/argv is rejected loudly.
-- DB-backed verification requires a working Docker/OrbStack daemon; final environment could not reach it.
+- DB-backed verification requires a working Docker/OrbStack daemon; the earlier `EOF` failure was recovered and the engine storage-trait test rerun passed.

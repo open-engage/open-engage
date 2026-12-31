@@ -62,12 +62,18 @@ class SqlBoundaryTests(unittest.TestCase):
             'sqlx::raw_sql!("SELECT 1")',
             'sqlx::Executor::execute',
             'sqlx::QueryBuilder::new("SELECT 1")',
+            'sqlx::query_unchecked!("SELECT 1")',
+            'sqlx::query_as_unchecked!("SELECT 1")',
+            'sqlx::query_scalar_unchecked!("SELECT 1")',
+            'sqlx::query_file_unchecked!("q.sql")',
+            'sqlx::query_file_as_unchecked!("q.sql")',
+            'sqlx::query_file_scalar_unchecked!("q.sql")',
         ]
         body = "\n".join(f"pub fn f{i}() {{ let _ = {site}; }}" for i, site in enumerate(sites))
         write(self.root, "crates/engine/src/sql_sites.rs", body + "\n")
         result = run_checker(self.root)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("12 site(s)", result.stderr)
+        self.assertIn("18 site(s)", result.stderr)
 
     def test_allowed_crates_are_exempt(self):
         write(self.root, "crates/storage/src/lib.rs", 'pub fn q() { sqlx::query("SELECT 1"); }\n')
@@ -135,13 +141,13 @@ use sqlx::query as _;
     def test_imported_and_aliased_sql_constructs_are_detected(self):
         cases = {
             "import_plain.rs": 'use sqlx::query;\npub fn q() { let _ = query("SELECT 1"); }\n',
-            "import_alias.rs": 'use sqlx::query as q;\npub fn q() { let _ = q("SELECT 1"); }\n',
+            "import_alias.rs": 'use sqlx::query as q;\npub fn load() { let _ = q("SELECT 1"); }\n',
             "import_grouped.rs": (
                 'use sqlx::{postgres::PgPool, query_as as qa};\n'
                 'pub fn q() { let _ = qa("SELECT 1"); }\n'
             ),
             "import_prelude.rs": "use sqlx::prelude::*;\npub fn q() {}\n",
-            "import_ws.rs": "use sqlx :: { query };\npub fn q() {}\n",
+            "import_ws.rs": 'use sqlx :: { query };\npub fn load() { let _ = query("SELECT 1"); }\n',
         }
         for name, source in cases.items():
             write(self.root, f"apps/demo/src/{name}", source)
@@ -149,6 +155,37 @@ use sqlx::query as _;
         self.assertNotEqual(result.returncode, 0)
         for name in cases:
             self.assertIn(f"apps/demo/src/{name} (1 site(s))", result.stderr)
+
+    def test_imported_and_aliased_calls_are_counted_per_call_site(self):
+        write(
+            self.root,
+            "apps/demo/src/import_growth.rs",
+            'use sqlx::query;\n'
+            'pub fn one() { let _ = query("SELECT 1"); }\n'
+            'pub fn two() { let _ = query("SELECT 2"); }\n',
+        )
+        result = run_checker(self.root)
+        self.assertIn("apps/demo/src/import_growth.rs (2 site(s))", result.stderr)
+
+        write(
+            self.root,
+            "scripts/legacy-sql-allowlist.txt",
+            "apps/demo/src/import_growth.rs 1\n",
+        )
+        pinned = run_checker(self.root)
+        self.assertNotEqual(pinned.returncode, 0)
+        self.assertIn("grew", pinned.stderr)
+
+    def test_extern_crate_alias_sql_is_detected(self):
+        write(
+            self.root,
+            "apps/demo/src/extern_alias.rs",
+            'extern crate sqlx as db;\n'
+            'pub fn load() { let _ = db::query("SELECT 1"); let _ = db::query_unchecked!("SELECT 2"); }\n',
+        )
+        result = run_checker(self.root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("apps/demo/src/extern_alias.rs (2 site(s))", result.stderr)
 
     def test_non_sql_sqlx_imports_are_clean(self):
         write(

@@ -41,9 +41,10 @@ Production SQL belongs in `crates/storage` (repositories, traits) or
 `crates/migrators` (DDL only). `scripts/check-sql-boundaries.py` scans production
 Rust sources under `crates/*/src`, `apps/*/src`, and `sdks/*/src` for
 `sqlx::query*`, `sqlx::raw_sql`, `sqlx::Executor`, and `sqlx::QueryBuilder`
-(whitespace-tolerant, word-bounded) plus SQL imports/aliases (`use sqlx::query`,
-grouped imports, `sqlx::prelude::*`, `use sqlx as ...`) after masking comments
-and string/char/byte/C/raw literals. It removes inline `#[cfg(test)]` items
+(whitespace-tolerant, word-bounded, including `*_unchecked!` macros) plus SQL
+imports/aliases (`use sqlx::query`, grouped imports, `sqlx::prelude::*`,
+`use sqlx as ...`, `extern crate sqlx as ...`) counted per call/reference site
+after masking comments and string/char/byte/C/raw literals. It removes inline `#[cfg(test)]` items
 (including `#[cfg(all(test, ...))]`) and excludes `tests/`/`examples/`
 directories, `tests.rs`, `*_tests.rs`, and the test-only `crates/testkit` crate;
 `#[cfg(not(test))]` production code stays scanned. Type imports (`sqlx::PgPool`,
@@ -88,14 +89,17 @@ dual-write migration (`STO-004`, `ANA-*`).
 ## Role-selectable entry point (stub)
 
 `apps/openengage/src/config/role.rs` defines `Role` with `AllInOne` (default),
-`ServeApi`, `Worker`, `Compaction`, and `Analytics`. Selection comes from
-`--role <name>` / `--role=<name>` (CLI wins over an invalid environment value)
-or `OPENENGAGE_ROLE` from the process environment or `.env` (matching framework
+`ServeApi`, `Worker`, `Compaction`, and `Analytics`. Selection comes from a
+leading global `--role <name>` / `--role=<name>` before the first positional
+argument/subcommand (CLI wins over an invalid environment value) or
+`OPENENGAGE_ROLE` from the process environment or `.env` (matching framework
 precedence); an unknown, missing, or non-UTF-8 value exits with status 2 and a
-message listing valid roles. Because the framework console rereads process
-argv, `main` strips role arguments and re-executes the same binary with
-`OPENENGAGE_ROLE` set; unrelated arguments and framework commands/help are left
-to the framework CLI.
+message listing valid roles. `--role` after a subcommand belongs to that
+subcommand (`user create --role owner`, `user set-role --role admin`), so
+process role selection must precede the command. Because the framework console
+rereads process argv, `main` strips leading role arguments and re-executes the
+same binary with `OPENENGAGE_ROLE` set; unrelated arguments and framework
+commands/help are left to the framework CLI.
 
 `app::configure_for_role(role)` gates registration; `app::configure()` remains
 `configure_for_role(Role::AllInOne)` with the original builder order:
