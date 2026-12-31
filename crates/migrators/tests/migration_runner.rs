@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 18;
+const HEAD: i64 = 19;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1513,10 +1513,13 @@ async fn migration_0017_adds_durable_runtime_primitives_and_preserves_legacy_que
         assert_eq!(
             indexes,
             vec![
+                "ops_checkpoints_updated",
                 "ops_outbox_claim",
                 "ops_outbox_cleanup",
                 "ops_outbox_lease_expiry",
                 "ops_outbox_topic_status",
+                "ops_stream_events_stream_seq",
+                "ops_stream_events_watermark",
                 "ops_tasks_claim",
                 "ops_tasks_due",
                 "ops_tasks_lease_expiry",
@@ -1602,7 +1605,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![18]);
+        assert_eq!(status.applied_now, vec![18, 19]);
 
         for table in [
             "identity.profile_attributes",
@@ -1738,12 +1741,12 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
         .await?;
         assert_eq!(left, 0);
 
-        // Rerunning 0018 after a ledger rollback is idempotent and preserves rows.
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 18")
+        // Rerunning 0018/0019 after a ledger rollback is idempotent and preserves rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 18")
             .execute(&pool)
             .await?;
         let rerun = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(rerun.applied_now, vec![18]);
+        assert_eq!(rerun.applied_now, vec![18, 19]);
         let attribute_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_upgrade_search'",
         )
@@ -1817,6 +1820,180 @@ async fn migration_0018_creates_optional_trigram_indexes_only_when_extension_pre
                 "profiles_directory_order_idx",
             ]
         );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_durable_runtime(
+) -> TestResult {
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0019 = chain
+            .iter()
+            .position(|migration| migration.version == 19)
+            .ok_or("migration 19 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0019]).await?;
+
+        for table in ["ops.checkpoints", "ops.stream_events"] {
+            let present: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+                .bind(table)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(present, None, "{table} must not exist before 0019");
+        }
+
+        sqlx::query(
+            "INSERT INTO ops.tasks (kind, payload) VALUES ('legacy-0019', '{\"v\":1}'::jsonb)",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO ops.outbox (topic, payload) VALUES ('legacy-0019', '{}'::jsonb)")
+            .execute(&pool)
+            .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![19]);
+
+        let checkpoint_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_schema = 'ops' AND table_name = 'checkpoints' \
+              ORDER BY ordinal_position",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            checkpoint_columns,
+            vec![
+                "stream",
+                "horizon_xmin",
+                "generation",
+                "metadata",
+                "updated_at"
+            ],
+            "checkpoints must persist a snapshot-horizon watermark, never a bare sequence cursor"
+        );
+        let event_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_schema = 'ops' AND table_name = 'stream_events' \
+              ORDER BY ordinal_position",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            event_columns,
+            vec![
+                "seq",
+                "stream",
+                "event_key",
+                "payload",
+                "producer_xid",
+                "created_at"
+            ]
+        );
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes \
+              WHERE schemaname = 'ops' AND indexname LIKE 'ops_%' ORDER BY indexname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            indexes,
+            vec![
+                "ops_checkpoints_updated",
+                "ops_outbox_claim",
+                "ops_outbox_cleanup",
+                "ops_outbox_lease_expiry",
+                "ops_outbox_topic_status",
+                "ops_stream_events_stream_seq",
+                "ops_stream_events_watermark",
+                "ops_tasks_claim",
+                "ops_tasks_due",
+                "ops_tasks_lease_expiry",
+            ]
+        );
+
+        // 0019 is additive: durable runtime rows survive.
+        let task_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ops.tasks WHERE kind = 'legacy-0019'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(task_count, 1);
+        let outbox_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ops.outbox WHERE topic = 'legacy-0019'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(outbox_count, 1);
+
+        // producer_xid defaults to the inserting transaction's xid, so all rows
+        // produced in one transaction share a commit-order watermark.
+        let mut tx = pool.begin().await?;
+        let xid: i64 = sqlx::query_scalar("SELECT txid_current()")
+            .fetch_one(&mut *tx)
+            .await?;
+        let inserted: (i64, i64) = sqlx::query_as(
+            "INSERT INTO ops.stream_events (stream, event_key, payload) \
+             VALUES ('s1', 'k1', '{}'::jsonb) RETURNING seq, producer_xid",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(
+            inserted.1, xid,
+            "producer_xid must default to txid_current()"
+        );
+        tx.commit().await?;
+        let duplicate = sqlx::query(
+            "INSERT INTO ops.stream_events (stream, event_key, payload) \
+             VALUES ('s1', 'k1', '{}'::jsonb)",
+        )
+        .execute(&pool)
+        .await
+        .is_err();
+        assert!(duplicate, "duplicate (stream, event_key) must be rejected");
+
+        // Bounds and shape are enforced by the schema.
+        for invalid in [
+            "INSERT INTO ops.checkpoints (stream, horizon_xmin) VALUES ('bad', -1)",
+            "INSERT INTO ops.checkpoints (stream, generation) VALUES ('bad', -1)",
+            "INSERT INTO ops.checkpoints (stream) VALUES ('')",
+            "INSERT INTO ops.checkpoints (stream, metadata) VALUES ('bad', '[]'::jsonb)",
+            "INSERT INTO ops.checkpoints (stream, metadata) VALUES \
+                ('bad', jsonb_build_object('blob', repeat('x', 70000)))",
+            "INSERT INTO ops.stream_events (stream, event_key) VALUES ('', 'k')",
+            "INSERT INTO ops.stream_events (stream, event_key) VALUES ('s', '')",
+            "INSERT INTO ops.stream_events (stream, event_key, payload) VALUES \
+                ('s', 'k', jsonb_build_object('blob', repeat('x', 70000)))",
+        ] {
+            let rejected = sqlx::query(invalid).execute(&pool).await.is_err();
+            assert!(rejected, "invalid 0019 row must be rejected: {invalid}");
+        }
+
+        // Re-running 0019 (after a ledger-row delete) is idempotent and keeps data.
+        sqlx::query(
+            "INSERT INTO ops.checkpoints (stream, horizon_xmin, generation, metadata) \
+             VALUES ('s1', 5, 2, '{\"consumer\":\"test\"}'::jsonb)",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 19")
+            .execute(&pool)
+            .await?;
+        let reapplied = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(reapplied.applied_now, vec![19]);
+        let preserved: (i64, i64) = sqlx::query_as(
+            "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 's1'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved, (5, 2));
+        let events: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ops.stream_events WHERE stream = 's1'")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(events, 1);
         Ok(())
     })
     .await

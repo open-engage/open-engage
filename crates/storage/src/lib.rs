@@ -55,6 +55,7 @@ pub mod accounts;
 pub mod advisory;
 pub mod analytics;
 pub mod channels;
+pub mod checkpoint;
 pub mod dashboard;
 pub mod delivery;
 pub mod durable;

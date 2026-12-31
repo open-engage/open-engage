@@ -92,10 +92,18 @@ pub enum RuntimeError {
     StaleLease { task_id: i64 },
     #[error("enqueue conflict could not be resolved for {field}")]
     Conflict { field: &'static str },
+    #[error("checkpoint state missing")]
+    CheckpointMissing { stream: String },
+    #[error("checkpoint conflict")]
+    CheckpointConflict { stream: String },
 }
 
 impl RuntimeError {
-    fn invalid(field: &'static str, code: &'static str, detail: impl Into<String>) -> RuntimeError {
+    pub(crate) fn invalid(
+        field: &'static str,
+        code: &'static str,
+        detail: impl Into<String>,
+    ) -> RuntimeError {
         RuntimeError::InvalidInput {
             field,
             code,
@@ -110,6 +118,8 @@ impl RuntimeError {
             RuntimeError::InvalidInput { code, .. } => code,
             RuntimeError::StaleLease { .. } => "runtime.stale_lease",
             RuntimeError::Conflict { .. } => "runtime.conflict",
+            RuntimeError::CheckpointMissing { .. } => "runtime.checkpoint_missing",
+            RuntimeError::CheckpointConflict { .. } => "runtime.checkpoint_conflict",
         }
     }
 
@@ -118,9 +128,11 @@ impl RuntimeError {
     pub fn retryable(&self) -> bool {
         match self {
             RuntimeError::Db { retryable } => *retryable,
+            RuntimeError::CheckpointConflict { .. } => true,
             RuntimeError::InvalidInput { .. }
             | RuntimeError::StaleLease { .. }
-            | RuntimeError::Conflict { .. } => false,
+            | RuntimeError::Conflict { .. }
+            | RuntimeError::CheckpointMissing { .. } => false,
         }
     }
 }

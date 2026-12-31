@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 18] = [
+static MIGRATIONS: [Migration; 19] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -154,6 +154,12 @@ static MIGRATIONS: [Migration; 18] = [
         version: 18,
         name: "entity_search_indexes",
         sql: include_str!("../migrations/0018_entity_search_indexes.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 19,
+        name: "checkpoint_protocol",
+        sql: include_str!("../migrations/0019_checkpoint_protocol.sql"),
         transactional: true,
     },
 ];
