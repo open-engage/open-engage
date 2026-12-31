@@ -1,7 +1,7 @@
 # ADR-008: Embedded analytics engine — DataFusion provisional behind an experiment gate
 
 - **Decision ID / Title:** ADR-008 — Embedded Apache DataFusion as the analytical engine over Parquet blocks and PostgreSQL tables
-- **Status:** Owner-approved as provisional direction; experiment required (`EXP-001`) — 2026-12-31
+- **Status:** Provisional direction retained after EXP-001 measured 2026-12-31 (Python-binding harness); Rust integration gate and final owner approval pending
 - **Date:** 2026-12-31
 - **Deciders:** Architecture research organization; project owner approval recorded 2026-12-31
 - **Register entry:** [TECHNOLOGY_DECISIONS.md](../TECHNOLOGY_DECISIONS.md)
@@ -45,9 +45,20 @@ Which embedded analytical engine should execute historical analytics, projection
 
 ## Experimental evidence
 
-None executed in this research goal. **`EXP-001` is required** and is the status gate for this ADR. Build an isolated harness reading the same Parquet fixture (from `EXP-002`/`EXP-004`) through each candidate and compare: query latency across scan/aggregate/join/window/segmentation-like workloads, memory use and spill under limits, cancellation responsiveness, binary/build complexity and compile time, license, error behaviour, and hybrid PostgreSQL-block/provider integration. Publish fixtures, commands and raw results in `docs/engineering/benchmarks/experimental-results.md`. Do not claim a winner before that data exists.
+**Measured (this goal) — EXP-001, 2026-12-31, run `20261231T162427Z`.** Artifacts: [`benchmarks/results/EXP-001/20261231T162427Z/`](../../../benchmarks/results/EXP-001/20261231T162427Z/README.md); completion evidence: [`docs/engineering/evidence/EXP-001.md`](../evidence/EXP-001.md). Environment: Apple M1 (8 logical CPUs, 16 GiB RAM), macOS 26.6.2 arm64, Python 3.12.13; DataFusion Python 56.0.0, DuckDB Python 1.5.2, pyarrow 24.0.0 (Python bindings, not Rust release binaries). Fixture: deterministic 1,000,000-event Parquet, zstd, 65,536-row groups, 43,992,212 bytes, sha256 `e517e880810c0944a86831a2ab51753df03dde2a2f0055bfffc65e527f7824c0`; six identical-SQL queries (projection, range/equality predicates, group-by, sort/limit, filtered aggregate). Protocol: 5 independent worker runs × (1 warmup + 4 timed samples) = 20 samples/query/engine, nearest-rank p50/p95 (p99 not measured), warm OS cache, concurrency 1, no explicit memory limit; cargo/rustc quiet for 30 s before timing.
 
-## Selected approach (provisional pending EXP-001)
+- **Parity:** PASS — all six queries produced identical canonical results/hashes across both engines and matched the independent pyarrow reference (`raw/parity.jsonl`).
+- **Latency (p50 / p95 ms, DataFusion vs DuckDB):** `projection_narrow` 10.348/15.431 vs 7.104/7.791 (1.46×/1.98×); `predicate_range` 2.398/2.701 vs 2.048/2.236 (1.17×/1.21×); `predicate_equality` 2.781/3.081 vs 2.104/2.825 (1.32×/1.09×); `aggregation_group_by` 9.326/9.931 vs 6.644/7.246 (1.40×/1.37×); `sort_limit` 6.770/8.007 vs 14.089/15.469 (0.48×/0.52×); `narrow_filtered_aggregate` 4.723/5.298 vs 3.645/3.910 (1.29×/1.35×). DuckDB was faster on five of six queries; DataFusion won `sort_limit`.
+- **Decision-rule facts:** aggregate/narrow max ratio p50 **1.46×** (within 1.5× = true), p95 **1.98×** (within 1.5× = false), any >2× = false; all-query max p50 1.46× / p95 1.98×. The pre-registered >2× DuckDB fallback trigger was **not** met, but p95 exceeded 1.5× and integration criteria were not measured.
+- **Memory:** process peak RSS DataFusion **273.1 MB** (baseline 62.5 MB) vs DuckDB **120.7 MB** (baseline 45.4 MB); no memory limit/spill forcing was applied and spill bytes were not measured.
+- **Pushdown:** projection pushdown observed for all six queries on both engines; predicate pushdown observed for every filtered query. DataFusion row-group statistics pruned `predicate_range` 16 → 2 (14 pruned) and `narrow_filtered_aggregate` 16 → 5 (11 pruned). DuckDB profiling bytes read (of 43,992,212 file bytes): projection 29,452; range 2,560; equality 17,181; group-by 36,893; sort 56,605; filtered aggregate 17,640 (row-group skipping counters are not exposed by DuckDB EXPLAIN ANALYZE).
+- **Cancellation:** DuckDB `interrupt()` stopped an in-flight query in **13.459 ms** and the connection remained usable; DataFusion Python 56.0.0 exposes **no** cancellation/timeout API (`probed_api_matches: []`) and remained usable after a failed query. Rust-level DataFusion cancellation is unverified.
+- **Footprint (Python binding wheels, prebuilt — not Rust release binaries):** DataFusion wheel 41.15 MB / installed 115.12 MB / native 112.93 MB (Apache-2.0 classifier); DuckDB wheel 13.57 MB / installed 39.06 MB / native 38.03 MB (MIT); pyarrow 24.0.0 installed 121.73 MB (Apache-2.0). Clean build time `null` (prebuilt wheels); Rust release binary size/build time and crate dependency/license audit were not measured; `Cargo.lock` contains no datafusion/duckdb crates.
+- **Limitations:** Python-binding harness only; single M1 laptop; 1M events only; warm cache; concurrency 1; no PostgreSQL BYTEA block retrieval, custom `TableProvider`, profile join, 10M variant, cold-cache or spill-limit run; n=20 so p99 not measured; synthetic fixture. Full list in the run `summary.md`/`README.md` and `docs/engineering/evidence/EXP-001.md`.
+
+## Recommendation and selected approach (provisional; Rust integration gate open)
+
+**Recommendation (2026-12-31, based on EXP-001 Measured (this goal)):** Retain **Apache DataFusion** as the provisional analytical engine behind the `AnalyticsEngine` trait, **conditional on a bounded Rust integration gate**. Before ADR-008 becomes final and `ANA-001` commits the crate/FFI shape, prove: (1) single Rust binary packaging, clean release build time/size and dependency/license audit; (2) PostgreSQL BYTEA-block `TableProvider` with correct projection/predicate/row-group pushdown and hybrid relational/profile joins; (3) memory-pool limits/spill and resource-error behavior under forced pressure; (4) cancellation/timeout propagation from API to operators; (5) concurrent workload throughput and parity. If DataFusion fails a gate, or aggregate/narrow latency regresses beyond 2× DuckDB without an offsetting integration advantage, switch the adapter to **DuckDB** — the measured fallback: faster on 5/6 queries, lower RSS and package footprint, working `interrupt()` API, MIT-licensed, while slower than DataFusion on `sort_limit`. The Python-binding measurements alone do not close OQ-04.
 
 Embed **Apache DataFusion** as the analytical execution layer, isolated behind an engine trait:
 
@@ -88,7 +99,7 @@ Dashboard/analytics call sites move behind an analytics/query adapter; legacy SQ
 
 ## Risks
 
-- **R-02:** DataFusion integration cost/correctness may exceed estimates or DuckDB may be simpler/faster; `EXP-001` and trait isolation mitigate.
+- **R-02:** DataFusion Rust integration cost/correctness may exceed estimates or DuckDB may be simpler/faster; EXP-001 measured Python bindings (DuckDB faster on 5/6 queries, lower memory/footprint, working `interrupt()`; Rust integration unverified); the Rust integration gate and trait isolation mitigate.
 - **R-01:** block format/decode performance assumptions underpin engine gains; `EXP-002`/`EXP-003`.
 - **R-14:** query memory/CPU exhaustion; memory pools, spill, cancellation, admission and timeouts.
 - **R-19:** synthetic benchmark extrapolation; publish fixtures, hardware and limitations.
@@ -96,11 +107,11 @@ Dashboard/analytics call sites move behind an analytics/query adapter; legacy SQ
 
 ## Reversal strategy
 
-The engine is behind an `AnalyticsEngine` trait and an isolated experiment harness. Canonical storage is Parquet/PostgreSQL, not engine-specific. If DataFusion fails `EXP-001` or later causes operational/correctness problems, implement/switch the DuckDB (or PostgreSQL-native fallback) adapter for affected workloads while keeping projections, segmentation plans, block format and dashboard contracts. Feature flags can route queries per workload; legacy SQL path remains during migration.
+**Reversal cost (measured and bounded):** If DataFusion fails the integration gate or later causes operational/correctness problems, implement the DuckDB adapter behind the existing `AnalyticsEngine` trait and route queries to it; no storage or contract migration is required. Canonical Parquet blocks and manifests remain in PostgreSQL (`BYTEA`), the block format/version, projection/rollup definitions, segmentation plans, wire/dashboard result envelopes and legacy SQL path are unchanged. Implementation work is limited to: (a) DuckDB C/C++ embedding and Rust FFI ownership/packaging (MIT license, no data change); (b) PostgreSQL block fetch/materialization into DuckDB scans on the same Parquet bytes, including hybrid relational/profile joins; (c) `interrupt()`/timeout and memory-limit/spill configuration; (d) parity, pushdown and cancellation tests over the existing fixture; (e) dependency/license audit and build/single-binary packaging. The trait boundary also allows per-workload routing or reverting to PostgreSQL-native SQL for small/hot workloads. No canonical data is rewritten and no dual-write is needed; the main cost is the adapter/FFI build and re-verification, not data migration.
 
 ## Remaining uncertainty / open questions
 
-- **OQ-04 / `EXP-001`:** DataFusion versus DuckDB outcome, including hybrid PostgreSQL integration and memory/cancellation behaviour.
+- **OQ-04 / `EXP-001`:** Partially resolved by EXP-001 (2026-12-31 Python-binding harness: parity PASS, DataFusion within 1.5× on p50 but not p95, no >2× regression; DuckDB faster 5/6, lower RSS/footprint, working `interrupt()`; DataFusion Python cancellation unavailable). Final resolution requires the Rust integration gate above (hybrid PostgreSQL `TableProvider`/joins, memory pools/spill, cancellation/timeout, single-binary build, concurrency).
 - Exact custom table-provider design for pushdown into PostgreSQL-stored block bytes.
 - Snapshot consistency model for mixed block + PostgreSQL + live-log queries.
 - Default memory/spill budgets and concurrency limits (depend on OQ-03 hardware tiers).
@@ -115,4 +126,4 @@ The engine is behind an `AnalyticsEngine` trait and an isolated experiment harne
 - [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) OQ-04
 - Related ADRs: [ADR-003](ADR-003-hybrid-log-and-columnar-blocks.md), [ADR-004](ADR-004-parquet-block-format-zstd.md), [ADR-009](ADR-009-projection-rollup-framework.md), [ADR-011](ADR-011-segmentation-planner.md), [ADR-014](ADR-014-resource-management-roles.md)
 - Specifications: `docs/engineering/specifications/analytics-engine.md`, `specifications/storage-format.md`, `specifications/segmentation-engine.md`
-- Experiment record: `docs/engineering/benchmarks/experimental-results.md` (`EXP-001` required; results pending)
+- Experiment record: `docs/engineering/benchmarks/experimental-results.md` (`EXP-001` measured 2026-12-31; artifacts `benchmarks/results/EXP-001/20261231T162427Z/`; evidence `docs/engineering/evidence/EXP-001.md`)

@@ -1,0 +1,126 @@
+{
+  "commands": [
+    "python3 -m venv /private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv",
+    "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/pip install datafusion==56.0.0 duckdb==1.5.2 pyarrow==24.0.0",
+    "cd experiments/EXP-001",
+    "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python -m unittest discover -s tests -v",
+    "# wait until pgrep -x cargo and pgrep -x rustc show none for ~30s (runner enforces --require-quiet 30)",
+    "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python run_exp001.py --rows 1000000 --seed 20261201 --row-group-size 65536 --runs 5 --warmup 1 --samples 4 --run-id 20261231T162427Z --require-quiet 30",
+    "cd ../.. && (cd benchmarks/results/EXP-001/20261231T162427Z && shasum -a 256 -c SHA256SUMS)"
+  ],
+  "engine_packages": {
+    "datafusion_python": "56.0.0",
+    "duckdb_python": "1.5.2",
+    "pyarrow": "24.0.0"
+  },
+  "evidence_label": "Measured (this goal)",
+  "fixture_generation_seconds": 7.519,
+  "limitations": [
+    "Single host: Apple M1 development laptop (8 logical CPUs, 16 GiB RAM), macOS 26.6.2; not server-class hardware.",
+    "Python bindings measured (DataFusion Python 56.0.0 pyo3 wheel, DuckDB Python 1.5.2 embedded C++ library), not Rust release binaries, Rust FFI, or the workspace Cargo build.",
+    "Fixture is 1,000,000 events (sparse/typical/verbose payloads, typical ~1 KB) in one local Parquet file; the 10M-event variant, PostgreSQL BYTEA block retrieval, custom TableProvider and profile join were not measured.",
+    "Queries execute warm-cache on the OS page cache; cold-cache and concurrency 1/4/16 runs were not measured; no explicit per-query memory limit/spill forcing was applied.",
+    "Latency statistics: 5 independent worker runs x (1 warmup + 4 timed samples) = 20 timed samples per query per engine; p50/p95 are nearest-rank (n=20; p95 rank 19).",
+    "DataFusion Python 56.0.0 exposes no query cancellation/timeout API; cancellation measured only for DuckDB interrupt(). Rust-level DataFusion cancellation is unverified.",
+    "Footprint measured is the Python wheel/installed package footprint (prebuilt binary wheels); Rust release binary size, clean Rust build time, dependency/license audit of Rust crates and FFI integration cost were not measured.",
+    "Pushdown for DuckDB is evidenced by EXPLAIN scan-node properties/filters plus profiling bytes read; row-group skipping counters are not exposed by DuckDB EXPLAIN ANALYZE. DataFusion row-group pruning comes from EXPLAIN ANALYZE metrics.",
+    "Synthetic fixture/payload compressibility may differ from production; only one run_id on this host was collected."
+  ],
+  "methodology": "docs/engineering/benchmarks/methodology.md",
+  "parameters": {
+    "cache_state": "warm OS page cache after warmup (no cache drop)",
+    "compression": "zstd",
+    "concurrency": 1,
+    "memory_limit": null,
+    "percentile_method": "nearest-rank (methodology \u00a74)",
+    "require_quiet_seconds": 30.0,
+    "row_group_size": 65536,
+    "rows": 1000000,
+    "runs": 5,
+    "samples_per_run": 4,
+    "seed": 20261201,
+    "timed_samples_per_query_per_engine": 20,
+    "warmup_per_run": 1
+  },
+  "queries": [
+    {
+      "expects_row_group_pruning": false,
+      "has_predicate": true,
+      "kind": "projection + equality + sort/limit",
+      "name": "projection_narrow",
+      "required_columns": [
+        "event_id",
+        "occurred_at"
+      ],
+      "sql": "SELECT event_id, occurred_at FROM events WHERE event_type = 'order_completed' ORDER BY occurred_at, event_id LIMIT 100"
+    },
+    {
+      "expects_row_group_pruning": true,
+      "has_predicate": true,
+      "kind": "predicate range (occurred_at)",
+      "name": "predicate_range",
+      "required_columns": [
+        "occurred_at"
+      ],
+      "sql": "SELECT count(*) AS n FROM events WHERE occurred_at >= TIMESTAMP '2026-12-01 06:00:00' AND occurred_at < TIMESTAMP '2026-12-01 07:00:00'"
+    },
+    {
+      "expects_row_group_pruning": false,
+      "has_predicate": true,
+      "kind": "predicate equality (event_type)",
+      "name": "predicate_equality",
+      "required_columns": [
+        "event_type"
+      ],
+      "sql": "SELECT count(*) AS n FROM events WHERE event_type = 'order_completed'"
+    },
+    {
+      "expects_row_group_pruning": false,
+      "has_predicate": false,
+      "kind": "aggregation/group-by",
+      "name": "aggregation_group_by",
+      "required_columns": [
+        "event_type",
+        "occurred_at"
+      ],
+      "sql": "SELECT event_type, count(*) AS n, min(occurred_at) AS first_seen, max(occurred_at) AS last_seen FROM events GROUP BY event_type ORDER BY event_type"
+    },
+    {
+      "expects_row_group_pruning": false,
+      "has_predicate": false,
+      "kind": "sort + limit",
+      "name": "sort_limit",
+      "required_columns": [
+        "event_id",
+        "occurred_at",
+        "event_type"
+      ],
+      "sql": "SELECT event_id, occurred_at, event_type FROM events ORDER BY occurred_at DESC, event_id ASC LIMIT 100"
+    },
+    {
+      "expects_row_group_pruning": true,
+      "has_predicate": true,
+      "kind": "projection + range/equality predicate + aggregate",
+      "name": "narrow_filtered_aggregate",
+      "required_columns": [
+        "promoted_amount_cents",
+        "event_type",
+        "occurred_at"
+      ],
+      "sql": "SELECT sum(promoted_amount_cents) AS revenue_cents FROM events WHERE event_type = 'order_completed' AND occurred_at >= TIMESTAMP '2026-12-01 12:00:00' AND occurred_at < TIMESTAMP '2026-12-01 18:00:00'"
+    }
+  ],
+  "run_id": "20261231T162427Z",
+  "schema": 1,
+  "source_sha256": {
+    "exp001/__init__.py": "9882d5a4804a5ce2c34159073aa090e9f81d6fe2562c26915058e3d872bb73c1",
+    "exp001/engines.py": "6b40282b1f1d5e9c29114d3a13a6317c0c222177cfc30b03c9a55cc04007e7b1",
+    "exp001/fixture.py": "f6d14041322b35ff390e20a63066b26e234665a1fe83d51f508ec00541918a73",
+    "exp001/queries.py": "d1be5f9172c026c978f443774e8d5986fa60ef4e00e05e70cb7ad7e0f0e5be1a",
+    "exp001/stats.py": "31476158e078be88d8e5105379d9aaeb3591af96b66efec08fb40662b07f3065",
+    "exp001/worker.py": "0c0bdb3e583627de9f112db5e9db231af7afee5d42e0fcd1fe1b030c9c9f6350",
+    "run_exp001.py": "d92c01e79e08ceb2ece39912000bd8d4676048252f1f14865e8835c310a4f488",
+    "tests/test_exp001.py": "96f91fc70afdce597c1175aba5dcb1d3c4a8368b11421291d268c4568e322fcc"
+  },
+  "task": "EXP-001"
+}

@@ -1,0 +1,125 @@
+EXPLAIN
+=======
+┌───────────────────────────┐
+│           TOP_N           │
+│    ────────────────────   │
+│          Top: 100         │
+│                           │
+│         Order By:         │
+│     memory.main.events    │
+│     .occurred_at DESC     │
+│     memory.main.events    │
+│       .event_id ASC       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│        READ_PARQUET       │
+│    ────────────────────   │
+│         Function:         │
+│        READ_PARQUET       │
+│                           │
+│        Projections:       │
+│          event_id         │
+│        occurred_at        │
+│         event_type        │
+│                           │
+│          Filters:         │
+│ optional: Dynamic Filter  │
+│       (occurred_at)       │
+│                           │
+│      ~1,000,000 rows      │
+└───────────────────────────┘
+
+
+EXPLAIN ANALYZE / PROFILE
+=========================
+┌─────────────────────────────────────┐
+│┌───────────────────────────────────┐│
+││    Query Profiling Information    ││
+│└───────────────────────────────────┘│
+└─────────────────────────────────────┘
+EXPLAIN ANALYZE SELECT event_id, occurred_at, event_type FROM events ORDER BY occurred_at DESC, event_id ASC LIMIT 100
+┌────────────────────────────────────────────────┐
+│┌──────────────────────────────────────────────┐│
+││              Total Time: 0.0137s             ││
+│└──────────────────────────────────────────────┘│
+└────────────────────────────────────────────────┘
+┌───────────────────────────┐
+│           QUERY           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      EXPLAIN_ANALYZE      │
+│    ────────────────────   │
+│                           │
+│           0 rows          │
+│           0.00s           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│           TOP_N           │
+│    ────────────────────   │
+│          Top: 100         │
+│                           │
+│         Order By:         │
+│     memory.main.events    │
+│     .occurred_at DESC     │
+│     memory.main.events    │
+│       .event_id ASC       │
+│                           │
+│                           │
+│                           │
+│          100 rows         │
+│           0.03s           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         TABLE_SCAN        │
+│    ────────────────────   │
+│         Function:         │
+│        READ_PARQUET       │
+│                           │
+│        Projections:       │
+│          event_id         │
+│        occurred_at        │
+│         event_type        │
+│                           │
+│          Filters:         │
+│ optional: Dynamic Filter  │
+│       (occurred_at)       │
+│                           │
+│    Total Files Read: 1    │
+│                           │
+│        Filename(s):       │
+│      /var/folders/wv      │
+│/4cv97wb57kx738v1x2r4z35r00│
+│   00gn/T/exp001-fixture   │
+│  -4ibyycmk/events.parquet │
+│                           │
+│                           │
+│                           │
+│       1,000,000 rows      │
+│           0.06s           │
+└───────────────────────────┘
+
+
+DUCKDB PROFILE JSON
+===================
+{
+  "cpu_time_s": 0.08578863099999999,
+  "cumulative_rows_scanned": 8000000,
+  "latency_s": 0.013118958,
+  "rows_returned": 100,
+  "scans": [
+    {
+      "cardinality": 1000000,
+      "filters": "optional: Dynamic Filter (occurred_at)",
+      "operator_name": "READ_PARQUET",
+      "projections": [
+        "event_id",
+        "occurred_at",
+        "event_type"
+      ],
+      "rows_scanned": 8000000,
+      "total_files_read": "1"
+    }
+  ],
+  "system_peak_buffer_memory": 77004064,
+  "total_bytes_read": 56605
+}

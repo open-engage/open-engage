@@ -1,11 +1,14 @@
 # Experimental results and protocols (EXP-001..EXP-008)
 
-Status: **EXP-002 is completed and reported (Measured (this goal)); EXP-001 and EXP-003..EXP-008 are "Not run in this research goal (experiment required)".**
-Date: 2026-12-31. Repository state at blueprint: HEAD `4606307`; EXP-002 was measured on base commit `1bb213e` with the isolated harness/artifact (see [EXP-002 evidence](../evidence/EXP-002.md)).
+Status: **EXP-001 and EXP-002 are completed and reported (Measured (this goal)); EXP-001 measures Python bindings only and its Rust integration gate remains open; EXP-003..EXP-008 are "Not run in this research goal (experiment required)".**
+Date: 2026-12-31. Repository state at blueprint: HEAD `4606307`; EXP-001 run base `073eec6` on branch `desxz/exp-001-analytics-bakeoff`; EXP-002 was measured on base commit `1bb213e` with the isolated harness/artifact (see [EXP-001 evidence](../evidence/EXP-001.md) and [EXP-002 evidence](../evidence/EXP-002.md)).
 
-No experiment other than EXP-002 was executed while writing this blueprint; no numbers in the
-remaining result templates are real. Historical measurements quoted as context are labelled **Measured
-(historical)** and come from the archived 2026-12-30 capacity plan. Each experiment follows
+Only EXP-001 and EXP-002 were executed on 2026-12-31; no numbers in the remaining result
+templates are real. EXP-001's published run under
+`benchmarks/results/EXP-001/20261231T162427Z/` is **Measured (this goal)** and it measures
+Python bindings, not Rust binaries/FFI (see its limitations). Historical measurements
+quoted as context are labelled **Measured (historical)** and come from the archived
+2026-12-30 capacity plan. Each experiment follows
 [`methodology.md`](methodology.md) (disposable PostgreSQL via `TestDb::fresh`, ≥5 runs,
 nearest-rank percentiles with sample-size caveat, correctness checks before timing, raw
 artifacts under `benchmarks/results/<EXP-ID>/`). Task IDs are in
@@ -16,7 +19,7 @@ artifacts under `benchmarks/results/<EXP-ID>/`). Task IDs are in
 
 | ID | Question | Status | Task | Decision gate (ADR) | Primary decision impact |
 | --- | --- | --- | --- | --- | --- |
-| EXP-001 | DataFusion vs DuckDB embedded analytics engine | **Not run in this research goal (experiment required)** | EXP-001 | ADR-008 (**Experiment required**) | Analytics engine choice, ANA-001 crate/FFI shape, reversal cost |
+| EXP-001 | DataFusion vs DuckDB embedded analytics engine | **Measured (this goal) 2026-12-31 — Python-binding harness; Rust integration gate open** ([artifacts](../../../benchmarks/results/EXP-001/20261231T162427Z/README.md)) | EXP-001 | ADR-008 (**Provisional DataFusion retained; Rust integration gate open**) | Analytics engine choice, ANA-001 crate/FFI shape, reversal cost |
 | EXP-002 | Parquet+Zstd vs Arrow IPC vs row-log compression/size/CPU | **Completed — Measured (this goal)** ([evidence](../evidence/EXP-002.md); [artifact](../../../benchmarks/results/EXP-002/20261231T152428Z/README.md)) | EXP-002 | ADR-004 (codec/size calibrated by experiment) | Block format defaults (Zstd level, row group, block size), format viability |
 | EXP-003 | Whole block BYTEA vs separate column chunks | **Not run in this research goal (experiment required)** | EXP-003 | ADR-004 storage layout note | Block retrieval layout; whether chunking complexity is justified |
 | EXP-004 | Row log vs block WAL/physical storage bytes per event | **Not run in this research goal (experiment required)** | EXP-004 | ADR-003, ADR-018 | Capacity/storage models; compaction headroom; WAL budgets |
@@ -32,45 +35,116 @@ architectural commitment is made on synthetic expectations (R-01, R-02, R-16, R-
 
 ## 2. EXP-001 — DataFusion vs DuckDB analytics engine bake-off
 
-- **Status:** Not run in this research goal (experiment required).
-- **Gate:** ADR-008 (**Experiment required**, provisional DataFusion); task `EXP-001`;
-  downstream `ANA-001`.
-- **Hypothesis:** both embedded engines compute identical results over the same
-  PostgreSQL-stored Parquet blocks; DataFusion's shared Arrow/Parquet representation, custom
-  `TableProvider`, async streaming, memory pools and cancellation justify its integration
-  cost, unless DuckDB is materially faster/simpler on the representative workload.
-- **Variants:** DataFusion (Rust, current crate version pinned in experiment only) vs DuckDB
-  (embedded via its Rust binding/C FFI), both behind the same minimal query trait.
-- **Dataset:** identical Parquet fixture produced by EXP-002 harness: 1M and 10M events
-  (512 B reference plus sparse/verbose payloads), promoted columns, row groups sized per
-  EXP-002; tables for profile join; predicate/projection queries covering
-  aggregation (`GROUP BY type`), filtered scan, distinct users, funnels/session-like
-  sequence, top-N, narrow column projection, and join with PostgreSQL profile table.
-- **Controls:** same host, release builds, same memory limit (e.g., 512 MB/query),
-  concurrency 1/4/16, cold and warm cache separated, same Parquet bytes, same result
-  assertions, engine versions and licenses recorded.
-- **Metrics:** query latency p50/p95/p99 (nearest-rank, ≥100 samples for p99), planning
-  time, peak RSS and spill bytes, rows/row-groups scanned (pushdown proof), cancellation
-  latency, concurrent throughput, binary size, clean build time, dependency count/license,
-  integration LOC/complexity.
-- **Correctness checks:** identical result sets (types/order where defined) to a reference
-  SQL result; pushdown verified by counters; memory limit enforced; cancellation stops work.
-- **Acceptance / decision rule:** both engines pass correctness. Choose DataFusion if it is
-  within 1.5× DuckDB latency on the aggregate/narrow queries, or wins on integration
+- **Status:** **Measured (this goal)** — 2026-12-31, run `20261231T162427Z`; Python-binding
+  harness only, Rust integration criteria unmeasured.
+- **Gate:** ADR-008 (**Provisional DataFusion retained; Rust integration gate open**); task
+  `EXP-001`; downstream `ANA-001`.
+- **Hypothesis:** both embedded engines compute identical results over the same Parquet
+  fixture; DataFusion's shared Arrow/Parquet representation, custom `TableProvider`, async
+  streaming, memory pools and cancellation justify its integration cost, unless DuckDB is
+  materially faster/simpler on the representative workload.
+- **Variants:** executed DataFusion Python 56.0.0 (pyo3 ABI3 wheel) vs DuckDB Python 1.5.2
+  (embedded C++ library); planned Rust/C FFI release builds were not executed.
+- **Dataset:** executed deterministic Parquet fixture generated by
+  `experiments/EXP-001/exp001/fixture.py`: 1,000,000 events, seed `20261201`, 24-hour span
+  anchored `2026-12-01T00:00:00Z`, 100,000 profiles, sparse/typical/verbose payloads
+  50,010/849,621/100,369 at 256/1024/4096 B, zstd, row group 65,536 (16 row groups), file
+  43,992,212 bytes, sha256 `e517e880810c0944a86831a2ab51753df03dde2a2f0055bfffc65e527f7824c0`.
+  Six identical-SQL queries: `projection_narrow`, `predicate_range`, `predicate_equality`,
+  `aggregation_group_by`, `sort_limit`, `narrow_filtered_aggregate`. The planned 10M-event
+  variant, PostgreSQL `BYTEA` block retrieval, custom `TableProvider`/profile join table were
+  not executed.
+- **Controls:** same host (Apple M1, 8 logical CPUs, 16 GiB RAM, macOS 26.6.2 arm64),
+  Python 3.12.13, prebuilt wheels, same Parquet bytes, same SQL text/result assertions, warm
+  OS page cache after warmup, concurrency 1, no explicit per-query memory limit/spill
+  forcing, fixture generation excluded from timings (7.519 s), cargo/rustc quiet for 30 s
+  before timing (acquired after 30.92 s), engine versions/licenses recorded. Cold cache and
+  concurrency 1/4/16 runs were not executed.
+- **Metrics:** measured query latency p50/p95 (nearest-rank, n=20; p99 not measured),
+  per-query and engine-wide process peak RSS, pushdown plans/row-group pruning/bytes read,
+  DuckDB `interrupt()` cancellation, Python package/wheel/native footprint, licenses.
+  Planning time, spill bytes, clean Rust build time, Rust binary size, Rust dependency
+  count/audit, concurrent throughput, integration LOC/complexity were not measured.
+- **Correctness checks:** all six queries produce identical canonical results/hashes across
+  both engines and match an independent pyarrow reference; projection/predicate pushdown and
+  expected row-group pruning asserted before timing; DuckDB interrupt stops work and leaves
+  the connection usable; DataFusion cancellation API absence recorded honestly. Memory limit
+  enforcement was not tested (no limit applied).
+- **Acceptance / decision rule:** both engines must pass correctness. Choose DataFusion if it
+  is within 1.5× DuckDB latency on the aggregate/narrow queries, or wins on integration
   criteria (shared Arrow/Parquet with storage, custom PG-backed `TableProvider`, bounded
   memory + cancellation, single Rust binary, Apache-2.0) without tail regressions; choose
   DuckDB if DataFusion is >2× slower or cannot meet memory/pushdown/cancellation gates and
   DuckDB integration passes the same limits. Record reversal cost in ADR-008 either way.
-- **Expected decision impact:** resolves `OQ-04`; sets ANA-001 implementation and whether an
-  engine-swap adapter must remain longer. Keep engine behind a trait so reversal is bounded.
+  Measured rule facts: parity PASS; aggregate/narrow max DF/DuckDB ratio p50 **1.46×**
+  (within 1.5× = true), p95 **1.98×** (within 1.5× = false), any >2× = false; integration
+  criteria unmeasured. Pre-registered >2× fallback trigger not met; ADR-008 retains
+  DataFusion provisionally behind the open Rust integration gate and records DuckDB as
+  measured fallback.
+- **Expected decision impact:** partially resolves `OQ-04`; sets ANA-001 implementation and
+  whether an engine-swap adapter must remain longer. Keep engine behind a trait so reversal
+  is bounded.
 - **Threats:** fixture shape, cache warmness, query set not covering DataFusion-specific
-  strengths (streaming/spill); note all in limitations.
+  strengths (streaming/spill), Python bindings not Rust/FFI, single host, one run ID; note
+  all in limitations. Full environment/config/commands and raw plans:
+  [`benchmarks/results/EXP-001/20261231T162427Z/`](../../../benchmarks/results/EXP-001/20261231T162427Z/README.md)
+  and [`docs/engineering/evidence/EXP-001.md`](../evidence/EXP-001.md).
 
-Raw results template (empty — pending execution):
+Raw results — **Measured (this goal)** run `20261231T162427Z` (nearest-rank p50/p95, n=20 timed samples per query per engine; p99 not measured; Peak RSS is after-query process RSS; spill/build not measured; Binary is the prebuilt Python wheel size, not a Rust release binary):
 
 | Variant | Query class | p50 (ms) | p95 (ms) | p99 (ms) | Peak RSS (MB) | Spill (MB) | Build (s) | Binary (MB) | Correctness |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| _pending_ | _pending_ | — | — | — | — | — | — | — | — |
+| DataFusion 56.0.0 (Python) | projection_narrow | 10.348 | 15.431 | not measured | 199.28 | not measured | not measured | wheel 41.15 | PASS (hash + reference) |
+| DataFusion 56.0.0 (Python) | predicate_range | 2.398 | 2.701 | not measured | 205.58 | not measured | not measured | wheel 41.15 | PASS (hash + reference) |
+| DataFusion 56.0.0 (Python) | predicate_equality | 2.781 | 3.081 | not measured | 205.83 | not measured | not measured | wheel 41.15 | PASS (hash + reference) |
+| DataFusion 56.0.0 (Python) | aggregation_group_by | 9.326 | 9.931 | not measured | 237.94 | not measured | not measured | wheel 41.15 | PASS (hash + reference) |
+| DataFusion 56.0.0 (Python) | sort_limit | 6.770 | 8.007 | not measured | 261.41 | not measured | not measured | wheel 41.15 | PASS (hash + reference) |
+| DataFusion 56.0.0 (Python) | narrow_filtered_aggregate | 4.723 | 5.298 | not measured | 273.09 | not measured | not measured | wheel 41.15 | PASS (hash + reference) |
+| DuckDB 1.5.2 (Python) | projection_narrow | 7.104 | 7.791 | not measured | 100.72 | not measured | not measured | wheel 13.57 | PASS (hash + reference) |
+| DuckDB 1.5.2 (Python) | predicate_range | 2.048 | 2.236 | not measured | 101.75 | not measured | not measured | wheel 13.57 | PASS (hash + reference) |
+| DuckDB 1.5.2 (Python) | predicate_equality | 2.104 | 2.825 | not measured | 102.36 | not measured | not measured | wheel 13.57 | PASS (hash + reference) |
+| DuckDB 1.5.2 (Python) | aggregation_group_by | 6.644 | 7.246 | not measured | 107.50 | not measured | not measured | wheel 13.57 | PASS (hash + reference) |
+| DuckDB 1.5.2 (Python) | sort_limit | 14.089 | 15.469 | not measured | 120.31 | not measured | not measured | wheel 13.57 | PASS (hash + reference) |
+| DuckDB 1.5.2 (Python) | narrow_filtered_aggregate | 3.645 | 3.910 | not measured | 120.69 | not measured | not measured | wheel 13.57 | PASS (hash + reference) |
+
+Engine-wide peak process RSS (per-worker `ru_maxrss`, 5 runs): DataFusion baseline 62.5 MB → peak **273.1 MB** (run peaks 265.9 / 273.1 / 269.7 / 267.9 / 266.7 MB); DuckDB baseline 45.4 MB → peak **120.7 MB** (run peaks 115.0 / 120.7 / 115.3 / 116.4 / 114.9 MB). No memory limit/spill forcing was applied; spill bytes not measured. DataFusion/DuckDB latency ratios (p50/p95): `projection_narrow` 1.46×/1.98×, `predicate_range` 1.17×/1.21×, `predicate_equality` 1.32×/1.09×, `aggregation_group_by` 1.40×/1.37×, `sort_limit` 0.48×/0.52×, `narrow_filtered_aggregate` 1.29×/1.35×.
+
+Python binding footprint (prebuilt PyPI wheels, **not** Rust release binaries; clean build time not measured):
+
+| Package | Version | Wheel (MB) | Installed dist (MB) | Native files (MB) | License |
+| --- | --- | ---: | ---: | ---: | --- |
+| datafusion | 56.0.0 | 41.15 | 115.12 | 112.93 | Apache-2.0 classifier |
+| duckdb | 1.5.2 | 13.57 | 39.06 | 38.03 | MIT |
+| pyarrow | 24.0.0 | 33.36 | 121.73 | 108.12 | Apache-2.0 |
+
+`Cargo.lock` contains datafusion/duckdb crates: `False`; Rust release binary size, clean Rust build time, Rust crate dependency/license audit and FFI integration cost not measured.
+
+Pushdown evidence (DataFusion total row groups 16; DuckDB profile bytes read vs 43,992,212 file bytes):
+
+| Query | DF projection | DF predicate | DF row groups matched/pruned | DuckDB projection | DuckDB predicate | DuckDB bytes read |
+| --- | --- | --- | ---: | --- | --- | ---: |
+| projection_narrow | True | True | 16 / 0 | True | True | 29,452 |
+| predicate_range | True | True | 2 / 14 | True | True | 2,560 |
+| predicate_equality | True | True | 16 / 0 | True | True | 17,181 |
+| aggregation_group_by | True | False | 16 / 0 | True | False | 36,893 |
+| sort_limit | True | True | 16 / 0 | True | False | 56,605 |
+| narrow_filtered_aggregate | True | True | 5 / 11 | True | True | 17,640 |
+
+DataFusion row-group pruning uses Parquet min/max statistics metrics; DuckDB row-group skipping counters are not exposed by `EXPLAIN ANALYZE` (profile bytes read and row-group-pruning evidence asserted on `predicate_range`/`narrow_filtered_aggregate`). Session properties JSON was not referenced by any query plan on either engine.
+
+Cancellation: DuckDB `DuckDBPyConnection.interrupt()` from another thread **supported/interrupted true**, stop latency **13.459 ms**, error `InterruptException: INTERRUPT Error: Interrupted!`, connection usable after (post-check rows=1,000,000). DataFusion Python 56.0.0 **supported false / no cancellation or timeout API** (`probed_api_matches: []`), usable after a failed query (rows=1,000,000); Rust-level DataFusion cancellation unverified.
+
+Limitations (also in run `summary.md`/`README.md` and evidence doc):
+
+- Single host: Apple M1 development laptop (8 logical CPUs, 16 GiB RAM), macOS 26.6.2; not server-class hardware; one run ID.
+- Python bindings measured (DataFusion Python 56.0.0 pyo3 wheel, DuckDB Python 1.5.2 embedded C++ library), not Rust release binaries, Rust FFI, or the workspace Cargo build.
+- Fixture is 1,000,000 events in one local Parquet file; the 10M-event variant, PostgreSQL `BYTEA` block retrieval, custom `TableProvider` and profile join were not measured.
+- Queries execute warm-cache on the OS page cache; cold-cache and concurrency 1/4/16 runs were not measured; no explicit per-query memory limit/spill forcing was applied.
+- Latency statistics: 5 independent worker runs × (1 warmup + 4 timed samples) = 20 timed samples per query per engine; p50/p95 are nearest-rank (n=20; p95 rank 19); p99 not measured.
+- DataFusion Python 56.0.0 exposes no query cancellation/timeout API; cancellation measured only for DuckDB `interrupt()`. Rust-level DataFusion cancellation is unverified.
+- Footprint measured is the Python wheel/installed package footprint; Rust release binary size, clean Rust build time, dependency/license audit of Rust crates and FFI integration cost were not measured.
+- DuckDB pushdown is evidenced by EXPLAIN scan-node properties/filters plus profiling bytes read; row-group skipping counters are not exposed by DuckDB `EXPLAIN ANALYZE`.
+- Synthetic fixture/payload compressibility may differ from production; integration criteria (Rust single binary, PG-backed `TableProvider`, memory pools/spill, hybrid profile joins, concurrency) remain unverified.
 
 ## 3. EXP-002 — Parquet+Zstd vs Arrow IPC vs row log (size, CPU, compression)
 
@@ -490,10 +564,11 @@ Raw results template (empty — pending execution):
 | ADR-003 hybrid log+blocks | Recommended | EXP-004 | Measured WAL/bytes-per-event and compaction amplification confirm benefit/limits |
 | ADR-004 Parquet+Zstd block format | Recommended (EXP-002 measured; EXP-003 pending) | EXP-002, EXP-003 | EXP-002 Zstd level/row group/block size measured/proposed; EXP-003 retrieval layout pending |
 | ADR-007 durable consumption | Recommended | EXP-007 | Protocol proven with concurrent commit-order + fault tests |
-| ADR-008 DataFusion | **Experiment required** | EXP-001 | Engine choice, latency/memory/build evidence, reversal cost |
+| ADR-008 DataFusion | **Provisional DataFusion retained after EXP-001 (Python-binding harness); Rust integration gate open** | EXP-001 (measured 2026-12-31) | Rust integration spike: single-binary build/compile, PG BYTEA `TableProvider`/pushdown, memory pools/spill limits, cancellation/timeout, hybrid joins, concurrency, license audit; final owner approval |
 | ADR-010 search architecture | Recommended (index size/freshness measured) | EXP-005 | Index bytes/event, merge/freshness; build or descope Tantivy |
 | ADR-011 segmentation planner | Recommended (bitmap experiment-gated) | EXP-006 | Bitmap memory/update/query vs SQL/columnar; planner defaults |
 | ADR-018 storage lifecycle | Recommended | EXP-004, EXP-008 | Headroom/amplification measured; restore drill + RPO/RTO evidence |
 
-All other numbers in this document are **Assumption** placeholders (thresholds proposed for
-the experiment task) and **not Measured**; they must not be quoted as results.
+Except the EXP-001 **Measured (this goal)** results above, all other numbers in this
+document are **Assumption** placeholders (thresholds proposed for the experiment task) and
+**not Measured**; they must not be quoted as results.

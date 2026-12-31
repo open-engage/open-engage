@@ -1,0 +1,122 @@
+EXPLAIN
+=======
+┌───────────────────────────┐
+│    UNGROUPED_AGGREGATE    │
+│    ────────────────────   │
+│        Aggregates:        │
+│        count_star()       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│             42            │
+│                           │
+│       ~200,000 rows       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│        READ_PARQUET       │
+│    ────────────────────   │
+│         Function:         │
+│        READ_PARQUET       │
+│                           │
+│          Filters:         │
+│  occurred_at>='2026-12-01 │
+│  06:00:00'::TIMESTAMP AND │
+│   occurred_at<'2026-12-01 │
+│    07:00:00'::TIMESTAMP   │
+│                           │
+│       ~200,000 rows       │
+└───────────────────────────┘
+
+
+EXPLAIN ANALYZE / PROFILE
+=========================
+┌─────────────────────────────────────┐
+│┌───────────────────────────────────┐│
+││    Query Profiling Information    ││
+│└───────────────────────────────────┘│
+└─────────────────────────────────────┘
+EXPLAIN ANALYZE SELECT count(*) AS n FROM events WHERE occurred_at >= TIMESTAMP '2026-12-01 06:00:00' AND occurred_at < TIMESTAMP '2026-12-01 07:00:00'
+┌────────────────────────────────────────────────┐
+│┌──────────────────────────────────────────────┐│
+││              Total Time: 0.0018s             ││
+│└──────────────────────────────────────────────┘│
+└────────────────────────────────────────────────┘
+┌───────────────────────────┐
+│           QUERY           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      EXPLAIN_ANALYZE      │
+│    ────────────────────   │
+│                           │
+│           0 rows          │
+│           0.00s           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│    UNGROUPED_AGGREGATE    │
+│    ────────────────────   │
+│        Aggregates:        │
+│        count_star()       │
+│                           │
+│                           │
+│                           │
+│           1 row           │
+│           0.00s           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│             42            │
+│                           │
+│                           │
+│                           │
+│        41,667 rows        │
+│           0.00s           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         TABLE_SCAN        │
+│    ────────────────────   │
+│         Function:         │
+│        READ_PARQUET       │
+│                           │
+│          Filters:         │
+│  occurred_at>='2026-12-01 │
+│  06:00:00'::TIMESTAMP AND │
+│   occurred_at<'2026-12-01 │
+│    07:00:00'::TIMESTAMP   │
+│                           │
+│    Total Files Read: 1    │
+│                           │
+│        Filename(s):       │
+│      /var/folders/wv      │
+│/4cv97wb57kx738v1x2r4z35r00│
+│   00gn/T/exp001-fixture   │
+│  -4ibyycmk/events.parquet │
+│                           │
+│                           │
+│                           │
+│        41,667 rows        │
+│           0.00s           │
+└───────────────────────────┘
+
+
+DUCKDB PROFILE JSON
+===================
+{
+  "cpu_time_s": 0.002122501,
+  "cumulative_rows_scanned": 8000000,
+  "latency_s": 0.001810584,
+  "rows_returned": 1,
+  "scans": [
+    {
+      "cardinality": 41667,
+      "filters": "occurred_at>='2026-12-01 06:00:00'::TIMESTAMP AND occurred_at<'2026-12-01 07:00:00'::TIMESTAMP",
+      "operator_name": "READ_PARQUET",
+      "projections": "",
+      "rows_scanned": 8000000,
+      "total_files_read": "1"
+    }
+  ],
+  "system_peak_buffer_memory": 4448768,
+  "total_bytes_read": 2560
+}

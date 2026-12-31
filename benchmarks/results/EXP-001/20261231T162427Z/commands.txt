@@ -1,0 +1,7 @@
+python3 -m venv /private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv
+/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/pip install datafusion==56.0.0 duckdb==1.5.2 pyarrow==24.0.0
+cd experiments/EXP-001
+/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python -m unittest discover -s tests -v
+# wait until pgrep -x cargo and pgrep -x rustc show none for ~30s (runner enforces --require-quiet 30)
+/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python run_exp001.py --rows 1000000 --seed 20261201 --row-group-size 65536 --runs 5 --warmup 1 --samples 4 --run-id 20261231T162427Z --require-quiet 30
+cd ../.. && (cd benchmarks/results/EXP-001/20261231T162427Z && shasum -a 256 -c SHA256SUMS)

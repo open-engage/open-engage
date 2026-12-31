@@ -1,0 +1,118 @@
+EXPLAIN
+=======
+┌───────────────────────────┐
+│    UNGROUPED_AGGREGATE    │
+│    ────────────────────   │
+│        Aggregates:        │
+│        count_star()       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│             42            │
+│                           │
+│       ~200,000 rows       │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│        READ_PARQUET       │
+│    ────────────────────   │
+│         Function:         │
+│        READ_PARQUET       │
+│                           │
+│          Filters:         │
+│        event_type=        │
+│     'order_completed'     │
+│                           │
+│       ~200,000 rows       │
+└───────────────────────────┘
+
+
+EXPLAIN ANALYZE / PROFILE
+=========================
+┌─────────────────────────────────────┐
+│┌───────────────────────────────────┐│
+││    Query Profiling Information    ││
+│└───────────────────────────────────┘│
+└─────────────────────────────────────┘
+EXPLAIN ANALYZE SELECT count(*) AS n FROM events WHERE event_type = 'order_completed'
+┌────────────────────────────────────────────────┐
+│┌──────────────────────────────────────────────┐│
+││              Total Time: 0.0020s             ││
+│└──────────────────────────────────────────────┘│
+└────────────────────────────────────────────────┘
+┌───────────────────────────┐
+│           QUERY           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│      EXPLAIN_ANALYZE      │
+│    ────────────────────   │
+│                           │
+│           0 rows          │
+│           0.00s           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│    UNGROUPED_AGGREGATE    │
+│    ────────────────────   │
+│        Aggregates:        │
+│        count_star()       │
+│                           │
+│                           │
+│                           │
+│           1 row           │
+│           0.00s           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         PROJECTION        │
+│    ────────────────────   │
+│             42            │
+│                           │
+│                           │
+│                           │
+│        119,678 rows       │
+│           0.00s           │
+└─────────────┬─────────────┘
+┌─────────────┴─────────────┐
+│         TABLE_SCAN        │
+│    ────────────────────   │
+│         Function:         │
+│        READ_PARQUET       │
+│                           │
+│          Filters:         │
+│        event_type=        │
+│     'order_completed'     │
+│                           │
+│    Total Files Read: 1    │
+│                           │
+│        Filename(s):       │
+│      /var/folders/wv      │
+│/4cv97wb57kx738v1x2r4z35r00│
+│   00gn/T/exp001-fixture   │
+│  -4ibyycmk/events.parquet │
+│                           │
+│                           │
+│                           │
+│        119,678 rows       │
+│           0.01s           │
+└───────────────────────────┘
+
+
+DUCKDB PROFILE JSON
+===================
+{
+  "cpu_time_s": 0.007493633,
+  "cumulative_rows_scanned": 8000000,
+  "latency_s": 0.001956542,
+  "rows_returned": 1,
+  "scans": [
+    {
+      "cardinality": 119678,
+      "filters": "event_type='order_completed'",
+      "operator_name": "READ_PARQUET",
+      "projections": "",
+      "rows_scanned": 8000000,
+      "total_files_read": "1"
+    }
+  ],
+  "system_peak_buffer_memory": 1903360,
+  "total_bytes_read": 17181
+}
