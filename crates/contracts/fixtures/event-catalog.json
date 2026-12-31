@@ -1,0 +1,207 @@
+{
+  "catalog_version": 1,
+  "enforcement": {
+    "status": "conditional_source_only",
+    "source": {
+      "status": "conditional_opt_in_allowlist",
+      "env": "OPENENGAGE_FINANCIAL_EVENT_KEY_IDS",
+      "key_format": "comma-separated backend API key UUID identifiers (Principal.api_key_id); never secret keys",
+      "events": ["order_completed", "order_refunded"],
+      "applies_to": "track calls on single endpoints and POST /v1/batch (v1 and negotiated v2); whole request rejected before ingestion with no partial writes",
+      "unset": "preserves_legacy_accept_any_ingest_write_key",
+      "configured_empty_or_malformed": "fail_closed_for_financial_events",
+      "trust_input": "authenticated Principal.api_key_id after existing ingest:write check; payload context, source fields, and client-declared tags are ignored",
+      "rejected": { "http_status": 403, "code": "financial_source_untrusted" }
+    },
+    "schema": {
+      "status": "not_enforced",
+      "note": "Catalog property shapes (including amount_minor/currency) are still not validated automatically; only operator-created strict events.event_schemas rows are validated. Conditional source enforcement does not validate the catalog schema."
+    },
+    "note": "Conditional financial source enforcement can be enabled by the operator; every other event name and all catalog property schemas remain unenforced generically. support_status below describes SDK/integrator support, not a server guarantee. See docs/plans/2026-12-30-sdk-to-delivery/01-capture.md A02."
+  },
+  "versioning": {
+    "additive_changes": "Adding an optional property, a new event, or widening an enum is a catalog_version bump with the event's schema_version unchanged; old SDK queues must remain readable.",
+    "breaking_changes": "Removing/renaming/retyping a property, changing an event's exact trigger, deduplication key, or source trust requires a new per-event schema_version, a migration note naming the compat window, and fixture updates in the same change. Financial amount changes additionally require a tested compat/read alias for the legacy order_completed.total shape before any field is renamed (planned, not implemented)."
+  },
+  "client_operations": [
+    {
+      "operation": "server_privacy_operations (erasure, export, retention purge) from a client SDK",
+      "unsupported_result": "requires_backend",
+      "note": "Client SDKs never hold privileged/admin keys and never call admin endpoints directly. The customer's authenticated backend performs the operation; a client-side attempt surfaces requires_backend explicitly instead of a silent no-op."
+    },
+    {
+      "operation": "direct consent sync to POST /v1/profiles/{user_id}/consents from a client SDK with a write key",
+      "unsupported_result": "requires_backend",
+      "note": "Local consent gating is client-local and distinct from server consent sync. Server sync goes through the customer's authenticated backend (A03); until that user-bound operation exists, client consent() keeps local state and reports server sync as requires_backend rather than using an admin key."
+    }
+  ],
+  "events": [
+    {
+      "name": "product_viewed",
+      "schema_version": 1,
+      "support_status": "supported",
+      "owner": "integrator (client SDKs web-js/android/ios)",
+      "trigger": "A product detail surface becomes visible for a distinct route/view instance. Emitted once per view instance, never on every re-render of the same view.",
+      "source": { "kind": "client_observation" },
+      "trust": "client_observation",
+      "consent_purpose": "analytics",
+      "identity": "anonymous_or_user",
+      "deduplication": {
+        "key": "messageId fixed per view_instance_id (one view instance = one messageId); re-renders of the same instance reuse it, a new view instance gets a new one."
+      },
+      "properties": [
+        { "name": "product_id", "type": "string", "required": true },
+        { "name": "view_instance_id", "type": "string", "required": true },
+        { "name": "sku", "type": "string", "required": false }
+      ],
+      "invalid_example": "A new event on every re-render of the same product view (new messageId per render) — the same view counted repeatedly.",
+      "migration": "v1 is the first catalogued shape. Renaming product_id/sku or changing the per-view-instance dedup rule is breaking and needs schema_version 2 with a compat window for old queued envelopes.",
+      "example": {
+        "type": "track",
+        "event": "product_viewed",
+        "anonymousId": "anon_0194b2c3d4e5f6a7b8c9d0e1f2a3b4c5",
+        "messageId": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c5",
+        "timestamp": "2026-12-28T09:59:58Z",
+        "properties": { "product_id": "p-1001", "view_instance_id": "view-0194b2c3", "sku": "SKU-1" },
+        "context": { "library": { "name": "openengage-web-js", "version": "0.1.0" } }
+      }
+    },
+    {
+      "name": "checkout_started",
+      "schema_version": 1,
+      "support_status": "supported",
+      "owner": "integrator (client SDKs web-js/android/ios)",
+      "trigger": "A cart first transitions into the checkout process for a checkout attempt (first entry into checkout for that attempt). Repeated taps on the checkout button within the same attempt do not re-fire it.",
+      "source": { "kind": "client_observation" },
+      "trust": "client_observation",
+      "consent_purpose": "analytics",
+      "identity": "anonymous_or_user",
+      "deduplication": {
+        "key": "messageId fixed per checkout_attempt_id; one event per attempt, not per button tap."
+      },
+      "properties": [
+        { "name": "checkout_attempt_id", "type": "string", "required": true },
+        { "name": "cart_id", "type": "string", "required": false }
+      ],
+      "invalid_example": "Firing on every tap of the checkout button (re-taps, retries, and re-renders all emit) — one attempt counted many times.",
+      "migration": "v1 is the first catalogued shape. Changing the once-per-attempt rule or renaming checkout_attempt_id is breaking and needs schema_version 2 with a compat window for old queued envelopes.",
+      "example": {
+        "type": "track",
+        "event": "checkout_started",
+        "anonymousId": "anon_0194b2c3d4e5f6a7b8c9d0e1f2a3b4c5",
+        "messageId": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c6",
+        "timestamp": "2026-12-28T09:59:59Z",
+        "properties": { "checkout_attempt_id": "co-0194b2c3", "cart_id": "cart-1001" },
+        "context": { "library": { "name": "openengage-web-js", "version": "0.1.0" } }
+      }
+    },
+    {
+      "name": "order_completed",
+      "schema_version": 1,
+      "support_status": "planned",
+      "owner": "customer backend (via server-rust SDK / source outbox)",
+      "trigger": "The backend commits the successful payment status transition for an order, in the same transaction as the source outbox row that carries this event. A thank-you/confirmation page view in a browser or app is never this event.",
+      "source": { "kind": "trusted_backend" },
+      "trust": "financial_backend_required",
+      "consent_purpose": "service",
+      "identity": "user_resolved_by_backend",
+      "deduplication": {
+        "key": "messageId is the UUID recorded on the source outbox row at payment-transition commit time (business_transition_id); retries reuse it verbatim and never mint a new one for the same transition."
+      },
+      "properties": [
+        { "name": "order_id", "type": "string", "required": true },
+        { "name": "business_transition_id", "type": "string", "required": true },
+        { "name": "amount_minor", "type": "integer", "required": true, "unit": "minor currency unit (cents); >= 0" },
+        { "name": "currency", "type": "string", "required": true, "format": "ISO 4217, three uppercase letters" }
+      ],
+      "invalid_example": "Emitting order_completed from the browser/app confirmation (thank-you) page — a screen view is not payment proof. Also invalid: a float major-unit amount, or an amount with no currency.",
+      "migration": "v1 canonical money shape is amount_minor (integer minor units) + currency. Existing reports read a legacy total property; renaming/replacing that shape requires a compat read alias and currency tests first (planned, not implemented). Changing the dedup key (business_transition_id) is breaking.",
+      "example": {
+        "type": "track",
+        "event": "order_completed",
+        "userId": "u_123",
+        "messageId": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c7",
+        "timestamp": "2026-12-28T10:00:00Z",
+        "properties": {
+          "order_id": "order-1001",
+          "business_transition_id": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c7",
+          "amount_minor": 1999,
+          "currency": "EUR"
+        },
+        "context": { "library": { "name": "openengage-server-rust", "version": "0.1.0" } }
+      }
+    },
+    {
+      "name": "order_refunded",
+      "schema_version": 1,
+      "support_status": "planned",
+      "owner": "customer backend (via server-rust SDK / source outbox)",
+      "trigger": "The backend commits a verified refund transaction for a refund. Each distinct refund (including each partial refund) is its own event at its own commit.",
+      "source": { "kind": "trusted_backend" },
+      "trust": "financial_backend_required",
+      "consent_purpose": "service",
+      "identity": "user_resolved_by_backend",
+      "deduplication": {
+        "key": "messageId fixed per refund_id (the UUID recorded on the source outbox row at refund commit). Partial refunds against the same order_id are distinct events and must not be deduplicated by order_id."
+      },
+      "properties": [
+        { "name": "refund_id", "type": "string", "required": true },
+        { "name": "order_id", "type": "string", "required": true },
+        { "name": "business_transition_id", "type": "string", "required": true },
+        { "name": "amount_minor", "type": "integer", "required": true, "unit": "minor currency unit (cents); >= 0" },
+        { "name": "currency", "type": "string", "required": true, "format": "ISO 4217, three uppercase letters" }
+      ],
+      "invalid_example": "Collapsing several partial refunds into one event keyed by order_id — later partial refunds are swallowed as duplicates. Also invalid: emitting from a client-side 'refund requested' tap instead of the committed backend refund.",
+      "migration": "v1 is the first catalogued shape. Keying dedup by anything other than refund_id, or changing the money shape, is breaking; the order_completed amount_minor/currency compat rule applies here too.",
+      "example": {
+        "type": "track",
+        "event": "order_refunded",
+        "userId": "u_123",
+        "messageId": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c8",
+        "timestamp": "2026-12-28T10:05:00Z",
+        "properties": {
+          "refund_id": "refund-2001",
+          "order_id": "order-1001",
+          "business_transition_id": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c8",
+          "amount_minor": 500,
+          "currency": "EUR"
+        },
+        "context": { "library": { "name": "openengage-server-rust", "version": "0.1.0" } }
+      }
+    },
+    {
+      "name": "notification_opened",
+      "schema_version": 1,
+      "support_status": "planned",
+      "owner": "integrator (client SDKs, on verified interaction) / messaging",
+      "trigger": "A verified user interaction (tap/open) with a delivered notification is observed by the client. Delivery, receipt, or display of the notification is not an open.",
+      "source": { "kind": "verified_client_interaction" },
+      "trust": "verified_interaction",
+      "consent_purpose": "analytics",
+      "identity": "anonymous_or_user",
+      "deduplication": {
+        "key": "messageId fixed per interaction_id, scoped to (notification_id, device_id); repeat delivery callbacks for the same interaction reuse it."
+      },
+      "properties": [
+        { "name": "notification_id", "type": "string", "required": true },
+        { "name": "interaction_id", "type": "string", "required": true },
+        { "name": "device_id", "type": "string", "required": false }
+      ],
+      "invalid_example": "Counting notification delivery/receipt as an open — a delivered-but-unopened notification must not emit notification_opened.",
+      "migration": "v1 is the first catalogued shape. Push/inbox delivery plumbing is planned (see plan C03); until verified-interaction capture ships in the mobile SDKs this event stays planned even though a generic track call would be accepted by the server today (not enforced).",
+      "example": {
+        "type": "track",
+        "event": "notification_opened",
+        "userId": "u_123",
+        "messageId": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c9",
+        "timestamp": "2026-12-28T10:10:00Z",
+        "properties": {
+          "notification_id": "notif-3001",
+          "interaction_id": "int-0194b2c3",
+          "device_id": "device-1"
+        },
+        "context": { "library": { "name": "openengage-android", "version": "0.1.0" } }
+      }
+    }
+  ]
+}

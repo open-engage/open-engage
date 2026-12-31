@@ -34,7 +34,11 @@ describe('navigation helpers', () => {
 
     it('filters quick actions and pages by label or keywords', () => {
         expect(activeNavItem('/console/integrations')?.href).toBe('/integrations');
+        expect(activeNavItem('/channels')?.href).toBe('/channels');
+        expect(activeNavItem('/channels/email/setup')?.href).toBe('/channels');
         expect(filterCommands('marketplace').pages.map((item) => item.href)).toEqual(['/integrations']);
+        expect(filterCommands('marketplace').pages[0]?.label).toBe('Marketplace');
+        expect(filterCommands('channels').pages.map((item) => item.href)).toContain('/channels');
         expect(filterCommands('').pages.filter((item) => item.tab === 'limits')).toHaveLength(1);
         const result = filterCommands('segment');
         expect(result.actions.map((item) => item.label)).toContain('New segment');
@@ -48,6 +52,7 @@ describe('navigation helpers', () => {
     it('exposes direct links for privacy, sends, destinations, audit and usage tabs', () => {
         const hrefs = filterCommands('').pages.map((item) => item.href);
         for (const href of [
+            '/channels',
             '/privacy',
             '/sends',
             '/destinations',

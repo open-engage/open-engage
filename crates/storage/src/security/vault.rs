@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use sqlx::postgres::PgPool;
 use sqlx::PgConnection;
+use sqlx::postgres::PgPool;
 
 use crate::Result;
 

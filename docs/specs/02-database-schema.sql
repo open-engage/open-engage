@@ -502,6 +502,34 @@ COMMENT ON COLUMN identity.profiles.attributes IS
   'Non-PII traits only, sparse JSONB. Typed hot predicates live in real columns.';
 
 -- ----------------------------------------------------------------------------
+-- identity.devices
+-- Push device tokens. provider is the token provider key; connection_id is an
+-- optional push channel connection preference. FK to channel_connections is
+-- added after that table is declared below.
+-- ----------------------------------------------------------------------------
+CREATE TABLE identity.devices (
+    device_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    user_id text NOT NULL REFERENCES identity.profiles(user_id) ON DELETE CASCADE,
+    channel text NOT NULL DEFAULT 'push' CHECK (channel IN ('push','sms','email','in_app')),
+    token_hash bytea NOT NULL CHECK (octet_length(token_hash) = 32),
+    token_prefix text NOT NULL,
+    platform text NOT NULL DEFAULT 'unknown' CHECK (platform IN ('ios','android','web','unknown')),
+    provider text CHECK (provider IS NULL OR provider IN ('apns','fcm','web_push','expo','onesignal')
+        OR provider ~ '^custom_[a-z0-9_]{2,48}$'),
+    connection_id uuid,
+    locale text,
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','invalidated')),
+    last_seen_at timestamptz NOT NULL DEFAULT now(),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    invalidated_at timestamptz,
+    invalidation_reason text,
+    token_ciphertext bytea,
+    token_nonce bytea,
+    UNIQUE (user_id, token_hash)
+);
+CREATE INDEX devices_user_idx ON identity.devices (user_id, status);
+
+-- ----------------------------------------------------------------------------
 -- identity.identifiers
 -- Owner: apps/api (identify/alias/merge), apps/worker (anonymous expiry sweep).
 -- Deterministic identifier graph; one identifier value maps to exactly one profile
@@ -954,7 +982,20 @@ CREATE INDEX events_type_user_occurred_idx
 -- Owner: apps/api (same transaction as the event insert, ON CONFLICT DO NOTHING).
 -- Idempotency key (event_id). message_id uniqueness is an extra
 -- guard for non-UUID Segment messageIds. expires_at = now() + 24 h by default
--- (dedupe window 24 h); cleanup deletes WHERE expires_at < clock_timestamp().
+-- (dedupe window 24 h) is a MINIMUM retention boundary: evidence is not
+-- deleted before expires_at, and remains until physical cleanup deletes
+-- WHERE expires_at < clock_timestamp(). Expiry is not purge.
+-- content_version/content_hash are the versioned canonical content fingerprint
+-- (v1 = SHA-256 32 bytes). Identity values (userId, anonymousId, groupId,
+-- previousId) contribute to the hash; stripped classified fields are not an
+-- anonymity guarantee, because remaining fields and identities can still be
+-- correlated/guessed. Hash values are not for display/export. Either both
+-- columns are NULL (legacy/pre-migration rows, conservative duplicate_event)
+-- or both are non-null with a valid version and 32-byte hash.
+-- Upgrades add the CHECK with NOT VALID to avoid a blocking scan on populated
+-- installations (new writes are still enforced); run explicit
+-- ALTER TABLE events.ingest_dedupe VALIDATE CONSTRAINT
+-- ingest_dedupe_content_fingerprint_check later when a scan is acceptable.
 -- No FK (hot write path).
 -- ----------------------------------------------------------------------------
 CREATE TABLE events.ingest_dedupe (
@@ -962,7 +1003,14 @@ CREATE TABLE events.ingest_dedupe (
     message_id  text        CHECK (message_id IS NULL OR char_length(message_id) <= 100),
     received_at timestamptz NOT NULL DEFAULT now(),
     expires_at  timestamptz NOT NULL DEFAULT (now() + interval '24 hours'),
-    PRIMARY KEY (event_id)
+    content_version smallint,
+    content_hash bytea,
+    PRIMARY KEY (event_id),
+    CONSTRAINT ingest_dedupe_content_fingerprint_check
+        CHECK ((content_version IS NULL AND content_hash IS NULL)
+            OR (content_version IS NOT NULL AND content_version >= 1
+                AND content_hash IS NOT NULL
+                AND octet_length(content_hash) = 32))
 );
 
 CREATE UNIQUE INDEX ingest_dedupe_message_uidx
@@ -1681,7 +1729,8 @@ CREATE TABLE delivery.jobs (
                               CHECK (kind IN ('delivery.send', 'delivery.webhook', 'journey.advance',
                                                'segment.reconcile', 'segment.snapshot', 'partition.maintenance',
                                                'retention.purge', 'erasure.step', 'export.csv',
-                                               'import.batch', 'maintenance.cleanup', 'connector.deliver')),
+                                               'import.batch', 'maintenance.cleanup', 'connector.deliver',
+                                               'channel.refresh_token')),
     queue        text        NOT NULL DEFAULT 'default' CHECK (char_length(queue) BETWEEN 1 AND 64),
     status       text        NOT NULL DEFAULT 'pending'
                               CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'dead')),
@@ -1730,6 +1779,107 @@ ALTER TABLE delivery.jobs SET (
 );
 
 -- ----------------------------------------------------------------------------
+-- delivery.channel_connections
+-- Provider-agnostic channel accounts. One connection pairs one channel with
+-- one provider integration (builtin provider key or workspace `custom_*`).
+-- SECURITY: database credentials are AES-256-GCM ciphertext (12-byte nonce);
+-- environment connections hold NO ciphertext and resolve env at call time.
+-- ----------------------------------------------------------------------------
+CREATE TABLE delivery.channel_connections (
+    connection_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    channel text NOT NULL CHECK (channel IN ('email','sms','push','in_app','webhook')),
+    provider_key text NOT NULL CHECK (provider_key ~ '^[a-z][a-z0-9_]{1,63}$'),
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+    status text NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','connected','needs_attention','disabled')),
+    credential_source text NOT NULL DEFAULT 'database'
+        CHECK (credential_source IN ('database','environment')),
+    auth_type text NOT NULL DEFAULT 'api_key'
+        CHECK (auth_type IN ('oauth','api_key','token','basic','service_account','none')),
+    credentials_ciphertext bytea,
+    credentials_nonce bytea CHECK (credentials_nonce IS NULL OR octet_length(credentials_nonce) = 12),
+    secret_version integer NOT NULL DEFAULT 1 CHECK (secret_version >= 1),
+    public_config jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(public_config) = 'object'),
+    oauth_expires_at timestamptz,
+    oauth_scopes text[],
+    last_tested_at timestamptz,
+    last_test_status text CHECK (last_test_status IS NULL OR last_test_status IN ('passed','failed','skipped')),
+    last_test_error text,
+    last_test_latency_ms integer,
+    health_status text NOT NULL DEFAULT 'unknown'
+        CHECK (health_status IN ('unknown','healthy','degraded','unhealthy')),
+    health_detail text NOT NULL DEFAULT '',
+    last_healthy_at timestamptz,
+    last_failure_at timestamptz,
+    created_by text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (connection_id, channel),
+    CHECK (
+        (credential_source = 'database'
+            AND credentials_ciphertext IS NOT NULL AND credentials_nonce IS NOT NULL)
+        OR
+        (credential_source = 'environment'
+            AND credentials_ciphertext IS NULL AND credentials_nonce IS NULL)
+    )
+);
+
+CREATE UNIQUE INDEX channel_connections_env_uidx
+    ON delivery.channel_connections (channel, provider_key)
+    WHERE credential_source = 'environment';
+CREATE INDEX channel_connections_channel_status_idx
+    ON delivery.channel_connections (channel, status);
+
+ALTER TABLE identity.devices
+    ADD CONSTRAINT devices_connection_id_fkey
+    FOREIGN KEY (connection_id) REFERENCES delivery.channel_connections (connection_id) ON DELETE SET NULL;
+CREATE INDEX devices_connection_idx
+    ON identity.devices (connection_id)
+    WHERE connection_id IS NOT NULL;
+
+-- ----------------------------------------------------------------------------
+-- delivery.channel_routes
+-- Ordered connections per channel plus at most one enabled default. The
+-- composite FK guarantees routes never mix channels.
+-- ----------------------------------------------------------------------------
+CREATE TABLE delivery.channel_routes (
+    channel text NOT NULL CHECK (channel IN ('email','sms','push','in_app','webhook')),
+    connection_id uuid NOT NULL,
+    priority integer NOT NULL DEFAULT 100 CHECK (priority >= 0),
+    is_default boolean NOT NULL DEFAULT false,
+    enabled boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (channel, connection_id),
+    FOREIGN KEY (connection_id, channel)
+        REFERENCES delivery.channel_connections (connection_id, channel) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX channel_routes_default_uidx
+    ON delivery.channel_routes (channel) WHERE is_default AND enabled;
+
+-- ----------------------------------------------------------------------------
+-- delivery.custom_providers
+-- Workspace-defined declarative HTTP providers (builtins stay compiled).
+-- ----------------------------------------------------------------------------
+CREATE TABLE delivery.custom_providers (
+    provider_key text PRIMARY KEY CHECK (provider_key ~ '^custom_[a-z0-9_]{2,48}$'),
+    channel text NOT NULL CHECK (channel IN ('email','sms','push','webhook')),
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+    description text,
+    accent text,
+    initials text CHECK (initials IS NULL OR char_length(initials) <= 4),
+    auth_type text NOT NULL CHECK (auth_type IN ('none','bearer','basic','hmac')),
+    config_schema jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(config_schema) = 'array'),
+    request_template jsonb NOT NULL CHECK (jsonb_typeof(request_template) = 'object'),
+    response_mapping jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(response_mapping) = 'object'),
+    callback_enabled boolean NOT NULL DEFAULT false,
+    capabilities jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(capabilities) = 'object'),
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
+    created_by text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- ----------------------------------------------------------------------------
 -- delivery.send_ledger
 -- Owner: apps/worker (journey runtime + delivery worker), apps/api (POST /v1/messages/send).
 --
@@ -1773,7 +1923,7 @@ CREATE TABLE delivery.send_ledger (
     message_id      text        PRIMARY KEY CHECK (message_id ~ '^[0-9a-f]{64}$'),
     user_id          text        NOT NULL
                                   CHECK (char_length(user_id) BETWEEN 1 AND 128 AND user_id !~ '\s'),
-    channel          text        NOT NULL CHECK (channel IN ('email', 'sms')),
+    channel          text        NOT NULL CHECK (channel IN ('email', 'sms', 'push', 'in_app')),
     origin           text        NOT NULL DEFAULT 'journey' CHECK (origin IN ('journey', 'api', 'test')),
     idempotency_key text        NOT NULL UNIQUE CHECK (char_length(idempotency_key) BETWEEN 1 AND 255),
     journey_id       uuid,
@@ -1782,7 +1932,11 @@ CREATE TABLE delivery.send_ledger (
     journey_version  integer     CHECK (journey_version IS NULL OR journey_version >= 1),
     template_id      uuid,
     recipient_hash   bytea       CHECK (recipient_hash IS NULL OR octet_length(recipient_hash) = 32),
-    provider         text        NOT NULL CHECK (provider IN ('ses', 'twilio')),
+    -- Provider key actually used (or resolved default snapshot); legacy values
+    -- ses/twilio/apns/fcm/in_app stay readable. No closed provider CHECK.
+    provider         text        NOT NULL,
+    connection_id    uuid        REFERENCES delivery.channel_connections (connection_id) ON DELETE SET NULL,
+    allow_fallback   boolean     NOT NULL DEFAULT true,
     provider_message_id text,
     status           text        NOT NULL DEFAULT 'queued'
                                   CHECK (status IN ('queued', 'sending', 'accepted', 'delivered', 'opened',
@@ -1835,6 +1989,34 @@ CREATE INDEX send_ledger_sending_lease_idx
     WHERE status = 'sending';
 CREATE INDEX send_ledger_journey_idx
     ON delivery.send_ledger (journey_id, run_id);
+CREATE INDEX send_ledger_connection_idx
+    ON delivery.send_ledger (connection_id)
+    WHERE connection_id IS NOT NULL;
+
+-- ----------------------------------------------------------------------------
+-- delivery.send_attempts
+-- Per-attempt audit for routing/fallback/reconciliation. Attempts share the
+-- ledger message_id and append in attempt_no order.
+-- ----------------------------------------------------------------------------
+CREATE TABLE delivery.send_attempts (
+    attempt_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    message_id text NOT NULL REFERENCES delivery.send_ledger (message_id) ON DELETE CASCADE,
+    attempt_no integer NOT NULL CHECK (attempt_no >= 1),
+    connection_id uuid REFERENCES delivery.channel_connections (connection_id) ON DELETE SET NULL,
+    provider_key text NOT NULL,
+    device_id uuid,
+    status text NOT NULL DEFAULT 'started'
+        CHECK (status IN ('started','accepted','failed','ambiguous')),
+    provider_message_id text,
+    error_code text,
+    retryable boolean,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
+    UNIQUE (message_id, attempt_no)
+);
+CREATE INDEX send_attempts_connection_idx
+    ON delivery.send_attempts (connection_id)
+    WHERE connection_id IS NOT NULL;
 
 ALTER TABLE delivery.send_ledger SET (
     fillfactor = 80,
@@ -1856,11 +2038,12 @@ COMMENT ON TABLE delivery.send_ledger IS
 -- so a re-import cannot resurrect sends; they are hash-only and contain no PII.
 -- ----------------------------------------------------------------------------
 CREATE TABLE delivery.suppressions (
-    channel       text        NOT NULL CHECK (channel IN ('email', 'sms', 'webhook')),
+    channel       text        NOT NULL CHECK (channel IN ('email', 'sms', 'webhook', 'push', 'in_app')),
     recipient_hash bytea       NOT NULL CHECK (octet_length(recipient_hash) = 32),
     reason        text        NOT NULL
                                 CHECK (reason IN ('bounce', 'complaint', 'unsubscribe', 'manual',
-                                                   'erasure', 'twilio_opt_out', 'invalid')),
+                                                   'erasure', 'provider_opt_out', 'twilio_opt_out',
+                                                   'invalid')),
     source        text        NOT NULL DEFAULT 'api'
                                 CHECK (source IN ('provider', 'api', 'import', 'erasure', 'system')),
     created_at    timestamptz NOT NULL DEFAULT now(),
@@ -1887,8 +2070,10 @@ CREATE INDEX suppressions_expiry_idx ON delivery.suppressions (expires_at)
 -- Retention: 30 days.
 -- ----------------------------------------------------------------------------
 CREATE TABLE delivery.provider_events (
-    provider          text        NOT NULL CHECK (provider IN ('ses', 'twilio')),
+    event_id          uuid        PRIMARY KEY DEFAULT uuidv7(),
+    provider          text        NOT NULL,
     provider_event_id text        NOT NULL CHECK (char_length(provider_event_id) BETWEEN 1 AND 255),
+    connection_id     uuid        REFERENCES delivery.channel_connections (connection_id) ON DELETE SET NULL,
     event_type        text        NOT NULL
                                   CHECK (event_type IN ('delivered', 'bounced', 'complained', 'opened',
                                                          'clicked', 'unsubscribed', 'failed', 'undelivered')),
@@ -1903,10 +2088,18 @@ CREATE TABLE delivery.provider_events (
     status            text        NOT NULL DEFAULT 'pending'
                                   CHECK (status IN ('pending', 'processed', 'failed')),
     processed_at      timestamptz,
-    error             text,
-    PRIMARY KEY (provider, provider_event_id)
+    error             text
 );
 
+CREATE UNIQUE INDEX provider_events_connection_event_uidx
+    ON delivery.provider_events (connection_id, provider_event_id)
+    WHERE connection_id IS NOT NULL;
+CREATE UNIQUE INDEX provider_events_legacy_provider_event_uidx
+    ON delivery.provider_events (provider, provider_event_id)
+    WHERE connection_id IS NULL;
+CREATE INDEX provider_events_connection_idx
+    ON delivery.provider_events (connection_id)
+    WHERE connection_id IS NOT NULL;
 CREATE INDEX provider_events_message_idx
     ON delivery.provider_events (message_id)
     WHERE message_id IS NOT NULL;
@@ -1914,6 +2107,29 @@ CREATE INDEX provider_events_pending_idx
     ON delivery.provider_events (received_at)
     WHERE status = 'pending';
 CREATE INDEX provider_events_received_idx ON delivery.provider_events (received_at);
+
+-- ----------------------------------------------------------------------------
+-- delivery.provider_responses
+-- Bounded, credential-free provider response captures for the delivery log
+-- inspector (source: webhook | send | test).
+-- ----------------------------------------------------------------------------
+CREATE TABLE delivery.provider_responses (
+    response_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    source text NOT NULL CHECK (source IN ('webhook','send','test')),
+    record_id text NOT NULL,
+    connection_id uuid REFERENCES delivery.channel_connections (connection_id) ON DELETE SET NULL,
+    provider_key text,
+    status_code integer,
+    response_headers jsonb NOT NULL DEFAULT '{}'::jsonb,
+    response_body text,
+    truncated boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX provider_responses_record_idx
+    ON delivery.provider_responses (source, record_id, created_at DESC);
+CREATE INDEX provider_responses_connection_idx
+    ON delivery.provider_responses (connection_id)
+    WHERE connection_id IS NOT NULL;
 
 -- ----------------------------------------------------------------------------
 -- delivery.destinations
@@ -2048,7 +2264,8 @@ CREATE INDEX connector_jobs_delivery_idx ON delivery.jobs ((payload->>'delivery_
 CREATE TABLE delivery.templates (
     template_id uuid        PRIMARY KEY DEFAULT uuidv7(),
     name        text        NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
-    channel     text        NOT NULL CHECK (channel IN ('email', 'sms')),
+    channel     text        NOT NULL CHECK (channel IN ('email', 'sms', 'push', 'in_app')),
+    connection_id uuid      REFERENCES delivery.channel_connections (connection_id) ON DELETE SET NULL,
     version     integer     NOT NULL DEFAULT 1 CHECK (version >= 1),
     status      text        NOT NULL DEFAULT 'active'
                               CHECK (status IN ('draft', 'active', 'archived')),
@@ -2150,6 +2367,162 @@ CREATE TABLE delivery.operator_dispositions (
 -- ============================================================================
 -- 8. analytics schema -- rollups and async exports
 -- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- analytics.event_volume_hourly
+-- Owner: maintained transactionally by statement-level triggers on events.events.
+-- One row per UTC hour with event counts by source, including zero rows after
+-- the last event in an hour is removed. Full retained history is kept;
+-- retention deletes the dropped UTC day's buckets in the partition-drop
+-- transaction.
+-- ----------------------------------------------------------------------------
+CREATE TABLE analytics.event_volume_hourly (
+    bucket   bigint  PRIMARY KEY CHECK (bucket % 3600 = 0),
+    http     bigint  NOT NULL DEFAULT 0 CHECK (http >= 0),
+    batch    bigint  NOT NULL DEFAULT 0 CHECK (batch >= 0),
+    sdk      bigint  NOT NULL DEFAULT 0 CHECK (sdk >= 0),
+    imported bigint  NOT NULL DEFAULT 0 CHECK (imported >= 0)
+);
+
+CREATE OR REPLACE FUNCTION analytics.apply_event_volume_delta(
+    p_bucket bigint,
+    p_http bigint,
+    p_batch bigint,
+    p_sdk bigint,
+    p_imported bigint
+) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE analytics.event_volume_hourly
+       SET http = http + p_http,
+           batch = batch + p_batch,
+           sdk = sdk + p_sdk,
+           imported = imported + p_imported
+     WHERE bucket = p_bucket;
+    IF NOT FOUND THEN
+        INSERT INTO analytics.event_volume_hourly (bucket, http, batch, sdk, imported)
+        VALUES (p_bucket, p_http, p_batch, p_sdk, p_imported)
+        ON CONFLICT (bucket) DO UPDATE
+           SET http = analytics.event_volume_hourly.http + EXCLUDED.http,
+               batch = analytics.event_volume_hourly.batch + EXCLUDED.batch,
+               sdk = analytics.event_volume_hourly.sdk + EXCLUDED.sdk,
+               imported = analytics.event_volume_hourly.imported + EXCLUDED.imported;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION analytics.event_volume_insert()
+RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    r record;
+BEGIN
+    FOR r IN
+        SELECT (floor(extract(epoch FROM occurred_at) / 3600)::bigint * 3600) AS bucket,
+               count(*) FILTER (WHERE source = 'http')::bigint AS http,
+               count(*) FILTER (WHERE source = 'batch')::bigint AS batch,
+               count(*) FILTER (WHERE source = 'sdk')::bigint AS sdk,
+               count(*) FILTER (WHERE source = 'import')::bigint AS imported
+          FROM new_rows
+         GROUP BY 1
+         ORDER BY 1
+    LOOP
+        PERFORM analytics.apply_event_volume_delta(
+            r.bucket, r.http, r.batch, r.sdk, r.imported
+        );
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION analytics.event_volume_delete()
+RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    r record;
+BEGIN
+    FOR r IN
+        SELECT (floor(extract(epoch FROM occurred_at) / 3600)::bigint * 3600) AS bucket,
+               (-count(*) FILTER (WHERE source = 'http'))::bigint AS http,
+               (-count(*) FILTER (WHERE source = 'batch'))::bigint AS batch,
+               (-count(*) FILTER (WHERE source = 'sdk'))::bigint AS sdk,
+               (-count(*) FILTER (WHERE source = 'import'))::bigint AS imported
+          FROM old_rows
+         GROUP BY 1
+         ORDER BY 1
+    LOOP
+        PERFORM analytics.apply_event_volume_delta(
+            r.bucket, r.http, r.batch, r.sdk, r.imported
+        );
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION analytics.event_volume_update()
+RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    r record;
+BEGIN
+    FOR r IN
+        SELECT bucket,
+               SUM(http)::bigint AS http,
+               SUM(batch)::bigint AS batch,
+               SUM(sdk)::bigint AS sdk,
+               SUM(imported)::bigint AS imported
+          FROM (
+              SELECT (floor(extract(epoch FROM occurred_at) / 3600)::bigint * 3600) AS bucket,
+                     count(*) FILTER (WHERE source = 'http')::bigint AS http,
+                     count(*) FILTER (WHERE source = 'batch')::bigint AS batch,
+                     count(*) FILTER (WHERE source = 'sdk')::bigint AS sdk,
+                     count(*) FILTER (WHERE source = 'import')::bigint AS imported
+                FROM new_rows
+               GROUP BY 1
+              UNION ALL
+              SELECT (floor(extract(epoch FROM occurred_at) / 3600)::bigint * 3600),
+                     (-count(*) FILTER (WHERE source = 'http'))::bigint,
+                     (-count(*) FILTER (WHERE source = 'batch'))::bigint,
+                     (-count(*) FILTER (WHERE source = 'sdk'))::bigint,
+                     (-count(*) FILTER (WHERE source = 'import'))::bigint
+                FROM old_rows
+               GROUP BY 1
+          ) AS deltas
+         GROUP BY bucket
+        HAVING SUM(http) <> 0
+            OR SUM(batch) <> 0
+            OR SUM(sdk) <> 0
+            OR SUM(imported) <> 0
+         ORDER BY bucket
+    LOOP
+        PERFORM analytics.apply_event_volume_delta(
+            r.bucket, r.http, r.batch, r.sdk, r.imported
+        );
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS events_event_volume_insert ON events.events;
+CREATE TRIGGER events_event_volume_insert
+    AFTER INSERT ON events.events
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION analytics.event_volume_insert();
+
+DROP TRIGGER IF EXISTS events_event_volume_delete ON events.events;
+CREATE TRIGGER events_event_volume_delete
+    AFTER DELETE ON events.events
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION analytics.event_volume_delete();
+
+DROP TRIGGER IF EXISTS events_event_volume_update ON events.events;
+CREATE TRIGGER events_event_volume_update
+    AFTER UPDATE ON events.events
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION analytics.event_volume_update();
 
 -- ----------------------------------------------------------------------------
 -- analytics.user_daily_features
@@ -2363,24 +2736,27 @@ $$ LANGUAGE plpgsql STABLE;
 -- delivery.jobs.kind                   : delivery.send, delivery.webhook, journey.advance,
 --                                          segment.reconcile, segment.snapshot, partition.maintenance,
 --                                          retention.purge, erasure.step, export.csv, import.batch,
---                                          maintenance.cleanup, connector.deliver
+--                                          maintenance.cleanup, connector.deliver, channel.refresh_token
 -- delivery.jobs.status                 : pending, processing, completed, failed, dead
--- delivery.send_ledger.channel         : email, sms
+-- delivery.channel_connections.channel : email, sms, push, in_app, webhook
+-- delivery.channel_connections.status  : pending, connected, needs_attention, disabled
+-- delivery.send_ledger.channel         : email, sms, push, in_app (direct-send channels)
 -- delivery.send_ledger.origin          : journey, api, test
--- delivery.send_ledger.provider        : ses, twilio
+-- delivery.send_ledger.provider        : provider key (legacy ses, twilio, apns, fcm, in_app readable)
 -- delivery.send_ledger.status          : queued, sending, accepted, delivered, opened, clicked,
 --                                          bounced, failed, suppressed, reconciled
--- delivery.suppressions.channel        : email, sms, webhook
+-- delivery.suppressions.channel        : email, sms, webhook, push, in_app
 -- delivery.suppressions.reason         : bounce, complaint, unsubscribe, manual, erasure,
---                                          twilio_opt_out, invalid
+--                                          provider_opt_out, twilio_opt_out, invalid
 -- delivery.suppressions.source         : provider, api, import, erasure, system
--- delivery.provider_events.provider    : ses, twilio
+-- delivery.provider_events.provider    : provider key (legacy ses, twilio readable)
 -- delivery.provider_events.event_type  : delivered, bounced, complained, opened, clicked,
 --                                          unsubscribed, failed, undelivered
 -- delivery.provider_events.status      : pending, processed, failed
+-- delivery.provider_responses.source   : webhook, send, test
 -- delivery.destinations.type           : webhook (Meta Custom Audiences OUT_OF_SCOPE_V1)
 -- delivery.destinations.status         : active, disabled
--- delivery.templates.channel           : email, sms
+-- delivery.templates.channel           : email, sms, push, in_app (direct-send channels)
 -- delivery.templates.status            : draft, active, archived
 -- delivery.outbound_webhook_events.event_type:
 --   journey.entered, journey.completed, journey.exited, message.sent, message.delivered,

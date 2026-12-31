@@ -2,7 +2,8 @@
  *  The catalog itself is built server-side (dashboard/integrations.rs);
  *  this module only decides how the console page presents it. */
 
-import type { ConnectorManifest } from './connectors';
+import { statusToneClass, type StatusTone } from './channels';
+import type { ConnectorManifest, IntegrationSummary } from './connectors';
 
 export type IntegrationStatus = 'available' | 'configured' | 'configured_unverified' | 'not_configured' | 'unknown';
 
@@ -10,11 +11,17 @@ export interface IntegrationEntry {
     id: string;
     name: string;
     provider: string;
+    channel?: string | null;
+    provider_key?: string | null;
+    logo?: { key?: string | null; src?: string | null; alt?: string | null } | null;
+    logo_key?: string | null;
+    manifest?: ConnectorManifest;
+    default_provider_key?: string | null;
     category: string;
     direction: string;
     purpose: string;
     setup_method: string;
-    status: IntegrationStatus | string;
+    status: string;
     status_detail: string;
     evidence: string;
     verification: string;
@@ -36,7 +43,6 @@ export interface IntegrationEntry {
     short?: string;
     supports_oauth?: boolean;
     oauth_configured?: boolean;
-    manifest?: ConnectorManifest;
 }
 
 export interface IntegrationFilters {
@@ -112,4 +118,85 @@ export function collectionState<T>(items: T[], unavailable: boolean): 'unavailab
 export function summaryValue(value: number | null | undefined, legacyFallback: number): string {
     if (value === null) return 'Unavailable';
     return (value ?? legacyFallback).toLocaleString('en-US');
+}
+
+export interface IntegrationUiStatus {
+    label: string;
+    tone: StatusTone;
+}
+
+/** Truthful Marketplace status copy driven by server `ui_status`. */
+export function integrationUiStatus(
+    entry: Pick<IntegrationEntry, 'ui_status' | 'status' | 'attention_count' | 'connected_count'>,
+): IntegrationUiStatus {
+    switch (entry.ui_status) {
+        case 'builtin':
+            return { label: 'Built in', tone: 'info' };
+        case 'connected':
+            return { label: 'Connected', tone: 'success' };
+        case 'configured':
+            return { label: 'Configured', tone: 'info' };
+        case 'needs_attention':
+            return { label: 'Needs attention', tone: 'warning' };
+        case 'configured_unverified':
+            return { label: 'Credentials saved — not verified', tone: 'warning' };
+        case 'not_connected':
+            return { label: 'Not connected', tone: 'muted' };
+        case 'unknown':
+            return { label: 'Status unavailable', tone: 'muted' };
+        default:
+            break;
+    }
+    if (entry.attention_count) return { label: 'Needs attention', tone: 'warning' };
+    if ((entry.connected_count ?? 0) > 0) return { label: 'Connected', tone: 'success' };
+    if (entry.status === 'connected') {
+        return { label: 'Connected', tone: 'success' };
+    }
+    if (entry.status === 'configured') {
+        return { label: 'Configured', tone: 'info' };
+    }
+    return { label: 'Not connected', tone: 'muted' };
+}
+
+export function integrationUiStatusClass(status: IntegrationUiStatus): string {
+    return `inline-flex items-center rounded-md border border-border px-2 py-0.5 text-xs font-medium ${statusToneClass(status.tone)}`;
+}
+
+/** Channel cards deep-link to the provider setup flow; in-app opens delivery logs. */
+export function integrationActionHref(
+    entry: Partial<Pick<IntegrationEntry, 'action_href' | 'channel' | 'provider_key'>>,
+): string {
+    if (entry.action_href) return entry.action_href;
+    if (entry.channel === 'in_app') return '/delivery-logs?channel=in_app';
+    if (entry.channel) return `/channels/${entry.channel}/setup`;
+    return '/integrations';
+}
+
+export interface ChannelMarketplaceSummary {
+    value: string;
+    hint: string;
+    unavailable: boolean;
+}
+
+/** Separate provider-channel summary from connected marketing apps; never counts pending as verified. */
+export function channelMarketplaceSummary(
+    summary: Partial<IntegrationSummary> | null | undefined,
+    indicatorsUnavailable: boolean,
+): ChannelMarketplaceSummary {
+    const configured = summary?.provider_channels_configured;
+    const verified = summary?.provider_channels_verified;
+    if (indicatorsUnavailable || configured == null || verified == null) {
+        return {
+            value: 'Unavailable',
+            hint: 'Channel summary could not be read',
+            unavailable: true,
+        };
+    }
+    const total = summary?.provider_channels_total ?? 4;
+    const untested = Math.max(0, configured - verified);
+    return {
+        value: `${configured}/${total}`,
+        hint: `${verified} verified · ${untested} not tested · in-app built in excluded`,
+        unavailable: false,
+    };
 }

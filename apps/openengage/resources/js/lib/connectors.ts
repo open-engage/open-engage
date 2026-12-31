@@ -35,7 +35,7 @@ export interface ConnectorFlow {
     flow_id: string;
     connection_id: string;
     name: string;
-    kind: FlowKind | string;
+    kind: string;
     status: string;
     segment_id: string | null;
     target: Record<string, unknown>;
@@ -46,7 +46,7 @@ export interface ConnectorFlow {
     provider: string;
     connection_name: string;
     tested_ok: boolean;
-    test_status: 'tested' | 'untested' | string;
+    test_status: string;
     [key: string]: unknown;
 }
 
@@ -70,7 +70,7 @@ export interface ConnectorDelivery {
     item_count: number;
     success_count: number;
     failed_count: number;
-    failure_summary: Array<{ reason?: string; count?: number; retriable?: boolean }> | unknown;
+    failure_summary: unknown;
     replay_of: string | null;
     replayable?: boolean | null;
     created_at: string;
@@ -158,6 +158,14 @@ export interface IntegrationSummary {
     delivered_24h?: number | null;
     needs_attention?: number | null;
     attention?: AttentionBreakdown;
+    channels_total?: number | null;
+    channels_connected?: number | null;
+    channels_needs_attention?: number | null;
+    channels_configured?: number | null;
+    channels_unverified?: number | null;
+    provider_channels_total?: number | null;
+    provider_channels_configured?: number | null;
+    provider_channels_verified?: number | null;
     [key: string]: unknown;
 }
 
@@ -218,12 +226,27 @@ export const FALLBACK_MANIFESTS: ConnectorManifest[] = [
         '#1877F2',
         'M',
         [
-            { kind: 'audience_sync', label: 'Custom Audience sync', description: 'Sync segment members to a Meta Custom Audience.' },
-            { kind: 'event_forward', label: 'Conversions API events', description: 'Forward tracked events to a Meta pixel via CAPI.' },
+            {
+                kind: 'audience_sync',
+                label: 'Custom Audience sync',
+                description: 'Sync segment members to a Meta Custom Audience.',
+            },
+            {
+                kind: 'event_forward',
+                label: 'Conversions API events',
+                description: 'Forward tracked events to a Meta pixel via CAPI.',
+            },
         ],
         true,
         [
-            { key: 'access_token', label: 'Access token (system user or OAuth)', secret: true, required: true, placeholder: 'EAAC…', help: 'Use a system-user token with ads_management, or connect with OAuth above.' },
+            {
+                key: 'access_token',
+                label: 'Access token (system user or OAuth)',
+                secret: true,
+                required: true,
+                placeholder: 'EAAC…',
+                help: 'Use a system-user token with ads_management, or connect with OAuth above.',
+            },
         ],
         [
             { key: 'ad_account_id', label: 'Ad account ID', required: false, placeholder: 'act_123456789' },
@@ -241,18 +264,54 @@ export const FALLBACK_MANIFESTS: ConnectorManifest[] = [
         'Ads & audiences',
         '#4285F4',
         'G',
-        [{ kind: 'audience_sync', label: 'Customer Match list', description: 'Upload segment members to a Google Ads user list.' }],
+        [
+            {
+                kind: 'audience_sync',
+                label: 'Customer Match list',
+                description: 'Upload segment members to a Google Ads user list.',
+            },
+        ],
         true,
         [
-            { key: 'refresh_token', label: 'Refresh token', secret: true, required: false, placeholder: '1//…', help: 'Provide refresh_token or access_token.' },
-            { key: 'access_token', label: 'Access token', secret: true, required: false, placeholder: 'ya29.…', help: 'Provide refresh_token or access_token.' },
-            { key: 'developer_token', label: 'Developer token', secret: true, required: false, help: 'Or set OPENENGAGE_GOOGLE_ADS_DEVELOPER_TOKEN on the server. Basic access is required.' },
+            {
+                key: 'refresh_token',
+                label: 'Refresh token',
+                secret: true,
+                required: false,
+                placeholder: '1//…',
+                help: 'Provide refresh_token or access_token.',
+            },
+            {
+                key: 'access_token',
+                label: 'Access token',
+                secret: true,
+                required: false,
+                placeholder: 'ya29.…',
+                help: 'Provide refresh_token or access_token.',
+            },
+            {
+                key: 'developer_token',
+                label: 'Developer token',
+                secret: true,
+                required: false,
+                help: 'Or set OPENENGAGE_GOOGLE_ADS_DEVELOPER_TOKEN on the server. Basic access is required.',
+            },
             { key: 'client_id', label: 'OAuth client ID', secret: false, required: false },
             { key: 'client_secret', label: 'OAuth client secret', secret: true, required: false },
         ],
         [
-            { key: 'customer_id', label: 'Customer ID (digits or XXX-XXX-XXXX)', required: false, placeholder: '1234567890' },
-            { key: 'login_customer_id', label: 'Login customer ID (MCC, optional)', required: false, placeholder: '1234567890' },
+            {
+                key: 'customer_id',
+                label: 'Customer ID (digits or XXX-XXX-XXXX)',
+                required: false,
+                placeholder: '1234567890',
+            },
+            {
+                key: 'login_customer_id',
+                label: 'Login customer ID (MCC, optional)',
+                required: false,
+                placeholder: '1234567890',
+            },
         ],
         ['Google Ads developer token with at least Basic access.', 'Consent from profiles for ad user data use.'],
         ['Connect the account.', 'Confirm the customer and consent.', 'Run the test, then activate.'],
@@ -265,7 +324,13 @@ export const FALLBACK_MANIFESTS: ConnectorManifest[] = [
         'Analytics',
         '#F59E0B',
         'GA',
-        [{ kind: 'event_forward', label: 'Measurement Protocol events', description: 'Forward tracked events to a GA4 property.' }],
+        [
+            {
+                kind: 'event_forward',
+                label: 'Measurement Protocol events',
+                description: 'Forward tracked events to a GA4 property.',
+            },
+        ],
         false,
         [{ key: 'api_secret', label: 'Measurement Protocol API secret', secret: true, required: true }],
         [{ key: 'measurement_id', label: 'Measurement ID', required: true, placeholder: 'G-XXXXXXXXXX' }],
@@ -281,8 +346,16 @@ export const FALLBACK_MANIFESTS: ConnectorManifest[] = [
         '#69C9D0',
         'TT',
         [
-            { kind: 'audience_sync', label: 'Custom Audience sync', description: 'Upload hashed identifiers to a TikTok Custom Audience.' },
-            { kind: 'event_forward', label: 'Events API forwarding', description: 'Forward tracked events through the TikTok Events API.' },
+            {
+                kind: 'audience_sync',
+                label: 'Custom Audience sync',
+                description: 'Upload hashed identifiers to a TikTok Custom Audience.',
+            },
+            {
+                kind: 'event_forward',
+                label: 'Events API forwarding',
+                description: 'Forward tracked events through the TikTok Events API.',
+            },
         ],
         true,
         [{ key: 'access_token', label: 'Access token', secret: true, required: true }],
@@ -304,7 +377,13 @@ export const FALLBACK_MANIFESTS: ConnectorManifest[] = [
         [{ kind: 'record_sync', label: 'Contact sync', description: 'Upsert segment members as HubSpot contacts.' }],
         false,
         [
-            { key: 'access_token', label: 'Private App token', secret: true, required: true, help: 'Scopes: contacts read/write.' },
+            {
+                key: 'access_token',
+                label: 'Private App token',
+                secret: true,
+                required: true,
+                help: 'Scopes: contacts read/write.',
+            },
         ],
         [],
         ['HubSpot Private App token with contacts scopes.'],
@@ -318,11 +397,22 @@ export const FALLBACK_MANIFESTS: ConnectorManifest[] = [
         'Messaging & email',
         '#EAB308',
         'MC',
-        [{ kind: 'audience_sync', label: 'Audience member sync', description: 'Add or remove segment members in a Mailchimp audience.' }],
+        [
+            {
+                kind: 'audience_sync',
+                label: 'Audience member sync',
+                description: 'Add or remove segment members in a Mailchimp audience.',
+            },
+        ],
         false,
         [{ key: 'api_key', label: 'API key', secret: true, required: true, placeholder: '…-us21' }],
         [
-            { key: 'server_prefix', label: 'Server prefix (e.g. us21)', required: false, help: 'Inferred from the API key when blank.' },
+            {
+                key: 'server_prefix',
+                label: 'Server prefix (e.g. us21)',
+                required: false,
+                help: 'Inferred from the API key when blank.',
+            },
         ],
         ['Mailchimp API key for the account.'],
         ['Connect the account.', 'Choose the audience list ID.', 'Run the test, then activate.'],
@@ -335,11 +425,15 @@ export const FALLBACK_MANIFESTS: ConnectorManifest[] = [
         'Messaging & email',
         '#9333EA',
         'S',
-        [{ kind: 'notification', label: 'Channel notification', description: 'Post a message to a Slack channel when events happen.' }],
-        false,
         [
-            { key: 'access_token', label: 'Bot User OAuth Token (xoxb-…)', secret: true, required: true },
+            {
+                kind: 'notification',
+                label: 'Channel notification',
+                description: 'Post a message to a Slack channel when events happen.',
+            },
         ],
+        false,
+        [{ key: 'access_token', label: 'Bot User OAuth Token (xoxb-…)', secret: true, required: true }],
         [],
         ['Slack bot token (xoxb-…).', 'The bot must be invited to the target channel first.'],
         ['Connect the bot.', 'Set the channel and message template.', 'Run the test, then activate.'],
@@ -349,10 +443,7 @@ export const FALLBACK_MANIFESTS: ConnectorManifest[] = [
 ];
 
 export function fallbackManifest(providerId: string): ConnectorManifest {
-    return (
-        FALLBACK_MANIFESTS.find((m) => m.id === providerId) ??
-        FALLBACK_MANIFESTS[0]
-    );
+    return FALLBACK_MANIFESTS.find((m) => m.id === providerId) ?? FALLBACK_MANIFESTS[0];
 }
 
 export function defaultManifest(providerId: string, manifests?: ConnectorManifest[]): ConnectorManifest {
@@ -543,10 +634,7 @@ export function connectorSetupStepDone(step: number, state: ConnectorSetupStepSt
     if (step === 3) return state.hasConnection && state.hasFlow && state.flowTested;
     if (step === 4) {
         return (
-            state.hasConnection &&
-            state.hasFlow &&
-            state.flowTested &&
-            (state.activated || Boolean(state.flowActive))
+            state.hasConnection && state.hasFlow && state.flowTested && (state.activated || Boolean(state.flowActive))
         );
     }
     return false;
@@ -651,11 +739,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function mappingValue(value: unknown): string {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    return '';
+}
+
 export function parseEventMappingRows(target: Record<string, unknown>): MappingRow[] {
     const mappings = isRecord(target?.event_mappings) ? target.event_mappings : {};
     const rows = Object.entries(mappings).map(([from, to]) => ({
         from,
-        to: typeof to === 'string' ? to : String(to ?? ''),
+        to: mappingValue(to),
     }));
     return rows.length > 0 ? rows : [{ from: '', to: '' }];
 }
@@ -678,13 +772,13 @@ export function parseFieldMappingRows(map: unknown): MappingRow[] {
     if (Array.isArray(map)) {
         const rows = map
             .filter((entry): entry is MappingRow => isRecord(entry))
-            .map((entry) => ({ from: String(entry.from ?? ''), to: String(entry.to ?? '') }));
+            .map((entry) => ({ from: mappingValue(entry.from), to: mappingValue(entry.to) }));
         return rows.length > 0 ? rows : [{ from: '', to: '' }];
     }
     if (isRecord(map)) {
         const rows = Object.entries(map).map(([from, to]) => ({
             from,
-            to: typeof to === 'string' ? to : String(to ?? ''),
+            to: mappingValue(to),
         }));
         return rows.length > 0 ? rows : [{ from: '', to: '' }];
     }

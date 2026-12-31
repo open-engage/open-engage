@@ -10,9 +10,12 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use open_engage_domain::Scope;
+use open_engage_connectors::channels::{ProviderManifest, ProviderRegistry};
+use open_engage_domain::{ChannelKind, Scope};
 use open_engage_engine::delivery as deng;
 use open_engage_engine::security as sec;
+use open_engage_storage::channels as cstore;
+use open_engage_storage::channels::{ChannelSummary, ChannelSummaryReport};
 use open_engage_storage::dashboard as dashstore;
 use open_engage_storage::delivery as dstore;
 use open_engage_storage::security as secstore;
@@ -22,6 +25,7 @@ use uuid::Uuid;
 
 use super::common::{fmt_ts, identity_keys, percent_decode, query_map, session_cookie};
 use crate::http::auth::authorize;
+use crate::http::handlers::channels::common as chcommon;
 use crate::http::handlers::privacy::erasure_json;
 use crate::http::handlers::profiles::valid_user_id;
 use crate::services::{Services, services};
@@ -222,15 +226,8 @@ pub(super) fn fail(
     .with_status(status)
 }
 
-pub(super) async fn usage_value(svc: &Services) -> laravel::Result<Value> {
-    let projection = dashstore::usage_projection(&svc.pool)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "dashboard usage read failed");
-            laravel::abort(500)
-        })?;
-    let counters: Vec<Value> = projection
-        .counters
+pub(super) fn usage_counters_json(counters: &[secstore::UsageRow]) -> Vec<Value> {
+    counters
         .iter()
         .map(|r| {
             json!({
@@ -240,9 +237,18 @@ pub(super) async fn usage_value(svc: &Services) -> laravel::Result<Value> {
                 "used": r.used,
             })
         })
-        .collect();
+        .collect()
+}
+
+pub(super) async fn usage_value(svc: &Services) -> laravel::Result<Value> {
+    let projection = dashstore::usage_projection(&svc.pool)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "dashboard usage read failed");
+            laravel::abort(500)
+        })?;
     Ok(json!({
-        "counters": counters,
+        "counters": usage_counters_json(&projection.counters),
         "profiles_total": projection.profiles_total,
         "events_total": projection.events_total,
     }))
@@ -272,6 +278,8 @@ pub(super) fn ledger_json(l: &dstore::LedgerRecord) -> Value {
         "template_id": l.template_id.map(|u| u.to_string()),
         "recipient_hash": l.recipient_hash.as_ref().map(hex::encode),
         "provider": l.provider,
+        "connection_id": l.connection_id.map(|u| u.to_string()),
+        "allow_fallback": l.allow_fallback,
         "provider_message_id": l.provider_message_id,
         "status": l.status,
         "status_reason": l.status_reason,
@@ -533,6 +541,7 @@ pub(super) fn audit_json(row: &secstore::AuditRow) -> Value {
 // Pages
 // ---------------------------------------------------------------------------
 
+mod channel_pages;
 mod connectors;
 mod governance;
 mod integrations;
@@ -560,9 +569,248 @@ async fn invite_accept_page() -> laravel::Result<Page> {
     Ok(inertia::render("Dashboard/InviteAccept", props! {}))
 }
 
-/// Shell navigation metadata: real actionable counts, configured channels
-/// and webhook destinations, and worker readiness kept separate from provider
-/// configuration. Unknown reads stay null so the shell hides the badge.
+// ---------------------------------------------------------------------------
+// Shared persisted channel-summary projection (nav, marketplace, governance).
+// Mirrors the W4 channel summary status/detail vocabulary without probing.
+// ---------------------------------------------------------------------------
+
+pub(super) fn summary_status(row: &ChannelSummary) -> &'static str {
+    if row.builtin {
+        "builtin"
+    } else if row.verified {
+        "connected"
+    } else if row.needs_attention > 0 {
+        "needs_attention"
+    } else if row.configured {
+        "configured_unverified"
+    } else {
+        "not_configured"
+    }
+}
+
+pub(super) fn summary_detail(
+    row: &ChannelSummary,
+    default_name: Option<&str>,
+    status: &str,
+) -> String {
+    if row.builtin {
+        return "Built in — stored and served by Open-Engage".to_string();
+    }
+    let default_suffix = default_name
+        .map(|name| format!(" · default {name}"))
+        .unwrap_or_default();
+    match status {
+        "connected" => {
+            let count = row.connected.max(1);
+            let noun = if count == 1 {
+                "connected provider"
+            } else {
+                "connected providers"
+            };
+            format!("{count} {noun}{default_suffix}")
+        }
+        "needs_attention" => {
+            let count = row.needs_attention;
+            let noun = if count == 1 {
+                "connection needs attention"
+            } else {
+                "connections need attention"
+            };
+            format!("{count} {noun}{default_suffix}")
+        }
+        "configured_unverified" => format!("Credentials saved — not verified{default_suffix}"),
+        _ => "Not configured".to_string(),
+    }
+}
+
+pub(super) fn summary_provider_json(
+    registry: Option<&ProviderRegistry>,
+    provider_key: &str,
+) -> Value {
+    let manifest =
+        registry.and_then(|reg| chcommon::manifest_lookup(reg, provider_key, &json!({})));
+    match manifest {
+        Some(manifest) => json!({
+            "provider_key": manifest.provider_key,
+            "name": manifest.name,
+            "logo": manifest.logo,
+        }),
+        None => json!({
+            "provider_key": provider_key,
+            "name": provider_key,
+            "logo": Value::Null,
+        }),
+    }
+}
+
+pub(super) fn summary_channel_json(
+    row: &ChannelSummary,
+    registry: Option<&ProviderRegistry>,
+) -> Value {
+    let status = summary_status(row);
+    let connected = row.builtin || row.verified;
+    let default_provider = row.default_provider_key.as_deref().map(|key| {
+        let mut provider = summary_provider_json(registry, key);
+        if let Some(name) = row.default_connection_name.as_deref()
+            && let Some(obj) = provider.as_object_mut()
+        {
+            obj.insert("connection_name".into(), json!(name));
+        }
+        provider
+    });
+    let default_name = default_provider
+        .as_ref()
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str);
+    json!({
+        "channel": row.channel.as_str(),
+        "label": chcommon::channel_label(row.channel),
+        "status": status,
+        "connected": connected,
+        "configured": row.configured,
+        "verified": row.verified,
+        "test_passed": row.test_passed,
+        "builtin": row.builtin,
+        "detail": summary_detail(row, default_name, status),
+        "connected_providers": if row.builtin { 1 } else { row.connected },
+        "active_connections": row.total_connections,
+        "pending_connections": row.pending,
+        "needs_attention": row.needs_attention,
+        "unverified_connections": row.unverified,
+        "total_connections": row.total_connections,
+        "enabled_route_count": row.enabled_route_count,
+        "fallback_count": row.fallback_count,
+        "default_connection_id": row.default_connection_id.map(|id| id.to_string()),
+        "default_connection_name": row.default_connection_name,
+        "default_provider": default_provider,
+        "default_credential_source": row.default_credential_source,
+        "default_is_environment": row.default_is_environment,
+        "default_last_test_status": row.default_last_test_status,
+        "default_last_tested_at": row.default_last_tested_at.map(fmt_ts),
+        "default_health_status": row.default_health_status,
+        "builtin_status": row.builtin_status,
+        "webhook_bridge": row.webhook_bridge,
+    })
+}
+
+pub(super) fn summary_counts_json(report: &ChannelSummaryReport) -> Value {
+    let channels_total = report.channels.len() as i64;
+    let channels_connected = report
+        .channels
+        .iter()
+        .filter(|row| row.builtin || row.verified)
+        .count() as i64;
+    let channels_needs_attention = report
+        .channels
+        .iter()
+        .filter(|row| summary_status(row) == "needs_attention")
+        .count() as i64;
+    let channels_configured = report.channels.iter().filter(|row| row.configured).count() as i64;
+    let channels_unverified = report
+        .channels
+        .iter()
+        .filter(|row| summary_status(row) == "configured_unverified")
+        .count() as i64;
+    json!({
+        "channels_total": channels_total,
+        "channels_connected": channels_connected,
+        "channels_needs_attention": channels_needs_attention,
+        "channels_configured": channels_configured,
+        "channels_unverified": channels_unverified,
+        "provider_channels_total": report.provider_channels_total,
+        "provider_channels_configured": report.provider_channels_configured,
+        "provider_channels_verified": report.provider_channels_verified,
+    })
+}
+
+pub(super) fn empty_summary_counts_json() -> Value {
+    json!({
+        "channels_total": Value::Null,
+        "channels_connected": Value::Null,
+        "channels_needs_attention": Value::Null,
+        "channels_configured": Value::Null,
+        "channels_unverified": Value::Null,
+        "provider_channels_total": Value::Null,
+        "provider_channels_configured": Value::Null,
+        "provider_channels_verified": Value::Null,
+    })
+}
+
+pub(super) fn unknown_channel_json(channel: ChannelKind) -> Value {
+    json!({
+        "key": channel.as_str(),
+        "channel": channel.as_str(),
+        "label": chcommon::channel_label(channel),
+        "status": "unknown",
+        "connected": false,
+        "configured": false,
+        "verified": false,
+        "test_passed": false,
+        "builtin": channel == ChannelKind::InApp,
+        "builtin_status": Value::Null,
+        "detail": "Channel status could not be read.",
+        "connected_providers": Value::Null,
+        "active_connections": Value::Null,
+        "pending_connections": Value::Null,
+        "needs_attention": Value::Null,
+        "unverified_connections": Value::Null,
+        "total_connections": Value::Null,
+        "enabled_route_count": Value::Null,
+        "fallback_count": Value::Null,
+        "default_connection_id": Value::Null,
+        "default_connection_name": Value::Null,
+        "default_provider": Value::Null,
+        "default_provider_key": Value::Null,
+        "default_provider_name": Value::Null,
+        "default_credential_source": Value::Null,
+        "default_is_environment": false,
+        "default_last_test_status": Value::Null,
+        "default_last_tested_at": Value::Null,
+        "default_health_status": Value::Null,
+        "logo_key": Value::Null,
+        "webhook_bridge": Value::Null,
+    })
+}
+
+/// Strip setup/config field metadata (which includes secret field names) before
+/// embedding a provider manifest into console props.
+pub(super) fn sanitized_manifest_json(manifest: &ProviderManifest) -> Value {
+    let mut value = chcommon::manifest_json(manifest);
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("setup_fields");
+        obj.remove("config_schema");
+    }
+    value
+}
+
+fn nav_channel_row(row: &ChannelSummary, registry: Option<&ProviderRegistry>) -> Value {
+    let mut value = summary_channel_json(row, registry);
+    let default_name = value
+        .get("default_provider")
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let logo_key = value
+        .get("default_provider")
+        .and_then(|p| p.get("logo"))
+        .and_then(|l| l.get("key"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("key".into(), json!(row.channel.as_str()));
+        obj.insert(
+            "default_provider_key".into(),
+            json!(row.default_provider_key),
+        );
+        obj.insert("default_provider_name".into(), json!(default_name));
+        obj.insert("logo_key".into(), json!(logo_key));
+    }
+    value
+}
+
+/// Shell navigation metadata: real actionable counts, persisted channel
+/// statuses, webhook destinations, and worker readiness kept separate from
+/// provider configuration. Unknown reads stay null so the shell hides badges.
 pub(super) async fn nav_json(request: Request) -> laravel::Result<Response> {
     let Some(svc) = services().await.ok() else {
         return Ok(Response::new(Json(json!({"error": "service_unavailable"}))).with_status(503));
@@ -595,20 +843,38 @@ pub(super) async fn nav_json(request: Request) -> laravel::Result<Response> {
                 })
                 .collect::<Vec<_>>()
         });
-    let active_destinations = destinations
-        .as_ref()
-        .map(|rows| rows.iter().filter(|d| d["status"] == "active").count());
-    let env = provider_env_status();
-    let ses = env.ses;
-    let twilio = env.twilio;
-    let push = env.fcm || env.apns;
-    let channel = |key: &str, label: &str, configured: bool, detail: &str| {
-        json!({
-            "key": key,
-            "label": label,
-            "status": if configured { "configured" } else { "not_configured" },
-            "detail": detail,
-        })
+    let summary_result = cstore::channel_summary(&svc.pool).await;
+    let summary = match summary_result {
+        Ok(report) => Some(report),
+        Err(error) => {
+            tracing::warn!(%error, "console nav channel summary read failed");
+            None
+        }
+    };
+    let registry = if summary.is_some() {
+        open_engage_engine::channels::build_registry(&svc.pool)
+            .await
+            .map_err(|error| tracing::warn!(%error, "console nav registry build failed"))
+            .ok()
+    } else {
+        None
+    };
+    let (channels, summary_counts) = match &summary {
+        Some(report) => (
+            report
+                .channels
+                .iter()
+                .map(|row| nav_channel_row(row, registry.as_ref()))
+                .collect::<Vec<_>>(),
+            summary_counts_json(report),
+        ),
+        None => (
+            ChannelKind::ALL
+                .iter()
+                .map(|channel| unknown_channel_json(*channel))
+                .collect::<Vec<_>>(),
+            empty_summary_counts_json(),
+        ),
     };
     let readiness = super::ops::readiness().await.snapshot();
     Ok(Response::new(Json(json!({
@@ -619,56 +885,10 @@ pub(super) async fn nav_json(request: Request) -> laravel::Result<Response> {
         },
         "worker": readiness.get("status").cloned().unwrap_or(Value::Null),
         "worker_checks": readiness.get("checks").cloned().unwrap_or(Value::Null),
-        "channels": [
-            channel("email", "Email (SES)", ses, "Provider credentials configured; delivery connectivity is not probed here."),
-            channel("sms", "SMS (Twilio)", twilio, "Provider credentials configured; delivery connectivity is not probed here."),
-            channel("push", "Push (FCM / APNs)", push, "Push provider credentials in the environment; connectivity is not probed here."),
-            channel("in_app", "In-App Messages", true, "Stored in-app messages served over the SDK/API; no external credentials required."),
-            channel(
-                "webhook",
-                "Webhooks",
-                active_destinations.unwrap_or(0) > 0,
-                &match active_destinations {
-                    Some(n) => format!("{n} active destination(s)"),
-                    None => "Destinations could not be read".to_string(),
-                },
-            ),
-        ],
+        "summary": summary_counts,
+        "channels": channels,
         "destinations": destinations,
     }))))
-}
-
-/// Environment presence for provider channels. Presence only: values are
-/// never read into props and connectivity is never probed from a page.
-pub(super) struct ProviderEnv {
-    pub(super) ses: bool,
-    pub(super) twilio: bool,
-    pub(super) fcm: bool,
-    pub(super) apns: bool,
-}
-
-pub(super) fn env_present(names: &[&str]) -> bool {
-    names.iter().all(|name| {
-        std::env::var(name)
-            .ok()
-            .is_some_and(|value| !value.trim().is_empty())
-    })
-}
-
-pub(super) fn provider_env_status() -> ProviderEnv {
-    ProviderEnv {
-        ses: (env_present(&["OPENENGAGE_SES_ACCESS_KEY_ID"])
-            || env_present(&["AWS_ACCESS_KEY_ID"]))
-            && (env_present(&["OPENENGAGE_SES_SECRET_ACCESS_KEY"])
-                || env_present(&["AWS_SECRET_ACCESS_KEY"])),
-        twilio: env_present(&[
-            "TWILIO_ACCOUNT_SID",
-            "TWILIO_AUTH_TOKEN",
-            "TWILIO_FROM_NUMBER",
-        ]),
-        fcm: env_present(&["OPENENGAGE_FCM_SERVER_KEY"]),
-        apns: env_present(&["OPENENGAGE_APNS_BEARER_TOKEN", "OPENENGAGE_APNS_ENDPOINT"]),
-    }
 }
 
 /// Display-only endpoint text: strips userinfo, query strings and fragments.
@@ -697,6 +917,11 @@ pub fn register(route: &mut Router) {
     route.get("/sends", sends_index);
     route.get("/delivery-logs", delivery_logs_index);
     route.get("/destinations", destinations_index);
+    route.get("/channels", channel_pages::channels_index);
+    route.get(
+        "/channels/{channel}/setup",
+        channel_pages::channel_setup_index,
+    );
     route.get("/integrations", integrations_index);
     route.get("/integrations/setup", connectors::connector_setup_index);
     route.get("/integrations/sync-runs", connectors::connector_runs_index);
@@ -720,6 +945,11 @@ pub fn register(route: &mut Router) {
     route.get("/console/sends", sends_index);
     route.get("/console/delivery-logs", delivery_logs_index);
     route.get("/console/destinations", destinations_index);
+    route.get("/console/channels", channel_pages::channels_index);
+    route.get(
+        "/console/channels/{channel}/setup",
+        channel_pages::channel_setup_index,
+    );
     route.get("/console/integrations", integrations_index);
     route.get(
         "/console/integrations/setup",

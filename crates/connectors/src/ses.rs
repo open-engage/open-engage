@@ -71,11 +71,17 @@ impl SesAdapter {
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .map_err(|e| SesError::Config(e.to_string()))?;
-        Ok(SesAdapter {
+        Ok(Self::with_client(config, endpoint, client))
+    }
+
+    /// Construct with a shared provider HTTP client (per-connection channel
+    /// adapters pass the shared no-redirect/no-proxy client).
+    pub fn with_client(config: SesConfig, endpoint: String, client: reqwest::Client) -> Self {
+        SesAdapter {
             config,
             endpoint,
             client,
-        })
+        }
     }
 
     pub fn from_env() -> Result<Self, SesError> {
@@ -769,6 +775,20 @@ type CertCache = std::collections::HashMap<String, (std::time::Instant, Vec<u8>)
 /// cap (01 §13.1 step 3). Errors are strings; callers map infra failures
 /// to 503 and validation failures to 401.
 pub async fn fetch_sns_certificate(url: &str) -> std::result::Result<Vec<u8>, String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| e.to_string())?;
+    fetch_sns_certificate_with_client(&client, url).await
+}
+
+/// Fetch/cache an SNS signing certificate using a caller-provided client
+/// (shared channel adapter client; redirects are disabled by that client).
+pub async fn fetch_sns_certificate_with_client(
+    client: &reqwest::Client,
+    url: &str,
+) -> std::result::Result<Vec<u8>, String> {
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
     static CACHE: OnceLock<Mutex<CertCache>> = OnceLock::new();
@@ -780,11 +800,6 @@ pub async fn fetch_sns_certificate(url: &str) -> std::result::Result<Vec<u8>, St
             }
         }
     }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
     let mut resp = client.get(url).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("cert fetch status {}", resp.status()));

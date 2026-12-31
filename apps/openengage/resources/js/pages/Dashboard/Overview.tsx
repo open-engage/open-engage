@@ -20,7 +20,7 @@ import { ErrorState, PageHeader } from '../../components/shared';
 interface Props {
     setup?: SetupProgress | null;
     health: { status: string; checks: Record<string, string> };
-    usage: Usage;
+    usage: Pick<Usage, 'counters'>;
     counts: { segments: number; journeys: number; destinations: number };
     journeys?: Array<Journey & { active_runs?: number }>;
     journeys_unavailable?: boolean;

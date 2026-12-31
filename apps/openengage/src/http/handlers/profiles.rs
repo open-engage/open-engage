@@ -24,6 +24,8 @@ use super::common::{
 use crate::http::auth::{Principal, authorize};
 use crate::services::{Services, services};
 
+mod external_consent;
+
 /// Admin JSON body cap (01 §1.9).
 const ADMIN_MAX_BYTES: usize = 1_048_576;
 
@@ -718,6 +720,77 @@ async fn post_suppress(Params(params): Params<UserIdParam>, request: Request) ->
     }
 }
 
+/// Validated consent fields shared by the internal-ID endpoint and the
+/// trusted-backend external-ID bridge (`external_consent` child module).
+struct ConsentBody {
+    channel: String,
+    purpose: String,
+    status: String,
+    source: String,
+    occurred_at: DateTime<Utc>,
+    evidence: Value,
+}
+
+fn parse_consent_body(
+    obj: &serde_json::Map<String, Value>,
+    req: &str,
+) -> Result<ConsentBody, Response> {
+    let channel = match body_str(obj, "channel") {
+        Some(s) => s.to_string(),
+        None => return Err(invalid_payload("channel", "required", req)),
+    };
+    let purpose = match body_str(obj, "purpose") {
+        Some(s) => s.to_string(),
+        None => return Err(invalid_payload("purpose", "required", req)),
+    };
+    let status = match body_str(obj, "status") {
+        Some(s) => s.to_string(),
+        None => return Err(invalid_payload("status", "required", req)),
+    };
+    let source = body_str(obj, "source").unwrap_or("api").to_string();
+    let occurred_at: DateTime<Utc> = match obj.get("occurred_at") {
+        None | Some(serde_json::Value::Null) => Utc::now(),
+        Some(serde_json::Value::String(s)) => match DateTime::parse_from_rfc3339(s) {
+            Ok(d) => d.with_timezone(&Utc),
+            Err(_) => {
+                return Err(invalid_payload(
+                    "occurred_at",
+                    "invalid RFC 3339 timestamp",
+                    req,
+                ));
+            }
+        },
+        Some(_) => {
+            return Err(invalid_payload(
+                "occurred_at",
+                "must be a timestamp string",
+                req,
+            ));
+        }
+    };
+    if occurred_at
+        > Utc::now() + chrono::Duration::seconds(open_engage_engine::ingestion::FUTURE_SKEW_SECONDS)
+    {
+        return Err(invalid_payload(
+            "occurred_at",
+            "timestamp too far in the future",
+            req,
+        ));
+    }
+    let evidence = obj
+        .get("evidence")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    Ok(ConsentBody {
+        channel,
+        purpose,
+        status,
+        source,
+        occurred_at,
+        evidence,
+    })
+}
+
 async fn post_consent(Params(params): Params<UserIdParam>, request: Request) -> Response {
     let req = request_id(&request);
     let principal = match auth_scope(&request, Scope::Admin, &req).await {
@@ -743,51 +816,21 @@ async fn post_consent(Params(params): Params<UserIdParam>, request: Request) -> 
         Some(o) => o.clone(),
         None => return invalid_payload("", "body must be an object", &req),
     };
-    let channel = match body_str(&obj, "channel") {
-        Some(s) => s.to_string(),
-        None => return invalid_payload("channel", "required", &req),
+    let consent = match parse_consent_body(&obj, &req) {
+        Ok(c) => c,
+        Err(resp) => return resp,
     };
-    let purpose = match body_str(&obj, "purpose") {
-        Some(s) => s.to_string(),
-        None => return invalid_payload("purpose", "required", &req),
-    };
-    let status = match body_str(&obj, "status") {
-        Some(s) => s.to_string(),
-        None => return invalid_payload("status", "required", &req),
-    };
-    let source = body_str(&obj, "source").unwrap_or("api").to_string();
-    let occurred_at: DateTime<Utc> = match obj.get("occurred_at") {
-        None | Some(serde_json::Value::Null) => Utc::now(),
-        Some(serde_json::Value::String(s)) => match DateTime::parse_from_rfc3339(s) {
-            Ok(d) => d.with_timezone(&Utc),
-            Err(_) => {
-                return invalid_payload("occurred_at", "invalid RFC 3339 timestamp", &req);
-            }
-        },
-        Some(_) => {
-            return invalid_payload("occurred_at", "must be a timestamp string", &req);
-        }
-    };
-    if occurred_at
-        > Utc::now() + chrono::Duration::seconds(open_engage_engine::ingestion::FUTURE_SKEW_SECONDS)
-    {
-        return invalid_payload("occurred_at", "timestamp too far in the future", &req);
-    }
-    let evidence = obj
-        .get("evidence")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
     let actor = actor_label(&principal);
     match identity::record_consent(
         &svc.pool,
         &params.user_id,
-        &channel,
-        &purpose,
-        &status,
-        &source,
-        occurred_at,
+        &consent.channel,
+        &consent.purpose,
+        &consent.status,
+        &consent.source,
+        consent.occurred_at,
         Some(&actor),
-        &evidence,
+        &consent.evidence,
     )
     .await
     {
@@ -975,6 +1018,7 @@ pub fn register(route: &mut Router) {
     route.post("/profiles/{user_id}/suppress", post_suppress);
     route.get("/profiles/{user_id}/consents", get_consents);
     route.post("/profiles/{user_id}/consents", post_consent);
+    external_consent::register(route);
     route.post("/profiles/{user_id}/tags", post_tags);
 }
 

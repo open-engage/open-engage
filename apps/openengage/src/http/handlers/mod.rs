@@ -1,4 +1,6 @@
 pub mod admin;
+pub mod analytics;
+pub mod channels;
 pub mod common;
 pub mod connectors;
 pub mod console_accounts;

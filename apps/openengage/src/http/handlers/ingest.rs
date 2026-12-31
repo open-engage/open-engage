@@ -22,6 +22,24 @@ use super::common::{
 use crate::http::auth::{Principal, authorize};
 use crate::services::services;
 
+mod financial;
+
+fn financial_source_forbidden(req: &str) -> Response {
+    let message = "financial events require an allowlisted backend API key";
+    req_problem(
+        403,
+        financial::ERROR_CODE,
+        "Forbidden",
+        message,
+        req,
+        vec![FieldError {
+            field: "event".to_string(),
+            code: financial::ERROR_CODE.to_string(),
+            message: message.to_string(),
+        }],
+    )
+}
+
 async fn require_ingest(request: &Request, req: &str) -> Result<Principal, Response> {
     authorize(request, Scope::IngestWrite)
         .await
@@ -158,9 +176,10 @@ async fn handle_single(request: Request, forced: CallType) -> Response {
 
 async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str) -> Response {
     let req_id = request_id(&request);
-    if let Err(resp) = require_ingest(&request, &req_id).await {
-        return resp;
-    }
+    let principal = match require_ingest(&request, &req_id).await {
+        Ok(principal) => principal,
+        Err(resp) => return resp,
+    };
     if let Err(resp) = check_content_type(&request, &req_id) {
         return resp;
     }
@@ -176,6 +195,9 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if financial::rejects_single(principal.api_key_id, forced, &value) {
+        return financial_source_forbidden(&req_id);
+    }
     match ingestion::ingest_single(&svc.pool, &identity_keys(svc).await, forced, &value).await {
         Ok(ack) => {
             if ack.accepted {
@@ -236,9 +258,17 @@ async fn handle_batch(request: Request) -> Response {
 
 async fn handle_batch_inner(request: Request) -> Response {
     let req_id = request_id(&request);
-    if let Err(resp) = require_ingest(&request, &req_id).await {
-        return resp;
-    }
+    // Negotiated receipts: only an exact "2" opts in; anything else (or a
+    // missing header) keeps the v1 response shape unchanged.
+    let negotiated_v2 = request
+        .header("x-openengage-receipt-version")
+        .unwrap_or("")
+        .trim()
+        == "2";
+    let principal = match require_ingest(&request, &req_id).await {
+        Ok(principal) => principal,
+        Err(resp) => return resp,
+    };
     if let Err(resp) = check_content_type(&request, &req_id) {
         return resp;
     }
@@ -286,28 +316,42 @@ async fn handle_batch_inner(request: Request) -> Response {
         );
     }
     // Envelope validation: every item must be an object with a known type.
-    for item in items {
-        let ok = item.is_object()
-            && item
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| CallType::parse(t).is_some());
-        if !ok {
-            return req_problem(
-                400,
-                "invalid_payload",
-                "Bad Request",
-                "every batch item must be an object with a known type",
-                &req_id,
-                vec![FieldError {
-                    field: "batch".to_string(),
-                    code: "invalid_payload".to_string(),
-                    message: "item is not an object or has unknown type".to_string(),
-                }],
-            );
+    // Negotiated v2 clients instead get per-index rejections for such
+    // items from the engine, so compatible items are still recovered.
+    if !negotiated_v2 {
+        for item in items {
+            let ok = item.is_object()
+                && item
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| CallType::parse(t).is_some());
+            if !ok {
+                return req_problem(
+                    400,
+                    "invalid_payload",
+                    "Bad Request",
+                    "every batch item must be an object with a known type",
+                    &req_id,
+                    vec![FieldError {
+                        field: "batch".to_string(),
+                        code: "invalid_payload".to_string(),
+                        message: "item is not an object or has unknown type".to_string(),
+                    }],
+                );
+            }
         }
     }
-    match ingestion::ingest_batch(&svc.pool, &identity_keys(svc).await, items).await {
+    if financial::rejects_batch(principal.api_key_id, items) {
+        return financial_source_forbidden(&req_id);
+    }
+    match ingestion::ingest_batch_versioned(
+        &svc.pool,
+        &identity_keys(svc).await,
+        items,
+        negotiated_v2,
+    )
+    .await
+    {
         Ok(out) => {
             crate::metrics::record_ingest_events("batch", "accepted", out.accepted as u64);
             crate::metrics::record_ingest_events("batch", "duplicate", out.duplicates as u64);
@@ -332,7 +376,7 @@ async fn handle_batch_inner(request: Request) -> Response {
                     })
                 })
                 .collect();
-            let body_json = serde_json::json!({
+            let mut body_json = serde_json::json!({
                 "request_id": req_id,
                 "received": out.received,
                 "accepted": out.accepted,
@@ -340,6 +384,22 @@ async fn handle_batch_inner(request: Request) -> Response {
                 "rejected": out.rejected,
                 "errors": errs,
             });
+            if negotiated_v2 {
+                body_json["receipt_version"] = serde_json::json!(2);
+                body_json["results"] = Value::Array(
+                    out.results
+                        .iter()
+                        .map(|r| {
+                            serde_json::json!({
+                                "index": r.index,
+                                "messageId": r.message_id,
+                                "status": r.status,
+                                "code": r.code,
+                            })
+                        })
+                        .collect(),
+                );
+            }
             add_rate_headers(Response::new(Json(body_json)).with_status(202), &out.rate)
         }
         Err(e) => {

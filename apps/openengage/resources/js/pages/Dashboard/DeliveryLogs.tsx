@@ -6,11 +6,22 @@ import { toast } from '../../lib/toast';
 import { cn } from '../../lib/utils';
 
 import DashboardLayout from '../../layouts/DashboardLayout';
-import { apiPost } from '../../lib/api';
+import { apiGet, apiPost } from '../../lib/api';
 import type { ApiErrorInfo } from '../../lib/api';
+import { channelLabel, humanizeToken } from '../../lib/channels';
 import { usePermissions } from '../../lib/session';
-import type { ErrorInfo, OutboundDelivery, PageList, SessionInfo } from '../../lib/types';
+import type {
+    ChannelConnection,
+    ChannelConnectionList,
+    ChannelProviderCatalog,
+    ChannelProviderManifest,
+    ErrorInfo,
+    OutboundDelivery,
+    PageList,
+    SessionInfo,
+} from '../../lib/types';
 import { DeliveryInspector } from '../../components/delivery/DeliveryInspector';
+import { ProviderLogo } from '../../components/providers/ProviderLogo';
 import { httpLabel, httpTone, retryabilityView, summarizeSelection } from '../../components/delivery/retryability';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent } from '../../components/ui/card';
@@ -45,6 +56,8 @@ interface Props {
         status?: string | null;
         destination_id?: string | null;
         channel?: string | null;
+        provider?: string | null;
+        connection_id?: string | null;
         response_code?: number | null;
         retryable?: boolean | null;
     };
@@ -74,6 +87,125 @@ const STATUS_OPTIONS = [
 const STATUS_LABELS: Record<string, string> = {
     failures: 'Failed / DLQ',
 };
+
+export const DELIVERY_LOG_CHANNELS = ['email', 'sms', 'push', 'in_app', 'webhook'] as const;
+export type DeliveryLogChannel = (typeof DELIVERY_LOG_CHANNELS)[number];
+
+export const DELIVERY_CHANNEL_OPTIONS: Array<{ value: DeliveryLogChannel; label: string }> = DELIVERY_LOG_CHANNELS.map(
+    (value) => ({ value, label: channelLabel(value) }),
+);
+
+export const LEGACY_COMBINED_CHANNEL_FILTER = 'in_app_webhook';
+
+export function normalizeDeliveryChannelFilter(value: string | null | undefined): string {
+    const raw = (value ?? '').trim();
+    return (DELIVERY_LOG_CHANNELS as readonly string[]).includes(raw) ? raw : '';
+}
+
+export function isLegacyCombinedChannelFilter(value: string | null | undefined): boolean {
+    return (value ?? '').trim() === LEGACY_COMBINED_CHANNEL_FILTER;
+}
+
+export type DeliveryLogRow = OutboundDelivery & {
+    provider?: string | null;
+    connection_id?: string | null;
+    allow_fallback?: boolean | null;
+};
+
+export interface DeliveryChannelDirectory {
+    manifests: ChannelProviderManifest[];
+    connections: ChannelConnection[];
+}
+
+export interface DeliveryProviderDisplay {
+    providerKey: string | null;
+    providerName: string;
+    logo: { key?: string | null; src?: string | null; alt?: string | null } | null;
+    connectionId: string | null;
+    connectionName: string | null;
+    isDefaultRoute: boolean;
+}
+
+function isDeliveryRouteSentinel(value: string, channel: string): boolean {
+    const key = value.toLowerCase();
+    if (key === '' || key === 'route') {
+        return true;
+    }
+    if (channel === 'push' && (key === 'push' || key === 'in_app' || key === 'in_app_webhook')) {
+        return true;
+    }
+    if (channel === 'in_app' && (key === 'in_app' || key === 'in_app_webhook')) {
+        return true;
+    }
+    return channel === 'webhook' && key === 'webhook';
+}
+
+export function resolveDeliveryProviderDisplay(
+    row: Partial<Pick<DeliveryLogRow, 'channel' | 'provider' | 'connection_id'>>,
+    manifests: ChannelProviderManifest[] = [],
+    connections: ChannelConnection[] = [],
+): DeliveryProviderDisplay {
+    const channel = row.channel ?? '';
+    const connection = connections.find((entry) => entry.connection_id === row.connection_id) ?? null;
+    const rawProvider = (row.provider ?? '').trim();
+    const isDefaultRoute = rawProvider === '' || isDeliveryRouteSentinel(rawProvider, channel);
+    let providerKey: string | null = isDefaultRoute ? null : rawProvider;
+    if (!providerKey && connection) {
+        providerKey = connection.provider_key;
+    }
+    if (!providerKey && channel === 'in_app') {
+        providerKey = manifests.find((manifest) => manifest.source === 'builtin')?.provider_key ?? null;
+    }
+    const manifest = providerKey ? (manifests.find((entry) => entry.provider_key === providerKey) ?? null) : null;
+    return {
+        providerKey,
+        providerName: manifest?.name || (providerKey ? humanizeToken(providerKey) : 'Channel default'),
+        logo: manifest?.logo ?? null,
+        connectionId: row.connection_id ?? connection?.connection_id ?? null,
+        connectionName: connection?.name ?? null,
+        isDefaultRoute,
+    };
+}
+
+export function DeliveryProviderCell({ display }: { display: DeliveryProviderDisplay }) {
+    const connectionLabel = display.connectionName ?? (display.connectionId ? shortId(display.connectionId) : null);
+    return (
+        <div className="flex min-w-0 items-center gap-2">
+            {display.providerKey ? (
+                <ProviderLogo
+                    providerKey={display.providerKey}
+                    name={display.providerName}
+                    logo={display.logo}
+                    size="sm"
+                />
+            ) : null}
+            <div className="min-w-0">
+                <p className="truncate text-[13px] font-medium text-foreground">{display.providerName}</p>
+                {connectionLabel ? (
+                    <p className="truncate text-[10px] text-muted-foreground" title={connectionLabel}>
+                        {connectionLabel}
+                    </p>
+                ) : null}
+            </div>
+        </div>
+    );
+}
+
+export type DeliveryLogsBodyState = 'loading' | 'error' | 'empty' | 'ready';
+
+export function deliveryLogsBodyState(input: {
+    deliveries?: PageList<OutboundDelivery> | null;
+    error?: ErrorInfo | null;
+}): DeliveryLogsBodyState {
+    const rowCount = input.deliveries?.data?.length ?? 0;
+    if (input.error && rowCount === 0) {
+        return 'error';
+    }
+    if (!input.deliveries) {
+        return 'loading';
+    }
+    return rowCount === 0 ? 'empty' : 'ready';
+}
 
 interface DiscardResult {
     source?: string;
@@ -107,17 +239,67 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
         errors: string[];
         kept: number;
     } | null>(null);
+    const [directories, setDirectories] = React.useState<Partial<Record<string, DeliveryChannelDirectory>>>({});
+    const [directoryLoading, setDirectoryLoading] = React.useState(true);
+    const [directoryError, setDirectoryError] = React.useState<ApiErrorInfo | null>(null);
 
-    const rows = deliveries?.data ?? [];
+    React.useEffect(() => {
+        let cancelled = false;
+        const loadDirectories = async () => {
+            setDirectoryLoading(true);
+            const results = await Promise.all(
+                DELIVERY_LOG_CHANNELS.map(async (channel) => {
+                    const [providersRes, connectionsRes] = await Promise.all([
+                        apiGet<ChannelProviderCatalog>(`/v1/channels/${encodeURIComponent(channel)}/providers`, {
+                            quiet: true,
+                        }),
+                        apiGet<ChannelConnectionList>(
+                            `/v1/channels/${encodeURIComponent(channel)}/connections?include_disabled=1`,
+                            { quiet: true },
+                        ),
+                    ]);
+                    return { channel, providersRes, connectionsRes };
+                }),
+            );
+            if (cancelled) {
+                return;
+            }
+            const next: Partial<Record<string, DeliveryChannelDirectory>> = {};
+            let firstError: ApiErrorInfo | null = null;
+            for (const { channel, providersRes, connectionsRes } of results) {
+                next[channel] = {
+                    manifests: providersRes.ok ? (providersRes.data?.data ?? []) : [],
+                    connections: connectionsRes.ok ? (connectionsRes.data?.data ?? []) : [],
+                };
+                const error = providersRes.error ?? connectionsRes.error;
+                if (!firstError && error) {
+                    firstError = error;
+                }
+            }
+            setDirectories(next);
+            setDirectoryError(firstError);
+            setDirectoryLoading(false);
+        };
+        void loadDirectories();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const rows: DeliveryLogRow[] = deliveries?.data ?? [];
     const byStatus = summary.by_status ?? {};
     const failedCount = (byStatus.failed ?? 0) + (byStatus.dead ?? 0) + (byStatus.cancelled ?? 0);
     const hasFilters = Boolean(
         filters?.status ||
         filters?.destination_id ||
         filters?.channel ||
+        filters?.provider ||
+        filters?.connection_id ||
         filters?.response_code != null ||
         filters?.retryable != null,
     );
+    const legacyChannelFilter = isLegacyCombinedChannelFilter(filters?.channel);
+    const bodyState = deliveryLogsBodyState({ deliveries, error });
     const rowKey = (row: OutboundDelivery) => `${row.source}:${row.record_id}`;
 
     const selectableRows = rows.filter((row) => row.replayable || row.discardable);
@@ -334,36 +516,42 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
             <FilterPanel>
                 <form method="get" action="/delivery-logs" className="flex w-full flex-wrap items-center gap-2">
                     <div className="w-full sm:w-48">
-                        <Select id="delivery-channel" name="channel" defaultValue={filters?.channel ?? ''}
+                        <Select
+                            id="delivery-channel"
+                            name="channel"
+                            defaultValue={normalizeDeliveryChannelFilter(filters?.channel)}
                             items={{
-                                "": "Channel: All",
-                                "webhook": "Webhook",
-                                "email": "Email",
-                                "sms": "SMS",
-                                "push": "Push",
-                                "in_app": "In-App",
-                                "in_app_webhook": "In-App & Webhooks",
-                            }}>
+                                '': 'Channel: All',
+                                ...Object.fromEntries(
+                                    DELIVERY_CHANNEL_OPTIONS.map((option) => [option.value, option.label]),
+                                ),
+                            }}
+                        >
                             <SelectTrigger aria-label="Channel" className="w-full">
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
                                 <SelectItem value="">Channel: All</SelectItem>
-                                <SelectItem value="webhook">Webhook</SelectItem>
-                                <SelectItem value="email">Email</SelectItem>
-                                <SelectItem value="sms">SMS</SelectItem>
-                                <SelectItem value="push">Push</SelectItem>
-                                <SelectItem value="in_app">In-App</SelectItem>
-                                <SelectItem value="in_app_webhook">In-App &amp; Webhooks</SelectItem>
+                                {DELIVERY_CHANNEL_OPTIONS.map((option) => (
+                                    <SelectItem key={option.value} value={option.value}>
+                                        {option.label}
+                                    </SelectItem>
+                                ))}
                             </SelectContent>
                         </Select>
                     </div>
                     <div className="w-full sm:w-48">
-                        <Select id="delivery-status" name="status" defaultValue={filters?.status ?? ''}
+                        <Select
+                            id="delivery-status"
+                            name="status"
+                            defaultValue={filters?.status ?? ''}
                             items={{
-                                "": 'Status: All statuses',
-                                ...Object.fromEntries(STATUS_OPTIONS.map((status) => [status, STATUS_LABELS[status] ?? status])),
-                            }}>
+                                '': 'Status: All statuses',
+                                ...Object.fromEntries(
+                                    STATUS_OPTIONS.map((status) => [status, STATUS_LABELS[status] ?? status]),
+                                ),
+                            }}
+                        >
                             <SelectTrigger aria-label="Status" className="w-full">
                                 <SelectValue />
                             </SelectTrigger>
@@ -378,11 +566,17 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
                         </Select>
                     </div>
                     <div className="w-full sm:w-52">
-                        <Select id="delivery-destination" name="destination_id" defaultValue={filters?.destination_id ?? ''}
+                        <Select
+                            id="delivery-destination"
+                            name="destination_id"
+                            defaultValue={filters?.destination_id ?? ''}
                             items={{
-                                "": 'Destination: All destinations',
-                                ...Object.fromEntries(destinations.map((destination) => [destination.destination_id, destination.name])),
-                            }}>
+                                '': 'Destination: All destinations',
+                                ...Object.fromEntries(
+                                    destinations.map((destination) => [destination.destination_id, destination.name]),
+                                ),
+                            }}
+                        >
                             <SelectTrigger aria-label="Destination" className="w-full">
                                 <SelectValue />
                             </SelectTrigger>
@@ -410,14 +604,18 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
                         />
                     </div>
                     <div className="w-full sm:w-52">
-                        <Select id="delivery-retryable" name="retryable" defaultValue={
+                        <Select
+                            id="delivery-retryable"
+                            name="retryable"
+                            defaultValue={
                                 filters?.retryable === true ? 'true' : filters?.retryable === false ? 'false' : ''
                             }
                             items={{
-                                "": "Retryability: All",
-                                "true": "Retryable",
-                                "false": "Permanent / other",
-                            }}>
+                                '': 'Retryability: All',
+                                true: 'Retryable',
+                                false: 'Permanent / other',
+                            }}
+                        >
                             <SelectTrigger aria-label="Retryability" className="w-full">
                                 <SelectValue />
                             </SelectTrigger>
@@ -445,12 +643,33 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
                 </form>
             </FilterPanel>
 
-            {rows.length === 0 ? (
+            {legacyChannelFilter ? (
+                <p role="status" className="mb-3 text-xs text-muted-foreground">
+                    This link uses the retired combined in-app &amp; webhook filter. Results include both channels;
+                    choose a single channel to narrow them.
+                </p>
+            ) : null}
+            {directoryLoading ? (
+                <p role="status" className="mb-3 text-xs text-muted-foreground">
+                    Loading channel provider directory…
+                </p>
+            ) : null}
+            {directoryError ? (
+                <p role="status" className="mb-3 text-xs text-muted-foreground">
+                    Provider directory could not be loaded; provider names fall back to stored keys.
+                </p>
+            ) : null}
+
+            {bodyState === 'loading' ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                    Loading delivery logs…
+                </p>
+            ) : bodyState === 'error' ? null : bodyState === 'empty' ? (
                 <EmptyState
                     title={hasFilters ? 'No dispatches match these filters' : 'No outbound dispatches yet'}
                     message={
                         hasFilters
-                            ? 'Clear the status, channel, destination, response code or retryability filter.'
+                            ? 'Clear the status, channel, destination, provider, connection, response code or retryability filter.'
                             : destinations.length === 0
                               ? 'Configure a destination to start receiving outbound webhook events.'
                               : 'Outbound events and send ledger records will appear here once activity is recorded.'
@@ -481,6 +700,9 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
                                     <TableHead scope="col" className="hidden sm:table-cell">
                                         Channel
                                     </TableHead>
+                                    <TableHead scope="col" className="hidden lg:table-cell">
+                                        Provider
+                                    </TableHead>
                                     <TableHead scope="col" className="hidden sm:table-cell">
                                         HTTP / Code
                                     </TableHead>
@@ -499,6 +721,13 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
                                 {rows.map((delivery) => {
                                     const key = rowKey(delivery);
                                     const isSelected = selected.has(key);
+                                    const directory = delivery.channel ? directories[delivery.channel] : undefined;
+                                    const providerDisplay = resolveDeliveryProviderDisplay(
+                                        delivery,
+                                        directory?.manifests,
+                                        directory?.connections,
+                                    );
+                                    const channelName = delivery.channel ? channelLabel(delivery.channel) : '';
                                     return (
                                         <TableRow
                                             key={key}
@@ -537,7 +766,16 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
                                                     {delivery.source === 'webhook' ? 'webhook' : 'send ledger'}
                                                 </p>
                                                 <p className="mt-1 truncate text-xs sm:hidden">
-                                                    {delivery.destination_name ?? delivery.channel}
+                                                    {delivery.destination_name ??
+                                                        (delivery.source === 'webhook'
+                                                            ? 'Webhook'
+                                                            : channelName || '—')}
+                                                </p>
+                                                <p className="mt-1 truncate text-xs text-muted-foreground sm:hidden">
+                                                    {providerDisplay.providerName}
+                                                    {providerDisplay.connectionName
+                                                        ? ` · ${providerDisplay.connectionName}`
+                                                        : ''}
                                                 </p>
                                                 <p className="mt-1 text-xs text-muted-foreground sm:hidden">
                                                     {delivery.response_code == null
@@ -548,11 +786,16 @@ export default function DeliveryLogs({ deliveries, destinations, summary, filter
                                             <TableCell className="hidden sm:table-cell">
                                                 <p className="max-w-36 truncate 2xl:max-w-56 text-[13px] text-foreground">
                                                     {delivery.destination_name ??
-                                                        (delivery.source === 'webhook' ? 'Webhook' : delivery.channel)}
+                                                        (delivery.source === 'webhook'
+                                                            ? 'Webhook'
+                                                            : channelName || '—')}
                                                 </p>
                                                 <p className="hidden max-w-36 truncate 2xl:max-w-56 font-mono text-[10px] text-muted-foreground sm:block">
-                                                    {delivery.endpoint ?? delivery.channel}
+                                                    {delivery.endpoint ?? (channelName || '—')}
                                                 </p>
+                                            </TableCell>
+                                            <TableCell className="hidden px-3 py-2 align-top lg:table-cell">
+                                                <DeliveryProviderCell display={providerDisplay} />
                                             </TableCell>
                                             <TableCell className="hidden px-3 py-2 align-top sm:table-cell">
                                                 {delivery.response_code != null ? (

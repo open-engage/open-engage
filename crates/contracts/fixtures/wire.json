@@ -28,7 +28,9 @@
     "missing_credentials",
     "invalid_api_key",
     "forbidden",
-    "conflict"
+    "conflict",
+    "identity_quarantined",
+    "id_conflict"
   ],
   "timestamps": {
     "iso_utc": "2026-12-28T10:00:00Z",
@@ -58,6 +60,157 @@
       "duplicates": 0,
       "rejected": 0,
       "errors": []
+    }
+  },
+  "receipts_v2": {
+    "message_ids": ["m-100", "m-101", "m-100", "m-103"],
+    "partial": {
+      "request_id": "req-v2-partial",
+      "received": 4,
+      "accepted": 2,
+      "duplicates": 1,
+      "rejected": 1,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
+        { "index": 1, "messageId": "m-101", "status": "accepted", "code": "identity_quarantined" },
+        { "index": 2, "messageId": "m-100", "status": "duplicate", "code": "duplicate_event" },
+        { "index": 3, "messageId": "m-103", "status": "rejected", "code": "schema_violation" }
+      ],
+      "errors": [
+        {
+          "index": 1,
+          "messageId": "m-101",
+          "field": "",
+          "code": "identity_quarantined",
+          "message": "identifier conflict quarantined; record accepted under its own profile"
+        },
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "field": "messageId",
+          "code": "duplicate_event",
+          "message": "event already accepted within the dedupe window"
+        },
+        {
+          "index": 3,
+          "messageId": "m-103",
+          "field": "properties.price",
+          "code": "schema_violation",
+          "message": "expected type number, got string"
+        }
+      ]
+    },
+    "invalid_index": {
+      "request_id": "req-v2-invalid-index",
+      "received": 3,
+      "accepted": 2,
+      "duplicates": 0,
+      "rejected": 1,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
+        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
+        { "index": 2, "messageId": "m-100", "status": "rejected", "code": "schema_violation" }
+      ],
+      "errors": [
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "field": "properties.price",
+          "code": "schema_violation",
+          "message": "expected type number, got string"
+        }
+      ]
+    },
+    "invalid_id": {
+      "request_id": "req-v2-invalid-id",
+      "received": 3,
+      "accepted": 2,
+      "duplicates": 0,
+      "rejected": 1,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
+        { "index": 1, "messageId": "m-999", "status": "accepted", "code": null },
+        { "index": 2, "messageId": "m-100", "status": "rejected", "code": "schema_violation" }
+      ],
+      "errors": [
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "field": "properties.price",
+          "code": "schema_violation",
+          "message": "expected type number, got string"
+        }
+      ]
+    },
+    "id_conflict": {
+      "request_id": "req-v2-id-conflict",
+      "received": 4,
+      "accepted": 2,
+      "duplicates": 1,
+      "rejected": 1,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
+        { "index": 1, "messageId": "m-101", "status": "accepted", "code": null },
+        { "index": 2, "messageId": "m-100", "status": "duplicate", "code": "duplicate_event" },
+        { "index": 3, "messageId": "m-103", "status": "rejected", "code": "id_conflict" }
+      ],
+      "errors": [
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "field": "messageId",
+          "code": "duplicate_event",
+          "message": "event already accepted within the dedupe window"
+        },
+        {
+          "index": 3,
+          "messageId": "m-103",
+          "field": "messageId",
+          "code": "id_conflict",
+          "message": "messageId already accepted with different content"
+        }
+      ]
+    },
+    "multi_field": {
+      "request_id": "req-v2-multi-field",
+      "received": 4,
+      "accepted": 2,
+      "duplicates": 1,
+      "rejected": 1,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "m-100", "status": "accepted", "code": null },
+        { "index": 1, "messageId": "m-101", "status": "accepted", "code": null },
+        { "index": 2, "messageId": "m-100", "status": "duplicate", "code": "duplicate_event" },
+        { "index": 3, "messageId": "m-103", "status": "rejected", "code": "schema_violation" }
+      ],
+      "errors": [
+        {
+          "index": 2,
+          "messageId": "m-100",
+          "field": "messageId",
+          "code": "duplicate_event",
+          "message": "event already accepted within the dedupe window"
+        },
+        {
+          "index": 3,
+          "messageId": "m-103",
+          "field": "properties.order_id",
+          "code": "schema_violation",
+          "message": "expected type string"
+        },
+        {
+          "index": 3,
+          "messageId": "m-103",
+          "field": "properties.total",
+          "code": "schema_violation",
+          "message": "expected type number"
+        }
+      ]
     }
   }
 }

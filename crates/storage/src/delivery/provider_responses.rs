@@ -4,6 +4,7 @@
 
 use serde_json::Value;
 use sqlx::{Executor, PgPool, Postgres, Row};
+use uuid::Uuid;
 
 use super::*;
 
@@ -26,15 +27,46 @@ pub async fn insert_provider_response<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
+    insert_scoped_provider_response(
+        exec,
+        source,
+        record_id,
+        None,
+        None,
+        status_code,
+        headers,
+        body,
+    )
+    .await
+}
+
+/// Connection/provider-scoped capture (`source` may be `webhook`, `send` or
+/// `test`). Keeps legacy callers on the unscoped wrapper above.
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_scoped_provider_response<'e, E>(
+    exec: E,
+    source: &str,
+    record_id: &str,
+    connection_id: Option<Uuid>,
+    provider_key: Option<&str>,
+    status_code: Option<i32>,
+    headers: &Value,
+    body: Option<&str>,
+) -> Result<()>
+where
+    E: Executor<'e, Database = Postgres>,
+{
     let body_text = body.map(|b| b.chars().take(4096).collect::<String>());
     let truncated = body.is_some_and(|b| b.chars().count() > 4096);
     sqlx::query(
         "INSERT INTO delivery.provider_responses \
-         (source, record_id, status_code, response_headers, response_body, truncated) \
-         VALUES ($1,$2,$3,$4,$5,$6)",
+         (source, record_id, connection_id, provider_key, status_code, response_headers, response_body, truncated) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(source)
     .bind(record_id)
+    .bind(connection_id)
+    .bind(provider_key)
     .bind(status_code)
     .bind(headers)
     .bind(body_text)
@@ -49,14 +81,27 @@ pub async fn latest_provider_response(
     source: &str,
     record_id: &str,
 ) -> Result<Option<ProviderResponseRecord>> {
+    latest_scoped_provider_response(pool, source, record_id, None).await
+}
+
+/// Latest capture for `(source, record_id)`, optionally restricted to a
+/// connection or provider key.
+pub async fn latest_scoped_provider_response(
+    pool: &PgPool,
+    source: &str,
+    record_id: &str,
+    connection_id: Option<Uuid>,
+) -> Result<Option<ProviderResponseRecord>> {
     let row = sqlx::query(
         "SELECT status_code, response_headers, response_body, truncated \
          FROM delivery.provider_responses \
          WHERE source=$1 AND record_id=$2 \
+           AND ($3::uuid IS NULL OR connection_id=$3) \
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(source)
     .bind(record_id)
+    .bind(connection_id)
     .fetch_optional(pool)
     .await?;
     Ok(row.as_ref().map(|row| ProviderResponseRecord {

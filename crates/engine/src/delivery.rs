@@ -34,11 +34,13 @@ mod template;
 mod webhooks;
 
 pub use adapters::*;
+pub(crate) use dispatch::enqueue_message_event;
 pub use dispatch::exit_user_runs;
 pub use message::*;
 pub use open_engage_connectors::push::{PushAdapter, PushError, PushSendRequest};
+pub(crate) use provider_events::apply_suppression_for_recipients;
 pub use provider_events::*;
-pub use recovery::{tick, tick_with_adapters};
+pub use recovery::{tick, tick_with_adapters, tick_with_registry};
 pub use template::*;
 
 #[cfg(test)]

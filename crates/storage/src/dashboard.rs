@@ -249,8 +249,7 @@ pub struct ProfilesPage {
     pub has_more: bool,
 }
 
-const LATEST_CONSENT: &str =
-    "(SELECT DISTINCT ON (c.channel, c.purpose) c.channel, c.purpose, c.status \
+const LATEST_CONSENT: &str = "(SELECT DISTINCT ON (c.channel, c.purpose) c.channel, c.purpose, c.status \
     FROM identity.consents c WHERE c.user_id = p.user_id \
     ORDER BY c.channel, c.purpose, c.occurred_at DESC, c.recorded_at DESC, c.consent_id DESC)";
 
@@ -780,6 +779,26 @@ fn bucket_start(start: DateTime<Utc>, secs: i64, ts: DateTime<Utc>) -> DateTime<
     start + chrono::Duration::seconds(offset)
 }
 
+fn zero_fill(
+    start: DateTime<Utc>,
+    secs: i64,
+    count: i32,
+    rows: Vec<(DateTime<Utc>, i64)>,
+) -> Vec<i64> {
+    // Postgres timestamps and binds have microsecond precision; match on the
+    // truncated key while keeping the original nanosecond start for output.
+    let counts: HashMap<i64, i64> = rows
+        .into_iter()
+        .map(|(bucket, n)| (bucket.timestamp_micros(), n))
+        .collect();
+    (0..count)
+        .map(|index| {
+            let bucket = start + chrono::Duration::seconds(i64::from(index) * secs);
+            counts.get(&bucket.timestamp_micros()).copied().unwrap_or(0)
+        })
+        .collect()
+}
+
 pub async fn overview_metrics(
     pool: &PgPool,
     range: OverviewRange,
@@ -804,7 +823,7 @@ pub async fn overview_metrics(
     let (messages_sent, previous_messages_sent): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE created_at >= $1 AND created_at < $2)::bigint, \
                 count(*) FILTER (WHERE created_at >= $3 AND created_at < $1)::bigint \
-         FROM delivery.send_ledger",
+         FROM delivery.send_ledger WHERE created_at >= $3 AND created_at < $2",
     )
     .bind(start)
     .bind(end)
@@ -824,37 +843,37 @@ pub async fn overview_metrics(
     let bucket_secs = range.bucket_secs();
     let bucket_count = (range.window_secs() / bucket_secs) as i32;
     let series_rows: Vec<(DateTime<Utc>, i64, i64)> = sqlx::query_as(
-        "WITH buckets AS ( \
-           SELECT $1::timestamptz + (n * $4::bigint) * interval '1 second' AS bucket_start \
-           FROM generate_series(0, $5::int - 1) n \
-         ), delivered AS ( \
-           SELECT $1::timestamptz + floor(extract(epoch from (delivered_at - $1::timestamptz)) / $4::bigint)::bigint \
-                    * $4::bigint * interval '1 second' AS bucket_start, count(*)::bigint AS n \
-           FROM delivery.send_ledger \
-           WHERE delivered_at >= $1 AND delivered_at < $2 GROUP BY 1 \
-         ), engaged AS ( \
-           SELECT $1::timestamptz + floor(extract(epoch from (LEAST(opened_at, clicked_at) - $1::timestamptz)) / $4::bigint)::bigint \
-                    * $4::bigint * interval '1 second' AS bucket_start, count(DISTINCT message_id)::bigint AS n \
-           FROM delivery.send_ledger \
-           WHERE LEAST(opened_at, clicked_at) >= $1 AND LEAST(opened_at, clicked_at) < $2 GROUP BY 1 \
-         ) \
-         SELECT b.bucket_start, COALESCE(d.n,0)::bigint, COALESCE(e.n,0)::bigint \
-         FROM buckets b LEFT JOIN delivered d USING (bucket_start) LEFT JOIN engaged e USING (bucket_start) \
-         ORDER BY b.bucket_start",
+        "SELECT date_bin($3::bigint * interval '1 second', v.ts, $1::timestamptz), \
+                count(*) FILTER (WHERE v.kind = 'delivered')::bigint, \
+                count(*) FILTER (WHERE v.kind = 'engaged')::bigint \
+         FROM delivery.send_ledger l \
+         CROSS JOIN LATERAL (VALUES \
+           ('delivered', l.delivered_at), \
+           ('engaged', LEAST(l.opened_at, l.clicked_at)) \
+         ) AS v(kind, ts) \
+         WHERE v.ts >= $1 AND v.ts < $2 GROUP BY 1",
     )
     .bind(start)
     .bind(end)
-    .bind(previous_start)
     .bind(bucket_secs)
-    .bind(bucket_count)
     .fetch_all(pool)
     .await?;
-    let series: Vec<OverviewBucket> = series_rows
+    let by_bucket: HashMap<i64, (i64, i64)> = series_rows
         .into_iter()
-        .map(|(bucket, delivered, engaged)| OverviewBucket {
-            start: bucket,
-            delivered,
-            engaged: telemetry_available.then_some(engaged),
+        .map(|(bucket, delivered, engaged)| (bucket.timestamp_micros(), (delivered, engaged)))
+        .collect();
+    let series: Vec<OverviewBucket> = (0..bucket_count)
+        .map(|index| {
+            let bucket = start + chrono::Duration::seconds(i64::from(index) * bucket_secs);
+            let (delivered, engaged) = by_bucket
+                .get(&bucket.timestamp_micros())
+                .copied()
+                .unwrap_or_default();
+            OverviewBucket {
+                start: bucket,
+                delivered,
+                engaged: telemetry_available.then_some(engaged),
+            }
         })
         .collect();
 
@@ -862,13 +881,13 @@ pub async fn overview_metrics(
     // earlier send belongs in the activity chart, not in this denominator.
     let channel_rows: Vec<(String, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT channel, \
-                count(*), \
+                count(*)::bigint, \
                 count(*) FILTER (WHERE delivered_at >= $1 AND delivered_at < $2)::bigint, \
                 count(*) FILTER (WHERE failed_at >= $1 AND failed_at < $2)::bigint, \
-                count(DISTINCT CASE WHEN LEAST(opened_at, clicked_at) >= $1 \
-                       AND LEAST(opened_at, clicked_at) < $2 THEN message_id END)::bigint, \
-                count(DISTINCT CASE WHEN opened_at >= $1 AND opened_at < $2 THEN message_id END)::bigint, \
-                count(DISTINCT CASE WHEN clicked_at >= $1 AND clicked_at < $2 THEN message_id END)::bigint \
+                count(*) FILTER (WHERE LEAST(opened_at, clicked_at) >= $1 \
+                       AND LEAST(opened_at, clicked_at) < $2)::bigint, \
+                count(*) FILTER (WHERE opened_at >= $1 AND opened_at < $2)::bigint, \
+                count(*) FILTER (WHERE clicked_at >= $1 AND clicked_at < $2)::bigint \
          FROM delivery.send_ledger WHERE created_at >= $1 AND created_at < $2 GROUP BY channel",
     )
     .bind(start)
@@ -922,62 +941,47 @@ pub async fn overview_metrics(
         combined.failed += webhook_row.2;
     }
 
-    let profile_series: Vec<i64> = sqlx::query_scalar(
-        "WITH buckets AS ( \
-           SELECT $1::timestamptz + (n * $4::bigint) * interval '1 second' AS bucket_start \
-           FROM generate_series(0, $5::int - 1) n \
-         ) SELECT COALESCE(count(p.created_at),0)::bigint \
-           FROM buckets b LEFT JOIN identity.profiles p \
-             ON p.created_at >= b.bucket_start \
-             AND p.created_at < b.bucket_start + ($4::bigint * interval '1 second') \
-           GROUP BY b.bucket_start ORDER BY b.bucket_start",
+    let profile_series: Vec<i64> = sqlx::query_as::<_, (DateTime<Utc>, i64)>(
+        "SELECT date_bin($3::bigint * interval '1 second', created_at, $1::timestamptz), \
+                count(*)::bigint \
+         FROM identity.profiles \
+         WHERE created_at >= $1 AND created_at < $2 GROUP BY 1",
     )
     .bind(start)
     .bind(end)
-    .bind(previous_start)
     .bind(bucket_secs)
-    .bind(bucket_count)
     .fetch_all(pool)
     .await
+    .map(|rows| zero_fill(start, bucket_secs, bucket_count, rows))
     .unwrap_or_default();
-    let journey_entered_series: Vec<i64> = sqlx::query_scalar(
-        "WITH buckets AS ( \
-           SELECT $1::timestamptz + (n * $4::bigint) * interval '1 second' AS bucket_start \
-           FROM generate_series(0, $5::int - 1) n \
-         ) SELECT COALESCE(count(r.started_at),0)::bigint \
-           FROM buckets b LEFT JOIN journeys.journey_runs r \
-             ON r.started_at >= b.bucket_start \
-             AND r.started_at < b.bucket_start + ($4::bigint * interval '1 second') \
-           GROUP BY b.bucket_start ORDER BY b.bucket_start",
+    let journey_entered_series: Vec<i64> = sqlx::query_as::<_, (DateTime<Utc>, i64)>(
+        "SELECT date_bin($3::bigint * interval '1 second', started_at, $1::timestamptz), \
+                count(*)::bigint \
+         FROM journeys.journey_runs \
+         WHERE started_at >= $1 AND started_at < $2 GROUP BY 1",
     )
     .bind(start)
     .bind(end)
-    .bind(previous_start)
     .bind(bucket_secs)
-    .bind(bucket_count)
     .fetch_all(pool)
     .await
+    .map(|rows| zero_fill(start, bucket_secs, bucket_count, rows))
     .unwrap_or_default();
-    let conversion_series: Vec<i64> = sqlx::query_scalar(
-        "WITH buckets AS ( \
-           SELECT $1::timestamptz + (n * $4::bigint) * interval '1 second' AS bucket_start \
-           FROM generate_series(0, $5::int - 1) n \
-         ) SELECT count(DISTINCT r.run_id)::bigint \
-           FROM buckets b \
-           LEFT JOIN journeys.journey_runs r \
-             ON r.started_at >= b.bucket_start \
-             AND r.started_at < b.bucket_start + ($4::bigint * interval '1 second') \
-             AND EXISTS (SELECT 1 FROM journeys.journey_goals g \
-                          WHERE g.run_id = r.run_id AND g.recorded_at < $2) \
-           GROUP BY b.bucket_start ORDER BY b.bucket_start",
+    let conversion_series: Vec<i64> = sqlx::query_as::<_, (DateTime<Utc>, i64)>(
+        "SELECT date_bin($3::bigint * interval '1 second', r.started_at, $1::timestamptz), \
+                count(*)::bigint \
+         FROM journeys.journey_runs r \
+         WHERE r.started_at >= $1 AND r.started_at < $2 \
+           AND EXISTS (SELECT 1 FROM journeys.journey_goals g \
+                        WHERE g.run_id = r.run_id AND g.recorded_at < $2) \
+         GROUP BY 1",
     )
     .bind(start)
     .bind(end)
-    .bind(previous_start)
     .bind(bucket_secs)
-    .bind(bucket_count)
     .fetch_all(pool)
     .await
+    .map(|rows| zero_fill(start, bucket_secs, bucket_count, rows))
     .unwrap_or_default();
 
     let (mut journeys_unavailable, active_journeys, paused_journeys, conv, top_journeys) =
@@ -1032,32 +1036,26 @@ async fn journey_overview(
     Option<ConversionCounts>,
     Vec<TopJourneyMetric>,
 ) {
-    let active = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*)::bigint FROM journeys.journey_defs WHERE status = 'active'",
+    let (active, paused) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT count(*) FILTER (WHERE status = 'active')::bigint, \
+                count(*) FILTER (WHERE status = 'paused')::bigint \
+         FROM journeys.journey_defs",
     )
     .fetch_one(pool)
     .await
-    .ok();
-    let paused = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*)::bigint FROM journeys.journey_defs WHERE status = 'paused'",
-    )
-    .fetch_one(pool)
-    .await
-    .ok();
+    .map(|(active, paused)| (Some(active), Some(paused)))
+    .unwrap_or((None, None));
     let conv: Option<ConversionCounts> = sqlx::query_as(
         "SELECT \
-           (SELECT count(*)::bigint FROM journeys.journey_runs r \
-             WHERE r.started_at >= $1 AND r.started_at < $2), \
-           (SELECT count(*)::bigint FROM journeys.journey_runs r \
-             WHERE r.started_at >= $3 AND r.started_at < $1), \
-           (SELECT count(*)::bigint FROM journeys.journey_runs r \
-             WHERE r.started_at >= $1 AND r.started_at < $2 \
-               AND EXISTS (SELECT 1 FROM journeys.journey_goals g \
-                            WHERE g.run_id = r.run_id AND g.recorded_at < $2)), \
-           (SELECT count(*)::bigint FROM journeys.journey_runs r \
-             WHERE r.started_at >= $3 AND r.started_at < $1 \
-               AND EXISTS (SELECT 1 FROM journeys.journey_goals g \
-                            WHERE g.run_id = r.run_id AND g.recorded_at < $1))",
+           count(*) FILTER (WHERE r.started_at >= $1 AND r.started_at < $2)::bigint, \
+           count(*) FILTER (WHERE r.started_at >= $3 AND r.started_at < $1)::bigint, \
+           count(*) FILTER (WHERE r.started_at >= $1 AND r.started_at < $2 \
+             AND EXISTS (SELECT 1 FROM journeys.journey_goals g \
+                          WHERE g.run_id = r.run_id AND g.recorded_at < $2))::bigint, \
+           count(*) FILTER (WHERE r.started_at >= $3 AND r.started_at < $1 \
+             AND EXISTS (SELECT 1 FROM journeys.journey_goals g \
+                          WHERE g.run_id = r.run_id AND g.recorded_at < $1))::bigint \
+         FROM journeys.journey_runs r WHERE r.started_at >= $3 AND r.started_at < $2",
     )
     .bind(start)
     .bind(end)

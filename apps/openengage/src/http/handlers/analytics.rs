@@ -1,0 +1,136 @@
+//! `GET /v1/analytics/event-volume?hours=24`. Existing read authorization;
+//! dense UTC hourly counts by source from the PostgreSQL rollup.
+
+use std::time::Duration;
+
+use laravel::prelude::*;
+use open_engage_contracts::codes;
+use open_engage_domain::Scope;
+use open_engage_storage::analytics::{self as store, VolumeBucket};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+
+use super::common::{auth_problem, field_err, json_resp, query_param, service_unavailable};
+use crate::analytics::{
+    HOUR_SECONDS, QUERY_TIMEOUT_MS, REPORT_CONCURRENCY, dense_buckets, parse_hour_range,
+};
+use crate::http::auth::authorize;
+
+static REPORT_LIMIT: Semaphore = Semaphore::const_new(REPORT_CONCURRENCY);
+
+fn parse_hours(request: &Request) -> Result<i64, Response> {
+    parse_hour_range(query_param(request, "hours").as_deref()).ok_or_else(invalid_hours)
+}
+
+fn invalid_hours() -> Response {
+    field_err(
+        "hours",
+        codes::INVALID_PAYLOAD,
+        "hours must be an integer between 1 and 720.",
+    )
+}
+
+fn bucket_json(bucket: &VolumeBucket) -> Value {
+    json!({
+        "bucket": bucket.bucket,
+        "http": bucket.http,
+        "batch": bucket.batch,
+        "sdk": bucket.sdk,
+        "imported": bucket.imported,
+    })
+}
+
+fn render_report(start: i64, end: i64, hours: i64, buckets: &[VolumeBucket]) -> Response {
+    let buckets: Vec<Value> = buckets.iter().map(bucket_json).collect();
+    json_resp(
+        json!({
+            "start": start,
+            "end": end,
+            "hours": hours,
+            "buckets": buckets,
+        }),
+        200,
+    )
+}
+
+async fn event_volume(request: Request) -> laravel::Result<Response> {
+    if let Err(err) = authorize(&request, Scope::Read).await {
+        return Ok(auth_problem(err));
+    }
+    let hours = match parse_hours(&request) {
+        Ok(hours) => hours,
+        Err(response) => return Ok(response),
+    };
+    let svc = match crate::services::services().await {
+        Ok(svc) => svc,
+        Err(_) => {
+            return Ok(service_unavailable(
+                "The event-volume report is unavailable.",
+            ));
+        }
+    };
+    let end = match store::report_anchor_hour(&svc.pool).await {
+        Ok(anchor) => anchor,
+        Err(_) => {
+            return Ok(service_unavailable(
+                "The event-volume report is unavailable.",
+            ));
+        }
+    };
+    let Some(start) = end.checked_sub(hours.saturating_mul(HOUR_SECONDS)) else {
+        return Ok(service_unavailable(
+            "The event-volume report is unavailable.",
+        ));
+    };
+    if start >= end || (end - start) % HOUR_SECONDS != 0 {
+        return Ok(service_unavailable(
+            "The event-volume report is unavailable.",
+        ));
+    }
+    let Ok(_permit) = REPORT_LIMIT.try_acquire() else {
+        return Ok(service_unavailable(
+            "The event-volume report is temporarily busy.",
+        ));
+    };
+    let wait = Duration::from_millis(QUERY_TIMEOUT_MS as u64 + 1000);
+    let outcome = tokio::time::timeout(
+        wait,
+        store::event_volume_hourly(&svc.pool, start, end, QUERY_TIMEOUT_MS),
+    )
+    .await;
+    let rows = match outcome {
+        Ok(Ok(rows)) => rows,
+        _ => {
+            return Ok(service_unavailable(
+                "The event-volume report is temporarily unavailable.",
+            ));
+        }
+    };
+    Ok(render_report(
+        start,
+        end,
+        hours,
+        &dense_buckets(start, end, rows),
+    ))
+}
+
+pub fn register(route: &mut Router) {
+    route.get("/analytics/event-volume", event_volume);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analytics::DEFAULT_HOURS;
+
+    #[test]
+    fn hours_parser_is_strictly_digits_and_bounded() {
+        assert_eq!(parse_hour_range(Some("24")), Some(24));
+        assert_eq!(parse_hour_range(Some("1")), Some(1));
+        assert_eq!(parse_hour_range(Some("720")), Some(720));
+        assert_eq!(parse_hour_range(None), Some(DEFAULT_HOURS));
+        for bad in ["", "0", "721", "-1", "+24", "1.5", " 24"] {
+            assert_eq!(parse_hour_range(Some(bad)), None, "{bad:?}");
+        }
+    }
+}

@@ -11,7 +11,7 @@
 
 use laravel::prelude::*;
 use open_engage_contracts::{ProblemDetails, codes};
-use open_engage_domain::{Role, Scope};
+use open_engage_domain::{ChannelKind, Role, Scope};
 use open_engage_engine::EngineError;
 use open_engage_engine::accounts::{self, API_KEY_MAX_TTL_DAYS, ROTATE_GRACE_MAX_HOURS};
 use open_engage_engine::security as sec;
@@ -1406,7 +1406,7 @@ async fn update_channel_limit(Params(path): Params<ChannelPath>, request: Reques
         let svc = services().await.map_err(|_| pd_internal())?;
         let owner = require_owner(&request, svc).await?;
         let channel = path.channel.trim();
-        if !matches!(channel, "email" | "sms" | "push" | "in_app" | "webhook") {
+        if ChannelKind::validate_write(channel).is_err() {
             return Err(invalid_field("channel", "Unknown channel."));
         }
         let body = parse_json_body(body_bytes(&request))?;

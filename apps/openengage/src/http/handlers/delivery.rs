@@ -10,12 +10,14 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use laravel::prelude::*;
+use open_engage_domain::ChannelKind;
 use open_engage_engine::delivery as eng;
+use open_engage_storage::channels as cstore;
 use open_engage_storage::delivery as store;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::common::{field_err, fmt_ts, prob, problem_field};
+use super::common::{field_err, fmt_ts, internal, prob, problem_field};
 use crate::services::Services;
 
 pub const EVENT_TYPES: &[&str] = &[
@@ -184,7 +186,42 @@ pub(super) fn parse_cursor_uuid(
     }
 }
 
-pub(super) fn template_json(t: &store::TemplateRecord) -> Value {
+pub(crate) fn invalid_read_channel() -> Response {
+    problem_field(
+        422,
+        "invalid_channel",
+        "Invalid channel",
+        "channel must be email, sms, push, in_app or webhook",
+        "channel",
+        "invalid_channel",
+        "channel must be email, sms, push, in_app or webhook",
+    )
+}
+
+pub(crate) fn parse_read_channels(raw: &str) -> Result<Vec<ChannelKind>, Response> {
+    ChannelKind::read_filter_channels(raw).map_err(|_| invalid_read_channel())
+}
+
+pub(super) fn direct_send_channel(raw: &str) -> Result<ChannelKind, Response> {
+    match ChannelKind::parse(raw) {
+        Some(channel) if channel.supports_direct_send() => Ok(channel),
+        _ => Err(problem_field(
+            422,
+            "invalid_channel",
+            "Invalid channel",
+            "channel must be email, sms, push or in_app",
+            "channel",
+            "invalid_channel",
+            "channel must be email, sms, push or in_app",
+        )),
+    }
+}
+
+pub(super) fn write_channel(raw: &str) -> Result<ChannelKind, Response> {
+    ChannelKind::validate_write(raw).map_err(|_| invalid_read_channel())
+}
+
+pub(super) fn template_json(t: &store::TemplateRecord, connection_id: Option<Uuid>) -> Value {
     json!({
         "template_id": t.template_id.to_string(),
         "name": t.name,
@@ -196,9 +233,83 @@ pub(super) fn template_json(t: &store::TemplateRecord) -> Value {
         "from_email": t.from_email,
         "from_name": t.from_name,
         "reply_to": t.reply_to,
+        "connection_id": connection_id.map(|u| u.to_string()),
         "created_at": fmt_ts(t.created_at),
         "updated_at": fmt_ts(t.updated_at),
     })
+}
+
+pub(super) async fn template_connection_id(
+    pool: &sqlx::PgPool,
+    template_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let row: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT connection_id FROM delivery.templates WHERE template_id = $1")
+            .bind(template_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.flatten())
+}
+
+pub(super) async fn template_connection_ids(
+    pool: &sqlx::PgPool,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Uuid>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT template_id, connection_id FROM delivery.templates WHERE template_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, conn)| conn.map(|c| (id, c)))
+        .collect())
+}
+
+pub(super) fn route_probe_ledger(
+    channel: &str,
+    provider: &str,
+    connection_id: Option<Uuid>,
+    allow_fallback: bool,
+) -> store::LedgerRecord {
+    let now = Utc::now();
+    store::LedgerRecord {
+        message_id: String::new(),
+        user_id: String::new(),
+        channel: channel.to_string(),
+        origin: String::new(),
+        idempotency_key: String::new(),
+        journey_id: None,
+        run_id: None,
+        node_id: None,
+        journey_version: None,
+        template_id: None,
+        recipient_hash: None,
+        provider: provider.to_string(),
+        connection_id,
+        allow_fallback,
+        provider_message_id: None,
+        status: String::new(),
+        status_reason: None,
+        attempts: 0,
+        scheduled_at: None,
+        sent_at: None,
+        accepted_at: None,
+        delivered_at: None,
+        opened_at: None,
+        clicked_at: None,
+        bounced_at: None,
+        failed_at: None,
+        suppressed_at: None,
+        reconciled_at: None,
+        metadata: json!({}),
+        created_at: now,
+        updated_at: now,
+    }
 }
 
 pub(super) fn ledger_json(l: &store::LedgerRecord) -> Value {
@@ -216,6 +327,8 @@ pub(super) fn ledger_json(l: &store::LedgerRecord) -> Value {
         "template_id": l.template_id.map(|u| u.to_string()),
         "recipient_hash": l.recipient_hash.as_ref().map(hex::encode),
         "provider": l.provider,
+        "connection_id": l.connection_id.map(|u| u.to_string()),
+        "allow_fallback": l.allow_fallback,
         "provider_message_id": l.provider_message_id,
         "status": l.status,
         "status_reason": l.status_reason,
@@ -234,6 +347,143 @@ pub(super) fn ledger_json(l: &store::LedgerRecord) -> Value {
         "created_at": fmt(&Some(l.created_at)),
         "updated_at": fmt(&Some(l.updated_at)),
     })
+}
+
+pub(crate) fn parse_query_connection_id(
+    query: &HashMap<String, String>,
+) -> Result<Option<Uuid>, Response> {
+    match query
+        .get("connection_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        None => Ok(None),
+        Some(raw) => Uuid::parse_str(raw).map(Some).map_err(|_| {
+            field_err(
+                "connection_id",
+                "invalid_payload",
+                "connection_id must be a uuid",
+            )
+        }),
+    }
+}
+
+pub(crate) struct LedgerQuery {
+    pub user_id: Option<String>,
+    pub status: Option<String>,
+    pub channels: Option<Vec<ChannelKind>>,
+    pub provider: Option<String>,
+    pub connection_id: Option<Uuid>,
+    pub journey_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+    pub after: Option<(DateTime<Utc>, String)>,
+    pub limit: i64,
+}
+
+/// List ledger rows across one or more channel scopes, applying optional
+/// provider/connection filters in memory and returning at most `limit` rows
+/// in `(created_at DESC, message_id DESC)` order.
+pub(crate) async fn list_ledger_filtered(
+    svc: &Services,
+    q: &LedgerQuery,
+) -> Result<Vec<store::LedgerRecord>, Response> {
+    let provider_filter = q
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let filter_connections = provider_filter.is_some() || q.connection_id.is_some();
+    let connection_providers: HashMap<Uuid, String> = if filter_connections {
+        cstore::list_channel_connections(&svc.pool, None)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "ledger connection filter read failed");
+                internal()
+            })?
+            .into_iter()
+            .map(|c| (c.connection_id, c.provider_key))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let matches = |record: &store::LedgerRecord| -> bool {
+        if let Some(conn_id) = q.connection_id
+            && record.connection_id != Some(conn_id)
+        {
+            return false;
+        }
+        if let Some(provider) = provider_filter {
+            let by_record = record.provider == provider;
+            let by_connection = record
+                .connection_id
+                .and_then(|id| connection_providers.get(&id))
+                .is_some_and(|key| key == provider);
+            if !by_record && !by_connection {
+                return false;
+            }
+        }
+        true
+    };
+    let scopes: Vec<Option<ChannelKind>> = match &q.channels {
+        Some(channels) => channels.iter().copied().map(Some).collect(),
+        None => vec![None],
+    };
+    let target = q.limit.max(1) as usize;
+    let mut merged: Vec<store::LedgerRecord> = Vec::new();
+    for scope in scopes {
+        let channel = scope.map(ChannelKind::as_str);
+        let mut collected: Vec<store::LedgerRecord> = Vec::new();
+        let mut cursor = q.after.clone();
+        loop {
+            let remaining = target.saturating_sub(collected.len());
+            let chunk = if filter_connections {
+                (remaining + 1).max(200) as i64
+            } else {
+                (remaining + 1) as i64
+            };
+            let batch = store::list_ledger(
+                &svc.pool,
+                q.user_id.as_deref(),
+                q.status.as_deref(),
+                channel,
+                q.journey_id,
+                q.run_id,
+                cursor.clone(),
+                chunk,
+            )
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "ledger list failed");
+                internal()
+            })?;
+            if batch.is_empty() {
+                break;
+            }
+            let fetched = batch.len() as i64;
+            let last = batch.last().map(|r| (r.created_at, r.message_id.clone()));
+            for record in batch {
+                if matches(&record) {
+                    collected.push(record);
+                }
+            }
+            if collected.len() >= target || !filter_connections {
+                break;
+            }
+            if fetched < chunk {
+                break;
+            }
+            cursor = last;
+        }
+        collected.truncate(target + 1);
+        merged.extend(collected);
+    }
+    merged.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.message_id.cmp(&a.message_id))
+    });
+    merged.truncate(target);
+    Ok(merged)
 }
 
 pub(super) fn template_not_found() -> Response {

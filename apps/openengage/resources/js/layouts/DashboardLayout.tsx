@@ -13,6 +13,8 @@ import {
 } from '@phosphor-icons/react';
 
 import { CommandPalette } from '../components/command-palette';
+import { ChannelStatusBadge, StatusIcon } from '../components/channels/ChannelStatusBadge';
+import { ProviderLogo } from '../components/providers/ProviderLogo';
 import { Button } from '../components/ui/button';
 import {
     Dialog,
@@ -23,8 +25,17 @@ import {
     DialogTitle,
 } from '../components/ui/dialog';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '../components/ui/sheet';
+import {
+    channelIndicator,
+    channelStatusCopy,
+    deriveChannelCounts,
+    indicatorIcon,
+    isProviderChannel,
+    statusToneClass,
+} from '../lib/channels';
 import { activeNavItem, isEditableTarget, isNavItemActive, PRIMARY_NAV_GROUPS, reduceGoKey } from '../lib/navigation';
 import type { GoKeyState } from '../lib/navigation';
+import type { ConsoleNavResponse } from '../lib/types';
 import { ROLE_PREVIEW_OPTIONS, setPreviewRole, usePreviewRole, useRawSession, useSession } from '../lib/session';
 import type { PreviewRole } from '../lib/session';
 import { toast } from '../lib/toast';
@@ -33,39 +44,13 @@ import { cn } from '../lib/utils';
 const SIDEBAR_KEY = 'oe:sidebar-collapsed';
 const IDLE_GO: GoKeyState = { pending: false, startedAt: 0 };
 
-interface NavChannel {
-    key: string;
-    label: string;
-    status: 'configured' | 'not_configured';
-    detail: string;
-}
-
-interface NavDestination {
-    destination_id: string;
-    name: string;
-    status: string;
-    endpoint: string;
-}
-
-interface ConsoleNavData {
-    version?: string;
-    counts?: {
-        delivery_actionable?: number | null;
-        imports_actionable?: number | null;
-    };
-    worker?: string | null;
-    worker_checks?: Record<string, string> | null;
-    channels?: NavChannel[];
-    destinations?: NavDestination[] | null;
-}
-
-function useConsoleNav(url: string): ConsoleNavData | null {
-    const [data, setData] = React.useState<ConsoleNavData | null>(null);
+function useConsoleNav(url: string): ConsoleNavResponse | null {
+    const [data, setData] = React.useState<ConsoleNavResponse | null>(null);
     React.useEffect(() => {
         let cancelled = false;
         fetch('/console/nav', { credentials: 'same-origin' })
             .then((response) => (response.ok ? response.json() : null))
-            .then((payload: ConsoleNavData | null) => {
+            .then((payload: ConsoleNavResponse | null) => {
                 if (!cancelled) {
                     setData(payload);
                 }
@@ -94,7 +79,7 @@ function initials(name?: string | null, email?: string | null): string {
     return source.slice(0, 2).toUpperCase();
 }
 
-function navCount(item: { badgeKey?: 'delivery_actionable' | 'imports_actionable' }, data: ConsoleNavData | null) {
+function navCount(item: { badgeKey?: 'delivery_actionable' | 'imports_actionable' }, data: ConsoleNavResponse | null) {
     if (!item.badgeKey) {
         return null;
     }
@@ -125,7 +110,7 @@ function NavLinks({
 }: {
     onNavigate?: () => void;
     collapsed: boolean;
-    navData: ConsoleNavData | null;
+    navData: ConsoleNavResponse | null;
 }) {
     const page = usePage();
     const active = activeNavItem(page.url);
@@ -331,10 +316,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
     const displayName = session?.display_name ?? session?.email ?? 'API key';
     const roleLabel = session?.role ?? (session?.scopes?.length ? session.scopes.join(', ') : 'signed in');
-    const channels = navData?.channels ?? [];
-    const configuredChannels = channels.filter((channel) => channel.status === 'configured');
+    const navChannels = navData?.channels ?? [];
+    const providerChannels = navChannels.filter(isProviderChannel);
+    const counts = deriveChannelCounts(navData?.summary, navChannels);
+    const indicator = channelIndicator(counts);
     const actionableFailure = (navData?.counts?.delivery_actionable ?? 0) + (navData?.counts?.imports_actionable ?? 0);
-    const channelsLive = channels.length > 0 && configuredChannels.length === channels.length;
 
     return (
         <div
@@ -485,6 +471,17 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     </div>
 
                     <div className="flex items-center gap-2">
+                        <Link
+                            href="/channels"
+                            aria-label={indicator.ariaLabel}
+                            className={cn(
+                                'inline-flex h-7 shrink-0 items-center gap-1 px-2 text-xs font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden',
+                                statusToneClass(indicator.tone),
+                            )}
+                        >
+                            <StatusIcon icon={indicatorIcon(indicator.tone)} />
+                            <span className="hidden sm:inline">{indicator.text}</span>
+                        </Link>
                         <Button
                             type="button"
                             variant="outline"
@@ -523,57 +520,96 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                 openOnHover
                                 delay={150}
                                 closeDelay={150}
+                                aria-label={indicator.ariaLabel}
                                 className={cn(
-                                    'hidden h-7 shrink-0 items-center gap-1 px-2 text-xs font-medium whitespace-nowrap lg:inline-flex',
-                                    channelsLive
-                                        ? 'bg-success-tint text-on-success-tint'
-                                        : channels.length
-                                          ? 'bg-info-tint text-on-info-tint'
-                                          : 'bg-muted text-muted-foreground',
+                                    'hidden h-7 shrink-0 items-center gap-1 px-2 text-xs font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex',
+                                    statusToneClass(indicator.tone),
                                 )}
                             >
-                                <span aria-hidden="true" className="size-2 rounded-full bg-current" />
-                                {channels.length
-                                    ? `${configuredChannels.length}/${channels.length} channels`
-                                    : 'Channels'}
+                                <StatusIcon icon={indicatorIcon(indicator.tone)} />
+                                {indicator.text}
                             </Popover.Trigger>
                             <Popover.Portal>
                                 <Popover.Positioner align="end" sideOffset={6} className="z-50">
                                     <Popover.Popup
                                         data-slot="popover-content"
-                                        className="w-72 border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
+                                        className="w-80 border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
                                     >
-                                        <Popover.Title className="mb-2 font-heading text-sm font-semibold">
-                                            Channel configuration
+                                        <Popover.Title className="mb-1 font-heading text-sm font-semibold">
+                                            Channels
                                         </Popover.Title>
-                                        {channels.length === 0 ? (
-                                            <p>Channel status unavailable.</p>
+                                        <p className="mb-2 text-muted-foreground">{indicator.summary}</p>
+                                        {indicator.unavailable ? (
+                                            <p className="text-muted-foreground">
+                                                Channel summary could not be read. Open Channels to retry.
+                                            </p>
                                         ) : (
-                                            <dl className="space-y-1">
-                                                {channels.map((channel) => (
-                                                    <div key={channel.key} className="flex justify-between gap-2">
-                                                        <dt>{channel.label}</dt>
-                                                        <dd className="text-muted-foreground">
-                                                            {channel.status === 'configured'
-                                                                ? 'Configured'
-                                                                : 'Not configured'}
-                                                        </dd>
-                                                    </div>
-                                                ))}
-                                            </dl>
+                                            <ul className="space-y-1.5" aria-label="Channel status">
+                                                {navChannels.map((channel) => {
+                                                    const copy = channelStatusCopy(channel.status, channel.detail);
+                                                    const rowHref = channel.builtin
+                                                        ? '/delivery-logs?channel=in_app'
+                                                        : channel.channel === 'webhook'
+                                                          ? '/destinations'
+                                                          : '/channels';
+                                                    return (
+                                                        <li key={channel.key} className="space-y-1">
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <Link
+                                                                    href={rowHref}
+                                                                    className="font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                                                >
+                                                                    {channel.label}
+                                                                </Link>
+                                                                <ChannelStatusBadge copy={copy} />
+                                                            </div>
+                                                            {channel.default_provider_name ? (
+                                                                <div className="flex items-center gap-1.5 pl-0.5 text-muted-foreground">
+                                                                    <ProviderLogo
+                                                                        providerKey={channel.default_provider_key}
+                                                                        name={channel.default_provider_name}
+                                                                        logo={{ key: channel.logo_key }}
+                                                                        size="sm"
+                                                                    />
+                                                                    <span className="min-w-0 truncate">
+                                                                        Default: {channel.default_provider_name}
+                                                                        {channel.default_connection_name
+                                                                            ? ` · ${channel.default_connection_name}`
+                                                                            : ''}
+                                                                    </span>
+                                                                </div>
+                                                            ) : null}
+                                                            {channel.channel === 'webhook' ? (
+                                                                <Link
+                                                                    href="/destinations"
+                                                                    className="inline-block text-[11px] text-on-primary-tint hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                                                >
+                                                                    Manage destinations →
+                                                                </Link>
+                                                            ) : null}
+                                                        </li>
+                                                    );
+                                                })}
+                                            </ul>
                                         )}
+                                        {providerChannels.length > 0 ? (
+                                            <p className="mt-2 text-[11px] text-muted-foreground">
+                                                Counted: {counts.configured ?? 0}/{counts.total} provider channels
+                                                (in-app excluded).
+                                            </p>
+                                        ) : null}
                                         {actionableFailure > 0 && (
                                             <p className="mt-2 text-on-warning-tint">{actionableFailure} in review</p>
                                         )}
                                         <div className="mt-3 flex flex-wrap gap-x-3 gap-y-2 border-t border-border pt-2 text-on-primary-tint">
-                                            <Link href="/usage?tab=limits" className="hover:underline">
-                                                Channels
-                                            </Link>
-                                            <Link href="/sends" className="hover:underline">
-                                                Sends
+                                            <Link href="/channels" className="hover:underline">
+                                                Manage channels
                                             </Link>
                                             <Link href="/destinations" className="hover:underline">
                                                 Destinations
+                                            </Link>
+                                            <Link href="/sends" className="hover:underline">
+                                                Sends
                                             </Link>
                                             <Link href="/privacy" className="hover:underline">
                                                 Privacy

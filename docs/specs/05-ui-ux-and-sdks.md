@@ -232,7 +232,8 @@ caller supplied per-call values that differ — default drains send only `batch`
 | Persist-before-resolve | yes | yes | yes | `01 §5.1`: persisted before `{queued:true}` resolves |
 | `maxQueueEvents` | 5000 | 5000 | 5000 | `01 §5.1` default, parity |
 | `maxQueueBytes` | 4194304 | 4194304 | 4194304 | `01 §5.1` default, parity |
-| Queue TTL | **30 days** (05-defined) | **30 days** | **30 days** | Envelopes with `timestamp` older than 30 d are pruned at init/enqueue via the drop path (`onQueueDrop`, `droppedCount`). Rationale: server rejects older than retention with `422 event_out_of_retention` (`01 §1.10`, default 30 d) — pruning at the same bound loses nothing the server would accept; if a deployment sets retention <30 d the earlier cutoff arrives via the non-retryable `422` path instead (§2.6), still surfaced, never silent |
+| Queue TTL (never-attempted rows only) | **30 days** (05-defined) | **30 days** | **30 days** | Envelopes with `timestamp` older than 30 d are pruned at init/enqueue via the drop path (`onQueueDrop`, `droppedCount`). Rationale: server rejects older than retention with `422 event_out_of_retention` (`01 §1.10`, default 30 d) — pruning at the same bound loses nothing the server would accept; if a deployment sets retention <30 d the earlier cutoff arrives via the non-retryable `422` path instead (§2.6), still surfaced, never silent. **This TTL never applies to a row that has been attempted** — see the next row |
+| Ambiguous-outcome retry budget (attempted rows) | `first_attempt_at + 24 h − 5 min` default | same | same | `first_attempt_at` is persisted atomically *before* the first network attempt (`01 §1.6`). After any ambiguous outcome (network/timeout/`5xx`/malformed `2xx` receipt, §2.6) the row keeps its original `messageId` and may be retried only until that deadline (server dedupe window, default 24 h, minus safety margin, default 5 min — §7.3). Past the deadline: no new-ID resend; surface as expired-ambiguous via `onError` (code/count only, no envelope) and retain the record per the drop path above (`onQueueDrop` + `droppedCount`) — never silent, never renumbered. A clock moving backwards never extends the deadline |
 | Overflow policy | drop **oldest**, `onQueueDrop(envelope)` + `client.droppedCount` | same (`droppedCount` property) | same (`droppedCount`) | `01 §5.1`: "Dropping is never silent" |
 | Flush trigger | every `flushIntervalMs` (10 s), at `flushAt` (20), `visibilitychange`→hidden, explicit `flush()` | timer 30 s, at `flushAt`, app-background, WorkManager, explicit `flush()` | timer 30 s, at `flushAt`, app-background, background URLSession, explicit `flush()` | `01 §5.1` (web); mobile 05-defined |
 | Wire batch cap | ≤250 events **and** ≤400,000 serialised bytes per `POST /v1/batch` | same | same | `01 §5.1` drain rule; server caps are 2,500 / 512,000 / 32,768-per-event (`01 §4.9`) and must never be approached by queued SDKs |
@@ -250,12 +251,14 @@ Applies to queued SDK drains and, where noted, server-rust calls.
 
 | Response | Queued SDKs (web/mobile) | Server-rust |
 |---|---|---|
-| `200` / `202` batch | Remove accepted items; `202` rejected items removed + `onError` per error entry (`01 §5.1`) | Return ack / `BatchResult` counts (`01 §2.4`) |
-| `409 duplicate_event` | Treated as accepted; remove | Return ack with `duplicate: true` semantics via `IngestAck` (single) / per-record entry (batch) — actually the server surfaces it as error/problem; SDK maps typed `Problem.code == "duplicate_event"` and does **not** retry |
+| `202` batch (valid receipt) / `200` single | Remove **only** items a *valid* receipt closes. Queued SDKs send `X-OpenEngage-Receipt-Version: 2` (`01 §2.4`): apply either a valid v2 receipt (numeric `receipt_version: 2`, `received == accepted+duplicates+rejected == len(results)`, unique `results[].index` values covering exactly `0..received−1`, per-index `messageId` == submitted id, per-status counts == totals, `errors[].index` in range and agreeing with each result status/code) or a valid v1 fallback **only when `receipt_version` and `results` are both absent** (valid totals, in-range errors with consistent IDs, unique rejected indexes counted == `rejected`; v1 may omit duplicate errors). Only `results[]` indexes must be unique: `errors[]` may repeat an index for distinct field-level entries of one rejection (same code, e.g. multiple `schema_violation` fields); reject contradictory codes, statuses, or IDs. `identity_quarantined` closes its row as accepted-with-warning (never rejected); `id_conflict` is a rejected outcome (same `messageId`, changed canonical payload), never silently duplicate. **Only HTTP `202` with a valid receipt confirms any batch row: a non-`202` `2xx` (including `200`/`204`, even if the body looks like a receipt) and every whole-batch `409` (including `duplicate_event`, even for a 1-item batch) are ambiguous** — remove nothing, keep the batch with original `messageId`s under the §2.5 ambiguous budget, back off, one safe `invalid_response` via `onError` (code only, no envelope/PII). A malformed/ambiguous `202` (only one of `receipt_version`/`results` present, wrong `receipt_version`, partial/invalid v2, or invalid/contradictory v1 fallback) removes nothing the same way. Canonical fixtures: `crates/contracts/fixtures/wire.json` → `receipts_v2.{partial,id_conflict,multi_field,invalid_index,invalid_id}` and the pre-existing v1 `receipts.*` fixtures/state (`receipts.partial` valid fallback, `receipts.invalid_total` invalid) | Return ack / `BatchResult` counts (`01 §2.4`, §5.2): same validation; a malformed receipt is safe `invalid_response`, never coerced to an empty/positive result, and multi-chunk calls keep per-chunk confirmed/ambiguous/unattempted outcomes at original indexes. Only HTTP `202` confirms a batch chunk; non-`202` `2xx` and all chunk `409`s stay ambiguous with original `messageId`s |
+| `409 duplicate_event` (single ingestion only) | Treated as accepted; remove | Single ingest keeps `duplicate_event` as a typed `Problem` (no retry) or duplicate ack per `01 §1.6`; batch `duplicate_event` arrives in a `202` receipt, never as whole-batch `409` duplicate semantics |
+| `401` / `403` (credentials/source policy) | Pause the queue instead of silently dropping rows: preserve every row and `messageId`, report the safe Problem once (code/count only, no envelope/PII), and resume only after the credential/key or source-policy fingerprint changes; same key stays paused with no hot-loop retry | No retry: return typed `Problem` (§2.8); the synchronous SDK has no queue to pause or drop |
 | `429` (`rate_limited` / `quota_exceeded`) | Read `Retry-After` (default 1, min 1, max 3600); pause queue until then; **do not drop**; preserve `messageId`s (`01 §5.1`) | Wait `Retry-After` (same clamp) then retry, within `max_retries` |
 | `408`, `5xx`, network error, timeout | Exponential backoff `min(60000, 1000 * 2^attempt)` ms + 0–200 ms jitter; keep queued; retry on next timer/OS tick. Request timeout 10 s (`01 §5.1` web `AbortController`; mobile/server-rust apply the same 10 s budget, 05-defined parity) | Same formula; bounded by `max_retries` (default **3** retries after the first attempt, 05-defined below) |
-| `400`, `401`, `403`, `410`, `413`, `415`, `422` | Non-retryable: remove batch/envelope(s), `onError(problem, envelope)` each, counted `rejected` in `flush()` (`01 §5.1`). Includes `invalid_timestamp` / `event_out_of_retention` clock-skew rejections (§5) | No retry (ever): return typed `Problem` (§2.8). `01 §5.2`: "never retry other `4xx`" |
-| `409` (non-duplicate, e.g. `idempotency_in_progress`) | n/a on ingest drain (batch path uses per-record codes); treat other `409` as non-retryable except where `Retry-After` is present, then pause-and-retry once per `Retry-After` | Return typed `Problem`; retry only if `code == "idempotency_in_progress"` after 1 s, within `max_retries` |
+| `413` | Split when possible: batch with >1 item halves its batch cap and retries the same rows/`messageId`s; a single-item/unsplittable `413` is non-retryable — remove, `onError(problem, envelope)`, counted `rejected` (§2.5 pre-split makes this a bug) | Return typed `Problem`; no dynamic re-split (chunks are already ≤250 items / 400,000 bytes, below the server envelope cap) |
+| `400`, `410`, `415`, `422` | Non-retryable: remove batch/envelope(s), `onError(problem, envelope)` each, counted `rejected` in `flush()` (`01 §5.1`). Includes `invalid_timestamp` / `event_out_of_retention` clock-skew rejections (§5) | No retry (ever): return typed `Problem` (§2.8). `01 §5.2`: "never retry other `4xx`" |
+| `409` (non-ingest/non-duplicate, e.g. `idempotency_in_progress`) | Not produced by ingest drains; every ingest batch `409` is ambiguous (above); if `Retry-After` is present on another call, pause-and-retry per header, else non-retryable | Return typed `Problem`; retry only if `code == "idempotency_in_progress"` after 1 s, within `max_retries` |
 
 - **Backoff formula (normative):** `delay_ms = min(60000, 1000 * 2^attempt) + uniform(0, 200)`,
   `attempt` starting at 0 for the first failure (`01 §5.1`). `Retry-After` on `429`
@@ -264,7 +267,11 @@ Applies to queued SDK drains and, where noted, server-rust calls.
   10 s, inexact — §3.2); the formula is the SDK's floor/target, never a promise of exact
   timing, and tests assert floors/caps, not exact fire times (§6).
 - **Queued SDKs retry indefinitely** until success, non-retryable removal, cap-drop, or
-  TTL prune (§2.5) — there is no attempt ceiling to strand events silently. Server-rust
+  TTL prune (§2.5) — there is no attempt ceiling to strand events silently. The one
+  bounded exception is the *ambiguous-outcome* budget (§2.5, `01 §1.6`): once a row's
+  first attempt may have committed, same-ID retries stop at
+  `first_attempt_at + 24 h − 5 min` (default) and the row is surfaced as
+  expired-ambiguous rather than renumbered or silently dropped. Server-rust
   is bounded: `max_retries` default 3 (05-defined; mirrors the prior server-client
   expectation previously recorded for SDK tests) because a server caller must surface
   failure to its own outbox/operator instead of looping in-process forever.
@@ -276,11 +283,17 @@ Applies to queued SDK drains and, where noted, server-rust calls.
   `{channel: "email"|"sms"|"webhook", purpose: string, status: "granted"|"denied"|"revoked"}`.
   `01 §5.1` leaves `input` unstructured; §7.1 asks Reviewer 2 to record this shape in
   `01 §5.1` so the four SDKs cannot drift.
-- Queued SDKs: persist consent locally first; when a known `userId` exists, record each
-  grant via `POST /v1/profiles/{user_id}/consents` (`01 §5.1`, §6.10). POST failures are
-  reported via `onError` and do not roll back local state (local gate is authoritative
-  for queueing; server record catches up on the next `consent()` call). Return
-  `{queued: true}` once persisted (+ `reason` only on the gated path below).
+- Queued SDKs: persist consent locally first — **local consent state, not server sync**.
+  The local gate below is authoritative for queueing. Recording consent server-side
+  (`POST /v1/profiles/{user_id}/consents`, `01 §6.10`) requires the `admin` scope and
+  the internal `user_id`, so a client SDK holding only `ingest:write` must **never**
+  call it directly (no privileged keys in client SDKs, `01 §5.2`): server sync goes
+  through the customer's authenticated backend, and until that user-bound operation
+  exists (A03, planned) the SDK reports server sync as unsupported with explicit
+  reason `requires_backend` — distinct from the local persisted state, never a silent
+  success. Return `{queued: true}` once persisted locally (+ `reason` only on the
+  gated path below; a `requires_backend` server-sync note is surfaced via `onError`
+  with code only, without rolling back local state).
 - **Gate:** if consent has been set at least once and **no** grant is `granted`, then
   event-producing calls — `track`, `page`, `screen`, `group`, `identify`
   (`01 §5.1` names track/page/identify; this spec extends the same gate to screen/group
@@ -328,7 +341,26 @@ Applies to queued SDK drains and, where noted, server-rust calls.
   `openengage-ios`, server-rust `openengage-server-rust` — 05-proposed library names,
   to be recorded in `01 §5` by Reviewer 2).
 - Breaking wire changes require a new API version; SDK minor releases must remain able to
-  talk to any v0.1.x server. Registry coordinates (npm is already exemplified in
+  talk to any v0.1.x server.
+- **Batch receipt v1→v2 (A01, additive):** SDKs send `X-OpenEngage-Receipt-Version: 2`
+  and accept *either* a valid v2 receipt (`receipt_version: 2` + per-index `results[]`,
+  `01 §2.4`) or a valid v1 fallback **only when both `receipt_version` and `results` are
+  absent** (old servers answer v1), applying a malformed/ambiguous `2xx` to **no** row
+  (§2.6). Servers without v2 support answer v1 — an old server is never an error for a
+  new SDK, and a new server keeps answering unnegotiated requests with the unchanged
+  v1 shape. Single ingest calls stay v1.
+- **Event catalog (A02):** SDK docs/examples follow
+  `crates/contracts/fixtures/event-catalog.json` (`docs/sdk-event-catalog.md`): emit
+  `supported` events only under their exact trigger/dedup rules; treat `planned`
+  financial events as backend-emitted (server-rust/outbox), never as client screen
+  observations. Enforcement is conditional financial source only (`enforcement:
+  conditional_source_only`, schema `not_enforced`): restrict `track`
+  `order_completed`/`order_refunded` to allowlisted backend API key UUIDs when
+  `OPENENGAGE_FINANCIAL_EVENT_KEY_IDS` is configured (`403
+  financial_source_untrusted`, whole batch rejected for v1/v2 with no partial
+  writes; unset preserves legacy acceptance, empty/malformed fails closed for
+  financial events). SDKs must not claim catalog schemas or off-catalog event
+  names are rejected. Registry coordinates (npm is already exemplified in
   `01 §5.1` as `@openengage/web-js`) for Maven/SPM/crates.io are `[UNVERIFIED]` —
   directory names in §1.4 are the current identity; publishing is a card decision.
 
@@ -569,7 +601,14 @@ does not queue offline) and the `shortcut:` rule in §2.5.
   never above server caps (2,500 items / 512,000-byte envelope, per-event 32,768,
   `01 §4.9`); a single oversized item fails client-side with a typed `Problem`
   (`code: "payload_too_large"`) before any request. Results merge per-record entries
-  (`01 §2.4`, indexes re-based to the caller's original positions).
+  (`01 §2.4`, indexes re-based to the caller's original positions). Each chunk request
+  negotiates receipt v2 (`X-OpenEngage-Receipt-Version: 2`) and validates it against
+  that chunk's submitted `messageId`s before merging (§2.6; valid v2, or valid v1
+  fallback only when both v2 fields are absent): a malformed/ambiguous chunk receipt
+  yields safe `invalid_response` for that chunk (all its original IDs reported
+  ambiguous to the caller for same-ID retry from the caller's outbox — never
+  silently confirmed, never renumbered), while already-confirmed chunks stay
+  confirmed.
 - **Cancellation:** dropping the future cancels in-flight retries; `Problem`s are never
   fabricated for cancellation (the future simply resolves to pending-drop — host code
   owns its `timeout`/`select!`).
@@ -857,14 +896,15 @@ conveyed by text+icon, never colour alone. Requirements:
 | Failure | Expected SDK behaviour |
 |---|---|
 | Offline queue full (events or bytes cap) | Drop oldest; `onQueueDrop` per envelope; `droppedCount` increments; newest retained (§2.5, `01 §5.1`). Server-rust: n/a (no queue) |
-| Queue TTL expiry (queued >30 d) | Prune at init/enqueue via same drop path (§2.5) — never sent to be rejected |
+| Queue TTL expiry (never-attempted, queued >30 d) | Prune at init/enqueue via same drop path (§2.5) — never sent to be rejected. Attempted rows are exempt (§2.5 ambiguous budget instead) |
+| Malformed/ambiguous batch response (bad/contradictory totals/indexes/`messageId`s/errors, wrong `receipt_version`, only one of `receipt_version`/`results` present, any non-`202` `2xx` including `200`/`204`, or **any** whole-batch `409` including `duplicate_event` on a 1-item batch; a valid v1 fallback with both v2 fields absent is not this case) | Drop **no** rows: keep batch, original `messageId`s, backoff; one safe `invalid_response` (code only) via `onError`; past the §2.5 ambiguous deadline surface expired-ambiguous, never renumber (§2.6). Server-rust: per-chunk `invalid_response`, chunk IDs ambiguous to caller |
 | Persisted queue corrupt/evicted (web storage cleared, Room open failure, truncated iOS file line) | Init never crashes host app: treat unparseable entries as dropped (valid entries kept where separable), one `onError` per corrupt entry/run with code/message only (no payload), regenerate `anonymousId` only if the identity record itself is lost (web: eviction is expected under pressure, MDN §3.1) |
 | `429` storm (repeated `rate_limited`/`quota_exceeded`) | Pause until `Retry-After` (clamp 1–3600 s), jittered resume, zero drops, `messageId`s preserved; backoff does not shorten on each new `429` below the header value (`01 §5.1`, §2.6) |
 | `5xx` / network loss / timeout | Formula backoff (§2.6), events retained; mobile defers to OS scheduler (§3.2/3.3). Server-rust: retries bounded by `max_retries`, then typed `Problem` returned |
 | Clock skew (device clock > server now+300 s or older than retention) | Envelopes keep device `timestamp` (SDKs do not rewrite history); server `422 invalid_timestamp`/`event_out_of_retention` follows the non-retryable path: removed + `onError` (visible loss, never silent) / server-rust typed error. No SDK time-sync endpoint exists in `01` — flagged §7.1 |
-| Large-batch rejection (`413`, or per-record `payload_too_large`) | Queued SDKs pre-split ≤250/≤400,000 B and pre-check single events (§2.5), so server `413` indicates a bug: treat whole-batch `413/415` as non-retryable with `onError` (do not loop). Server-rust `batch` chunks (§3.4); a server `413` surfaces as typed `Problem` |
+| Large-batch rejection (`413`, or per-record `payload_too_large`) | Queued SDKs pre-split ≤250/≤400,000 B and pre-check single events (§2.5), but still split on server `413`: a batch with >1 item halves its batch cap and retries the same rows/`messageId`s; a single-item `413/415` is non-retryable with `onError` (do not loop). Per-record `payload_too_large` closes only that row. Server-rust `batch` chunks (§3.4); a server `413` surfaces as typed `Problem` without dynamic re-split |
 | Identity race (track during in-flight identify; reset mid-flight; alias racing identify) | Sequence-order processing (§2.4): later envelopes held until identify ack; reset never rewrites queued identity; failed identify reports held envelopes instead of sending them misattributed |
-| Permission/scope change (key revoked/downgraded; `401`/`403`) | Queued: non-retryable removal + `onError` per envelope (events are not held hostage to a dead key); server-rust: typed `Problem`, no retry. SDKs never retry `401/403` hoping scope returns |
+| Permission/scope change (key revoked/downgraded; `401`/`403` from credentials or financial-source policy) | Queued: **pause** instead of dropping — preserve all rows and `messageId`s, report the safe Problem once (code/count only, no envelope/PII), and resume only when the credential/key or source-policy fingerprint changes; same key remains paused with no hot-loop retry. Server-rust: typed `Problem`, no retry (no queue). SDKs never retry `401/403` in a loop hoping scope returns |
 | Destination unreachable (server-side sends/webhooks) | Not an SDK concern at ingest; surfaced in dashboard via delivery `attempts`/`last_error`/`dead` (§4.7) per `01 §10.4` retry schedule `[5,30,120,600,3600,21600,86400]` s ±20% |
 
 ### 5.2 Dashboard surfaces
@@ -964,7 +1004,9 @@ states" and `UI-401/403` shrink accordingly — one-line ruling needed).
 
 ### 7.3 05-defined values (not in `01`; change here first, then mirror)
 
-Mobile flush interval 30 s (§2.2); queue TTL 30 d (§2.5); oversized-event client guard
+Mobile flush interval 30 s (§2.2); queue TTL 30 d for never-attempted rows (§2.5);
+ambiguous-outcome safety margin 5 min against the default 24 h dedupe window (§2.5,
+`01 §1.6`); oversized-event client guard
 (§2.5); consent gate extension to screen/group + `ConsentInput` shape (§2.7);
 server-rust `max_retries` 3 + no-queue `flush`/`reset` (§2.6/§3.4); mobile persistence
 mechanisms (§3.2/3.3); session principal shape (§4.2); library names (§2.9).

@@ -70,11 +70,20 @@ impl TwilioAdapter {
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .map_err(|e| TwilioError::Config(e.to_string()))?;
-        Ok(TwilioAdapter {
+        Ok(Self::with_client(config, endpoint_template, client))
+    }
+
+    /// Construct with a shared provider HTTP client.
+    pub fn with_client(
+        config: TwilioConfig,
+        endpoint_template: String,
+        client: reqwest::Client,
+    ) -> Self {
+        TwilioAdapter {
             config,
             endpoint: endpoint_template,
             client,
-        })
+        }
     }
 
     pub fn from_env() -> Result<Self, TwilioError> {

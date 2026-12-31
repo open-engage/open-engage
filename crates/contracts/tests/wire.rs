@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use open_engage_contracts::{codes, ProblemDetails, Role, Scope};
+use open_engage_contracts::{
+    codes, ProblemDetails, Role, Scope, EVENT_CATALOG_JSON, RECEIPT_VERSION, RECEIPT_VERSION_HEADER,
+};
 use serde_json::Value;
 
 const FIXTURE: &str = include_str!("../fixtures/wire.json");
+const CATALOG_FIXTURE: &str = include_str!("../fixtures/event-catalog.json");
 
 fn fixture() -> Value {
     serde_json::from_str(FIXTURE).expect("wire fixture must be valid JSON")
@@ -67,6 +70,8 @@ fn every_public_error_code_is_in_the_fixture() {
         codes::INVALID_API_KEY,
         codes::FORBIDDEN,
         codes::CONFLICT,
+        codes::IDENTITY_QUARANTINED,
+        codes::ID_CONFLICT,
     ];
     assert_eq!(codes, constants);
     let problem = ProblemDetails::new(422, codes::SCHEMA_VIOLATION, "Invalid payload", "bad row");
@@ -98,5 +103,642 @@ fn receipt_fixtures_distinguish_partial_acceptance_from_invalid_totals() {
     for key in ["iso_utc", "offset"] {
         let value = timestamps[key].as_str().expect("timestamp");
         assert!(value.contains('T') && value.len() >= 20, "{key}={value}");
+    }
+}
+
+/// Executable receipt validator shared by the contract tests: returns every
+/// problem found; an empty vec means a queued SDK may apply this `202` ACK.
+/// Handles a negotiated v2 receipt and the valid v1 fallback (only when both
+/// `receipt_version` and `results` are absent).
+fn receipt_problems(resp: &Value, submitted_ids: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(object) = resp.as_object() else {
+        return vec!["receipt must be a JSON object".to_string()];
+    };
+    let n = submitted_ids.len();
+    let count = |key: &str| -> Option<u64> {
+        object
+            .get(key)
+            .filter(|value| value.is_number())
+            .and_then(Value::as_u64)
+    };
+    let (Some(received), Some(accepted), Some(duplicates), Some(rejected)) = (
+        count("received"),
+        count("accepted"),
+        count("duplicates"),
+        count("rejected"),
+    ) else {
+        return vec!["receipt counts must be non-negative integers".to_string()];
+    };
+    if received != n as u64 {
+        problems.push(format!("received {received} != submitted {n}"));
+    }
+    let total = accepted
+        .checked_add(duplicates)
+        .and_then(|sum| sum.checked_add(rejected));
+    if total != Some(n as u64) {
+        problems.push(format!(
+            "accepted+duplicates+rejected {total:?} != submitted {n}"
+        ));
+    }
+    let has_v2 = object.contains_key("receipt_version") || object.contains_key("results");
+    let Some(error_values) = object.get("errors").and_then(Value::as_array) else {
+        problems.push("errors must be an array".to_string());
+        return problems;
+    };
+    let mut errors_by_index: std::collections::HashMap<usize, Vec<String>> =
+        std::collections::HashMap::new();
+    for entry in error_values {
+        let Some(index) = entry
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|index| *index < n)
+        else {
+            problems.push(format!("errors[] index out of range: {entry}"));
+            continue;
+        };
+        let Some(code) = entry
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|code| !code.is_empty())
+        else {
+            problems.push(format!("errors[] entry missing code: {entry}"));
+            continue;
+        };
+        let message_id = match entry.get("messageId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => Some(id.as_str()),
+            Some(other) => {
+                problems.push(format!("errors[] messageId has bad type: {other}"));
+                continue;
+            }
+        };
+        if message_id.is_some_and(|id| id != submitted_ids[index]) {
+            problems.push(format!(
+                "errors[] index {index} messageId {message_id:?} != submitted {:?}",
+                submitted_ids[index]
+            ));
+            continue;
+        }
+        if has_v2 && message_id != Some(submitted_ids[index]) {
+            problems.push(format!(
+                "errors[] v2 index {index} must carry submitted messageId {:?}",
+                submitted_ids[index]
+            ));
+            continue;
+        }
+        for field in ["field", "message"] {
+            if entry
+                .get(field)
+                .is_some_and(|value| !value.is_null() && !value.is_string())
+            {
+                problems.push(format!("errors[] {field} has bad type: {entry}"));
+            }
+        }
+        errors_by_index
+            .entry(index)
+            .or_default()
+            .push(code.to_string());
+    }
+    if !has_v2 {
+        // Valid v1 fallback (also covers legacy servers and NULL fingerprints):
+        // errors[] may repeat an index for distinct field-level rejections of
+        // the same code, and v1 may omit duplicate_event error entries.
+        let (mut rejected_items, mut quarantined, mut duplicate_warnings) = (0u64, 0u64, 0u64);
+        for codes in errors_by_index.values() {
+            let first = codes[0].as_str();
+            let is_warning =
+                |code: &str| code == codes::DUPLICATE_EVENT || code == codes::IDENTITY_QUARANTINED;
+            if codes.iter().any(|code| is_warning(code)) {
+                if codes.len() != 1 {
+                    problems.push(format!(
+                        "v1 index has contradictory warning entries: {codes:?}"
+                    ));
+                } else if first == codes::DUPLICATE_EVENT {
+                    duplicate_warnings += 1;
+                } else {
+                    quarantined += 1;
+                }
+                continue;
+            }
+            if codes.iter().any(|code| code != first) {
+                problems.push(format!(
+                    "v1 index has contradictory rejection codes: {codes:?}"
+                ));
+            } else {
+                rejected_items += 1;
+            }
+        }
+        if rejected_items != rejected {
+            problems.push(format!(
+                "v1 unique rejected indexes {rejected_items} != rejected {rejected}"
+            ));
+        }
+        if quarantined > accepted {
+            problems.push(format!(
+                "v1 identity_quarantined indexes {quarantined} > accepted {accepted}"
+            ));
+        }
+        if duplicate_warnings > duplicates {
+            problems.push(format!(
+                "v1 duplicate_event indexes {duplicate_warnings} > duplicates {duplicates}"
+            ));
+        }
+        return problems;
+    }
+
+    if object.get("receipt_version").and_then(Value::as_u64) != Some(2)
+        || !object.get("receipt_version").is_some_and(Value::is_number)
+    {
+        problems.push("receipt_version must be numeric 2".to_string());
+    }
+    let Some(results) = object.get("results").and_then(Value::as_array) else {
+        problems.push("results must be an array".to_string());
+        return problems;
+    };
+    if results.len() != n {
+        problems.push(format!("results len {} != submitted {n}", results.len()));
+    }
+    let mut seen_indexes = vec![false; n];
+    let (mut c_accepted, mut c_duplicates, mut c_rejected) = (0u64, 0u64, 0u64);
+    for result in results {
+        let Some(index) = result
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|index| *index < n)
+        else {
+            problems.push(format!("result index out of range: {result}"));
+            continue;
+        };
+        if seen_indexes[index] {
+            problems.push(format!("duplicate result index {index}"));
+            continue;
+        }
+        seen_indexes[index] = true;
+        let expected_id = submitted_ids[index];
+        if result.get("messageId").and_then(Value::as_str) != Some(expected_id) {
+            problems.push(format!(
+                "index {index} messageId {:?} != submitted {expected_id:?}",
+                result.get("messageId")
+            ));
+        }
+        let Some(code_value) = result.get("code") else {
+            problems.push(format!("index {index} missing code"));
+            continue;
+        };
+        let code = match code_value {
+            Value::Null => None,
+            Value::String(code) => Some(code.as_str()),
+            other => {
+                problems.push(format!("index {index} code has bad type: {other}"));
+                continue;
+            }
+        };
+        let error_codes = errors_by_index.get(&index).cloned().unwrap_or_default();
+        match result.get("status").and_then(Value::as_str) {
+            Some("accepted") => {
+                c_accepted += 1;
+                match code {
+                    None if error_codes.is_empty() => {}
+                    Some(codes::IDENTITY_QUARANTINED)
+                        if !error_codes.is_empty()
+                            && error_codes
+                                .iter()
+                                .all(|c| c == codes::IDENTITY_QUARANTINED) => {}
+                    _ => problems.push(format!(
+                        "accepted index {index} has contradictory code/errors: {code:?} {error_codes:?}"
+                    )),
+                }
+            }
+            Some("duplicate") => {
+                c_duplicates += 1;
+                if code != Some(codes::DUPLICATE_EVENT)
+                    || error_codes.is_empty()
+                    || error_codes.iter().any(|c| c != codes::DUPLICATE_EVENT)
+                {
+                    problems.push(format!(
+                        "duplicate index {index} must agree on duplicate_event: {code:?} {error_codes:?}"
+                    ));
+                }
+            }
+            Some("rejected") => {
+                c_rejected += 1;
+                let Some(code) = code else {
+                    problems.push(format!("rejected index {index} must carry a code"));
+                    continue;
+                };
+                if code.is_empty()
+                    || code == codes::DUPLICATE_EVENT
+                    || code == codes::IDENTITY_QUARANTINED
+                {
+                    problems.push(format!("rejected index {index} has invalid code {code:?}"));
+                } else if error_codes.is_empty() || error_codes.iter().any(|c| c != code) {
+                    problems.push(format!(
+                        "rejected index {index} errors disagree with code {code:?}: {error_codes:?}"
+                    ));
+                }
+            }
+            other => problems.push(format!("index {index} unknown status {other:?}")),
+        }
+    }
+    if seen_indexes.iter().any(|seen| !seen) {
+        problems.push(format!(
+            "results indexes do not cover exactly 0..{} once each: {seen_indexes:?}",
+            n - 1
+        ));
+    }
+    if (c_accepted, c_duplicates, c_rejected) != (accepted, duplicates, rejected) {
+        problems.push(format!(
+            "status counts {:?} disagree with totals {:?}",
+            (c_accepted, c_duplicates, c_rejected),
+            (accepted, duplicates, rejected)
+        ));
+    }
+    problems
+}
+
+#[test]
+fn v1_receipt_fixture_stays_v1_compatible() {
+    let fixture = fixture();
+    let v1 = &fixture["receipts"]["partial"];
+    assert!(
+        v1.get("receipt_version").is_none(),
+        "v1 fixture must not grow v2 fields"
+    );
+    assert!(
+        v1.get("results").is_none(),
+        "v1 fixture must not grow v2 fields"
+    );
+    assert!(
+        v1["errors"]
+            .as_array()
+            .is_some_and(|errors| errors.iter().all(|e| e["code"] != codes::DUPLICATE_EVENT)),
+        "v1 fixture deliberately has no duplicate_event error entry"
+    );
+    assert_eq!(RECEIPT_VERSION_HEADER, "X-OpenEngage-Receipt-Version");
+    assert_eq!(RECEIPT_VERSION, "2");
+    assert_eq!(codes::IDENTITY_QUARANTINED, "identity_quarantined");
+    assert_eq!(codes::ID_CONFLICT, "id_conflict");
+}
+
+#[test]
+fn receipts_v2_partial_is_a_valid_negotiated_receipt() {
+    let fixture = fixture();
+    let v2 = &fixture["receipts_v2"];
+    let ids: Vec<&str> = v2["message_ids"]
+        .as_array()
+        .expect("message_ids is an array")
+        .iter()
+        .map(|v| v.as_str().expect("message_ids entries are strings"))
+        .collect();
+    assert_eq!(ids, ["m-100", "m-101", "m-100", "m-103"]);
+
+    let partial = &v2["partial"];
+    assert_eq!(partial["receipt_version"], 2);
+    assert!(
+        partial["receipt_version"].is_number(),
+        "receipt_version is numeric, not a string"
+    );
+    assert_eq!(
+        receipt_problems(partial, &ids),
+        Vec::<String>::new(),
+        "partial v2 receipt must validate against submitted ids"
+    );
+    // identity_quarantined is an accepted warning, never a rejection.
+    let quarantined = &partial["results"][1];
+    assert_eq!(quarantined["status"], "accepted");
+    assert_eq!(quarantined["code"], codes::IDENTITY_QUARANTINED);
+    // v1 counts/errors ride along unchanged alongside results[].
+    assert_eq!(partial["received"].as_u64().unwrap(), ids.len() as u64);
+    assert!(partial["errors"].as_array().is_some_and(|e| {
+        e.iter()
+            .any(|x| x["code"] == codes::IDENTITY_QUARANTINED && x["index"] == 1)
+    }));
+}
+
+#[test]
+fn receipts_v2_invalid_examples_fail_validation() {
+    let fixture = fixture();
+    let v2 = &fixture["receipts_v2"];
+    let ids: Vec<&str> = v2["message_ids"]
+        .as_array()
+        .expect("message_ids")
+        .iter()
+        .map(|v| v.as_str().expect("string id"))
+        .collect();
+    for key in ["invalid_index", "invalid_id"] {
+        let resp = &v2[key];
+        assert!(resp.is_object(), "{key} is a response object");
+        let problems = receipt_problems(resp, &ids);
+        assert!(
+            !problems.is_empty(),
+            "{key} must be rejected as a malformed ACK"
+        );
+    }
+    let index_problems = receipt_problems(&v2["invalid_index"], &ids).join(";");
+    assert!(
+        index_problems.contains("indexes"),
+        "invalid_index: {index_problems}"
+    );
+    let id_problems = receipt_problems(&v2["invalid_id"], &ids).join(";");
+    assert!(
+        id_problems.contains("messageId"),
+        "invalid_id: {id_problems}"
+    );
+}
+
+#[test]
+fn receipts_v2_id_conflict_and_multi_field_examples_validate() {
+    let fixture = fixture();
+    let v2 = &fixture["receipts_v2"];
+    let ids: Vec<&str> = v2["message_ids"]
+        .as_array()
+        .expect("message_ids")
+        .iter()
+        .map(|v| v.as_str().expect("string id"))
+        .collect();
+    let conflict = &v2["id_conflict"];
+    assert_eq!(receipt_problems(conflict, &ids), Vec::<String>::new());
+    assert_eq!(conflict["results"][3]["status"], "rejected");
+    assert_eq!(conflict["results"][3]["code"], codes::ID_CONFLICT);
+    assert_eq!(conflict["rejected"], 1);
+    assert_eq!(conflict["duplicates"], 1);
+    assert!(conflict["errors"].as_array().is_some_and(|errors| {
+        errors
+            .iter()
+            .any(|e| e["code"] == codes::ID_CONFLICT && e["index"] == 3)
+    }));
+
+    let multi = &v2["multi_field"];
+    assert_eq!(receipt_problems(multi, &ids), Vec::<String>::new());
+    // Two field-level errors at one index count as one rejected item.
+    let repeated: Vec<&Value> = multi["errors"]
+        .as_array()
+        .expect("errors")
+        .iter()
+        .filter(|e| e["index"] == 3)
+        .collect();
+    assert_eq!(repeated.len(), 2);
+    assert!(repeated
+        .iter()
+        .all(|e| e["code"] == codes::SCHEMA_VIOLATION));
+    assert_eq!(multi["rejected"], 1);
+
+    let mut contradictory = multi.clone();
+    contradictory["errors"][2]["code"] = Value::String(codes::INVALID_PAYLOAD.into());
+    assert!(!receipt_problems(&contradictory, &ids).is_empty());
+    let mut wrong_id = multi.clone();
+    wrong_id["errors"][2]["messageId"] = Value::String("m-other".into());
+    assert!(!receipt_problems(&wrong_id, &ids).is_empty());
+}
+
+#[test]
+fn v2_receipt_validation_allows_v1_fallback_only_when_both_v2_fields_absent() {
+    let fixture = fixture();
+    let v1_ids = ["p0", "p1", "p2"];
+    let v1 = &fixture["receipts"]["partial"];
+    assert_eq!(
+        receipt_problems(v1, &v1_ids),
+        Vec::<String>::new(),
+        "valid v1 fallback must be accepted (and may omit duplicate errors)"
+    );
+    assert!(!receipt_problems(&fixture["receipts"]["invalid_total"], &["x", "y"]).is_empty());
+
+    let mut version_only = v1.clone();
+    version_only["receipt_version"] = serde_json::json!(2);
+    assert!(!receipt_problems(&version_only, &v1_ids).is_empty());
+    let mut results_only = v1.clone();
+    results_only["results"] = serde_json::json!([]);
+    assert!(!receipt_problems(&results_only, &v1_ids).is_empty());
+    let mut wrong_version = v1.clone();
+    wrong_version["receipt_version"] = serde_json::json!("2");
+    wrong_version["results"] = serde_json::json!([]);
+    assert!(!receipt_problems(&wrong_version, &v1_ids).is_empty());
+
+    let v1_multi = serde_json::json!({
+        "request_id": "req-v1-multi",
+        "received": 2,
+        "accepted": 1,
+        "duplicates": 0,
+        "rejected": 1,
+        "errors": [
+            {"index": 0, "messageId": "m-1", "field": "properties.order_id", "code": "schema_violation", "message": "expected string"},
+            {"index": 0, "messageId": "m-1", "field": "properties.total", "code": "schema_violation", "message": "expected number"}
+        ]
+    });
+    assert_eq!(
+        receipt_problems(&v1_multi, &["m-1", "m-2"]),
+        Vec::<String>::new()
+    );
+    let mut v1_conflict = v1_multi.clone();
+    v1_conflict["errors"][1]["code"] = Value::String(codes::INVALID_PAYLOAD.into());
+    assert!(!receipt_problems(&v1_conflict, &["m-1", "m-2"]).is_empty());
+    let mut v1_bad_id = v1_multi.clone();
+    v1_bad_id["errors"][1]["messageId"] = Value::String("m-other".into());
+    assert!(!receipt_problems(&v1_bad_id, &["m-1", "m-2"]).is_empty());
+}
+
+fn catalog() -> Value {
+    serde_json::from_str(CATALOG_FIXTURE).expect("event catalog must be valid JSON")
+}
+
+#[test]
+fn event_catalog_covers_the_five_canonical_events() {
+    let catalog = catalog();
+    let embedded: Value =
+        serde_json::from_str(EVENT_CATALOG_JSON).expect("embedded catalog parses");
+    assert_eq!(catalog, embedded);
+    assert_eq!(catalog["catalog_version"], 1);
+    assert_eq!(catalog["enforcement"]["status"], "conditional_source_only");
+    assert_eq!(
+        catalog["enforcement"]["source"]["status"], "conditional_opt_in_allowlist",
+        "source enforcement is conditional and opt-in, not blanket enforcement"
+    );
+    assert_eq!(
+        catalog["enforcement"]["source"]["env"],
+        "OPENENGAGE_FINANCIAL_EVENT_KEY_IDS"
+    );
+    assert_eq!(
+        catalog["enforcement"]["source"]["rejected"]["code"],
+        "financial_source_untrusted"
+    );
+    assert_eq!(
+        catalog["enforcement"]["source"]["rejected"]["http_status"],
+        403
+    );
+    assert_eq!(
+        catalog["enforcement"]["schema"]["status"], "not_enforced",
+        "source enforcement must not claim catalog schema validation"
+    );
+    assert_eq!(
+        catalog["enforcement"]["source"]["events"],
+        serde_json::json!(["order_completed", "order_refunded"])
+    );
+    assert!(catalog["versioning"]["additive_changes"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert!(catalog["versioning"]["breaking_changes"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert!(catalog["client_operations"].as_array().is_some_and(|ops| {
+        ops.iter()
+            .any(|o| o["unsupported_result"] == "requires_backend")
+    }));
+
+    let events = catalog["events"].as_array().expect("events array");
+    let names: Vec<&str> = events
+        .iter()
+        .map(|e| e["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "product_viewed",
+            "checkout_started",
+            "order_completed",
+            "order_refunded",
+            "notification_opened"
+        ]
+    );
+
+    for event in events {
+        let name = event["name"].as_str().expect("name");
+        assert!(
+            matches!(
+                event["support_status"].as_str(),
+                Some("supported" | "planned")
+            ),
+            "{name} support_status"
+        );
+        for field in [
+            "owner",
+            "trigger",
+            "consent_purpose",
+            "identity",
+            "migration",
+        ] {
+            assert!(
+                event[field].as_str().is_some_and(|s| !s.is_empty()),
+                "{name}.{field} must be a non-empty string"
+            );
+        }
+        assert_eq!(event["schema_version"], 1, "{name} schema_version");
+        assert!(
+            event["source"]["kind"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "{name} source.kind"
+        );
+        assert!(
+            event["deduplication"]["key"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "{name} deduplication.key"
+        );
+        assert!(
+            event["invalid_example"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "{name} invalid_example"
+        );
+
+        let properties = event["properties"].as_array().expect("properties");
+        assert!(!properties.is_empty(), "{name} properties");
+        let example = &event["example"];
+        assert_eq!(
+            example["type"], "track",
+            "{name} example is a track envelope"
+        );
+        assert_eq!(example["event"], name, "{name} example event name");
+        assert!(
+            example["messageId"].as_str().is_some_and(|s| !s.is_empty()),
+            "{name} example messageId"
+        );
+        assert!(
+            example["timestamp"]
+                .as_str()
+                .is_some_and(|s| s.contains('T')),
+            "{name} example timestamp"
+        );
+        for prop in properties {
+            let pname = prop["name"].as_str().expect("property name");
+            let required = prop["required"]
+                .as_bool()
+                .expect("property required is bool");
+            let value = &example["properties"][pname];
+            if required {
+                assert!(
+                    !value.is_null(),
+                    "{name} example must carry required {pname}"
+                );
+            }
+            if !value.is_null() {
+                let type_ok = match prop["type"].as_str() {
+                    Some("string") => value.is_string(),
+                    Some("integer") => value.as_i64().is_some(),
+                    Some("number") => value.is_number(),
+                    Some("boolean") => value.is_boolean(),
+                    Some("object") => value.is_object(),
+                    Some("array") => value.is_array(),
+                    other => panic!("{name}.{pname} unknown type {other:?}"),
+                };
+                assert!(
+                    type_ok,
+                    "{name} example {pname}={value} must match declared type"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn financial_catalog_events_require_trusted_backend_source() {
+    let catalog = catalog();
+    let by_name = |n: &str| {
+        catalog["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .find(|e| e["name"] == n)
+            .unwrap_or_else(|| panic!("{n} in catalog"))
+            .clone()
+    };
+    let enforced = catalog["enforcement"]["source"]["events"]
+        .as_array()
+        .expect("source enforcement event list");
+    for name in ["order_completed", "order_refunded"] {
+        let event = by_name(name);
+        assert_eq!(event["source"]["kind"], "trusted_backend", "{name} source");
+        assert_eq!(event["trust"], "financial_backend_required", "{name} trust");
+        assert!(
+            enforced.iter().any(|v| v == name),
+            "{name} must be in the opt-in source enforcement list"
+        );
+        assert_eq!(
+            event["support_status"], "planned",
+            "{name} enforcement is planned, not claimed as supported"
+        );
+        assert_eq!(
+            event["example"]["properties"]["amount_minor"]
+                .as_i64()
+                .map(|v| v >= 0),
+            Some(true)
+        );
+        let currency = event["example"]["properties"]["currency"]
+            .as_str()
+            .expect("currency");
+        assert!(
+            currency.len() == 3 && currency.chars().all(|c| c.is_ascii_uppercase()),
+            "{name} currency {currency} must be ISO-4217 uppercase"
+        );
+    }
+    for name in ["product_viewed", "checkout_started"] {
+        assert_eq!(
+            by_name(name)["support_status"],
+            "supported",
+            "{name} client-emittable today"
+        );
     }
 }

@@ -1,12 +1,115 @@
 use chrono::{DateTime, Utc};
 use laravel::http::NoContent;
+use open_engage_connectors::channels::RawCallback;
+use open_engage_domain::ChannelKind;
+use open_engage_engine::channels::{CallbackOutcome, apply_provider_callback};
 use open_engage_engine::delivery as eng;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
-use super::super::common::{prob, service_unavailable, svc_or_unavailable};
+use super::super::common::{prob, query_map, service_unavailable, svc_or_unavailable};
+use crate::http::handlers::channels::common as chcommon;
 
 use super::*;
+
+fn title_for_status(status: u16) -> &'static str {
+    match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        503 => "Service Unavailable",
+        _ => "Bad Request",
+    }
+}
+
+fn safe_callback_detail(code: &str) -> &'static str {
+    match code {
+        "connection_not_found" => "connection not found",
+        "invalid_provider" => "provider not found",
+        "callback_provider_mismatch" => "callback provider does not match connection",
+        "callback_signature_invalid" => "provider signature verification failed",
+        "invalid_callback_payload" => "invalid callback payload",
+        "provider_config_invalid" => "provider configuration error",
+        "storage_unavailable" => "callback storage unavailable",
+        "callback_apply_failed" => "callback apply failed",
+        _ => "callback rejected",
+    }
+}
+
+async fn environment_connection(
+    pool: &sqlx::PgPool,
+    channel: ChannelKind,
+    provider_key: &str,
+) -> Option<Uuid> {
+    cstore::list_channel_connections(pool, Some(channel))
+        .await
+        .ok()?
+        .into_iter()
+        .find(|c| {
+            c.credential_source == "environment"
+                && c.provider_key == provider_key
+                && c.status != "disabled"
+        })
+        .map(|c| c.connection_id)
+}
+
+fn raw_callback(request: &Request, body: &[u8]) -> RawCallback {
+    let path = request.path().to_string();
+    let query_string = request.uri().query().unwrap_or("");
+    let path_and_query = if query_string.is_empty() {
+        path.clone()
+    } else {
+        format!("{path}?{query_string}")
+    };
+    let base = chcommon::public_base_url(request);
+    RawCallback {
+        headers: chcommon::btree_headers(request),
+        query: query_map(request).into_iter().collect(),
+        body: body.to_vec(),
+        method: request.method().as_str().to_string(),
+        path,
+        url: format!("{}{}", base.trim_end_matches('/'), path_and_query),
+    }
+}
+
+async fn delegate_callback(
+    svc: &Services,
+    provider_key: &str,
+    connection_id: Uuid,
+    raw: &RawCallback,
+) -> Result<Response, Response> {
+    let registry = open_engage_engine::channels::build_registry(&svc.pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "channel callback registry build failed");
+            service_unavailable("database unavailable")
+        })?;
+    match apply_provider_callback(
+        &svc.pool,
+        &svc.config,
+        &registry,
+        provider_key,
+        connection_id,
+        raw,
+    )
+    .await
+    {
+        Ok(CallbackOutcome::Applied { .. }) | Ok(CallbackOutcome::Duplicate) => {
+            Ok(Response::new(NoContent).with_status(200))
+        }
+        Err(error) => {
+            let status = error.http_status();
+            let code = error.code();
+            Err(prob(
+                status,
+                code,
+                title_for_status(status),
+                safe_callback_detail(code),
+            ))
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Provider webhooks (01 section 13.1-13.2). 2xx only after durable
@@ -182,6 +285,11 @@ pub(super) async fn ses_webhook(request: &Request) -> Result<Response, Response>
             .map_err(|_| service_unavailable("failed to persist provider event"))?;
         return Ok(Response::new(NoContent).with_status(200));
     }
+    if let Some(connection_id) = environment_connection(&svc.pool, ChannelKind::Email, "ses").await
+    {
+        let raw = raw_callback(request, body);
+        return delegate_callback(svc, "ses", connection_id, &raw).await;
+    }
     let expected_topic = match env_nonempty("OPENENGAGE_SES_SNS_TOPIC_ARN") {
         Some(t) => t,
         None => return Err(service_unavailable("SES webhook is not configured")),
@@ -264,6 +372,12 @@ pub(super) async fn twilio_webhook(request: &Request) -> Result<Response, Respon
             "body exceeds 1048576 bytes",
         ));
     }
+    let svc = svc_or_unavailable("database unavailable").await?;
+    if let Some(connection_id) = environment_connection(&svc.pool, ChannelKind::Sms, "twilio").await
+    {
+        let raw = raw_callback(request, body);
+        return delegate_callback(svc, "twilio", connection_id, &raw).await;
+    }
     let token = match env_nonempty("TWILIO_AUTH_TOKEN") {
         Some(t) => t,
         None => return Err(service_unavailable("Twilio webhook is not configured")),
@@ -317,7 +431,6 @@ pub(super) async fn twilio_webhook(request: &Request) -> Result<Response, Respon
         raw_sha256: sha256_bytes(body),
         payload,
     };
-    let svc = svc_or_unavailable("database unavailable").await?;
     eng::apply_twilio_event(&svc.pool, &svc.config, &input)
         .await
         .map_err(|_| service_unavailable("failed to persist provider event"))?;

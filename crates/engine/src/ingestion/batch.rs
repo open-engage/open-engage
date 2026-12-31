@@ -1,10 +1,17 @@
-use chrono::Utc;
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::postgres::PgConnection;
 use sqlx::PgPool;
+use uuid::Uuid;
 
-use crate::identity::IdentityKeys;
+use open_engage_storage::ingestion::{self as gdb, TrackEventInsert};
 
+use crate::identity::{prepare_external_id, IdentityKeys};
+
+use super::content::content_fingerprint;
+use super::parsing::contains_classified_key;
 use super::records::{
     process_record, release_savepoint, rollback_savepoint, savepoint, set_tx_timeouts,
     RecordOutcome,
@@ -22,6 +29,19 @@ pub struct BatchRecordError {
     pub message: String,
 }
 
+/// Per-item outcome at its original batch index. `status` is one of
+/// "accepted" | "duplicate" | "rejected"; `code` is null for a plain
+/// acceptance, "identity_quarantined" for an accepted-with-warning item,
+/// and the first error code otherwise. `message_id` is the sender's
+/// original messageId, or null when the item carried no string messageId.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchItemResult {
+    pub index: usize,
+    pub message_id: Option<String>,
+    pub status: String,
+    pub code: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct BatchOutcome {
     pub received: usize,
@@ -29,7 +49,26 @@ pub struct BatchOutcome {
     pub duplicates: usize,
     pub rejected: usize,
     pub errors: Vec<BatchRecordError>,
+    /// Exactly one result per received item, at its original index.
+    pub results: Vec<BatchItemResult>,
     pub rate: RateInfo,
+}
+
+struct ParsedBatchItem {
+    index: usize,
+    message_id: Option<String>,
+    parsed: ParsedCall,
+}
+
+struct FastTrackInput {
+    event_id: Uuid,
+    message_id: Option<String>,
+    external_id: String,
+    event_type: String,
+    occurred_at: Option<DateTime<Utc>>,
+    properties: Value,
+    content_version: i16,
+    content_hash: Vec<u8>,
 }
 
 fn raw_message_id(item: &Value) -> Option<String> {
@@ -38,88 +77,275 @@ fn raw_message_id(item: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-pub async fn ingest_batch(
+fn fast_track_input(parsed: &ParsedCall, keys: &IdentityKeys) -> Option<FastTrackInput> {
+    if parsed.call_type != CallType::Track {
+        return None;
+    }
+    let user_id = parsed.user_id.as_deref()?;
+    if parsed.anonymous_id.is_some() {
+        return None;
+    }
+    let event_type = parsed.event.as_deref()?;
+    if contains_classified_key(&parsed.traits)
+        || contains_classified_key(&parsed.properties)
+        || contains_classified_key(&parsed.context)
+    {
+        return None;
+    }
+    let external_id = prepare_external_id(keys, user_id).ok()?;
+    let message_id = parsed.message_id.clone();
+    let event_id = match &message_id {
+        Some(m) => Uuid::parse_str(m).unwrap_or_else(|_| Uuid::now_v7()),
+        None => Uuid::now_v7(),
+    };
+    let (content_version, content_hash) = content_fingerprint(parsed);
+    Some(FastTrackInput {
+        event_id,
+        message_id,
+        external_id,
+        event_type: event_type.to_string(),
+        occurred_at: parsed.timestamp,
+        properties: Value::Object(parsed.properties.clone()),
+        content_version,
+        content_hash,
+    })
+}
+
+async fn rollback_fast(tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<Option<usize>> {
+    tx.rollback().await?;
+    Ok(None)
+}
+
+/// Set-based path for a whole chunk of recurring Track calls that resolve to
+/// existing active profiles through one external userId. Any condition the
+/// fast path cannot reproduce returns None after rolling back speculative
+/// writes, so the caller can replay the same chunk through the full path.
+pub(super) async fn try_fast_ingest_chunk(
     pool: &PgPool,
     keys: &IdentityKeys,
-    items: &[Value],
-) -> Result<BatchOutcome> {
-    let rate = admit(pool, items.len() as i64, true).await?;
-    let retention_days = event_retention_days();
-    let received = items.len();
-    let mut accepted = 0usize;
-    let mut duplicates = 0usize;
-    let mut rejected = 0usize;
-    let mut errors: Vec<BatchRecordError> = Vec::new();
-
-    let mut tx: Option<sqlx::Transaction<'_, sqlx::Postgres>> = None;
-    let mut in_chunk = 0usize;
-    let mut sp_counter = 0usize;
-
-    for (index, item) in items.iter().enumerate() {
-        let item_message_id = raw_message_id(item);
-        // Per-item size limit (canonical serialization).
-        let size = serde_json::to_vec(item).map(|b| b.len()).unwrap_or(0);
-        if size > SINGLE_MAX_BYTES {
-            rejected += 1;
-            errors.push(BatchRecordError {
-                index,
-                message_id: item_message_id,
-                field: String::new(),
-                code: "payload_too_large".to_string(),
-                message: format!("item exceeds {SINGLE_MAX_BYTES} bytes"),
-            });
-            continue;
-        }
-        let parsed = match parse_call_with_retention(item, None, Utc::now(), retention_days) {
-            Ok(p) => p,
-            Err(e) => {
-                rejected += 1;
-                errors.push(BatchRecordError {
-                    index,
-                    message_id: item_message_id,
-                    field: e.field,
-                    code: e.code,
-                    message: e.message,
-                });
-                continue;
-            }
+    parsed: &[&ParsedCall],
+) -> Result<Option<usize>> {
+    if parsed.is_empty() {
+        return Ok(Some(0));
+    }
+    let mut inputs = Vec::with_capacity(parsed.len());
+    for record in parsed {
+        let Some(input) = fast_track_input(record, keys) else {
+            return Ok(None);
         };
-        if tx.is_none() {
-            let mut t = pool.begin().await?;
-            set_tx_timeouts(&mut t).await;
-            tx = Some(t);
-            in_chunk = 0;
-        }
+        inputs.push(input);
+    }
+    let event_types: Vec<String> = inputs
+        .iter()
+        .map(|input| input.event_type.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let mut tx = pool.begin().await?;
+    set_tx_timeouts(&mut tx).await;
+
+    // Match single/ordinary ingest: reserve dedupe before taking identifier
+    // and profile row locks. A duplicate then falls back without waiting on
+    // another path's identity locks. Sort with UUID spellings normalized so
+    // concurrent batches acquire unique-index entries in one order.
+    type DedupeRow = (Option<String>, Uuid, Option<String>, i16, Vec<u8>);
+    let mut dedupe: Vec<DedupeRow> = inputs
+        .iter()
+        .map(|input| {
+            let key = input.message_id.as_deref().map(|raw| {
+                Uuid::parse_str(raw)
+                    .map(|uuid| uuid.to_string())
+                    .unwrap_or_else(|_| raw.to_string())
+            });
+            (
+                key,
+                input.event_id,
+                input.message_id.clone(),
+                input.content_version,
+                input.content_hash.clone(),
+            )
+        })
+        .collect();
+    dedupe.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let dedupe_mids: Vec<Option<String>> = dedupe
+        .iter()
+        .map(|(_, _, message_id, _, _)| message_id.clone())
+        .collect();
+    let dedupe_ids: Vec<Uuid> = dedupe
+        .iter()
+        .map(|(_, event_id, _, _, _)| *event_id)
+        .collect();
+    let dedupe_versions: Vec<i16> = dedupe
+        .iter()
+        .map(|(_, _, _, version, _)| *version)
+        .collect();
+    let dedupe_hashes: Vec<Vec<u8>> = dedupe
+        .iter()
+        .map(|(_, _, _, _, hash)| hash.clone())
+        .collect();
+    let inserted = gdb::insert_dedupe_batch(
+        &mut tx,
+        &dedupe_ids,
+        &dedupe_mids,
+        &dedupe_versions,
+        &dedupe_hashes,
+    )
+    .await?;
+    if inserted != inputs.len() as u64 {
+        return rollback_fast(tx).await;
+    }
+
+    let external_ids: Vec<String> = inputs
+        .iter()
+        .map(|input| input.external_id.clone())
+        .collect();
+    let Some(owners) = gdb::lock_active_external_owners(&mut tx, &external_ids).await? else {
+        return rollback_fast(tx).await;
+    };
+    // Check after any identifier/profile lock wait so a schema or flow
+    // enabled while this chunk waited is observed before commit.
+    if gdb::fast_track_blocked(&mut tx, &event_types).await? {
+        return rollback_fast(tx).await;
+    }
+    let values_users: BTreeMap<String, String> = owners
+        .iter()
+        .map(|(value, user)| (value.clone(), user.clone()))
+        .collect();
+    let profile_ids: Vec<String> = owners
+        .values()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let mut rows = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let Some(user_id) = owners.get(&input.external_id).cloned() else {
+            return rollback_fast(tx).await;
+        };
+        rows.push(TrackEventInsert {
+            event_id: input.event_id,
+            message_id: input.message_id,
+            user_id,
+            event_type: input.event_type,
+            occurred_at: input.occurred_at,
+            properties: input.properties,
+        });
+    }
+
+    let values: Vec<String> = values_users.keys().cloned().collect();
+    let value_users: Vec<String> = values_users.values().cloned().collect();
+    let refreshed = gdb::refresh_external_identifiers_batch(&mut tx, &values, &value_users).await?;
+    if refreshed != values.len() as u64 {
+        return rollback_fast(tx).await;
+    }
+    let touched = gdb::touch_profiles_batch(&mut tx, &profile_ids).await?;
+    if touched != profile_ids.len() as u64 {
+        return rollback_fast(tx).await;
+    }
+
+    let (events, signals) = gdb::insert_track_events_and_signals(&mut tx, &rows).await?;
+    if events != rows.len() as u64 || signals != rows.len() as u64 {
+        return rollback_fast(tx).await;
+    }
+    let dirty_users: Vec<&str> = profile_ids.iter().map(String::as_str).collect();
+    open_engage_storage::segments::upsert_dirty_batch(&mut *tx, &dirty_users, &[], "event").await?;
+    tx.commit().await?;
+    Ok(Some(rows.len()))
+}
+
+#[derive(Default)]
+struct BatchAccumulator {
+    accepted: usize,
+    duplicates: usize,
+    rejected: usize,
+    errors: Vec<BatchRecordError>,
+    results: Vec<BatchItemResult>,
+}
+
+async fn process_original_chunk(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    chunk: &[ParsedBatchItem],
+    receipt_v2: bool,
+    acc: &mut BatchAccumulator,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    set_tx_timeouts(&mut tx).await;
+    let mut sp_counter = 0usize;
+    // Buffered until this chunk commits: no result is exposed for a
+    // transaction that did not succeed.
+    let mut chunk_acc = BatchAccumulator {
+        results: Vec::with_capacity(chunk.len()),
+        ..BatchAccumulator::default()
+    };
+
+    for item in chunk {
+        let index = item.index;
+        let item_message_id = &item.message_id;
         sp_counter += 1;
         let sp_name = format!("sp_{sp_counter}");
-        let conn: &mut PgConnection = match tx.as_mut() {
-            Some(t) => t,
-            None => {
-                return Err(IngestError::Internal {
-                    message: "ingestion chunk transaction missing".to_string(),
-                    retryable: false,
-                });
-            }
-        };
+        let conn: &mut PgConnection = &mut tx;
         savepoint(conn, &sp_name).await?;
-        let result = process_record(conn, keys, &parsed, "batch").await;
+        let result = process_record(conn, keys, &item.parsed, "batch").await;
         let (outcome, _event_id, rec_message_id) = match result {
             Ok(v) => v,
             Err(e) => {
                 let _ = rollback_savepoint(conn, &sp_name).await;
-                if let Some(t) = tx.take() {
-                    let _ = t.rollback().await;
-                }
+                let _ = tx.rollback().await;
                 return Err(e);
             }
         };
         match outcome {
             RecordOutcome::Duplicate => {
                 rollback_savepoint(conn, &sp_name).await?;
-                duplicates += 1;
-                errors.push(BatchRecordError {
+                chunk_acc.duplicates += 1;
+                chunk_acc.results.push(BatchItemResult {
                     index,
-                    message_id: rec_message_id.or(item_message_id),
+                    message_id: item_message_id.clone(),
+                    status: "duplicate".to_string(),
+                    code: Some("duplicate_event".to_string()),
+                });
+                chunk_acc.errors.push(BatchRecordError {
+                    index,
+                    message_id: rec_message_id.or_else(|| item_message_id.clone()),
+                    field: "messageId".to_string(),
+                    code: "duplicate_event".to_string(),
+                    message: "event already accepted within the dedupe window".to_string(),
+                });
+            }
+            RecordOutcome::Conflict if receipt_v2 => {
+                rollback_savepoint(conn, &sp_name).await?;
+                chunk_acc.rejected += 1;
+                chunk_acc.results.push(BatchItemResult {
+                    index,
+                    message_id: item_message_id.clone(),
+                    status: "rejected".to_string(),
+                    code: Some("id_conflict".to_string()),
+                });
+                chunk_acc.errors.push(BatchRecordError {
+                    index,
+                    message_id: rec_message_id.or_else(|| item_message_id.clone()),
+                    field: "messageId".to_string(),
+                    code: "id_conflict".to_string(),
+                    message: "messageId already accepted with different content".to_string(),
+                });
+            }
+            // v1 clients keep the original duplicate response for changed
+            // content on an existing messageId.
+            RecordOutcome::Conflict => {
+                rollback_savepoint(conn, &sp_name).await?;
+                chunk_acc.duplicates += 1;
+                chunk_acc.results.push(BatchItemResult {
+                    index,
+                    message_id: item_message_id.clone(),
+                    status: "duplicate".to_string(),
+                    code: Some("duplicate_event".to_string()),
+                });
+                chunk_acc.errors.push(BatchRecordError {
+                    index,
+                    message_id: rec_message_id.or_else(|| item_message_id.clone()),
                     field: "messageId".to_string(),
                     code: "duplicate_event".to_string(),
                     message: "event already accepted within the dedupe window".to_string(),
@@ -127,9 +353,16 @@ pub async fn ingest_batch(
             }
             RecordOutcome::SchemaViolation { errors: serrs, .. } => {
                 release_savepoint(conn, &sp_name).await?;
-                rejected += 1;
+                chunk_acc.rejected += 1;
+                chunk_acc.results.push(BatchItemResult {
+                    index,
+                    message_id: item_message_id.clone(),
+                    status: "rejected".to_string(),
+                    code: Some("schema_violation".to_string()),
+                });
+                let before = chunk_acc.errors.len();
                 for (field, message) in serrs {
-                    errors.push(BatchRecordError {
+                    chunk_acc.errors.push(BatchRecordError {
                         index,
                         message_id: rec_message_id.clone().or_else(|| item_message_id.clone()),
                         field,
@@ -137,10 +370,10 @@ pub async fn ingest_batch(
                         message,
                     });
                 }
-                if errors.iter().filter(|e| e.index == index).count() == 0 {
-                    errors.push(BatchRecordError {
+                if chunk_acc.errors.len() == before {
+                    chunk_acc.errors.push(BatchRecordError {
                         index,
-                        message_id: rec_message_id.or(item_message_id),
+                        message_id: rec_message_id.or_else(|| item_message_id.clone()),
                         field: String::new(),
                         code: "schema_violation".to_string(),
                         message: "strict schema violation".to_string(),
@@ -152,11 +385,17 @@ pub async fn ingest_batch(
                 ..
             } => {
                 release_savepoint(conn, &sp_name).await?;
-                accepted += 1;
+                chunk_acc.accepted += 1;
+                chunk_acc.results.push(BatchItemResult {
+                    index,
+                    message_id: item_message_id.clone(),
+                    status: "accepted".to_string(),
+                    code: quarantined_identity.then(|| "identity_quarantined".to_string()),
+                });
                 if quarantined_identity {
-                    errors.push(BatchRecordError {
+                    chunk_acc.errors.push(BatchRecordError {
                         index,
-                        message_id: rec_message_id.or(item_message_id),
+                        message_id: rec_message_id.or_else(|| item_message_id.clone()),
                         field: String::new(),
                         code: "identity_quarantined".to_string(),
                         message:
@@ -166,24 +405,124 @@ pub async fn ingest_batch(
                 }
             }
         }
-        in_chunk += 1;
-        if in_chunk >= CHUNK_SIZE {
-            if let Some(t) = tx.take() {
-                t.commit().await?;
-            }
-            in_chunk = 0;
+    }
+    tx.commit().await?;
+    acc.accepted += chunk_acc.accepted;
+    acc.duplicates += chunk_acc.duplicates;
+    acc.rejected += chunk_acc.rejected;
+    acc.errors.extend(chunk_acc.errors);
+    acc.results.extend(chunk_acc.results);
+    Ok(())
+}
+
+pub async fn ingest_batch(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    items: &[Value],
+) -> Result<BatchOutcome> {
+    ingest_batch_versioned(pool, keys, items, false).await
+}
+
+/// `receipt_v2` only selects the per-item conflict semantics for negotiated
+/// receipts; v1 keeps its original duplicate_event behavior and counts.
+pub async fn ingest_batch_versioned(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    items: &[Value],
+    receipt_v2: bool,
+) -> Result<BatchOutcome> {
+    let rate = admit(pool, items.len() as i64, true).await?;
+    let retention_days = event_retention_days();
+    let received = items.len();
+    let mut acc = BatchAccumulator {
+        results: Vec::with_capacity(received),
+        ..BatchAccumulator::default()
+    };
+    let mut parsed_items: Vec<ParsedBatchItem> = Vec::new();
+
+    for (index, item) in items.iter().enumerate() {
+        let item_message_id = raw_message_id(item);
+        // Per-item size limit (canonical serialization).
+        let size = serde_json::to_vec(item).map(|b| b.len()).unwrap_or(0);
+        if size > SINGLE_MAX_BYTES {
+            acc.rejected += 1;
+            acc.results.push(BatchItemResult {
+                index,
+                message_id: item_message_id.clone(),
+                status: "rejected".to_string(),
+                code: Some("payload_too_large".to_string()),
+            });
+            acc.errors.push(BatchRecordError {
+                index,
+                message_id: item_message_id,
+                field: String::new(),
+                code: "payload_too_large".to_string(),
+                message: format!("item exceeds {SINGLE_MAX_BYTES} bytes"),
+            });
+            continue;
         }
+        let parsed = match parse_call_with_retention(item, None, Utc::now(), retention_days) {
+            Ok(p) => p,
+            Err(e) => {
+                acc.rejected += 1;
+                acc.results.push(BatchItemResult {
+                    index,
+                    message_id: item_message_id.clone(),
+                    status: "rejected".to_string(),
+                    code: Some(e.code.clone()),
+                });
+                acc.errors.push(BatchRecordError {
+                    index,
+                    message_id: item_message_id,
+                    field: e.field,
+                    code: e.code,
+                    message: e.message,
+                });
+                continue;
+            }
+        };
+        parsed_items.push(ParsedBatchItem {
+            index,
+            message_id: item_message_id,
+            parsed,
+        });
     }
-    if let Some(t) = tx.take() {
-        t.commit().await?;
+
+    for chunk in parsed_items.chunks(CHUNK_SIZE) {
+        let refs: Vec<&ParsedCall> = chunk.iter().map(|item| &item.parsed).collect();
+        if let Some(count) = try_fast_ingest_chunk(pool, keys, &refs).await? {
+            // The fast path only returns Some when every chunk item was
+            // inserted and the chunk committed; anything else is an
+            // internal mismatch, never a partial acceptance.
+            if count != chunk.len() {
+                return Err(crate::ingestion::IngestError::Internal {
+                    message: "fast ingest chunk count mismatch".to_string(),
+                    retryable: false,
+                });
+            }
+            acc.accepted += count;
+            for item in chunk {
+                acc.results.push(BatchItemResult {
+                    index: item.index,
+                    message_id: item.message_id.clone(),
+                    status: "accepted".to_string(),
+                    code: None,
+                });
+            }
+            continue;
+        }
+        process_original_chunk(pool, keys, chunk, receipt_v2, &mut acc).await?;
     }
-    errors.sort_by_key(|e| e.index);
+
+    acc.errors.sort_by_key(|e| e.index);
+    acc.results.sort_by_key(|r| r.index);
     Ok(BatchOutcome {
         received,
-        accepted,
-        duplicates,
-        rejected,
-        errors,
+        accepted: acc.accepted,
+        duplicates: acc.duplicates,
+        rejected: acc.rejected,
+        errors: acc.errors,
+        results: acc.results,
         rate,
     })
 }

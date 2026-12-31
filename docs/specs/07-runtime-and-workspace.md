@@ -46,6 +46,14 @@ to local disk, and observability is `/metrics` + JSON logs (§4).
 | Backup | `pg_dump` recipe (dev; no PITR promise) | pgBackRest PITR + restore drill (§1.5) |
 | Processes | 1 (`serve`) | 1 default; `api`/`worker` subcommands only for scale-out (§2.4) |
 
+Event-volume analytics stay in the same PostgreSQL database and add no
+service. Statement-level triggers on `events.events` maintain
+`analytics.event_volume_hourly` transactionally for completed and open UTC
+hours, including backdated writes, updates and deletes. Retention removes a
+dropped UTC day's rollup rows in the same transaction as its partition drop.
+The authenticated report reads only this rollup with bounded concurrency and
+statement/request timeout.
+
 ### 1.3 Config & secrets (runtime invariants)
 
 - All configuration via environment/config file read at startup; secrets only from env or

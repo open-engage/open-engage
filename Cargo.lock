@@ -2966,14 +2966,18 @@ dependencies = [
  "chrono",
  "hex",
  "hmac 0.12.1",
+ "open-engage-domain",
  "open-engage-testkit",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
+ "tokio",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3034,7 +3038,9 @@ dependencies = [
  "open-engage-storage",
  "sqlx",
  "thiserror",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3054,16 +3060,20 @@ dependencies = [
 name = "open-engage-storage"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm 0.10.3",
  "chrono",
  "futures-util",
  "hex",
  "hmac 0.12.1",
+ "open-engage-domain",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
  "subtle",
  "thiserror",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -3522,6 +3532,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use open_engage_contracts::Config;
 use serde_json::Value;
@@ -12,49 +12,192 @@ use super::*;
 
 use super::evaluation::{consents_for, counts_for, load_input};
 use super::exports::process_export_jobs;
+fn affected_segments<'a>(
+    dirty: &store::DirtyUser,
+    segments: &'a [store::Segment],
+) -> Vec<(&'a store::Segment, &'a Value)> {
+    segments
+        .iter()
+        .filter(|s| dirty.segment_ids.is_empty() || dirty.segment_ids.contains(&s.segment_id))
+        .filter(|s| s.membership_origin == "dynamic")
+        .filter_map(|s| s.rule.as_ref().map(|r| (s, r)))
+        .collect()
+}
+
+fn predicate_plan(
+    affected: &[(&store::Segment, &Value)],
+) -> (Vec<store::EventPredicate>, Vec<(String, String, String)>) {
+    let preds: Vec<_> = affected
+        .iter()
+        .flat_map(|(_, rule)| collect_event_preds(rule))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let consent_preds: Vec<_> = affected
+        .iter()
+        .flat_map(|(_, r)| collect_consent_preds(r))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    (preds, consent_preds)
+}
+
+fn dirty_evaluations<'a>(
+    dirty: &'a store::DirtyUser,
+    affected: &[(&store::Segment, &Value)],
+    row: &store::EvaluationInput,
+    preds: &[store::EventPredicate],
+    consent_preds: &[(String, String, String)],
+) -> Vec<store::Evaluation<'a>> {
+    let counts = counts_for(preds, row.counts.clone());
+    let consents = consents_for(consent_preds, &row.consents);
+    affected
+        .iter()
+        .map(|(seg, rule)| store::Evaluation {
+            segment_id: seg.segment_id,
+            user_id: &dirty.user_id,
+            rule_version: seg.rule_version,
+            matched: row
+                .attributes
+                .as_ref()
+                .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents)),
+            expected_epoch: (dirty.reason != "absence_sweep").then_some(row.epoch),
+        })
+        .collect()
+}
+
 async fn process_dirty_user(
     pool: &PgPool,
     dirty: &store::DirtyUser,
     segments: &[store::Segment],
     lease: Uuid,
 ) -> Result<()> {
-    let affected: Vec<_> = segments
-        .iter()
-        .filter(|s| dirty.segment_ids.is_empty() || dirty.segment_ids.contains(&s.segment_id))
-        .filter(|s| s.membership_origin == "dynamic")
-        .filter_map(|s| s.rule.as_ref().map(|r| (s, r)))
-        .collect();
+    let affected = affected_segments(dirty, segments);
     let mut evaluations = Vec::with_capacity(affected.len());
     if !affected.is_empty() {
-        let preds: Vec<_> = affected
-            .iter()
-            .flat_map(|(_, rule)| collect_event_preds(rule))
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let consent_preds: Vec<_> = affected
-            .iter()
-            .flat_map(|(_, r)| collect_consent_preds(r))
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        let (preds, consent_preds) = predicate_plan(&affected);
         let row = load_input(pool, &dirty.user_id, &preds, &consent_preds).await?;
-        let counts = counts_for(&preds, row.counts.clone());
-        let consents = consents_for(&consent_preds, &row.consents);
-        for (seg, rule) in affected {
-            evaluations.push(store::Evaluation {
-                segment_id: seg.segment_id,
-                user_id: &dirty.user_id,
-                rule_version: seg.rule_version,
-                matched: row
-                    .attributes
-                    .as_ref()
-                    .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents)),
-                expected_epoch: (dirty.reason != "absence_sweep").then_some(row.epoch),
-            });
-        }
+        evaluations = dirty_evaluations(dirty, &affected, &row, &preds, &consent_preds);
     }
     store::apply_evaluations(pool, &evaluations, Some((&dirty.user_id, lease))).await?;
+    Ok(())
+}
+
+const DIRTY_EVAL_CHUNK: usize = 100;
+
+async fn process_ordinary_dirty_chunk(
+    pool: &PgPool,
+    chunk: &[store::DirtyUser],
+    segments: &[store::Segment],
+    affected: &[(&store::Segment, &Value)],
+    preds: &[store::EventPredicate],
+    consent_preds: &[(String, String, String)],
+    lease: Uuid,
+) -> Result<()> {
+    if affected.is_empty() {
+        for dirty in chunk {
+            if let Err(error) =
+                store::apply_evaluations(pool, &[], Some((&dirty.user_id, lease))).await
+            {
+                tracing::warn!(%error, "segment evaluation failed");
+                store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+            }
+        }
+        return Ok(());
+    }
+    let users: Vec<String> = chunk.iter().map(|d| d.user_id.clone()).collect();
+    let rows = match store::evaluation_inputs(
+        pool,
+        store::Candidates::Users(&users),
+        preds,
+        consent_preds,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "segment batch evaluation input failed");
+            for dirty in chunk {
+                if let Err(error) = process_dirty_user(pool, dirty, segments, lease).await {
+                    tracing::warn!(%error, "segment evaluation failed");
+                    store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+                }
+            }
+            return Ok(());
+        }
+    };
+    let mut by_user: HashMap<String, store::EvaluationInput> = rows
+        .into_iter()
+        .map(|row| (row.user_id.clone(), row))
+        .collect();
+    for dirty in chunk {
+        let Some(row) = by_user.remove(&dirty.user_id) else {
+            tracing::warn!(user_id=%dirty.user_id, "segment evaluation input missing");
+            store::release_dirty(pool, &dirty.user_id, lease, "evaluation input missing").await?;
+            continue;
+        };
+        let evaluations = dirty_evaluations(dirty, affected, &row, preds, consent_preds);
+        if let Err(error) =
+            store::apply_evaluations(pool, &evaluations, Some((&dirty.user_id, lease))).await
+        {
+            tracing::warn!(%error, "segment evaluation failed");
+            store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn process_dirty_batch(
+    pool: &PgPool,
+    dirty_batch: &[store::DirtyUser],
+    segments: &[store::Segment],
+    lease: Uuid,
+) -> Result<()> {
+    if dirty_batch.is_empty() {
+        return Ok(());
+    }
+    let (all_affected, preds, consent_preds) =
+        if dirty_batch.iter().any(|d| d.segment_ids.is_empty()) {
+            let affected: Vec<_> = segments
+                .iter()
+                .filter(|s| s.membership_origin == "dynamic")
+                .filter_map(|s| s.rule.as_ref().map(|r| (s, r)))
+                .collect();
+            let (preds, consent_preds) = predicate_plan(&affected);
+            (affected, preds, consent_preds)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+    let mut i = 0;
+    while i < dirty_batch.len() {
+        if !dirty_batch[i].segment_ids.is_empty() {
+            let dirty = &dirty_batch[i];
+            if let Err(error) = process_dirty_user(pool, dirty, segments, lease).await {
+                tracing::warn!(%error, "segment evaluation failed");
+                store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+            }
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < dirty_batch.len()
+            && end - i < DIRTY_EVAL_CHUNK
+            && dirty_batch[end].segment_ids.is_empty()
+        {
+            end += 1;
+        }
+        process_ordinary_dirty_chunk(
+            pool,
+            &dirty_batch[i..end],
+            segments,
+            &all_affected,
+            &preds,
+            &consent_preds,
+            lease,
+        )
+        .await?;
+        i = end;
+    }
     Ok(())
 }
 
@@ -317,12 +460,7 @@ pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
     }
     let lease = Uuid::now_v7();
     let dirty_batch = store::claim_dirty_batch(pool, lease, 100).await?;
-    for dirty in &dirty_batch {
-        if let Err(error) = process_dirty_user(pool, dirty, &segments, lease).await {
-            tracing::warn!(%error,"segment evaluation failed");
-            store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
-        }
-    }
+    process_dirty_batch(pool, &dirty_batch, &segments, lease).await?;
     process_reconcile_jobs(pool).await?;
     super::capture::process_snapshot_jobs(pool).await?;
     process_export_jobs(pool, cfg).await?;

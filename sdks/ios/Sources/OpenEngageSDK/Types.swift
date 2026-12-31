@@ -1,9 +1,15 @@
 import Foundation
+import CryptoKit
 
-/// Open-Engage iOS SDK types (CARD-014). Behaviour per docs/specs/05 §2/§3.3.
+/// Open-Engage iOS SDK types (CARD-014). Behaviour per docs/specs/05 §2/§3.3,
+/// A01 receipt-v2 negotiation and A03 first-stage identity/consent isolation.
+
+func sha256Hex(_ value: String) -> String {
+    SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+}
 
 public let libraryName = "openengage-ios"
-public let libraryVersion = "0.1.0"
+public let libraryVersion = "0.2.0"
 
 public struct FieldError: Codable, Equatable {
     public var field: String = ""
@@ -56,9 +62,13 @@ public struct FlushResult: Equatable {
     public var sent: Int = 0
     public var duplicates: Int = 0
     public var rejected: Int = 0
+    public var blocked: Int = 0
+    public var deferred: Int = 0
     public var errors: [BatchErrorEntry] = []
-    public init(sent: Int = 0, duplicates: Int = 0, rejected: Int = 0, errors: [BatchErrorEntry] = []) {
-        self.sent = sent; self.duplicates = duplicates; self.rejected = rejected; self.errors = errors
+    public init(sent: Int = 0, duplicates: Int = 0, rejected: Int = 0,
+                blocked: Int = 0, deferred: Int = 0, errors: [BatchErrorEntry] = []) {
+        self.sent = sent; self.duplicates = duplicates; self.rejected = rejected
+        self.blocked = blocked; self.deferred = deferred; self.errors = errors
     }
 }
 
@@ -74,10 +84,17 @@ public struct CallOptions {
     public var timestamp: String?
     public var context: [String: Any] = [:]
     public var integrations: [String: Any] = [:]
+    /// Consent purpose/channel stamped on the record for revocation checks
+    /// (05 §2.7, A03). Optional for compatibility; unknown purposes fail closed
+    /// whenever local consent has been configured.
+    public var purpose: String?
+    public var channel: String?
     public init(messageId: String? = nil, timestamp: String? = nil,
-                context: [String: Any] = [:], integrations: [String: Any] = [:]) {
+                context: [String: Any] = [:], integrations: [String: Any] = [:],
+                purpose: String? = nil, channel: String? = nil) {
         self.messageId = messageId; self.timestamp = timestamp
         self.context = context; self.integrations = integrations
+        self.purpose = purpose; self.channel = channel
     }
 }
 
@@ -98,7 +115,15 @@ public struct ConsentInput {
 public struct ConsentResult: Equatable {
     public var queued: Bool
     public var reason: String?
-    public init(queued: Bool, reason: String? = nil) { self.queued = queued; self.reason = reason }
+    /// True when the decision was persisted locally (local gate is authoritative).
+    public var local: Bool?
+    /// Always "requires_backend" until a user-bound backend operation exists;
+    /// local consent is never silently presented as server-side sync.
+    public var serverSync: String?
+    public init(queued: Bool, reason: String? = nil, local: Bool? = nil, serverSync: String? = nil) {
+        self.queued = queued; self.reason = reason
+        self.local = local; self.serverSync = serverSync
+    }
 }
 
 public struct OpenEngageConfig {
@@ -108,6 +133,16 @@ public struct OpenEngageConfig {
     public var flushAt: Int = 20
     public var maxQueueEvents: Int = 5_000
     public var maxQueueBytes: Int = 4_194_304
+    /// Never-attempted local row TTL (distinct from the ambiguous retry budget).
+    public var unattemptedTtlMs: Int64 = 30 * 24 * 60 * 60 * 1000
+    /// Attempted rows may retry the same messageId until firstAttemptAt +
+    /// retryBudgetMs - retrySafetyMarginMs (dedupe window safety).
+    public var retryBudgetMs: Int64 = 24 * 60 * 60 * 1000
+    public var retrySafetyMarginMs: Int64 = 5 * 60 * 1000
+    /// Durable in-flight lease; expired leases are reclaimed with the same IDs.
+    public var leaseMs: Int64 = 60_000
+    /// "drop-oldest" (legacy, always reported) or "reject" (truthful full refusal).
+    public var queueFullPolicy: String = "drop-oldest"
     /// Called on non-retryable failures. Envelope may contain host trait values.
     public var onError: ((Problem, QueuedEnvelope?) -> Void)?
     /// Called when a cap/TTL drop occurs. Envelope may contain host trait values.

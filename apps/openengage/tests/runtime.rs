@@ -45,6 +45,123 @@ async fn upgrade_restores_readiness_on_an_older_event_catalogue() -> anyhow::Res
 }
 
 #[tokio::test]
+async fn dedupe_fingerprint_upgrade_is_additive_and_keeps_legacy_rows() -> anyhow::Result<()> {
+    let db = TestDb::fresh().await?;
+    let result = async {
+        let legacy_id = uuid::Uuid::now_v7();
+        for column in ["content_version", "content_hash"] {
+            sqlx::query("ALTER TABLE events.ingest_dedupe \
+                 DROP CONSTRAINT IF EXISTS ingest_dedupe_content_fingerprint_check")
+            .execute(&db.pool)
+            .await?;
+            sqlx::query(&format!(
+                "ALTER TABLE events.ingest_dedupe DROP COLUMN {column}"
+            ))
+            .execute(&db.pool)
+            .await?;
+            anyhow::ensure!(
+                !open_engage_storage::schema_ready(&db.pool).await?,
+                "readiness must require {column}"
+            );
+            if column == "content_version" {
+                sqlx::query(
+                    "INSERT INTO events.ingest_dedupe (event_id, message_id) \
+                     VALUES ($1, 'legacy-dedupe-id')",
+                )
+                .bind(legacy_id)
+                .execute(&db.pool)
+                .await?;
+            }
+            for _ in 0..2 {
+                anyhow::ensure!(
+                    open_engage_migrators::up(&db.pool).await?
+                        == open_engage_migrators::UpOutcome::AlreadyApplied
+                );
+                anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
+                let legacy: (Option<i16>, Option<Vec<u8>>) = sqlx::query_as(
+                    "SELECT content_version, content_hash FROM events.ingest_dedupe WHERE event_id = $1",
+                )
+                .bind(legacy_id)
+                .fetch_one(&db.pool)
+                .await?;
+                anyhow::ensure!(
+                    legacy == (None, None),
+                    "legacy dedupe row must survive upgrade without a fingerprint: {legacy:?}"
+                );
+            }
+        }
+        let validated: bool = sqlx::query_scalar(
+            "SELECT convalidated FROM pg_constraint \
+             WHERE conrelid = 'events.ingest_dedupe'::regclass \
+               AND conname = 'ingest_dedupe_content_fingerprint_check'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            !validated,
+            "upgrade must add the check NOT VALID to avoid a blocking scan"
+        );
+        for (version, hash) in [
+            (None, Some(vec![1u8; 32])),
+            (Some(1i16), None),
+            (Some(0i16), Some(vec![1u8; 32])),
+            (Some(1i16), Some(vec![1u8; 31])),
+        ] {
+            let rejected = sqlx::query(
+                "INSERT INTO events.ingest_dedupe (event_id, message_id, content_version, content_hash) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(uuid::Uuid::now_v7())
+            .bind(format!("bad-fp-{:?}-{:?}", version, hash.as_ref().map(Vec::len)))
+            .bind(version)
+            .bind(hash)
+            .execute(&db.pool)
+            .await
+            .is_err();
+            anyhow::ensure!(
+                rejected,
+                "one-sided/invalid fingerprint must be rejected: version={version:?}"
+            );
+        }
+        let valid_id = uuid::Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO events.ingest_dedupe (event_id, message_id, content_version, content_hash) \
+             VALUES ($1, 'valid-fp-id', $2, $3)",
+        )
+        .bind(valid_id)
+        .bind(1i16)
+        .bind(vec![2u8; 32])
+        .execute(&db.pool)
+        .await?;
+        anyhow::ensure!(
+            open_engage_migrators::up(&db.pool).await?
+                == open_engage_migrators::UpOutcome::AlreadyApplied
+        );
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM events.ingest_dedupe")
+            .fetch_one(&db.pool)
+            .await?;
+        anyhow::ensure!(rows == 2, "repeated upgrade must not drop rows: {rows}");
+        sqlx::query(
+            "ALTER TABLE events.ingest_dedupe \
+             VALIDATE CONSTRAINT ingest_dedupe_content_fingerprint_check",
+        )
+        .execute(&db.pool)
+        .await?;
+        let validated: bool = sqlx::query_scalar(
+            "SELECT convalidated FROM pg_constraint \
+             WHERE conrelid = 'events.ingest_dedupe'::regclass \
+               AND conname = 'ingest_dedupe_content_fingerprint_check'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        anyhow::ensure!(validated, "legacy NULL rows must pass explicit validation");
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+#[tokio::test]
 async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() -> anyhow::Result<()>
 {
     let db = TestDb::empty().await?;
@@ -74,8 +191,8 @@ async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() ->
             .fetch_one(&db.pool)
             .await?;
         anyhow::ensure!(
-            recorded == 10,
-            "expected ten recorded migrations, got {recorded}"
+            recorded == 12,
+            "expected twelve recorded migrations, got {recorded}"
         );
         Ok(())
     }
@@ -94,8 +211,8 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
             .fetch_one(&db.pool)
             .await?;
         anyhow::ensure!(
-            recorded == 10,
-            "expected ten recorded migrations, got {recorded}"
+            recorded == 12,
+            "expected twelve recorded migrations, got {recorded}"
         );
 
         // Simulate an existing Laravel installation that already recorded the
@@ -137,7 +254,7 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.migrations")
                 .fetch_one(&db.pool)
                 .await?
-                == 10
+                == 12
         );
         let growth: (bool, bool, i32) = sqlx::query_as(
             "SELECT can_admin, can_author, version FROM app.role_permissions WHERE role='growth'",
@@ -414,6 +531,21 @@ async fn exercise(db: &TestDb) -> anyhow::Result<()> {
                 .as_array()
                 .is_some_and(|items| items.len() == 7)
         );
+    }
+    for path in ["/channels", "/console/channels"] {
+        ensure!(client.get(format!("{origin}{path}")).send().await?.status() == 401);
+        let page = page_data(&dashboard(path).await?.error_for_status()?.text().await?)?;
+        ensure!(page["component"] == "Dashboard/Channels");
+        ensure!(
+            page["props"]["summary"]["summary"]["provider_channels_total"] == 4,
+            "channels page summary must expose the four provider channels"
+        );
+    }
+    for path in ["/channels/email/setup", "/console/channels/email/setup"] {
+        ensure!(client.get(format!("{origin}{path}")).send().await?.status() == 401);
+        let page = page_data(&dashboard(path).await?.error_for_status()?.text().await?)?;
+        ensure!(page["component"] == "Dashboard/ChannelSetup");
+        ensure!(page["props"]["channel"] == "email");
     }
     let governance = page_data(
         &dashboard("/usage?tab=keys")

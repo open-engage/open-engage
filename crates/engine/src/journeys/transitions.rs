@@ -304,46 +304,74 @@ pub(super) async fn execute_run(
                 };
             }
             "send_email" | "send_sms" | "send_push" | "send_in_app" => {
-                let (channel, provider) = match ty.as_str() {
-                    "send_email" => ("email", "ses"),
-                    "send_sms" => ("sms", "twilio"),
-                    "send_push" => ("push", "in_app"),
-                    _ => ("in_app", "in_app"),
+                use open_engage_domain::ChannelKind;
+                let channel = match ty.as_str() {
+                    "send_email" => ChannelKind::Email,
+                    "send_sms" => ChannelKind::Sms,
+                    "send_push" => ChannelKind::Push,
+                    _ => ChannelKind::InApp,
                 };
+                let provider = node
+                    .get("provider_key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("route")
+                    .to_string();
+                let connection_id = node
+                    .get("connection_id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<Uuid>().ok());
                 let template_id = node
                     .get("template_id")
                     .and_then(Value::as_str)
                     .and_then(|s| s.parse::<Uuid>().ok());
-                let message_id = journey_message_id(run.run_id, &current, run.journey_version);
-                let idem = format!("journey:{}:{}:{}", run.run_id, current, run.journey_version);
-                store::record_send(
-                    pool,
-                    &message_id,
-                    &idem,
-                    &run.user_id,
-                    channel,
-                    provider,
-                    run.journey_id,
-                    run.run_id,
+                let (message_id, idem) = crate::delivery::journey_message_id(
+                    &run.run_id.to_string(),
                     &current,
-                    run.journey_version,
-                    template_id,
-                )
-                .await?;
+                    i64::from(run.journey_version),
+                );
+                let mut metadata = serde_json::Map::new();
                 if let Some(quiet) = def
                     .get("trigger")
                     .and_then(|t| t.get("quiet_hours"))
                     .filter(|v| v.is_object())
                 {
-                    let _ = sqlx::query(
-                        "UPDATE delivery.send_ledger SET metadata = metadata || jsonb_build_object('quiet_hours', $2::jsonb) \
-                         WHERE message_id = $1",
-                    )
-                    .bind(&message_id)
-                    .bind(quiet.clone())
-                    .execute(pool)
-                    .await;
+                    metadata.insert("quiet_hours".into(), quiet.clone());
                 }
+                let row = open_engage_storage::delivery::NewLedger {
+                    message_id: message_id.clone(),
+                    user_id: run.user_id.clone(),
+                    channel: channel.as_str().to_string(),
+                    origin: "journey".into(),
+                    idempotency_key: idem,
+                    journey_id: Some(run.journey_id),
+                    run_id: Some(run.run_id),
+                    node_id: Some(current.clone()),
+                    journey_version: Some(run.journey_version),
+                    template_id,
+                    recipient_hash: None,
+                    provider,
+                    metadata: Value::Object(metadata),
+                };
+                let mut tx = pool.begin().await.map_err(EngineError::from)?;
+                open_engage_storage::delivery::insert_ledger_with_routing(
+                    &mut tx,
+                    &row,
+                    connection_id,
+                    connection_id.is_none(),
+                )
+                .await?;
+                open_engage_storage::delivery::insert_job(
+                    &mut tx,
+                    "delivery.send",
+                    &serde_json::json!({"message_id": message_id}),
+                    Some(&message_id),
+                    5,
+                    None,
+                )
+                .await?;
+                tx.commit().await.map_err(EngineError::from)?;
                 current = match next_node(&def, &current, "next") {
                     Some(n) => n,
                     None => {

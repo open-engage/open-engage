@@ -254,6 +254,46 @@ pub async fn validate_journey(
                 }
             }
             "send_email" | "send_sms" | "send_push" | "send_in_app" => {
+                let provider_key = node
+                    .get("provider_key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
+                let connection_raw = node
+                    .get("connection_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
+                if provider_key.is_some() && connection_raw.is_some() {
+                    errors.push(fe(
+                        &base,
+                        "journey_invalid_node",
+                        "send node cannot set both provider_key and connection_id",
+                    ));
+                }
+                if let Some(key) = provider_key {
+                    let valid = (2..=64).contains(&key.len())
+                        && key.as_bytes()[0].is_ascii_lowercase()
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+                    if !valid {
+                        errors.push(fe(
+                            &format!("{base}.provider_key"),
+                            "journey_invalid_node",
+                            "provider_key must match ^[a-z][a-z0-9_]{1,63}$",
+                        ));
+                    }
+                }
+                if let Some(raw) = connection_raw {
+                    if raw.parse::<Uuid>().is_err() {
+                        errors.push(fe(
+                            &format!("{base}.connection_id"),
+                            "journey_invalid_node",
+                            "connection_id must be a valid UUID",
+                        ));
+                    }
+                }
                 let want = match ty {
                     "send_email" => "email",
                     "send_sms" => "sms",

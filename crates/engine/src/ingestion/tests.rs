@@ -1,6 +1,15 @@
 use super::types::is_retryable_message;
 
 use super::*;
+
+#[path = "schema_quarantine_tests.rs"]
+mod schema_quarantine_tests;
+
+#[path = "fast_track_tests.rs"]
+mod fast_track_tests;
+
+#[path = "dedupe_tests.rs"]
+mod dedupe_tests;
 use crate::identity as idmod;
 use crate::identity::IdentityKeys;
 use chrono::{Duration, Utc};

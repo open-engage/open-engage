@@ -8,6 +8,9 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod channel;
+pub use channel::{ChannelKind, IN_APP_WEBHOOK_ALIAS};
+
 /// The five API-key scopes (single-tenant). Anything else is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

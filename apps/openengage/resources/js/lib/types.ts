@@ -465,3 +465,311 @@ export interface AuditRow {
     created_at?: string | null;
     [key: string]: unknown;
 }
+
+// ---------------------------------------------------------------------------
+// Channel integrations (W4/W5/W6). Wire shapes match
+// apps/openengage/src/http/handlers/channels/* and dashboard.rs.
+// ---------------------------------------------------------------------------
+
+export type ChannelKey = 'email' | 'sms' | 'push' | 'in_app' | 'webhook';
+
+export type ChannelStatus =
+    | 'builtin'
+    | 'connected'
+    | 'needs_attention'
+    | 'configured_unverified'
+    | 'not_configured'
+    | 'unknown';
+
+export interface ProviderLogoMeta {
+    key: string;
+    src: string;
+    alt: string;
+    background?: string | null;
+    dark?: string | null;
+    [key: string]: unknown;
+}
+
+export interface ChannelSummaryProvider {
+    provider_key: string;
+    name: string;
+    logo: ProviderLogoMeta | null;
+    connection_name?: string | null;
+    [key: string]: unknown;
+}
+
+export interface WebhookBridgeSummary {
+    active_destinations: number;
+    total_destinations: number;
+    tested_destinations: number;
+    passed_destinations: number;
+    [key: string]: unknown;
+}
+
+export interface ChannelSummaryRow {
+    channel: ChannelKey;
+    label: string;
+    status: ChannelStatus;
+    connected: boolean;
+    configured: boolean;
+    verified: boolean;
+    test_passed: boolean;
+    builtin: boolean;
+    detail: string;
+    connected_providers: number | null;
+    active_connections: number | null;
+    pending_connections: number | null;
+    needs_attention: number | null;
+    unverified_connections: number | null;
+    total_connections: number | null;
+    enabled_route_count: number | null;
+    fallback_count: number | null;
+    default_connection_id: string | null;
+    default_connection_name: string | null;
+    default_provider: ChannelSummaryProvider | null;
+    default_credential_source: string | null;
+    default_is_environment: boolean;
+    default_last_test_status: string | null;
+    default_last_tested_at: string | null;
+    default_health_status: string | null;
+    builtin_status: string | null;
+    webhook_bridge: WebhookBridgeSummary | null;
+    [key: string]: unknown;
+}
+
+export interface ChannelSummaryCounts {
+    channels_total: number | null;
+    channels_connected: number | null;
+    channels_needs_attention: number | null;
+    channels_configured: number | null;
+    channels_unverified: number | null;
+    provider_channels_total: number | null;
+    provider_channels_configured: number | null;
+    provider_channels_verified: number | null;
+    [key: string]: unknown;
+}
+
+export interface ChannelsSummaryResponse {
+    data: ChannelSummaryRow[];
+    summary: ChannelSummaryCounts;
+}
+
+export interface FieldOption {
+    value: string;
+    label: string;
+    [key: string]: unknown;
+}
+
+export interface SetupFieldSpec {
+    key: string;
+    label: string;
+    kind: string;
+    required: boolean;
+    secret: boolean;
+    default?: unknown;
+    options?: Array<FieldOption | string>;
+    help?: string | null;
+    placeholder?: string | null;
+    [key: string]: unknown;
+}
+
+export interface ChannelProviderCapabilities {
+    direct_send: boolean;
+    event_webhook: boolean;
+    inbound_callbacks: boolean;
+    delivery_receipts: boolean;
+    opt_out_keywords: boolean;
+    token_refresh: boolean;
+    non_destructive_test: string;
+    test_send: boolean;
+    attachments: boolean;
+    batch: boolean;
+    device_providers: string[];
+    custom_request_mapping: boolean;
+    max_body_bytes: number;
+    [key: string]: unknown;
+}
+
+export interface ChannelProviderManifest {
+    provider_key: string;
+    channel: ChannelKey;
+    name: string;
+    provider_label: string;
+    description: string;
+    source: 'builtin' | 'custom';
+    logo: ProviderLogoMeta;
+    accent: string;
+    short: string;
+    auth_types: string[];
+    oauth?: { supported: boolean; configured: boolean } | null;
+    oauth_configured: boolean;
+    setup_fields: SetupFieldSpec[];
+    config_schema: SetupFieldSpec[];
+    capabilities: ChannelProviderCapabilities;
+    docs_url?: string | null;
+    legacy: boolean;
+    deprecated: boolean;
+    status?: string | null;
+    [key: string]: unknown;
+}
+
+export interface ChannelProviderCatalog {
+    channel: string;
+    channel_label: string;
+    count: number;
+    data: ChannelProviderManifest[];
+}
+
+export interface ChannelConnection {
+    connection_id: string;
+    channel: ChannelKey;
+    channel_label: string;
+    provider_key: string;
+    name: string;
+    status: string;
+    verified: boolean;
+    credential_source: string;
+    is_environment?: boolean;
+    auth_type: string;
+    secret_version: number;
+    public_config: Record<string, unknown>;
+    has_credentials: boolean;
+    oauth_expires_at: string | null;
+    oauth_scopes: string[] | null;
+    last_tested_at: string | null;
+    last_test_status: string | null;
+    last_test_error: string | null;
+    last_test_latency_ms: number | null;
+    health_status: string;
+    health_detail: string | null;
+    last_healthy_at: string | null;
+    last_failure_at: string | null;
+    route_priority: number;
+    route_enabled: boolean;
+    route_is_default: boolean;
+    created_by: string | null;
+    created_at: string;
+    updated_at: string;
+    [key: string]: unknown;
+}
+
+export interface ChannelConnectionRouting {
+    priority: number;
+    enabled: boolean;
+    is_default: boolean;
+}
+
+export interface ChannelConnectionDetail {
+    connection: ChannelConnection;
+    routing: ChannelConnectionRouting;
+    manifest: ChannelProviderManifest | null;
+    capabilities: ChannelProviderCapabilities | null;
+    callback_url: string | null;
+}
+
+export interface ChannelConnectionList {
+    channel: string;
+    channel_label: string;
+    count: number;
+    data: ChannelConnection[];
+}
+
+export interface ChannelTestResult {
+    ok: boolean;
+    capability: string;
+    detail: string;
+    latency_ms: number | null;
+    checked_at: string;
+    connection: ChannelConnection;
+}
+
+export interface ChannelRouteEntry {
+    connection_id: string;
+    provider_key: string;
+    connection_name: string;
+    priority: number;
+    is_default: boolean;
+    enabled: boolean;
+    status: string;
+    health_status: string;
+    verified: boolean;
+    [key: string]: unknown;
+}
+
+export interface ChannelRoutePayload {
+    channel: string;
+    channel_label: string;
+    default_connection_id: string | null;
+    default: ChannelRouteEntry | null;
+    fallbacks: ChannelRouteEntry[];
+    routes: ChannelRouteEntry[];
+}
+
+export interface CustomProvider {
+    provider_key: string;
+    channel: ChannelKey;
+    name: string;
+    description: string | null;
+    accent: string | null;
+    initials: string | null;
+    auth_type: string;
+    config_schema: SetupFieldSpec[] | unknown[];
+    request_template: Record<string, unknown>;
+    response_mapping: Record<string, unknown>;
+    callback_enabled: boolean;
+    capabilities: Record<string, unknown>;
+    status: string;
+    created_by: string | null;
+    created_at: string;
+    updated_at: string;
+    [key: string]: unknown;
+}
+
+export interface CustomProviderList {
+    count: number;
+    data: CustomProvider[];
+}
+
+export interface CustomProviderValidateResult {
+    valid: boolean;
+    manifest: ChannelProviderManifest;
+}
+
+export interface NavChannelRow extends ChannelSummaryRow {
+    key: string;
+    default_provider_key: string | null;
+    default_provider_name: string | null;
+    logo_key: string | null;
+}
+
+export interface ConsoleNavSummary {
+    channels_total: number | null;
+    channels_connected: number | null;
+    channels_needs_attention: number | null;
+    channels_configured: number | null;
+    channels_unverified: number | null;
+    provider_channels_total: number | null;
+    provider_channels_configured: number | null;
+    provider_channels_verified: number | null;
+    [key: string]: unknown;
+}
+
+export interface NavDestinationRow {
+    destination_id: string;
+    name: string;
+    status: string;
+    endpoint: string;
+}
+
+export interface ConsoleNavResponse {
+    version?: string;
+    counts?: {
+        delivery_actionable?: number | null;
+        imports_actionable?: number | null;
+    };
+    worker?: string | null;
+    worker_checks?: Record<string, string> | null;
+    summary?: ConsoleNavSummary | null;
+    channels?: NavChannelRow[];
+    destinations?: NavDestinationRow[] | null;
+}

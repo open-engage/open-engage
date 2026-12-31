@@ -115,7 +115,9 @@ object Jsons {
         }
     }
 
-    fun nowIsoZ(): String = checkNotNull(isoFormat.get()).format(Date())
+    fun nowIsoZ(): String = nowIsoZ(System.currentTimeMillis())
+
+    fun nowIsoZ(nowMs: Long): String = checkNotNull(isoFormat.get()).format(Date(nowMs))
 
     fun parseIsoMillis(text: String?): Long? {
         if (text.isNullOrEmpty()) return null

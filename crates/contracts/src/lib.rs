@@ -79,7 +79,25 @@ pub mod codes {
     pub const INVALID_API_KEY: &str = "invalid_api_key";
     pub const FORBIDDEN: &str = "forbidden";
     pub const CONFLICT: &str = "conflict";
+    /// Batch-only informational code: the record was accepted under its own
+    /// profile despite a shared-identifier conflict (see 01 §4.8).
+    pub const IDENTITY_QUARANTINED: &str = "identity_quarantined";
+    /// Negotiated-v2 batch-only rejection: the same `messageId` was replayed
+    /// within the dedupe window with different canonical content (01 §4.8).
+    pub const ID_CONFLICT: &str = "id_conflict";
 }
+
+/// Batch receipt negotiation header (A01): a queued SDK sends
+/// `X-OpenEngage-Receipt-Version: 2` on `POST /v1/batch` to opt in to the
+/// per-item `results[]` receipt. Without it the v1 receipt is unchanged.
+pub const RECEIPT_VERSION_HEADER: &str = "X-OpenEngage-Receipt-Version";
+/// Negotiated batch receipt version value (numeric `2` in the JSON body).
+pub const RECEIPT_VERSION: &str = "2";
+
+/// Checked-in SDK event catalog bytes (`fixtures/event-catalog.json`): the
+/// machine-readable A02 catalog. Informational for now — the server does not
+/// yet enforce it (see the catalog's own `enforcement` block).
+pub const EVENT_CATALOG_JSON: &str = include_str!("../fixtures/event-catalog.json");
 
 /// Runtime configuration populated by the application composition boundary.
 /// Secrets are never logged.

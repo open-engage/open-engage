@@ -5,7 +5,10 @@
 //! from a FIFO script of canned responses, so retry counts, headers and
 //! envelope bytes are asserted exactly. Run: cargo test -p open-engage-sdk
 
-use open_engage_sdk::{BatchItem, Client, ClientConfig, ConsentGrant, ConsentInput, Error};
+use open_engage_sdk::{
+    BatchItem, CallOptions, Client, ClientConfig, ConsentGrant, ConsentInput, Error,
+    ReceiptItemStatus, RetryBudget, RetryDecision,
+};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -225,6 +228,10 @@ async fn generated_message_ids_distinct_per_call_and_stable_on_retry() {
     assert_eq!(reqs.len(), 3);
     let id1 = reqs[0].body["messageId"].clone();
     assert_eq!(reqs[1].body["messageId"], id1, "retry reuses messageId");
+    assert_eq!(
+        reqs[0].body["timestamp"], reqs[1].body["timestamp"],
+        "retry reuses original timestamp"
+    );
     assert_ne!(reqs[2].body["messageId"], id1, "new call, new id");
 }
 
@@ -337,7 +344,7 @@ async fn batch_requires_a_complete_receipt() {
 #[tokio::test]
 async fn batch_chunks_at_250_and_rebases_indexes() {
     let chunk1 = json!({"request_id":"r1","received":250,"accepted":250,"duplicates":0,"rejected":0,"errors":[]}).to_string();
-    let chunk2 = json!({"request_id":"r2","received":10,"accepted":9,"duplicates":0,"rejected":1,"errors":[{"index":0,"messageId":"x","field":"event","code":"invalid_payload","message":"bad"}]}).to_string();
+    let chunk2 = json!({"request_id":"r2","received":10,"accepted":9,"duplicates":0,"rejected":1,"errors":[{"index":0,"messageId":"m250","field":"event","code":"invalid_payload","message":"bad"}]}).to_string();
     let (srv, base) = server_with(vec![
         http_response(202, "", &chunk1),
         http_response(202, "", &chunk2),
@@ -525,4 +532,788 @@ async fn group_and_screen_and_page_envelopes() {
     assert_eq!(reqs[2].path, "/v1/page");
     assert_eq!(reqs[2].body["name"], "Product");
     assert_eq!(reqs[2].body["properties"]["path"], "/p");
+}
+
+fn client_no_retries(base: &str) -> Client {
+    Client::new(ClientConfig {
+        base_url: Some(base.to_string()),
+        write_key: "oe_test_secret".to_string(),
+        max_retries: 0,
+        ..ClientConfig::default()
+    })
+}
+
+fn wire_fixture() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/contracts/fixtures/wire.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn accepted_v2(ids: &[String]) -> String {
+    let results: Vec<Value> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            json!({
+                "index": i,
+                "messageId": id,
+                "status": "accepted",
+                "code": null
+            })
+        })
+        .collect();
+    json!({
+        "request_id": "req-chunk",
+        "received": ids.len(),
+        "accepted": ids.len(),
+        "duplicates": 0,
+        "rejected": 0,
+        "receipt_version": 2,
+        "results": results,
+        "errors": []
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn single_call_options_preserve_id_timestamp_context_and_retry_envelope() {
+    let (srv, base) = server_with(vec![
+        http_response(500, "", &problem_json("internal_error", 500, "boom")),
+        http_response(200, "", &ack_json()),
+    ]);
+    let c = client_for(&base);
+    let opts = CallOptions::new()
+        .with_message_id("order-evt-1")
+        .with_timestamp("2026-12-28T10:00:00Z")
+        .with_context(json!({ "tenant": "acme" }))
+        .with_integrations(json!({ "warehouse": true }));
+    c.track_with("u_1", "order_completed", json!({ "order_id": "o_1" }), opts)
+        .await
+        .unwrap();
+    let reqs = requests(&srv);
+    assert_eq!(reqs.len(), 2);
+    for req in &reqs {
+        assert_eq!(req.body["messageId"], "order-evt-1");
+        assert_eq!(req.body["timestamp"], "2026-12-28T10:00:00Z");
+        assert_eq!(req.body["context"]["tenant"], "acme");
+        assert_eq!(
+            req.body["context"]["library"]["name"],
+            "openengage-server-rust"
+        );
+        assert_eq!(req.body["integrations"]["warehouse"], true);
+    }
+    assert_eq!(reqs[0].body, reqs[1].body, "retry body is byte-stable");
+}
+
+#[tokio::test]
+async fn send_item_anonymous_with_options_and_batch_header_absent_on_single() {
+    let (srv, base) = server_with(vec![http_response(200, "", &ack_json())]);
+    let c = client_for(&base);
+    let item = BatchItem::track("u_1", "ev", json!({})).with_anonymous_id("anon_1");
+    c.send_item(
+        item,
+        CallOptions::new()
+            .with_message_id("anon-evt-1")
+            .with_timestamp("2026-12-28T10:00:00Z"),
+    )
+    .await
+    .unwrap();
+    let reqs = requests(&srv);
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].path, "/v1/track");
+    assert_eq!(reqs[0].body["anonymousId"], "anon_1");
+    assert_eq!(reqs[0].body["messageId"], "anon-evt-1");
+    assert_eq!(reqs[0].body["timestamp"], "2026-12-28T10:00:00Z");
+    assert!(reqs[0].header("x-openengage-receipt-version").is_none());
+}
+
+#[tokio::test]
+async fn single_empty_and_missing_2xx_are_never_positive_acks() {
+    let (srv, base) = server_with(vec![
+        http_response(200, "", ""),
+        http_response(200, "", "{}"),
+        http_response(200, "", r#"{"accepted":"yes"}"#),
+        http_response(200, "", r#"[1,2]"#),
+        http_response(200, "", "not json"),
+    ]);
+    let c = client_for(&base);
+    for _ in 0..5 {
+        let err = c.track("u_1", "ev", json!({})).await.unwrap_err();
+        assert!(
+            matches!(err, Error::Problem(ref p) if p.code == "invalid_response"),
+            "expected invalid_response, got {err:?}"
+        );
+    }
+    assert_eq!(requests(&srv).len(), 5, "malformed 2xx is not retried");
+}
+
+#[tokio::test]
+async fn single_202_quarantine_carries_typed_errors_and_409_duplicate_is_typed() {
+    let quarantine = json!({
+        "accepted": false,
+        "duplicate": false,
+        "quarantined": true,
+        "event_id": "evt-9",
+        "message_id": "m-quar",
+        "user_id": "u_1",
+        "received_at": "2026-12-28T10:00:00Z",
+        "errors": [
+            { "field": "properties.price", "code": "schema_violation", "message": "expected number" }
+        ]
+    })
+    .to_string();
+    let (srv, base) = server_with(vec![http_response(202, "", &quarantine)]);
+    let c = client_for(&base);
+    let ack = c
+        .track_with(
+            "u_1",
+            "order_completed",
+            json!({ "price": "bad" }),
+            CallOptions::new().with_message_id("m-quar"),
+        )
+        .await
+        .unwrap();
+    assert!(!ack.accepted);
+    assert!(ack.quarantined);
+    assert_eq!(ack.message_id.as_deref(), Some("m-quar"));
+    assert_eq!(ack.errors.len(), 1);
+    assert_eq!(ack.errors[0].field, "properties.price");
+    assert_eq!(ack.errors[0].code, "schema_violation");
+    assert_eq!(ack.errors[0].message, "expected number");
+    assert_eq!(requests(&srv).len(), 1);
+
+    let dup = json!({
+        "type": "https://docs.openengage.dev/problems/duplicate_event",
+        "title": "Duplicate",
+        "status": 409,
+        "detail": "already accepted",
+        "instance": "urn:openengage:request:req-dup",
+        "code": "duplicate_event",
+        "request_id": "req-dup",
+        "errors": [
+            { "field": "messageId", "code": "duplicate_event", "message": "event already accepted" }
+        ]
+    })
+    .to_string();
+    let (srv, base) = server_with(vec![http_response(409, "", &dup)]);
+    let c = client_for(&base);
+    let err = c
+        .track_with(
+            "u_1",
+            "ev",
+            json!({}),
+            CallOptions::new().with_message_id("m-dup"),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        Error::Problem(p) => {
+            assert_eq!(p.code, "duplicate_event");
+            assert_eq!(p.status, 409);
+            assert_eq!(p.errors.len(), 1);
+            assert_eq!(p.errors[0].field, "messageId");
+            assert_eq!(p.errors[0].code, "duplicate_event");
+        }
+        other => panic!("expected typed duplicate_event Problem, got {other:?}"),
+    }
+    assert_eq!(requests(&srv).len(), 1, "single duplicate never retries");
+}
+
+#[tokio::test]
+async fn batch_negotiates_v2_and_applies_shared_partial_fixture() {
+    let wire = wire_fixture();
+    let v2 = &wire["receipts_v2"];
+    let ids: Vec<String> = v2["message_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let partial = v2["partial"].to_string();
+    let (srv, base) = server_with(vec![http_response(202, "", &partial)]);
+    let c = client_for(&base);
+    let items: Vec<BatchItem> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| BatchItem::track("u_1", "ev", json!({ "i": i })).with_message_id(id))
+        .collect();
+    let outcome = c.batch_with_outcomes(items).await;
+    assert!(outcome.problem.is_none());
+    assert!(outcome.is_complete());
+    assert!(outcome.ambiguous.is_empty());
+    assert!(outcome.unattempted.is_empty());
+    assert_eq!(outcome.result.received, 4);
+    assert_eq!(outcome.result.accepted, 2);
+    assert_eq!(outcome.result.duplicates, 1);
+    assert_eq!(outcome.result.rejected, 1);
+    assert_eq!(outcome.result.errors.len(), 3);
+    assert_eq!(outcome.result.errors[0].field, "");
+    assert_eq!(outcome.result.errors[2].field, "properties.price");
+    assert_eq!(outcome.confirmed.len(), 4);
+    assert_eq!(outcome.confirmed[0].status, ReceiptItemStatus::Accepted);
+    assert_eq!(outcome.confirmed[0].code, None);
+    assert_eq!(outcome.confirmed[1].status, ReceiptItemStatus::Accepted);
+    assert_eq!(
+        outcome.confirmed[1].code.as_deref(),
+        Some("identity_quarantined"),
+        "identity_quarantined is accepted with warning"
+    );
+    assert_eq!(outcome.confirmed[2].status, ReceiptItemStatus::Duplicate);
+    assert_eq!(
+        outcome.confirmed[2].code.as_deref(),
+        Some("duplicate_event")
+    );
+    assert_eq!(outcome.confirmed[3].status, ReceiptItemStatus::Rejected);
+    assert_eq!(
+        outcome.confirmed[3].code.as_deref(),
+        Some("schema_violation")
+    );
+    let reqs = requests(&srv);
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].header("x-openengage-receipt-version").as_deref(),
+        Some("2"),
+        "batch negotiates receipt v2"
+    );
+}
+
+#[tokio::test]
+async fn v2_invalid_fixtures_leave_every_row_ambiguous_and_never_retry() {
+    let wire = wire_fixture();
+    let v2 = &wire["receipts_v2"];
+    let ids = [
+        "m-100".to_string(),
+        "m-101".to_string(),
+        "m-100".to_string(),
+    ];
+    for key in ["invalid_index", "invalid_id"] {
+        let body = v2[key].to_string();
+        let (srv, base) = server_with(vec![http_response(202, "", &body)]);
+        let c = client_no_retries(&base);
+        let items: Vec<BatchItem> = ids
+            .iter()
+            .map(|id| BatchItem::track("u_1", "ev", json!({})).with_message_id(id))
+            .collect();
+        let outcome = c.batch_with_outcomes(items).await;
+        assert!(outcome.confirmed.is_empty(), "{key} closes no rows");
+        assert_eq!(outcome.ambiguous.len(), 3, "{key} keeps all rows ambiguous");
+        assert_eq!(
+            outcome
+                .ambiguous
+                .iter()
+                .map(|a| a.message_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m-100", "m-101", "m-100"],
+            "{key} preserves original IDs and indexes"
+        );
+        assert_eq!(
+            outcome
+                .ambiguous
+                .iter()
+                .map(|a| a.index)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            outcome.problem.as_ref().map(|p| p.code.as_str()),
+            Some("invalid_response")
+        );
+        assert!(outcome.unattempted.is_empty());
+        assert_eq!(requests(&srv).len(), 1, "{key} is not retried");
+    }
+}
+
+#[tokio::test]
+async fn v2_contradictory_codes_errors_and_partial_v2_fields_are_invalid() {
+    let item = vec![BatchItem::track("u_1", "ev", json!({})).with_message_id("m-1")];
+    let valid_result =
+        json!([{ "index": 0, "messageId": "m-1", "status": "accepted", "code": null }]);
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "missing code key on accepted",
+            json!({"received":1,"accepted":1,"duplicates":0,"rejected":0,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"accepted"}],"errors":[]}),
+        ),
+        (
+            "duplicate with wrong code",
+            json!({"received":1,"accepted":0,"duplicates":1,"rejected":0,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"duplicate","code":"id_conflict"}],"errors":[{"index":0,"messageId":"m-1","code":"id_conflict"}]}),
+        ),
+        (
+            "rejected with null code",
+            json!({"received":1,"accepted":0,"duplicates":0,"rejected":1,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"rejected","code":null}],"errors":[{"index":0,"messageId":"m-1","code":"schema_violation"}]}),
+        ),
+        (
+            "rejected with quarantined warning code",
+            json!({"received":1,"accepted":0,"duplicates":0,"rejected":1,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"rejected","code":"identity_quarantined"}],"errors":[{"index":0,"messageId":"m-1","code":"identity_quarantined"}]}),
+        ),
+        (
+            "accepted with plain error code",
+            json!({"received":1,"accepted":1,"duplicates":0,"rejected":0,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"accepted","code":"schema_violation"}],"errors":[{"index":0,"messageId":"m-1","code":"schema_violation"}]}),
+        ),
+        (
+            "missing error for duplicate",
+            json!({"received":1,"accepted":0,"duplicates":1,"rejected":0,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"duplicate","code":"duplicate_event"}],"errors":[]}),
+        ),
+        (
+            "missing error for rejected",
+            json!({"received":1,"accepted":0,"duplicates":0,"rejected":1,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"rejected","code":"id_conflict"}],"errors":[]}),
+        ),
+        (
+            "missing warning error for quarantine",
+            json!({"received":1,"accepted":1,"duplicates":0,"rejected":0,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"accepted","code":"identity_quarantined"}],"errors":[]}),
+        ),
+        (
+            "contradictory error code",
+            json!({"received":1,"accepted":0,"duplicates":0,"rejected":1,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"rejected","code":"id_conflict"}],"errors":[{"index":0,"messageId":"m-1","code":"schema_violation"}]}),
+        ),
+        (
+            "error messageId mismatch",
+            json!({"received":1,"accepted":0,"duplicates":0,"rejected":1,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"rejected","code":"id_conflict"}],"errors":[{"index":0,"messageId":"m-other","code":"id_conflict"}]}),
+        ),
+        (
+            "error index out of range",
+            json!({"received":1,"accepted":0,"duplicates":0,"rejected":1,"receipt_version":2,"results":[{"index":0,"messageId":"m-1","status":"rejected","code":"id_conflict"}],"errors":[{"index":1,"messageId":"m-1","code":"id_conflict"}]}),
+        ),
+        (
+            "receipt_version without results",
+            json!({"received":1,"accepted":1,"duplicates":0,"rejected":0,"receipt_version":2,"errors":[]}),
+        ),
+        (
+            "results without receipt_version",
+            json!({"received":1,"accepted":1,"duplicates":0,"rejected":0,"results":valid_result,"errors":[]}),
+        ),
+    ];
+    for (name, body) in cases {
+        let (srv, base) = server_with(vec![http_response(202, "", &body.to_string())]);
+        let c = client_no_retries(&base);
+        let outcome = c.batch_with_outcomes(item.clone()).await;
+        assert!(outcome.confirmed.is_empty(), "{name}: no row may close");
+        assert_eq!(outcome.ambiguous.len(), 1, "{name}: row stays ambiguous");
+        assert_eq!(outcome.ambiguous[0].message_id, "m-1");
+        assert_eq!(
+            outcome.problem.as_ref().map(|p| p.code.as_str()),
+            Some("invalid_response"),
+            "{name}"
+        );
+        assert_eq!(requests(&srv).len(), 1, "{name}: no internal retry");
+    }
+}
+
+#[tokio::test]
+async fn v2_id_conflict_is_terminal_rejected_not_duplicate_or_success() {
+    let body = json!({
+        "request_id": "req-conflict",
+        "received": 1,
+        "accepted": 0,
+        "duplicates": 0,
+        "rejected": 1,
+        "receipt_version": 2,
+        "results": [
+            { "index": 0, "messageId": "m-conflict", "status": "rejected", "code": "id_conflict" }
+        ],
+        "errors": [
+            {
+                "index": 0,
+                "messageId": "m-conflict",
+                "field": "messageId",
+                "code": "id_conflict",
+                "message": "messageId already accepted with different content"
+            }
+        ]
+    })
+    .to_string();
+    let (srv, base) = server_with(vec![http_response(202, "", &body)]);
+    let c = client_no_retries(&base);
+    let outcome = c
+        .batch_with_outcomes(vec![
+            BatchItem::track("u_1", "ev", json!({})).with_message_id("m-conflict")
+        ])
+        .await;
+    assert!(outcome.problem.is_none());
+    assert_eq!(outcome.confirmed.len(), 1);
+    let only = &outcome.confirmed[0];
+    assert_eq!(only.status, ReceiptItemStatus::Rejected);
+    assert_eq!(only.code.as_deref(), Some("id_conflict"));
+    assert_ne!(only.status, ReceiptItemStatus::Duplicate);
+    assert_ne!(only.status, ReceiptItemStatus::Accepted);
+    assert!(outcome.ambiguous.is_empty());
+    assert_eq!(outcome.result.accepted, 0);
+    assert_eq!(outcome.result.duplicates, 0);
+    assert_eq!(outcome.result.rejected, 1);
+    assert_eq!(outcome.result.errors.len(), 1);
+    assert_eq!(outcome.result.errors[0].code, "id_conflict");
+    assert_eq!(
+        requests(&srv).len(),
+        1,
+        "id_conflict is terminal and never auto-retried"
+    );
+}
+
+#[tokio::test]
+async fn multi_field_schema_rejections_settle_once_for_v1_and_v2() {
+    let errors = json!([
+        { "index": 0, "messageId": "m-schema", "field": "properties.order_id", "code": "schema_violation", "message": "expected string" },
+        { "index": 0, "messageId": "m-schema", "field": "properties.total", "code": "schema_violation", "message": "expected number" }
+    ]);
+    let bodies = [
+        json!({
+            "request_id": "req-v1-schema",
+            "received": 1,
+            "accepted": 0,
+            "duplicates": 0,
+            "rejected": 1,
+            "errors": errors
+        }),
+        json!({
+            "request_id": "req-v2-schema",
+            "received": 1,
+            "accepted": 0,
+            "duplicates": 0,
+            "rejected": 1,
+            "receipt_version": 2,
+            "results": [
+                { "index": 0, "messageId": "m-schema", "status": "rejected", "code": "schema_violation" }
+            ],
+            "errors": errors
+        }),
+    ];
+    for body in bodies {
+        let (srv, base) = server_with(vec![http_response(202, "", &body.to_string())]);
+        let c = client_no_retries(&base);
+        let outcome = c
+            .batch_with_outcomes(vec![
+                BatchItem::track("u_1", "order_completed", json!({})).with_message_id("m-schema")
+            ])
+            .await;
+        assert!(outcome.problem.is_none());
+        assert!(outcome.is_complete());
+        assert_eq!(outcome.confirmed.len(), 1);
+        assert_eq!(outcome.confirmed[0].status, ReceiptItemStatus::Rejected);
+        assert_eq!(
+            outcome.confirmed[0].code.as_deref(),
+            Some("schema_violation")
+        );
+        assert_eq!(outcome.result.rejected, 1);
+        assert_eq!(outcome.result.errors.len(), 2, "field errors preserved");
+        assert_eq!(outcome.result.errors[0].field, "properties.order_id");
+        assert_eq!(outcome.result.errors[1].field, "properties.total");
+        assert_eq!(requests(&srv).len(), 1, "settled once, no retry");
+    }
+}
+
+#[tokio::test]
+async fn v1_fallback_valid_only_when_both_v2_fields_absent_and_indexes_valid() {
+    let wire = wire_fixture();
+    let partial = wire["receipts"]["partial"].to_string();
+    let ids = ["p0", "p1", "p2"];
+    let items: Vec<BatchItem> = ids
+        .iter()
+        .map(|id| BatchItem::track("u_1", "ev", json!({})).with_message_id(id))
+        .collect();
+    let (srv, base) = server_with(vec![http_response(202, "", &partial)]);
+    let c = client_no_retries(&base);
+    let outcome = c.batch_with_outcomes(items).await;
+    assert!(outcome.problem.is_none());
+    assert!(outcome.is_complete());
+    assert_eq!(outcome.result.accepted, 1);
+    assert_eq!(outcome.result.duplicates, 1);
+    assert_eq!(outcome.result.rejected, 1);
+    assert_eq!(outcome.result.errors.len(), 1);
+    assert_eq!(outcome.confirmed.len(), 3);
+    assert_eq!(outcome.confirmed[2].status, ReceiptItemStatus::Rejected);
+    assert_eq!(
+        outcome.confirmed[2].code.as_deref(),
+        Some("schema_violation")
+    );
+    assert_eq!(requests(&srv).len(), 1);
+
+    let bad_v1 = json!({
+        "request_id": "req-v1-bad",
+        "received": 3,
+        "accepted": 2,
+        "duplicates": 0,
+        "rejected": 1,
+        "errors": [
+            { "index": 3, "messageId": "p3", "code": "schema_violation", "message": "out of range" }
+        ]
+    })
+    .to_string();
+    let (srv, base) = server_with(vec![http_response(202, "", &bad_v1)]);
+    let c = client_no_retries(&base);
+    let outcome = c
+        .batch_with_outcomes(vec![
+            BatchItem::track("u_1", "ev", json!({})).with_message_id("p0")
+        ])
+        .await;
+    assert!(outcome.confirmed.is_empty());
+    assert_eq!(outcome.ambiguous.len(), 1);
+    assert_eq!(
+        outcome.problem.as_ref().map(|p| p.code.as_str()),
+        Some("invalid_response")
+    );
+    assert_eq!(requests(&srv).len(), 1);
+}
+
+#[tokio::test]
+async fn batch_partial_second_chunk_ack_loss_preserves_ids_and_skips_rest() {
+    let items: Vec<BatchItem> = (0..501)
+        .map(|i| BatchItem::track("u_1", "ev", json!({ "i": i })).with_message_id(&format!("m{i}")))
+        .collect();
+    let chunk1_ids: Vec<String> = (0..250).map(|i| format!("m{i}")).collect();
+    let chunk1 = accepted_v2(&chunk1_ids);
+    // Second chunk's 202 body is a malformed receipt (ACK lost/corrupted).
+    let (srv, base) = server_with(vec![
+        http_response(202, "", &chunk1),
+        http_response(202, "", "{}"),
+    ]);
+    let c = client_no_retries(&base);
+    let outcome = c.batch_with_outcomes(items.clone()).await;
+    assert_eq!(outcome.confirmed.len(), 250);
+    assert_eq!(
+        outcome
+            .confirmed
+            .iter()
+            .map(|c| c.index)
+            .collect::<Vec<_>>(),
+        (0..250).collect::<Vec<_>>()
+    );
+    assert_eq!(outcome.ambiguous.len(), 250);
+    assert_eq!(
+        outcome
+            .ambiguous
+            .iter()
+            .map(|a| a.index)
+            .collect::<Vec<_>>(),
+        (250..500).collect::<Vec<_>>()
+    );
+    assert_eq!(outcome.ambiguous[0].message_id, "m250");
+    assert_eq!(outcome.ambiguous[0].chunk, 1);
+    assert_eq!(outcome.unattempted.len(), 1);
+    assert_eq!(outcome.unattempted[0].index, 500);
+    assert_eq!(outcome.unattempted[0].message_id, "m500");
+    assert_eq!(outcome.unattempted[0].chunk, 2);
+    assert!(outcome.problem.is_some());
+    assert_eq!(outcome.result.accepted, 250);
+    assert_eq!(outcome.result.received, 250);
+    let reqs = requests(&srv);
+    assert_eq!(reqs.len(), 2, "third chunk never sent");
+    assert_eq!(reqs[0].body["batch"].as_array().unwrap().len(), 250);
+    assert_eq!(reqs[1].body["batch"].as_array().unwrap().len(), 250);
+    assert_eq!(
+        reqs[1].body["batch"][0]["messageId"].as_str(),
+        Some("m250"),
+        "original ID preserved on ambiguous chunk"
+    );
+    assert!(
+        reqs[1].body["batch"][0]["timestamp"].is_string(),
+        "chunk envelope keeps a stable timestamp"
+    );
+
+    // batch() surfaces the same partial outcome as a typed error.
+    let (srv2, base2) = server_with(vec![
+        http_response(202, "", &chunk1),
+        http_response(500, "", &problem_json("internal_error", 500, "boom")),
+    ]);
+    let c2 = client_no_retries(&base2);
+    match c2.batch(items).await {
+        Err(Error::BatchPartial(outcome)) => {
+            assert_eq!(outcome.confirmed.len(), 250);
+            assert_eq!(outcome.ambiguous.len(), 250);
+            assert_eq!(outcome.unattempted.len(), 1);
+            assert_eq!(
+                outcome.problem.as_ref().map(|p| p.code.as_str()),
+                Some("internal_error")
+            );
+        }
+        other => panic!("expected BatchPartial, got {other:?}"),
+    }
+    assert_eq!(requests(&srv2).len(), 2);
+}
+
+#[tokio::test]
+async fn batch_whole_409_is_ambiguous_for_single_multi_and_empty_bodies() {
+    let duplicate = problem_json("duplicate_event", 409, "duplicate");
+    let cases = [
+        (
+            "multi duplicate_event",
+            vec!["m409a", "m409b"],
+            duplicate.as_str(),
+        ),
+        ("single duplicate_event", vec!["m409s"], duplicate.as_str()),
+        ("empty 409", vec!["m409a", "m409b"], ""),
+        ("malformed 409", vec!["m409s"], "not json"),
+    ];
+    for (name, ids, body) in cases {
+        let (srv, base) = server_with(vec![http_response(409, "", body)]);
+        let c = client_no_retries(&base);
+        let items: Vec<BatchItem> = ids
+            .iter()
+            .map(|id| BatchItem::track("u_1", "ev", json!({})).with_message_id(id))
+            .collect();
+        let outcome = c.batch_with_outcomes(items).await;
+        assert!(
+            outcome.confirmed.is_empty(),
+            "{name}: batch 409 confirms nothing"
+        );
+        assert_eq!(outcome.ambiguous.len(), ids.len(), "{name}");
+        assert_eq!(
+            outcome
+                .ambiguous
+                .iter()
+                .map(|a| a.message_id.as_str())
+                .collect::<Vec<_>>(),
+            ids,
+            "{name}: original IDs retained"
+        );
+        assert_eq!(
+            outcome
+                .ambiguous
+                .iter()
+                .map(|a| a.index)
+                .collect::<Vec<_>>(),
+            (0..ids.len()).collect::<Vec<_>>(),
+            "{name}: original indexes retained"
+        );
+        assert_eq!(
+            outcome.problem.as_ref().map(|p| p.status),
+            Some(409),
+            "{name}"
+        );
+        assert_eq!(outcome.result.accepted, 0, "{name}");
+        assert_eq!(outcome.result.duplicates, 0, "{name}");
+        assert_eq!(requests(&srv).len(), 1, "{name}: not retried");
+    }
+
+    // The legacy batch() entry point uses the same rule: a whole-batch 409 is
+    // a typed Problem, never an accepted/duplicate receipt.
+    let (srv, base) = server_with(vec![http_response(409, "", "")]);
+    let c = client_no_retries(&base);
+    let result = c
+        .batch(vec![
+            BatchItem::track("u_1", "ev", json!({})).with_message_id("m409s")
+        ])
+        .await;
+    match result {
+        Err(Error::Problem(p)) => assert_eq!(p.status, 409),
+        other => panic!("expected whole-batch Problem, got {other:?}"),
+    }
+    assert_eq!(requests(&srv).len(), 1);
+}
+
+#[tokio::test]
+async fn batch_non_202_receipt_like_json_never_confirms_and_recovers_on_202() {
+    let ids = vec!["m200a".to_string(), "m200b".to_string()];
+    let items: Vec<BatchItem> = ids
+        .iter()
+        .map(|id| BatchItem::track("u_1", "ev", json!({})).with_message_id(id))
+        .collect();
+    let valid_v2 = accepted_v2(&ids);
+    let valid_v1 =
+        json!({"request_id":"r","received":2,"accepted":2,"duplicates":0,"rejected":0,"errors":[]})
+            .to_string();
+    let cases = [
+        ("200 valid v2 receipt", 200, valid_v2.as_str()),
+        ("200 valid v1 receipt", 200, valid_v1.as_str()),
+        ("201 valid v2 receipt", 201, valid_v2.as_str()),
+        ("203 receipt-looking JSON", 203, valid_v2.as_str()),
+    ];
+    for (name, status, body) in cases {
+        let (srv, base) = server_with(vec![http_response(status, "", body)]);
+        let c = client_no_retries(&base);
+        let outcome = c.batch_with_outcomes(items.clone()).await;
+        assert!(
+            outcome.confirmed.is_empty(),
+            "{name}: non-202 confirms nothing"
+        );
+        assert_eq!(outcome.ambiguous.len(), 2, "{name}");
+        assert_eq!(
+            outcome
+                .ambiguous
+                .iter()
+                .map(|a| a.message_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m200a", "m200b"],
+            "{name}: same IDs retained"
+        );
+        assert_eq!(outcome.result.accepted, 0, "{name}");
+        assert_eq!(outcome.result.duplicates, 0, "{name}");
+        assert_eq!(outcome.result.received, 0, "{name}");
+        let problem = outcome.problem.as_ref().expect("safe diagnostic");
+        assert_eq!(problem.status, status, "{name}");
+        assert_eq!(problem.code, "invalid_response", "{name}");
+        assert_eq!(requests(&srv).len(), 1, "{name}: not retried");
+    }
+
+    // Recovery: the same rows and IDs are retried and settle only on a valid
+    // HTTP 202 receipt.
+    let (srv, base) = server_with(vec![
+        http_response(409, "", ""),
+        http_response(200, "", &valid_v2),
+        http_response(202, "", &valid_v2),
+    ]);
+    let c = client_no_retries(&base);
+    let first = c.batch_with_outcomes(items.clone()).await;
+    assert_eq!(first.ambiguous.len(), 2);
+    let second = c.batch_with_outcomes(items.clone()).await;
+    assert_eq!(second.ambiguous.len(), 2, "200 still leaves rows ambiguous");
+    let third = c.batch_with_outcomes(items).await;
+    assert!(third.problem.is_none());
+    assert!(third.ambiguous.is_empty());
+    assert!(third.unattempted.is_empty());
+    assert_eq!(third.confirmed.len(), 2);
+    assert_eq!(third.result.accepted, 2);
+    assert_eq!(third.result.received, 2);
+    let reqs = requests(&srv);
+    assert_eq!(reqs.len(), 3);
+    for req in &reqs {
+        let sent: Vec<&str> = req.body["batch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["messageId"].as_str().unwrap())
+            .collect();
+        assert_eq!(sent, vec!["m200a", "m200b"], "same IDs on every retry");
+    }
+}
+
+#[test]
+fn retry_budget_separates_ambiguous_deadline_from_unattempted_ttl() {
+    use chrono::{TimeZone, Utc};
+    let budget = RetryBudget::default();
+    assert_eq!(budget.dedupe_window, open_engage_sdk::DEFAULT_DEDUPE_WINDOW);
+    assert_eq!(budget.safety_margin, open_engage_sdk::DEFAULT_SAFETY_MARGIN);
+    assert_eq!(
+        budget.unattempted_ttl,
+        open_engage_sdk::DEFAULT_UNATTEMPTED_TTL
+    );
+    let first = Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap();
+    let enqueued = Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap();
+    assert_eq!(
+        budget.ambiguous_deadline(first),
+        Utc.with_ymd_and_hms(2026, 12, 29, 9, 55, 0).unwrap(),
+        "24h minus 5m safety margin"
+    );
+    assert_eq!(
+        budget.unattempted_deadline(enqueued),
+        Utc.with_ymd_and_hms(2026, 12, 31, 10, 0, 0).unwrap(),
+        "30d local unattempted TTL"
+    );
+    assert!(budget.can_retry_ambiguous(first, first + chrono::Duration::hours(23)));
+    assert!(!budget.can_retry_ambiguous(first, budget.ambiguous_deadline(first)));
+    assert_eq!(
+        budget.decision(Some(first), enqueued, first + chrono::Duration::hours(1)),
+        RetryDecision::Retry
+    );
+    assert_eq!(
+        budget.decision(Some(first), enqueued, budget.ambiguous_deadline(first)),
+        RetryDecision::ExpiredAmbiguous
+    );
+    assert_eq!(
+        budget.decision(None, enqueued, enqueued + chrono::Duration::days(29)),
+        RetryDecision::Retry,
+        "unattempted rows use the longer 30d TTL, not the ambiguous budget"
+    );
+    assert_eq!(
+        budget.decision(None, enqueued, budget.unattempted_deadline(enqueued)),
+        RetryDecision::ExpiredUnattempted
+    );
 }

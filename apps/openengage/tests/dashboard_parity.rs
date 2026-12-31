@@ -100,6 +100,48 @@ async fn insert_send(
     Ok(message_id)
 }
 
+async fn insert_journey_run(
+    db: &TestDb,
+    journey_id: Uuid,
+    user_id: &str,
+    started_at: chrono::DateTime<Utc>,
+) -> TestResult<Uuid> {
+    let run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO journeys.journey_runs \
+           (journey_id, journey_version, user_id, status, started_at, ended_at) \
+         VALUES ($1, 1, $2, 'completed', $3, $3 + interval '1 hour') RETURNING run_id",
+    )
+    .bind(journey_id)
+    .bind(user_id)
+    .bind(started_at)
+    .fetch_one(&db.pool)
+    .await?;
+    Ok(run_id)
+}
+
+async fn insert_journey_goal(
+    db: &TestDb,
+    run_id: Uuid,
+    journey_id: Uuid,
+    user_id: &str,
+    goal_key: &str,
+    recorded_at: chrono::DateTime<Utc>,
+) -> TestResult {
+    sqlx::query(
+        "INSERT INTO journeys.journey_goals \
+           (run_id, journey_id, user_id, goal_key, occurred_at, recorded_at) \
+         VALUES ($1, $2, $3, $4, $5, $5)",
+    )
+    .bind(run_id)
+    .bind(journey_id)
+    .bind(user_id)
+    .bind(goal_key)
+    .bind(recorded_at)
+    .execute(&db.pool)
+    .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn delivery_logs_bounded_filters_cursor_ties_and_sources() -> TestResult {
     let db = TestDb::fresh().await?;
@@ -748,6 +790,454 @@ async fn overview_metrics_use_utc_half_open_windows_and_handle_unavailable_reads
     assert!(unavailable.journeys_unavailable);
     assert_eq!(unavailable.entered_current, None);
     assert_eq!(unavailable.conversions_current, None);
+    db.teardown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn overview_metrics_bucket_boundaries_late_receipts_and_nulls_are_preserved() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let now = Utc.with_ymd_and_hms(2026, 12, 29, 12, 7, 33).unwrap();
+    let start = now - ChronoDuration::hours(1);
+    let previous_start = start - ChronoDuration::hours(1);
+    let end = now;
+    let secs = ChronoDuration::seconds;
+
+    for (id, created) in [
+        ("usr_00000000000000000000000000000001", start),
+        ("usr_00000000000000000000000000000002", start + secs(300)),
+        ("usr_00000000000000000000000000000003", start + secs(299)),
+        ("usr_00000000000000000000000000000004", end),
+        ("usr_00000000000000000000000000000005", previous_start),
+        (
+            "usr_00000000000000000000000000000006",
+            previous_start - secs(1),
+        ),
+    ] {
+        sqlx::query("INSERT INTO identity.profiles(user_id, created_at) VALUES ($1, $2)")
+            .bind(id)
+            .bind(created)
+            .execute(&db.pool)
+            .await?;
+    }
+
+    // Current cohort, delivered/opened in-range; engagement uses LEAST(open, click).
+    let _main = insert_send(
+        &db,
+        "delivered",
+        "email",
+        start,
+        Some(start + secs(600)),
+        None,
+        Some(start + secs(300)),
+        Some(start + secs(900)),
+    )
+    .await?;
+    // Previous cohort with a late delivery in the current window.
+    let _late_previous = insert_send(
+        &db,
+        "delivered",
+        "email",
+        previous_start + secs(600),
+        Some(start + secs(150)),
+        None,
+        None,
+        None,
+    )
+    .await?;
+    // Every receipt is exactly at the excluded end boundary.
+    let _edge = insert_send(
+        &db,
+        "delivered",
+        "email",
+        start + secs(2),
+        Some(end),
+        Some(end - secs(1)),
+        Some(end),
+        Some(end),
+    )
+    .await?;
+    // Opened before the window, clicked inside: click counts, LEAST(open,click) does not.
+    let _open_previous = insert_send(
+        &db,
+        "delivered",
+        "email",
+        start + secs(3),
+        None,
+        None,
+        Some(start - secs(1)),
+        Some(start + secs(450)),
+    )
+    .await?;
+    // Previous-window send created at the exact lower boundary of the previous window.
+    let _previous_start =
+        insert_send(&db, "queued", "sms", previous_start, None, None, None, None).await?;
+    // Create boundary at exactly end is excluded everywhere.
+    let _at_end = insert_send(
+        &db,
+        "delivered",
+        "email",
+        end,
+        Some(end),
+        None,
+        Some(end),
+        Some(end),
+    )
+    .await?;
+
+    let dest = insert_destination(&db, "hooks").await?;
+    let webhook_delivered = insert_outbound(&db, dest, "delivered", Some(200), start).await?;
+    sqlx::query(
+        "UPDATE delivery.outbound_webhook_events SET delivered_at=$1 WHERE webhook_event_id=$2",
+    )
+    .bind(start + secs(30))
+    .bind(webhook_delivered)
+    .execute(&db.pool)
+    .await?;
+    let _webhook_failed = insert_outbound(&db, dest, "failed", Some(500), start + secs(5)).await?;
+    let _webhook_at_end = insert_outbound(&db, dest, "delivered", Some(200), end).await?;
+
+    let metrics = dashboard::overview_metrics(&db.pool, OverviewRange::Hour, now).await?;
+    assert_eq!(metrics.start, start);
+    assert_eq!(metrics.previous_start, previous_start);
+    assert_eq!(metrics.total_profiles, 6);
+    assert_eq!(metrics.new_profiles, 3);
+    assert_eq!(metrics.previous_new_profiles, 1);
+    assert_eq!(metrics.profile_series.len(), 12);
+    assert_eq!(&metrics.profile_series[..2], &[2, 1]);
+    assert!(metrics.profile_series[2..].iter().all(|&n| n == 0));
+    assert_eq!(metrics.profile_series.iter().sum::<i64>(), 3);
+
+    assert_eq!(metrics.messages_sent, 3);
+    assert_eq!(metrics.previous_messages_sent, 2);
+    assert_eq!(metrics.series.len(), 12);
+    assert_eq!(metrics.series[0].start, start);
+    assert_eq!(
+        metrics.series.iter().map(|b| b.start).collect::<Vec<_>>(),
+        (0..12).map(|i| start + secs(i * 300)).collect::<Vec<_>>()
+    );
+    assert_eq!(metrics.series[0].delivered, 1, "late previous receipt");
+    assert_eq!(metrics.series[2].delivered, 1);
+    assert_eq!(metrics.series.iter().map(|b| b.delivered).sum::<i64>(), 2);
+    assert_eq!(metrics.series[1].engaged, Some(1));
+    assert_eq!(
+        metrics
+            .series
+            .iter()
+            .map(|b| b.engaged.unwrap())
+            .sum::<i64>(),
+        1
+    );
+
+    let channel = |name: &str| metrics.channels.iter().find(|c| c.channel == name).unwrap();
+    let email = channel("email");
+    assert_eq!(
+        (
+            email.sent,
+            email.delivered,
+            email.failed,
+            email.engaged,
+            email.opened,
+            email.clicked
+        ),
+        (3, 1, 1, Some(1), Some(1), Some(2))
+    );
+    let sms = channel("sms");
+    assert_eq!((sms.sent, sms.delivered, sms.failed), (0, 0, 0));
+    assert_eq!(sms.engaged, None);
+    let push = channel("push");
+    assert_eq!(push.sent, 0);
+    assert_eq!(
+        (push.engaged, push.opened, push.clicked),
+        (Some(0), Some(0), Some(0))
+    );
+    let in_app = channel("in_app");
+    assert_eq!((in_app.sent, in_app.delivered, in_app.failed), (2, 1, 1));
+    assert_eq!(in_app.engaged, None);
+
+    let month = dashboard::overview_metrics(&db.pool, OverviewRange::Month, now).await?;
+    assert_eq!(month.series.len(), 30);
+    assert_eq!(month.profile_series.len(), 30);
+    assert_eq!(month.journey_entered_series.len(), 30);
+    assert_eq!(month.conversion_series.len(), 30);
+    assert_eq!(month.series[0].start, month.start);
+    assert_eq!(
+        month.series[29].start,
+        month.start + ChronoDuration::days(29)
+    );
+
+    sqlx::query("UPDATE delivery.send_ledger SET opened_at=NULL, clicked_at=NULL")
+        .execute(&db.pool)
+        .await?;
+    let no_telemetry = dashboard::overview_metrics(&db.pool, OverviewRange::Hour, now).await?;
+    assert!(!no_telemetry.telemetry_available);
+    assert!(
+        no_telemetry
+            .series
+            .iter()
+            .all(|bucket| bucket.engaged.is_none())
+    );
+    assert!(
+        no_telemetry
+            .channels
+            .iter()
+            .all(|channel| channel.engaged.is_none())
+    );
+    db.teardown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn overview_metrics_journey_goals_are_consolidated_with_cutoffs_and_unavailable_fallback()
+-> TestResult {
+    let db = TestDb::fresh().await?;
+    let now = Utc.with_ymd_and_hms(2026, 12, 29, 13, 17, 41).unwrap();
+    let start = now - ChronoDuration::days(7);
+    let end = now;
+    let previous_start = start - ChronoDuration::days(7);
+    let bucket = ChronoDuration::hours(6);
+    let secs = ChronoDuration::seconds;
+
+    let journey_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO journeys.journey_defs(name, status) VALUES ('Flow', 'draft') RETURNING journey_id",
+    )
+    .fetch_one(&db.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO journeys.journey_revisions(journey_id, version, definition) VALUES ($1, 1, '{}'::jsonb)",
+    )
+    .bind(journey_id)
+    .execute(&db.pool)
+    .await?;
+    sqlx::query(
+        "UPDATE journeys.journey_defs SET active_version=1, status='active' WHERE journey_id=$1",
+    )
+    .bind(journey_id)
+    .execute(&db.pool)
+    .await?;
+    sqlx::query("INSERT INTO journeys.journey_defs(name, status) VALUES ('Paused Flow', 'paused')")
+        .execute(&db.pool)
+        .await?;
+
+    // Bucket 0: converted, with two goals that must count once.
+    let current_conv = insert_journey_run(&db, journey_id, "usr_goal_1", start).await?;
+    insert_journey_goal(
+        &db,
+        current_conv,
+        journey_id,
+        "usr_goal_1",
+        "purchase",
+        end - secs(1),
+    )
+    .await?;
+    insert_journey_goal(
+        &db,
+        current_conv,
+        journey_id,
+        "usr_goal_1",
+        "signup",
+        start - ChronoDuration::hours(1),
+    )
+    .await?;
+    // Bucket 1: goal recorded exactly at end is excluded from current conversions.
+    let current_goal_at_end =
+        insert_journey_run(&db, journey_id, "usr_goal_2", start + bucket).await?;
+    insert_journey_goal(
+        &db,
+        current_goal_at_end,
+        journey_id,
+        "usr_goal_2",
+        "purchase",
+        end,
+    )
+    .await?;
+    // Bucket 0: goal recorded before start still counts for a current run (< end).
+    let current_goal_before =
+        insert_journey_run(&db, journey_id, "usr_goal_3", start + bucket - secs(1)).await?;
+    insert_journey_goal(
+        &db,
+        current_goal_before,
+        journey_id,
+        "usr_goal_3",
+        "purchase",
+        start - ChronoDuration::hours(1),
+    )
+    .await?;
+    let _current_no_goal =
+        insert_journey_run(&db, journey_id, "usr_goal_4", start + bucket * 6).await?;
+
+    // Previous window: only goals recorded strictly before start count.
+    let previous_conv = insert_journey_run(&db, journey_id, "usr_goal_5", previous_start).await?;
+    insert_journey_goal(
+        &db,
+        previous_conv,
+        journey_id,
+        "usr_goal_5",
+        "purchase",
+        start - secs(1),
+    )
+    .await?;
+    let previous_goal_at_start =
+        insert_journey_run(&db, journey_id, "usr_goal_6", start - secs(1)).await?;
+    insert_journey_goal(
+        &db,
+        previous_goal_at_start,
+        journey_id,
+        "usr_goal_6",
+        "purchase",
+        start,
+    )
+    .await?;
+    let _previous_no_goal =
+        insert_journey_run(&db, journey_id, "usr_goal_7", previous_start + secs(10)).await?;
+    let _at_end = insert_journey_run(&db, journey_id, "usr_goal_8", end).await?;
+    let _before_previous =
+        insert_journey_run(&db, journey_id, "usr_goal_9", previous_start - secs(1)).await?;
+
+    let metrics = dashboard::overview_metrics(&db.pool, OverviewRange::Week, now).await?;
+    assert_eq!(metrics.active_journeys, Some(1));
+    assert_eq!(metrics.paused_journeys, Some(1));
+    assert!(!metrics.journeys_unavailable);
+    assert_eq!(metrics.entered_current, Some(4));
+    assert_eq!(metrics.entered_previous, Some(3));
+    assert_eq!(metrics.conversions_current, Some(2));
+    assert_eq!(metrics.conversions_previous, Some(1));
+    assert_eq!(metrics.conversion_rate(), Some(0.5));
+    assert_eq!(metrics.previous_conversion_rate(), Some(1.0 / 3.0));
+    assert_eq!(metrics.journey_entered_series.len(), 28);
+    assert_eq!(&metrics.journey_entered_series[..2], &[2, 1]);
+    assert_eq!(metrics.journey_entered_series[6], 1);
+    assert_eq!(metrics.journey_entered_series.iter().sum::<i64>(), 4);
+    assert_eq!(metrics.conversion_series.len(), 28);
+    assert_eq!(metrics.conversion_series[0], 2);
+    assert_eq!(metrics.conversion_series[1], 0);
+    assert_eq!(metrics.conversion_series.iter().sum::<i64>(), 2);
+    assert!(metrics.profile_series.iter().all(|&n| n == 0));
+    assert_eq!(metrics.top_journeys.len(), 1);
+    assert_eq!(metrics.top_journeys[0].name, "Flow");
+    assert_eq!(metrics.top_journeys[0].entered, 4);
+    assert_eq!(metrics.top_journeys[0].converted, 2);
+    assert_eq!(metrics.top_journeys[0].conversion_rate, Some(0.5));
+
+    // Goals unavailable: journey aggregates stay distinct from zero while the
+    // goal-independent entered series remains available.
+    sqlx::query("DROP TABLE journeys.journey_goals CASCADE")
+        .execute(&db.pool)
+        .await?;
+    let unavailable = dashboard::overview_metrics(&db.pool, OverviewRange::Week, now).await?;
+    assert!(unavailable.journeys_unavailable);
+    assert_eq!(unavailable.active_journeys, Some(1));
+    assert_eq!(unavailable.paused_journeys, Some(1));
+    assert_eq!(unavailable.entered_current, None);
+    assert_eq!(unavailable.entered_previous, None);
+    assert_eq!(unavailable.conversions_current, None);
+    assert_eq!(unavailable.conversions_previous, None);
+    assert_eq!(unavailable.conversion_rate(), None);
+    assert!(unavailable.top_journeys.is_empty());
+    assert_eq!(unavailable.journey_entered_series.len(), 28);
+    assert_eq!(unavailable.journey_entered_series.iter().sum::<i64>(), 4);
+    assert!(unavailable.conversion_series.is_empty());
+    db.teardown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn overview_metrics_bucket_lookups_preserve_sub_microsecond_now() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let now = Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap()
+        + ChronoDuration::nanoseconds(123_456_789);
+    let start = now - ChronoDuration::hours(24);
+    assert_eq!(now.timestamp_subsec_nanos(), 123_456_789);
+    assert_eq!(start.timestamp_subsec_nanos(), 123_456_789);
+    let hour = ChronoDuration::hours(1);
+
+    for (id, created) in [
+        ("usr_00000000000000000000000000000001", start),
+        ("usr_00000000000000000000000000000002", start + hour),
+    ] {
+        sqlx::query("INSERT INTO identity.profiles(user_id, created_at) VALUES ($1, $2)")
+            .bind(id)
+            .bind(created)
+            .execute(&db.pool)
+            .await?;
+    }
+
+    for offset in [start, start + hour] {
+        insert_send(
+            &db,
+            "delivered",
+            "email",
+            offset,
+            Some(offset),
+            None,
+            Some(offset),
+            None,
+        )
+        .await?;
+    }
+
+    let journey_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO journeys.journey_defs(name, status) VALUES ('Precision Flow', 'draft') RETURNING journey_id",
+    )
+    .fetch_one(&db.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO journeys.journey_revisions(journey_id, version, definition) VALUES ($1, 1, '{}'::jsonb)",
+    )
+    .bind(journey_id)
+    .execute(&db.pool)
+    .await?;
+    sqlx::query(
+        "UPDATE journeys.journey_defs SET active_version=1, status='active' WHERE journey_id=$1",
+    )
+    .bind(journey_id)
+    .execute(&db.pool)
+    .await?;
+    for (index, offset) in [start, start + hour].into_iter().enumerate() {
+        let user_id = format!("usr_precision_{index}");
+        let run_id = insert_journey_run(&db, journey_id, &user_id, offset).await?;
+        insert_journey_goal(
+            &db,
+            run_id,
+            journey_id,
+            &user_id,
+            "purchase",
+            offset + ChronoDuration::minutes(5),
+        )
+        .await?;
+    }
+
+    let metrics = dashboard::overview_metrics(&db.pool, OverviewRange::Day, now).await?;
+    assert_eq!(metrics.start, start);
+    assert_eq!(metrics.end, now);
+    assert_eq!(metrics.previous_start, start - ChronoDuration::hours(24));
+    assert_eq!(metrics.profile_series.len(), 24);
+    assert_eq!(&metrics.profile_series[..2], &[1, 1]);
+    assert_eq!(metrics.profile_series.iter().sum::<i64>(), 2);
+    assert_eq!(metrics.series.len(), 24);
+    assert_eq!(metrics.series[0].start, start);
+    assert_eq!(metrics.series[1].start, start + hour);
+    assert_eq!(&metrics.series[0].delivered, &1);
+    assert_eq!(&metrics.series[0].engaged, &Some(1));
+    assert_eq!(&metrics.series[1].delivered, &1);
+    assert_eq!(&metrics.series[1].engaged, &Some(1));
+    assert_eq!(metrics.series.iter().map(|b| b.delivered).sum::<i64>(), 2);
+    assert_eq!(
+        metrics
+            .series
+            .iter()
+            .map(|b| b.engaged.unwrap_or(0))
+            .sum::<i64>(),
+        2
+    );
+    assert_eq!(metrics.journey_entered_series.len(), 24);
+    assert_eq!(&metrics.journey_entered_series[..2], &[1, 1]);
+    assert_eq!(metrics.journey_entered_series.iter().sum::<i64>(), 2);
+    assert_eq!(metrics.conversion_series.len(), 24);
+    assert_eq!(&metrics.conversion_series[..2], &[1, 1]);
+    assert_eq!(metrics.conversion_series.iter().sum::<i64>(), 2);
+    assert_eq!(metrics.entered_current, Some(2));
+    assert_eq!(metrics.conversions_current, Some(2));
     db.teardown().await?;
     Ok(())
 }

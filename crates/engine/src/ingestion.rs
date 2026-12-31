@@ -2,12 +2,23 @@
 //! strict-schema quarantine, dedupe-first transactional writes, journey
 //! signals and sharded-counter quotas.
 //!
-//! One transaction per single request; batches commit in chunks of 250
-//! records (≥50/tx, ≤500/tx per spec) with a savepoint per record so one
-//! poison record never fails its mates. Ack happens only after commit.
+//! One transaction per single request. Batch chunks of up to 250 parsed
+//! records (≥50/tx, ≤500/tx per spec) first try a set-based path for recurring
+//! Track calls whose only identifier is an existing active external userId.
+//! That path reserves dedupe first, locks identifiers and profiles in stable
+//! order, checks active strict schemas and tracked-event connector flows once
+//! per chunk after any lock waits, writes events, signals and dirty updates in
+//! the same transaction, and commits once per chunk. Any ineligible,
+//! ambiguous, duplicate, or changed-state chunk rolls back speculative writes
+//! and replays the same chunk through the per-record path, which owns mixed
+//! batches, identity creation/merges, PII/vault work, schema quarantine and
+//! connector fan-out. That path uses savepoints for item outcomes; an
+//! unexpected mid-record storage error aborts and rolls back its whole chunk.
+//! Ack happens only after commit.
 
 mod admission;
 mod batch;
+mod content;
 mod parsing;
 mod records;
 mod single;

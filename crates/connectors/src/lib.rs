@@ -1,6 +1,7 @@
 //! Provider connectors: SES (email), Twilio (SMS), signed webhooks.
 //! Trait `ChannelAdapter`/`Destination` live here; workers implement them.
 
+pub mod channels;
 pub mod providers;
 pub mod push;
 pub mod ses;

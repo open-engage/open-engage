@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{Executor, PgPool, Postgres};
+use sqlx::{Executor, PgPool, Postgres, Row};
 use uuid::Uuid;
 
 use super::model::*;
@@ -33,10 +33,21 @@ pub async fn insert_ledger(
     conn: &mut sqlx::PgConnection,
     row: &NewLedger,
 ) -> Result<(LedgerRecord, bool)> {
+    insert_ledger_with_routing(conn, row, None, true).await
+}
+
+/// Connection-aware ledger insert used by routed dispatch. Keeps the legacy
+/// `insert_ledger` signature additive for existing callers.
+pub async fn insert_ledger_with_routing(
+    conn: &mut sqlx::PgConnection,
+    row: &NewLedger,
+    connection_id: Option<Uuid>,
+    allow_fallback: bool,
+) -> Result<(LedgerRecord, bool)> {
     let inserted = sqlx::query(&format!(
         "INSERT INTO delivery.send_ledger \
-         (message_id,user_id,channel,origin,idempotency_key,journey_id,run_id,node_id,journey_version,template_id,recipient_hash,provider,metadata) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) \
+         (message_id,user_id,channel,origin,idempotency_key,journey_id,run_id,node_id,journey_version,template_id,recipient_hash,provider,connection_id,allow_fallback,metadata) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) \
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING {LEDGER_COLS}"
     ))
     .bind(&row.message_id)
@@ -51,6 +62,8 @@ pub async fn insert_ledger(
     .bind(row.template_id)
     .bind(row.recipient_hash.as_deref())
     .bind(&row.provider)
+    .bind(connection_id)
+    .bind(allow_fallback)
     .bind(&row.metadata)
     .fetch_optional(&mut *conn)
     .await?;
@@ -79,6 +92,31 @@ where
     .fetch_optional(exec)
     .await?;
     Ok(row.as_ref().map(ledger_from))
+}
+
+#[derive(Debug, Clone)]
+pub struct LockedLedger {
+    pub ledger: LedgerRecord,
+    pub lease_expired: bool,
+}
+
+/// Row-locked ledger read for the policy gate; caller keeps the transaction
+/// open until the claim/decision commits.
+pub async fn lock_ledger(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+) -> Result<Option<LockedLedger>> {
+    let row = sqlx::query(&format!(
+        "SELECT {LEDGER_COLS}, COALESCE(lease_until <= clock_timestamp(), false) AS lease_expired \
+         FROM delivery.send_ledger WHERE message_id=$1 FOR UPDATE"
+    ))
+    .bind(message_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(|r| LockedLedger {
+        lease_expired: r.try_get("lease_expired").unwrap_or(false),
+        ledger: ledger_from(&r),
+    }))
 }
 
 pub async fn get_ledger_by_idempotency<'e, E>(exec: E, key: &str) -> Result<Option<LedgerRecord>>
@@ -161,6 +199,7 @@ pub async fn claim_ledger(
         "UPDATE delivery.send_ledger \
          SET status='sending', lease_id=$2, lease_until=$3, attempts=attempts+1, \
              sent_at=COALESCE(sent_at, clock_timestamp()), scheduled_at=NULL, \
+             status_reason=NULL, metadata=metadata - 'policy_reason', \
              updated_at=clock_timestamp() \
          WHERE message_id=$1 AND status='queued' \
          AND (scheduled_at IS NULL OR scheduled_at <= clock_timestamp())",
@@ -188,6 +227,54 @@ pub async fn refence_ledger(
     .bind(message_id)
     .bind(lease_id)
     .bind(lease_until)
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+/// Explicitly retryable sending row -> admitted retry with a fresh lease.
+/// Clears the retry marker atomically so a crash after admission cannot be
+/// mistaken for another safe retry by the gate or reconciler.
+pub async fn admit_retry_ledger(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+    lease_id: Uuid,
+    lease_until: DateTime<Utc>,
+) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE delivery.send_ledger \
+         SET lease_id=$2, lease_until=$3, status_reason=NULL, \
+             metadata=metadata - 'policy_reason', updated_at=clock_timestamp() \
+         WHERE message_id=$1 AND status='sending' AND lease_until <= clock_timestamp() \
+           AND status_reason='provider_rate_limited' AND provider_message_id IS NULL",
+    )
+    .bind(message_id)
+    .bind(lease_id)
+    .bind(lease_until)
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+/// Keep an explicitly retryable sending row deferred without clearing its
+/// retry marker or changing status.
+pub async fn defer_retry_ledger(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+    lease_until: DateTime<Utc>,
+    reason: &str,
+) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE delivery.send_ledger \
+         SET lease_until=GREATEST(lease_until, $2), \
+             metadata=metadata || jsonb_build_object('policy_reason', $3::text), \
+             updated_at=clock_timestamp() \
+         WHERE message_id=$1 AND status='sending' \
+           AND status_reason='provider_rate_limited' AND provider_message_id IS NULL",
+    )
+    .bind(message_id)
+    .bind(lease_until)
+    .bind(reason)
     .execute(&mut *conn)
     .await?;
     Ok(res.rows_affected() == 1)
@@ -311,7 +398,7 @@ pub async fn hold_ledger(
     let res = sqlx::query(
         "UPDATE delivery.send_ledger \
          SET scheduled_at=$2, status_reason=$3, \
-             metadata=metadata || '{\"policy_reason\":\"quiet_hours\"}'::jsonb, \
+             metadata=metadata || jsonb_build_object('policy_reason', $3::text), \
              updated_at=clock_timestamp() \
          WHERE message_id=$1 AND status='queued'",
     )

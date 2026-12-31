@@ -1,4 +1,5 @@
 import {
+    BroadcastIcon,
     PlugsConnectedIcon,
     FunnelIcon,
     GaugeIcon,
@@ -106,11 +107,18 @@ export const NAV_GROUPS: NavGroup[] = [
                 secondary: true,
             },
             {
-                label: 'Integrations',
-                shortLabel: 'Integrations',
+                label: 'Channels',
+                shortLabel: 'Channels',
+                href: '/channels',
+                icon: BroadcastIcon,
+                keywords: 'email sms push webhook providers connections routing credentials',
+            },
+            {
+                label: 'Marketplace',
+                shortLabel: 'Marketplace',
                 href: '/integrations',
                 icon: PlugsConnectedIcon,
-                keywords: 'marketplace providers sources destinations webhooks SDK channels',
+                keywords: 'integrations marketplace providers sources destinations webhooks SDK channels',
             },
         ],
     },

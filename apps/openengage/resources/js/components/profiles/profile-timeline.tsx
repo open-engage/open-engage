@@ -10,6 +10,7 @@ import { Label } from '../ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { EmptyState, JsonView, NextPage, ShortId, StatusBadge, Ts, asObject } from '../shared';
+import { SendReason } from '../delivery/SendReasonView';
 
 interface Props {
     userId: string;
@@ -200,30 +201,45 @@ export function ProfileTimeline({ userId, events, consents, sends, filters, canM
                             <Table>
                                 <TableHeader>
                                     <TableRow>
-                                        <TableHead scope="col">Created</TableHead>
-                                        <TableHead scope="col">Channel</TableHead>
+                                        <TableHead scope="col" className="hidden md:table-cell">
+                                            Created
+                                        </TableHead>
+                                        <TableHead scope="col" className="hidden md:table-cell">
+                                            Channel
+                                        </TableHead>
                                         <TableHead scope="col">Status</TableHead>
-                                        <TableHead scope="col">Provider</TableHead>
-                                        <TableHead scope="col">Attempts</TableHead>
+                                        <TableHead scope="col" className="hidden md:table-cell">
+                                            Provider
+                                        </TableHead>
+                                        <TableHead scope="col" className="hidden md:table-cell">
+                                            Attempts
+                                        </TableHead>
                                     </TableRow>
                                 </TableHeader>
                                 <TableBody>
                                     {sends.data.map((send) => (
                                         <TableRow key={send.message_id}>
-                                            <TableCell>
+                                            <TableCell className="hidden md:table-cell">
                                                 <Ts value={send.created_at} />
                                             </TableCell>
-                                            <TableCell>{send.channel}</TableCell>
-                                            <TableCell>
-                                                <StatusBadge value={send.status} />
-                                                {send.status_reason ? (
-                                                    <span className="ml-2 font-mono text-xs text-muted-foreground">
-                                                        {send.status_reason}
-                                                    </span>
-                                                ) : null}
+                                            <TableCell className="hidden md:table-cell">{send.channel}</TableCell>
+                                            <TableCell className="align-top whitespace-normal">
+                                                <div className="flex min-w-0 flex-col gap-1">
+                                                    <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground md:hidden">
+                                                        <span>{send.channel}</span>
+                                                        <span aria-hidden="true">·</span>
+                                                        <Ts value={send.created_at} />
+                                                        <span aria-hidden="true">·</span>
+                                                        <span className="break-all">{send.provider ?? '—'}</span>
+                                                        <span aria-hidden="true">·</span>
+                                                        <span>{send.attempts === 1 ? '1 attempt' : `${send.attempts ?? 0} attempts`}</span>
+                                                    </p>
+                                                    <StatusBadge value={send.status} />
+                                                    <SendReason record={send} />
+                                                </div>
                                             </TableCell>
-                                            <TableCell>{send.provider ?? '—'}</TableCell>
-                                            <TableCell>{send.attempts ?? 0}</TableCell>
+                                            <TableCell className="hidden md:table-cell">{send.provider ?? '—'}</TableCell>
+                                            <TableCell className="hidden md:table-cell">{send.attempts ?? 0}</TableCell>
                                         </TableRow>
                                     ))}
                                 </TableBody>

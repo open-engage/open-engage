@@ -8,6 +8,8 @@ Open-Engage helps teams turn customer activity into timely, relevant experiences
 
 ## Run locally
 
+Already have PostgreSQL 18? Use the [app-only Compose setup](docs/run-existing-postgres.md) with your database URL and three persistent application keys. The steps below start a bundled development database.
+
 Use Docker Compose with a persistent set of three independent secrets. Set `APP_KEY` to a framework key (`base64:` followed by standard base64 for 32 random bytes). Set `OPENENGAGE_MASTER_KEY` and `PII_HASH_KEY` to separate 32-byte random values encoded as unpadded base64url. Keep them outside source control and reuse the same values on upgrades. The default database credentials in Compose are for local development.
 
 ```sh
@@ -29,6 +31,8 @@ Open **Overview → Workspace setup** to import a profile, send a first event, d
 The segment builder suggests field names from a sample of up to 64 active profiles and 64 recent events. Type a path directly when it is missing. An order can count only if it satisfies every property filter on that event. For example, select `order_completed`, add `currency is USD` and `total ≥ 100`, then set the count and rolling window. Preview checks up to 500 active profiles in ID order. Full membership comes from background evaluation.
 
 **Upgrade note.** Deploy the console, API and workers together before saving filtered or exact-count rules. Older evaluators cannot interpret them. The new evaluator includes merged source histories, which can change audience membership and trigger automation. Review audiences before reconciling. New event windows must fit raw retention (30 days by default). Review older definitions before reducing retention. Newly ingested and imported data drops classified keys inside nested properties and attributes. Review mappings that used these keys. Existing data is unchanged. See the [implementation plan and rollout checks](docs/plans/2026-12-29-postgres-audiences-and-activation.md).
+
+**Upgrade note.** Strict schema rejection now runs before identity writes. Rejected single records return `accepted: false` with an empty `user_id` because no identity was resolved. They reserve no accepted deduplication key, so a corrected record can reuse the same `messageId` once. Deduplication of already accepted records and identity-conflict quarantine are unchanged. Earlier reservations are not released. Repeated invalid submissions may create multiple quarantine records. See the [implementation plan](docs/plans/2026-12-30-single-postgres-engagement.md).
 
 ## Why Open-Engage
 
@@ -99,6 +103,8 @@ The first release is deliberately small and is being validated before it is froz
 - A simple two-service self-hosted install
 
 Capacity targets include one million profiles, 1,000 sustained events per second and five-second p95 incremental segment freshness. These numbers remain benchmark goals. Rolling-window expiry also depends on the background sweep interval and audience size.
+
+Use the [capacity plan](docs/plans/2026-12-30-postgres-capacity.md) to estimate storage and check admission limits. The [scale benchmark](bench/scale/README.md) measures committed batches and analytics queries separately on disposable PostgreSQL databases.
 
 ## Roadmap
 

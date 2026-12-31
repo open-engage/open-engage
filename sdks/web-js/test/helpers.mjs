@@ -49,11 +49,13 @@ export function fakeFetch(script) {
   return { fetchFn, calls };
 }
 
-export function fakeEnv({ storage = new MemoryStorage(), fetchFn, nowRef = { t: 1767225600000 } } = {}) {
+export function fakeEnv({ storage = new MemoryStorage(), fetchFn, nowRef = { t: 1767225600000 }, indexedDB, extraEnv } = {}) {
   const timers = { timeouts: [], intervals: [], docListeners: {}, winListeners: {} };
   const env = {
     localStorage: storage,
     fetch: fetchFn,
+    ...(indexedDB !== undefined ? { indexedDB } : {}),
+    ...(extraEnv || {}),
     crypto: globalThis.crypto,
     now: () => nowRef.t,
     random: () => 0, // deterministic jitter = 0 in backoff assertions
@@ -74,6 +76,31 @@ export function fakeEnv({ storage = new MemoryStorage(), fetchFn, nowRef = { t: 
 
 export function makeOptions(extra = {}) {
   return { writeKey: "oe_test_secret", apiHost: "http://localhost:8080", flushAt: 250, flushIntervalMs: 10000, ...extra };
+}
+
+export function batch202v2({ ids, statuses, errors, requestId = "req-v2" } = {}) {
+  const results = ids.map((id, index) => ({
+    index,
+    messageId: id,
+    status: statuses?.[index]?.status || "accepted",
+    code: statuses?.[index]?.code ?? null,
+  }));
+  const accepted = results.filter((r) => r.status === "accepted").length;
+  const duplicates = results.filter((r) => r.status === "duplicate").length;
+  const rejected = results.filter((r) => r.status === "rejected").length;
+  return {
+    status: 202,
+    body: {
+      request_id: requestId,
+      received: ids.length,
+      accepted,
+      duplicates,
+      rejected,
+      receipt_version: 2,
+      results,
+      errors: errors || [],
+    },
+  };
 }
 
 export const tick = () => new Promise((r) => setImmediate(r));

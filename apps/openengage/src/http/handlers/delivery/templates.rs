@@ -1,5 +1,5 @@
 use chrono::Utc;
-use open_engage_domain::Scope;
+use open_engage_domain::{ChannelKind, Scope};
 use open_engage_engine::delivery as eng;
 use open_engage_storage::delivery as store;
 use serde_json::{Value, json};
@@ -9,8 +9,21 @@ use super::super::common::{
     authorize_scope, field_err, internal, json_resp, prob, problem_field, query_map, route_param,
     svc_or_internal,
 };
+use crate::http::handlers::channels::common as chcommon;
 
 use super::*;
+
+fn template_connection_error(code: &str, detail: &str) -> Response {
+    problem_field(
+        422,
+        code,
+        "Unprocessable Entity",
+        detail,
+        "connection_id",
+        code,
+        detail,
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Templates (01 section 9.3)
@@ -31,6 +44,7 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
             "from_name",
             "reply_to",
             "status",
+            "connection_id",
         ],
     ) {
         return Err(p);
@@ -43,19 +57,13 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
             "name must be 1..200 chars",
         ));
     }
-    let channel = str_field(&obj, "channel").unwrap_or("");
-    if channel != "email" && channel != "sms" {
-        return Err(field_err(
-            "channel",
-            "invalid_payload",
-            "channel must be email or sms",
-        ));
-    }
+    let channel_raw = str_field(&obj, "channel").unwrap_or("");
+    let channel = direct_send_channel(channel_raw)?;
     let subject = obj
         .get("subject")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    if channel == "email" {
+    if channel == ChannelKind::Email {
         match &subject {
             Some(s) if !s.is_empty() && s.chars().count() <= 500 => {}
             _ => {
@@ -70,7 +78,7 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
         return Err(field_err(
             "subject",
             "invalid_payload",
-            "sms templates must not have a subject",
+            "only email templates may have a subject",
         ));
     }
     let template_body = str_field(&obj, "body").unwrap_or("");
@@ -84,7 +92,7 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
             "body exceeds 512000 bytes",
         ));
     }
-    if channel == "sms" && template_body.chars().count() > 1600 {
+    if channel == ChannelKind::Sms && template_body.chars().count() > 1600 {
         return Err(field_err(
             "body",
             "invalid_payload",
@@ -94,13 +102,16 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
     let from_email = str_field(&obj, "from_email").map(|s| s.to_string());
     let from_name = str_field(&obj, "from_name").map(|s| s.to_string());
     let reply_to = str_field(&obj, "reply_to").map(|s| s.to_string());
-    if channel == "sms" && (from_email.is_some() || from_name.is_some() || reply_to.is_some()) {
+    if channel != ChannelKind::Email
+        && (from_email.is_some() || from_name.is_some() || reply_to.is_some())
+    {
         return Err(field_err(
             "from_email",
             "invalid_payload",
             "from_* fields are email only",
         ));
     }
+    let connection_id = chcommon::parse_uuid_value(obj.get("connection_id"), "connection_id")?;
     let status = str_field(&obj, "status").unwrap_or("active");
     if !["draft", "active", "archived"].contains(&status) {
         return Err(problem_field(
@@ -138,12 +149,35 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
         ));
     }
     let svc = svc_or_internal().await?;
+    if let Some(conn_id) = connection_id {
+        let connection = cstore::get_channel_connection(&svc.pool, conn_id)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "template connection lookup failed");
+                internal()
+            })?
+            .ok_or_else(|| {
+                template_connection_error("connection_not_found", "connection not found")
+            })?;
+        if connection.channel != channel {
+            return Err(template_connection_error(
+                "connection_channel_mismatch",
+                "connection belongs to a different channel",
+            ));
+        }
+        if connection.status == "disabled" || connection.health_status == "unhealthy" {
+            return Err(template_connection_error(
+                "connection_unhealthy",
+                "connection is disabled or unhealthy",
+            ));
+        }
+    }
     let created_by = principal.actor.clone();
     let mut tx = svc.pool.begin().await.map_err(|_| internal())?;
     let record = store::insert_template(
         &mut *tx,
         name,
-        channel,
+        channel.as_str(),
         status,
         subject.as_deref(),
         template_body,
@@ -154,6 +188,14 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
     )
     .await
     .map_err(|_| internal())?;
+    if let Some(conn_id) = connection_id {
+        sqlx::query("UPDATE delivery.templates SET connection_id = $1 WHERE template_id = $2")
+            .bind(conn_id)
+            .bind(record.template_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| internal())?;
+    }
     store::insert_audit(
         &mut tx,
         "template.created",
@@ -161,12 +203,16 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
         Some(&created_by),
         Some("template"),
         Some(&record.template_id.to_string()),
-        &json!({ "name": record.name, "channel": record.channel }),
+        &json!({
+            "name": record.name,
+            "channel": record.channel,
+            "connection_id": connection_id.map(|u| u.to_string()),
+        }),
     )
     .await
     .map_err(|_| internal())?;
     tx.commit().await.map_err(|_| internal())?;
-    Ok(Response::new(Json(template_json(&record)))
+    Ok(Response::new(Json(template_json(&record, connection_id)))
         .with_status(201)
         .with_header("location", format!("/v1/templates/{}", record.template_id)))
 }
@@ -175,25 +221,27 @@ pub(super) async fn list_templates(request: &Request) -> Result<Response, Respon
     authorize_scope(request, Scope::Read).await?;
     let query = query_map(request);
     let limit = parse_limit(&query)?;
-    let channel = query.get("channel").map(|s| s.as_str());
-    if let Some(c) = channel
-        && c != "email"
-        && c != "sms"
-    {
-        return Err(field_err(
-            "channel",
-            "invalid_payload",
-            "channel must be email or sms",
-        ));
-    }
+    let channel = match query.get("channel").filter(|s| !s.is_empty()) {
+        Some(raw) => Some(write_channel(raw)?),
+        None => None,
+    };
     let svc = svc_or_internal().await?;
     let cursor = parse_cursor_str(svc, &query)?;
     let after = cursor.and_then(|(ts, id)| id.parse::<Uuid>().ok().map(|u| (ts, u)));
-    let rows = store::list_templates(&svc.pool, channel, after, limit + 1)
-        .await
-        .map_err(|_| internal())?;
+    let rows = store::list_templates(
+        &svc.pool,
+        channel.map(ChannelKind::as_str),
+        after,
+        limit + 1,
+    )
+    .await
+    .map_err(|_| internal())?;
     let has_more = rows.len() as i64 > limit;
     let page: Vec<&store::TemplateRecord> = rows.iter().take(limit as usize).collect();
+    let ids: Vec<Uuid> = page.iter().map(|t| t.template_id).collect();
+    let conn_map = template_connection_ids(&svc.pool, &ids)
+        .await
+        .map_err(|_| internal())?;
     let next_cursor = if has_more {
         page.last().map(|t| {
             eng::encode_cursor(
@@ -207,7 +255,10 @@ pub(super) async fn list_templates(request: &Request) -> Result<Response, Respon
     };
     Ok(json_resp(
         json!({
-            "data": page.iter().map(|t| template_json(t)).collect::<Vec<_>>(),
+            "data": page
+                .iter()
+                .map(|t| template_json(t, conn_map.get(&t.template_id).copied()))
+                .collect::<Vec<_>>(),
             "next_cursor": next_cursor,
         }),
         200,
@@ -225,7 +276,10 @@ pub(super) async fn get_template(request: &Request) -> Result<Response, Response
         .await
         .map_err(|_| internal())?
         .ok_or_else(template_not_found)?;
-    Ok(json_resp(template_json(&record), 200))
+    let connection_id = template_connection_id(&svc.pool, uuid)
+        .await
+        .map_err(|_| internal())?;
+    Ok(json_resp(template_json(&record, connection_id), 200))
 }
 
 pub(super) async fn preview_template(request: &Request) -> Result<Response, Response> {
@@ -340,12 +394,22 @@ pub(super) async fn preview_template(request: &Request) -> Result<Response, Resp
         }
         None => None,
     };
+    let title = match template.channel.as_str() {
+        "email" => subject_out.clone(),
+        "push" | "in_app" => Some(template.name.clone()),
+        _ => None,
+    };
+    let connection_id = template_connection_id(&svc.pool, uuid)
+        .await
+        .map_err(|_| internal())?;
     Ok(json_resp(
         json!({
             "template_id": template.template_id.to_string(),
             "channel": template.channel,
             "subject": subject_out,
+            "title": title,
             "body": rendered_body.text,
+            "connection_id": connection_id.map(|u| u.to_string()),
             "missing_variables": missing,
         }),
         200,

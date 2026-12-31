@@ -79,15 +79,20 @@ impl PushAdapter {
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .map_err(|e| PushError::Config(e.to_string()))?;
-        Ok(PushAdapter {
-            config: PushConfig {
+        Ok(PushAdapter::with_client(
+            PushConfig {
                 provider: provider.to_string(),
                 endpoint,
                 auth,
                 auth_scheme: scheme,
             },
             client,
-        })
+        ))
+    }
+
+    /// Construct with explicit config and a shared provider HTTP client.
+    pub fn with_client(config: PushConfig, client: reqwest::Client) -> Self {
+        PushAdapter { config, client }
     }
 
     pub fn is_configured(provider: &str) -> bool {

@@ -10,7 +10,8 @@ let package = Package(
         .library(name: "OpenEngageSDK", targets: ["OpenEngageSDK"])
     ],
     targets: [
-        .target(name: "OpenEngageSDK", path: "Sources/OpenEngageSDK"),
+        .target(name: "OpenEngageSDK", path: "Sources/OpenEngageSDK",
+                linkerSettings: [.linkedLibrary("sqlite3")]),
         .testTarget(name: "OpenEngageSDKTests", dependencies: ["OpenEngageSDK"])
     ]
 )

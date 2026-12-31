@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createClient } from "../src/index.js";
 import { fakeEnv, fakeFetch, batch202, problemBody, makeOptions, MemoryStorage, tick } from "./helpers.mjs";
 
-const storedQueue = (storage) => JSON.parse(storage.getItem("openengage:queue:v1") || "[]");
+const storedQueue = (storage) => JSON.parse(storage.getItem("openengage:queue:v2") || "[]").map((r) => JSON.parse(r.envelopeJson));
 
 test("envelope parity: all six types, library, anon id, auth, caller messageId", async () => {
   const { fetchFn, calls } = fakeFetch((call) => batch202({ accepted: call.body.batch.length }));
@@ -17,7 +17,7 @@ test("envelope parity: all six types, library, anon id, auth, caller messageId",
   await c.group("g_1", { name: "Initech" }, { messageId: "m-group" });
   await c.alias("anon_old", "u_1", { messageId: "m-alias" });
 
-  const anon = storage.getItem("openengage:anonymous_id:v1");
+  const anon = storage.getItem("openengage:anonymous_id:v2");
   assert.match(anon, /^anon_[0-9a-f]{32}$/);
   const res = await c.flush();
   assert.equal(res.sent, 6);
@@ -30,7 +30,7 @@ test("envelope parity: all six types, library, anon id, auth, caller messageId",
   assert.deepEqual(all[0].traits, { plan: "pro" });
   for (const e of all) {
     assert.equal(e.context.library.name, "openengage-web-js");
-    assert.equal(e.context.library.version, "0.1.0");
+    assert.equal(e.context.library.version, "0.2.0");
     assert.match(e.timestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
     assert.match(e.messageId, /^m-/);
   }
@@ -73,9 +73,10 @@ test("offline persistence + reload: 3 events survive, FIFO once, same ids", asyn
   assert.equal(resDown.sent, 0);
   assert.deepEqual(storedQueue(storage).map((e) => e.messageId), ["r1", "r2", "r3"]);
 
-  // "reload": fresh client over same storage, server back up
+  // "reload": fresh client over same storage, server back up. The persisted
+  // retry schedule still applies until its backoff has elapsed.
   const up = fakeFetch((call) => batch202({ accepted: call.body.batch.length }));
-  const b = fakeEnv({ storage, fetchFn: up.fetchFn });
+  const b = fakeEnv({ storage, fetchFn: up.fetchFn, nowRef: { t: a.nowRef.t + 1000 } });
   const c2 = createClient(makeOptions(), b.env);
   const res = await c2.flush();
   assert.equal(res.sent, 3);
@@ -124,7 +125,7 @@ test("429 pause honours Retry-After (clamped), zero drops, same ids", async () =
   assert.equal(c.droppedCount, 0);
 });
 
-test("duplicate handling: 202 duplicate_event counted, no onError; whole-request 409 accepted", async () => {
+test("duplicate handling: 202 duplicate_event counted, no onError; whole-request 409 is ambiguous and retried", async () => {
   const errors = [];
   const f1 = fakeFetch([batch202({ duplicates: 1, errors: [{ index: 0, messageId: "d1", field: "messageId", code: "duplicate_event", message: "dup" }] })]);
   const e1 = fakeEnv({ fetchFn: f1.fetchFn });
@@ -135,12 +136,25 @@ test("duplicate handling: 202 duplicate_event counted, no onError; whole-request
   assert.equal(errors.length, 0);
   assert.deepEqual(storedQueue(e1.storage), []);
 
-  const f2 = fakeFetch([{ status: 409, body: problemBody("duplicate_event", 409) }]);
-  const e2 = fakeEnv({ fetchFn: f2.fetchFn });
-  const c2 = createClient(makeOptions(), e2.env);
+  const diag = [];
+  const f2 = fakeFetch([
+    { status: 409, body: problemBody("duplicate_event", 409) },
+    batch202({ accepted: 1 }),
+  ]);
+  const e2 = fakeEnv({ fetchFn: f2.fetchFn, nowRef: { t: 1767225600000 } });
+  const c2 = createClient(makeOptions({ onError: (p, env) => diag.push([p, env]) }), e2.env);
   await c2.track("ev", {}, { messageId: "d2" });
   const r2 = await c2.flush();
-  assert.equal(r2.duplicates, 1);
+  assert.equal(r2.duplicates, 0, "409 whole-request duplicate_event never confirms");
+  assert.equal(r2.ambiguous, 1);
+  assert.deepEqual(storedQueue(e2.storage).map((e) => e.messageId), ["d2"], "row retained with same id");
+  assert.ok(diag.some(([p, env]) => p.code === "invalid_response" && env === null), "safe diagnostic");
+  const early = await c2.flush();
+  assert.equal(early.sent, 0);
+  e2.nowRef.t += 1000;
+  const r3 = await c2.flush();
+  assert.equal(r3.sent, 1, "valid 202 recovers");
+  assert.equal(f2.calls[1].body.batch[0].messageId, "d2");
   assert.deepEqual(storedQueue(e2.storage), []);
 });
 
@@ -170,15 +184,14 @@ test("queue caps drop-oldest with onQueueDrop + droppedCount", async () => {
   assert.deepEqual(storedQueue(storage).map((e) => e.messageId), ["c3", "c4", "c5"]);
 });
 
-test("consent denial gates event calls, persists nothing; grant re-enables + POSTs per grant", async () => {
-  const { fetchFn, calls } = fakeFetch((call) => call.url.includes("/consents")
-    ? { status: 201, body: { consent_id: "x" } }
-    : batch202({ accepted: call.body.batch.length }));
+test("consent denial gates event calls locally, persists nothing; grant re-enables with no server POST", async () => {
+  const { fetchFn, calls } = fakeFetch((call) => batch202({ accepted: call.body.batch.length }));
+  const errors = [];
   const { env, storage } = fakeEnv({ fetchFn });
-  const c = createClient(makeOptions(), env);
+  const c = createClient(makeOptions({ onError: (p) => errors.push(p.code) }), env);
 
   const denied = await c.consent({ grants: [{ channel: "email", purpose: "marketing", status: "denied" }] });
-  assert.deepEqual(denied, { queued: true });
+  assert.deepEqual(denied, { queued: true, local: true, serverSync: "requires_backend" });
   assert.deepEqual(await c.track("ev", {}), { queued: false, reason: "consent_denied" });
   assert.deepEqual(await c.identify("u_1", {}), { queued: false, reason: "consent_denied" });
   assert.deepEqual(await c.page("P", {}), { queued: false, reason: "consent_denied" });
@@ -188,15 +201,17 @@ test("consent denial gates event calls, persists nothing; grant re-enables + POS
   // alias is never gated
   assert.equal((await c.alias("prev", "u_1", { messageId: "al1" })).queued, true);
 
-  // grant: known userId is still unset (identify was gated) — grant first, then identify, then consent POSTs
   await c.consent({ grants: [{ channel: "email", purpose: "marketing", status: "granted" }] });
+  assert.equal((await c.consent({ grants: [{ channel: "email", purpose: "marketing", status: "granted" }, { channel: "sms", purpose: "marketing", status: "denied" }] })).queued, true);
+  assert.equal(calls.filter((x) => x.url.includes("/consents")).length, 0, "no direct admin consent POST");
+  assert.ok(errors.includes("requires_backend"), "server sync is reported explicitly as requires_backend");
   assert.equal((await c.identify("u_1", {}, { messageId: "id1" })).queued, true);
-  await c.consent({ grants: [{ channel: "email", purpose: "marketing", status: "granted" }, { channel: "sms", purpose: "marketing", status: "denied" }] });
-  const consentCalls = calls.filter((x) => x.url.includes("/v1/profiles/u_1/consents"));
-  assert.equal(consentCalls.length, 2, "one POST per grant");
-  assert.equal(consentCalls[0].headers.Authorization, "Bearer oe_test_secret");
-  assert.deepEqual(consentCalls[0].body, { channel: "email", purpose: "marketing", status: "granted", source: "api" });
-  assert.equal((await c.track("ev2", {}, { messageId: "t2" })).queued, true, "gate lifted with a granted grant");
+  assert.equal((await c.track("ev2", {}, { purpose: "marketing", messageId: "t2" })).queued, true, "gate lifted with a granted grant");
+  assert.equal((await c.track("ev3", {}, { purpose: "analytics", messageId: "t3" })).queued, false, "ungranted purpose stays gated");
+  assert.equal((await c.track("ev4", {}, { purpose: "analytics" })).queued, false);
+  assert.equal((await c.consent({ grants: [] })).queued, true, "empty grant list is no change");
+  assert.equal((await c.consent({ grants: [{ channel: "email", purpose: "marketing", status: "revoked" }] })).queued, true);
+  assert.equal((await c.track("ev5", {})).queued, false);
 });
 
 test("identity-ack ordering: track held behind identify until ack; retryable failure keeps held", async () => {
@@ -253,16 +268,23 @@ test("202 per-record rejection removes only that record, onError per error", asy
   assert.deepEqual(storedQueue(storage), []);
 });
 
-test("non-retryable 4xx drops batch with onError per envelope", async () => {
-  const errs = [];
-  const { fetchFn } = fakeFetch([{ status: 403, body: problemBody("insufficient_scope", 403, "missing ingest:write") }]);
-  const { env, storage } = fakeEnv({ fetchFn });
-  const c = createClient(makeOptions({ onError: (p, e) => errs.push([p.code, p.detail, e?.messageId]) }), env);
-  await c.track("ev", {}, { messageId: "x1" });
-  const r = await c.flush();
-  assert.equal(r.rejected, 1);
-  assert.deepEqual(errs, [["insufficient_scope", "missing ingest:write", "x1"]]);
-  assert.deepEqual(storedQueue(storage), []);
+test("non-retryable 400/422 drops batch with onError per envelope", async () => {
+  for (const status of [400, 422]) {
+    const errs = [];
+    const { fetchFn, calls } = fakeFetch([{ status, body: problemBody("invalid_payload", status, `bad-${status}`) }]);
+    const { env, storage } = fakeEnv({ fetchFn });
+    const c = createClient(makeOptions({ onError: (p, e) => errs.push([p.code, p.detail, e?.messageId]) }), env);
+    await c.track("ev", {}, { messageId: "x1" });
+    await c.track("ev", {}, { messageId: "x2" });
+    const r = await c.flush();
+    assert.equal(r.rejected, 2, `${status}: rejected count`);
+    assert.equal(calls.length, 1, `${status}: no retry`);
+    assert.deepEqual(errs, [
+      ["invalid_payload", `bad-${status}`, "x1"],
+      ["invalid_payload", `bad-${status}`, "x2"],
+    ]);
+    assert.deepEqual(storedQueue(storage), [], `${status}: dropped`);
+  }
 });
 
 test("oversized event rejected client-side, nothing queued", async () => {
@@ -282,9 +304,9 @@ test("reset: flushes best-effort, clears identity, rotates anon, keeps queue + c
   const c = createClient(makeOptions(), env);
   await c.identify("u_7", { plan: "free" }, { messageId: "id7" });
   await c.track("before_reset", {}, { messageId: "t7" });
-  const anonBefore = storage.getItem("openengage:anonymous_id:v1");
+  const anonBefore = storage.getItem("openengage:anonymous_id:v2");
   await c.reset();
-  const anonAfter = storage.getItem("openengage:anonymous_id:v1");
+  const anonAfter = storage.getItem("openengage:anonymous_id:v2");
   assert.notEqual(anonAfter, anonBefore);
   const q = storedQueue(storage);
   assert.deepEqual(q.map((e) => e.messageId), ["id7", "t7"], "queue not cleared by reset");
@@ -313,11 +335,12 @@ test("persist:false writes no storage keys and loses queue on reload", async () 
 test("corrupt queue storage: valid prefix recovered, one onError, init never throws", async () => {
   const storage = new MemoryStorage();
   const good = { type: "track", messageId: "good1", timestamp: "2026-01-01T00:00:00.000Z", anonymousId: "anon_x", event: "ev", properties: {}, context: { library: { name: "openengage-web-js", version: "0.1.0" } } };
-  storage.setItem("openengage:queue:v1", `[${JSON.stringify(good)},{"type":"track","messageId":"trunc`);
+  storage.setItem("openengage:queue:v2", `[${JSON.stringify(good)},{"type":"track","messageId":"trunc`);
   const errs = [];
   const { fetchFn, calls } = fakeFetch([batch202({ accepted: 1 })]);
   const { env } = fakeEnv({ storage, fetchFn });
   const c = createClient(makeOptions({ onError: (p) => errs.push(p.code) }), env);
+  await tick();
   assert.deepEqual(errs, ["storage_corrupt"]);
   const r = await c.flush();
   assert.equal(r.sent, 1);

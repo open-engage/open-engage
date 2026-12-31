@@ -255,6 +255,19 @@ pub(super) struct Prepared {
     pub(super) hash_bytes: Option<Vec<u8>>,
 }
 
+/// Validate and normalize an external identifier using the same rules as
+/// identity resolution (trim, blocked-value check, 1..=255 characters).
+pub fn prepare_external_id(keys: &IdentityKeys, value: &str) -> Result<String> {
+    let prepared = prepare(
+        keys,
+        &IdentifierInput {
+            kind: IdentKind::ExternalId,
+            value: value.to_string(),
+        },
+    )?;
+    Ok(prepared.stored_value)
+}
+
 pub(super) fn prepare(keys: &IdentityKeys, input: &IdentifierInput) -> Result<Prepared> {
     let trimmed = input.value.trim();
     // Blocked check runs on the normalized, lowercased value before hashing.

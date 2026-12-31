@@ -42,7 +42,11 @@ pub(super) async fn overview(request: Request) -> laravel::Result<Page> {
             ));
         }
     };
-    let usage = usage_value(svc).await?;
+    let counters = secstore::usage_summary(&svc.pool).await.map_err(|error| {
+        tracing::error!(%error, "dashboard usage read failed");
+        laravel::abort(500)
+    })?;
+    let usage = json!({"counters": usage_counters_json(&counters)});
     let health = crate::http::handlers::ops::readiness().await.snapshot();
     let counts = dashstore::overview_counts(&svc.pool)
         .await

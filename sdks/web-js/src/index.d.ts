@@ -42,14 +42,37 @@ export interface QueuedEnvelope {
   [key: string]: unknown;
 }
 
+export interface StorageState {
+  backend: "indexeddb" | "localstorage" | "memory" | "none";
+  available: boolean;
+  reason: string | null;
+  lastError?: string | null;
+}
+
+export type QueueFullPolicy = "drop-oldest" | "reject";
+
 export interface OpenEngageOptions {
+  /** API key with ingest:write. Only a one-way fingerprint is used for 401/403 auth pause. */
   writeKey: string;
   apiHost?: string;
   flushIntervalMs?: number;
   flushAt?: number;
   maxQueueEvents?: number;
   maxQueueBytes?: number;
+  queueFullPolicy?: QueueFullPolicy;
   persist?: boolean;
+  /** Local expiry for never-attempted records. Default 30 days. */
+  unattemptedTtlMs?: number;
+  /** Ambiguous send retry budget. Default 24h. */
+  retryBudgetMs?: number;
+  /** Safety margin subtracted from the ambiguous retry budget. Default 5m. */
+  retrySafetyMarginMs?: number;
+  /** Multi-tab batch lease duration. Default 30s. */
+  leaseMs?: number;
+  /** Storage namespace; also required to scope legacy v1 migration. */
+  sourceNamespace?: string;
+  /** Explicit legacy v1 migration mapping. Off by default. */
+  migrateLegacy?: boolean | string;
   onError?: (problem: Problem, envelope: QueuedEnvelope | null) => void;
   onQueueDrop?: (envelope: QueuedEnvelope) => void;
 }
@@ -59,26 +82,27 @@ export interface CallOptions {
   timestamp?: string;
   context?: Record<string, unknown>;
   integrations?: Record<string, unknown>;
+  purpose?: string;
+  channel?: string;
 }
 
 export type QueuedAck =
-  | { queued: true; messageId: string }
-  | { queued: false; reason: string };
+  | { queued: true; messageId: string; durable?: false }
+  | { queued: false; reason: string; messageId?: string };
 
 export interface ConsentGrant {
-  channel: "email" | "sms" | "webhook";
+  channel: string;
   purpose: string;
-  status: "granted" | "denied" | "revoked";
+  status: "granted" | "denied" | "revoked" | (string & {});
 }
 
 export interface ConsentInput {
   grants: ConsentGrant[];
 }
 
-export interface ConsentResult {
-  queued: boolean;
-  reason?: string;
-}
+export type ConsentResult =
+  | { queued: true; local: true; serverSync: "requires_backend" }
+  | { queued: false; local?: boolean; reason: string; serverSync: "requires_backend" };
 
 export interface RegisterDeviceInput {
   userId?: string;
@@ -98,15 +122,48 @@ export interface EngagementInput {
   metadata?: Record<string, unknown>;
 }
 
+export interface UnsupportedResult {
+  queued: false;
+  ok: false;
+  reason: string;
+  requires_backend: true;
+}
+
 export interface FlushResult {
   sent: number;
   duplicates: number;
   rejected: number;
+  blocked: number;
+  /** Rows still queued within the flush snapshot, including rows paused by 401/403. */
+  deferred: number;
+  ambiguous: number;
   errors: BatchErrorEntry[];
+}
+
+export interface ReceiptResultStatus {
+  status: "accepted" | "duplicate" | "rejected";
+  code: string | null;
+  messageId: string;
+}
+
+export type ReceiptValidationResult =
+  | { ok: false }
+  | {
+      ok: true;
+      v2: boolean;
+      statuses?: ReceiptResultStatus[];
+      errors: BatchErrorEntry[];
+      errorGroups: Map<number, BatchErrorEntry[]>;
+    };
+
+export interface ForgetLocalResult {
+  cleared: boolean;
+  reason?: string;
 }
 
 export interface OpenEngageClient {
   readonly droppedCount: number;
+  readonly storageState: StorageState;
   identify(userId: string, traits?: Record<string, unknown>, options?: CallOptions): Promise<QueuedAck>;
   track(event: string, properties?: Record<string, unknown>, options?: CallOptions): Promise<QueuedAck>;
   page(name?: string, properties?: Record<string, unknown>, options?: CallOptions): Promise<QueuedAck>;
@@ -114,16 +171,24 @@ export interface OpenEngageClient {
   group(groupId: string, traits?: Record<string, unknown>, options?: CallOptions): Promise<QueuedAck>;
   alias(previousId: string, newId: string, options?: CallOptions): Promise<QueuedAck>;
   consent(input: ConsentInput): Promise<ConsentResult>;
-  registerDevice(input: RegisterDeviceInput): Promise<Record<string, unknown>>;
-  unregisterDevice(input: { userId?: string; token: string }): Promise<Record<string, unknown>>;
-  deleteDevice(deviceId: string, userId?: string): Promise<Record<string, unknown>>;
-  listInAppMessages(userId?: string, limit?: number): Promise<Record<string, unknown>>;
-  markInAppRead(messageId: string, userId?: string, status?: string): Promise<Record<string, unknown>>;
-  trackEngagement(input: EngagementInput): Promise<Record<string, unknown>>;
-  engagementSummary(days?: number): Promise<Record<string, unknown>>;
+  registerDevice(input: RegisterDeviceInput): Promise<UnsupportedResult>;
+  unregisterDevice(input: { userId?: string; token: string }): Promise<UnsupportedResult>;
+  deleteDevice(deviceId: string, userId?: string): Promise<UnsupportedResult>;
+  listInAppMessages(userId?: string, limit?: number): Promise<UnsupportedResult>;
+  markInAppRead(messageId: string, userId?: string, status?: string): Promise<UnsupportedResult>;
+  trackEngagement(input: EngagementInput): Promise<UnsupportedResult>;
+  engagementSummary(days?: number): Promise<UnsupportedResult>;
   reset(): Promise<void>;
+  forgetLocal(): Promise<ForgetLocalResult>;
+  shutdown(deadlineMs?: number): Promise<void>;
   flush(): Promise<FlushResult>;
 }
+
+export declare const VERSION: string;
+export declare function validateReceipt202(
+  body: unknown,
+  batchEnvelopes: Array<Pick<QueuedEnvelope, "messageId">>,
+): ReceiptValidationResult;
 
 export declare function createClient(options: OpenEngageOptions, env?: unknown): OpenEngageClient;
 export declare function init(options: OpenEngageOptions): OpenEngageClient;
@@ -134,14 +199,16 @@ export declare function screen(name?: string, properties?: Record<string, unknow
 export declare function group(groupId: string, traits?: Record<string, unknown>, options?: CallOptions): Promise<QueuedAck>;
 export declare function alias(previousId: string, newId: string, options?: CallOptions): Promise<QueuedAck>;
 export declare function consent(input: ConsentInput): Promise<ConsentResult>;
-export declare function registerDevice(input: RegisterDeviceInput): Promise<Record<string, unknown>>;
-export declare function unregisterDevice(input: { userId?: string; token: string }): Promise<Record<string, unknown>>;
-export declare function deleteDevice(deviceId: string, userId?: string): Promise<Record<string, unknown>>;
-export declare function listInAppMessages(userId?: string, limit?: number): Promise<Record<string, unknown>>;
-export declare function markInAppRead(messageId: string, userId?: string, status?: string): Promise<Record<string, unknown>>;
-export declare function trackEngagement(input: EngagementInput): Promise<Record<string, unknown>>;
-export declare function engagementSummary(days?: number): Promise<Record<string, unknown>>;
+export declare function registerDevice(input: RegisterDeviceInput): Promise<UnsupportedResult>;
+export declare function unregisterDevice(input: { userId?: string; token: string }): Promise<UnsupportedResult>;
+export declare function deleteDevice(deviceId: string, userId?: string): Promise<UnsupportedResult>;
+export declare function listInAppMessages(userId?: string, limit?: number): Promise<UnsupportedResult>;
+export declare function markInAppRead(messageId: string, userId?: string, status?: string): Promise<UnsupportedResult>;
+export declare function trackEngagement(input: EngagementInput): Promise<UnsupportedResult>;
+export declare function engagementSummary(days?: number): Promise<UnsupportedResult>;
 export declare function reset(): Promise<void>;
+export declare function forgetLocal(): Promise<ForgetLocalResult>;
+export declare function shutdown(deadlineMs?: number): Promise<void>;
 export declare function flush(): Promise<FlushResult>;
 
 declare const openengage: {
@@ -162,6 +229,8 @@ declare const openengage: {
   trackEngagement: typeof trackEngagement;
   engagementSummary: typeof engagementSummary;
   reset: typeof reset;
+  forgetLocal: typeof forgetLocal;
+  shutdown: typeof shutdown;
   flush: typeof flush;
   VERSION: string;
 };

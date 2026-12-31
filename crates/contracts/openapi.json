@@ -411,6 +411,95 @@
         }
       }
     },
+    "/v1/analytics/event-volume": {
+      "get": {
+        "summary": "Count retained events by source and completed UTC hour",
+        "description": "Requires read scope. Returns dense buckets covering [start, end) in ascending order from the PostgreSQL-maintained hourly rollup.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "hours",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 720,
+              "default": 24
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dense hourly counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventVolumeReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read scope required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid hours",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Report busy or unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/audit-log": {
       "get": {
         "responses": {
@@ -5088,6 +5177,11 @@
   },
   "components": {
     "securitySchemes": {
+      "consoleSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "oe_session"
+      },
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer"
@@ -5099,6 +5193,77 @@
       }
     },
     "schemas": {
+      "EventVolumeReport": {
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "hours",
+          "buckets"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "multipleOf": 3600
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "multipleOf": 3600
+          },
+          "hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 720
+          },
+          "buckets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 720,
+            "items": {
+              "type": "object",
+              "required": [
+                "bucket",
+                "http",
+                "batch",
+                "sdk",
+                "imported"
+              ],
+              "properties": {
+                "bucket": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0,
+                  "multipleOf": 3600
+                },
+                "http": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "batch": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "sdk": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "imported": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      },
       "ProblemDetails": {
         "type": "object",
         "required": [

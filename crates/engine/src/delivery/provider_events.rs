@@ -54,7 +54,7 @@ fn user_for_ses_recipient(cur: &Config, email: &str) -> Vec<u8> {
     )
 }
 
-async fn apply_suppression_for_recipients(
+pub(crate) async fn apply_suppression_for_recipients(
     conn: &mut sqlx::PgConnection,
     cur: &Config,
     channel: &str,
@@ -81,9 +81,15 @@ async fn apply_suppression_for_recipients(
     }
     for recipient in recipients {
         let hash = if channel == "sms" {
-            hmac_hash(&cur.pii_hash_key, "sms", recipient.trim())
-        } else {
+            hmac_hash(
+                &cur.pii_hash_key,
+                "sms",
+                &normalize_address("sms", recipient),
+            )
+        } else if channel == "email" {
             user_for_ses_recipient(cur, recipient)
+        } else {
+            hmac_hash(&cur.pii_hash_key, channel, recipient.trim())
         };
         let user_id = store::find_user_by_hash(&mut *conn, channel, &hash).await?;
         // The profile hash column equals this HMAC for email/phone, so a
@@ -122,6 +128,36 @@ async fn ses_transition(
     }
 }
 
+async fn legacy_connection_id(
+    conn: &mut sqlx::PgConnection,
+    channel: &str,
+    provider: &str,
+) -> Result<Option<uuid::Uuid>> {
+    let id: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT connection_id FROM delivery.channel_connections \
+         WHERE credential_source = 'environment' AND channel = $1 AND provider_key = $2 \
+         ORDER BY created_at, connection_id LIMIT 1",
+    )
+    .bind(channel)
+    .bind(provider)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(EngineError::from)?;
+    Ok(id)
+}
+
+fn filter_ledger_for_connection(
+    ledger: Option<store::LedgerRecord>,
+    connection_id: Option<uuid::Uuid>,
+) -> Option<store::LedgerRecord> {
+    match ledger {
+        Some(ledger) if ledger.connection_id.is_some() && ledger.connection_id != connection_id => {
+            None
+        }
+        other => other,
+    }
+}
+
 pub async fn apply_ses_event(
     pool: &PgPool,
     cur: &Config,
@@ -144,8 +180,12 @@ pub async fn apply_ses_event(
         _ => ("failed", ()),
     };
     let mut tx = pool.begin().await.map_err(EngineError::from)?;
+    let connection_id = legacy_connection_id(&mut tx, "email", "ses").await?;
     let ledger = match &ev.provider_message_id {
-        Some(pid) => store::get_ledger_by_provider(&mut *tx, "ses", pid).await?,
+        Some(pid) => filter_ledger_for_connection(
+            store::get_ledger_by_provider(&mut *tx, "ses", pid).await?,
+            connection_id,
+        ),
         None => None,
     };
     let recipient_hash = ledger
@@ -156,8 +196,9 @@ pub async fn apply_ses_event(
                 .first()
                 .map(|r| user_for_ses_recipient(cur, r))
         });
-    let inserted = store::insert_provider_event(
+    let inserted = store::insert_scoped_provider_event(
         &mut tx,
+        connection_id,
         "ses",
         &ev.provider_event_id,
         event_type,
@@ -355,7 +396,14 @@ pub async fn apply_ses_event(
             _ => {}
         }
     }
-    store::mark_provider_event_processed(&mut tx, "ses", &ev.provider_event_id, None).await?;
+    store::mark_scoped_provider_event_processed(
+        &mut tx,
+        connection_id,
+        "ses",
+        &ev.provider_event_id,
+        None,
+    )
+    .await?;
     tx.commit().await.map_err(EngineError::from)?;
     Ok(ProviderApplyOutcome::Applied)
 }
@@ -374,7 +422,11 @@ pub async fn apply_twilio_event(
     // Inbound opt-out / opt-in keywords.
     if SES_OPT_OUT_KEYWORDS.contains(&body_upper.as_str()) && !body_upper.is_empty() {
         let mut tx = pool.begin().await.map_err(EngineError::from)?;
-        let ledger = store::get_ledger_by_provider(&mut *tx, "twilio", &ev.message_sid).await?;
+        let connection_id = legacy_connection_id(&mut tx, "sms", "twilio").await?;
+        let ledger = filter_ledger_for_connection(
+            store::get_ledger_by_provider(&mut *tx, "twilio", &ev.message_sid).await?,
+            connection_id,
+        );
         let event_id = format!("{}:unsubscribed:{body_upper}", ev.message_sid);
         let hash = ledger
             .as_ref()
@@ -384,8 +436,9 @@ pub async fn apply_twilio_event(
                     .as_ref()
                     .map(|to| hmac_hash(&cur.pii_hash_key, "sms", to.trim()))
             });
-        let inserted = store::insert_provider_event(
+        let inserted = store::insert_scoped_provider_event(
             &mut tx,
+            connection_id,
             "twilio",
             &event_id,
             "unsubscribed",
@@ -412,7 +465,14 @@ pub async fn apply_twilio_event(
                 ledger.as_ref(),
             )
             .await?;
-            store::mark_provider_event_processed(&mut tx, "twilio", &event_id, None).await?;
+            store::mark_scoped_provider_event_processed(
+                &mut tx,
+                connection_id,
+                "twilio",
+                &event_id,
+                None,
+            )
+            .await?;
         }
         tx.commit().await.map_err(EngineError::from)?;
         return Ok(if inserted {
@@ -423,7 +483,11 @@ pub async fn apply_twilio_event(
     }
     if body_upper == "START" || body_upper == "UNSTOP" {
         let mut tx = pool.begin().await.map_err(EngineError::from)?;
-        let ledger = store::get_ledger_by_provider(&mut *tx, "twilio", &ev.message_sid).await?;
+        let connection_id = legacy_connection_id(&mut tx, "sms", "twilio").await?;
+        let ledger = filter_ledger_for_connection(
+            store::get_ledger_by_provider(&mut *tx, "twilio", &ev.message_sid).await?,
+            connection_id,
+        );
         let mut candidates: Vec<Vec<u8>> = Vec::new();
         if let Some(l) = &ledger {
             if let Some(h) = &l.recipient_hash {
@@ -436,6 +500,8 @@ pub async fn apply_twilio_event(
         for hash in &candidates {
             let _ =
                 store::delete_suppression_reason(&mut tx, "sms", hash, "twilio_opt_out").await?;
+            let _ =
+                store::delete_suppression_reason(&mut tx, "sms", hash, "provider_opt_out").await?;
         }
         store::insert_audit(
             &mut tx,
@@ -444,7 +510,7 @@ pub async fn apply_twilio_event(
             None,
             Some("user"),
             ledger.as_ref().map(|l| l.user_id.as_str()),
-            &json!({ "channel": "sms", "reason": "twilio_opt_out" }),
+            &json!({ "channel": "sms", "reasons": ["twilio_opt_out", "provider_opt_out"] }),
         )
         .await?;
         tx.commit().await.map_err(EngineError::from)?;
@@ -456,9 +522,31 @@ pub async fn apply_twilio_event(
         }
         "sent" => {
             let mut tx = pool.begin().await.map_err(EngineError::from)?;
-            if let Some(l) =
-                store::get_ledger_by_provider(&mut *tx, "twilio", &ev.message_sid).await?
-            {
+            let connection_id = legacy_connection_id(&mut tx, "sms", "twilio").await?;
+            let ledger = filter_ledger_for_connection(
+                store::get_ledger_by_provider(&mut *tx, "twilio", &ev.message_sid).await?,
+                connection_id,
+            );
+            let event_id = format!("{}:{}", ev.message_sid, ev.status_raw);
+            let inserted = store::insert_scoped_provider_event(
+                &mut tx,
+                connection_id,
+                "twilio",
+                &event_id,
+                "delivered",
+                ledger.as_ref().map(|l| l.message_id.as_str()),
+                Some(&ev.message_sid),
+                ledger.as_ref().and_then(|l| l.recipient_hash.as_deref()),
+                ev.occurred_at,
+                &ev.payload,
+                &ev.raw_sha256,
+            )
+            .await?;
+            if !inserted {
+                tx.commit().await.map_err(EngineError::from)?;
+                return Ok(ProviderApplyOutcome::Duplicate);
+            }
+            if let Some(l) = &ledger {
                 let done = store::transition_ledger(
                     &mut tx,
                     &l.message_id.clone(),
@@ -474,8 +562,16 @@ pub async fn apply_twilio_event(
                     let _ = enqueue_message_event(&mut tx, "message.sent", &l2, json!({})).await;
                 }
             }
+            store::mark_scoped_provider_event_processed(
+                &mut tx,
+                connection_id,
+                "twilio",
+                &event_id,
+                None,
+            )
+            .await?;
             tx.commit().await.map_err(EngineError::from)?;
-            return Ok(ProviderApplyOutcome::NotPersisted);
+            return Ok(ProviderApplyOutcome::Applied);
         }
         _ => {}
     }
@@ -493,13 +589,18 @@ pub async fn apply_twilio_event(
     );
     let provider_event_id = format!("{}:{}", ev.message_sid, ev.status_raw);
     let mut tx = pool.begin().await.map_err(EngineError::from)?;
-    let ledger = store::get_ledger_by_provider(&mut *tx, "twilio", &ev.message_sid).await?;
+    let connection_id = legacy_connection_id(&mut tx, "sms", "twilio").await?;
+    let ledger = filter_ledger_for_connection(
+        store::get_ledger_by_provider(&mut *tx, "twilio", &ev.message_sid).await?,
+        connection_id,
+    );
     let mut meta = json!({});
     if let Some(code) = &ev.error_code {
         meta = json!({ "twilio_error_code": code });
     }
-    let inserted = store::insert_provider_event(
+    let inserted = store::insert_scoped_provider_event(
         &mut tx,
+        connection_id,
         "twilio",
         &provider_event_id,
         event_type,
@@ -551,7 +652,14 @@ pub async fn apply_twilio_event(
             }
         }
     }
-    store::mark_provider_event_processed(&mut tx, "twilio", &provider_event_id, None).await?;
+    store::mark_scoped_provider_event_processed(
+        &mut tx,
+        connection_id,
+        "twilio",
+        &provider_event_id,
+        None,
+    )
+    .await?;
     tx.commit().await.map_err(EngineError::from)?;
     Ok(ProviderApplyOutcome::Applied)
 }

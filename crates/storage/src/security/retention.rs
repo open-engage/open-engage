@@ -36,9 +36,24 @@ pub async fn drop_event_partition(conn: &mut PgConnection, name: &str) -> Result
             "invalid event partition name: {name}"
         )));
     }
+    let digits = name.trim_start_matches("events_p");
+    let day = chrono::NaiveDate::parse_from_str(digits, "%Y%m%d")
+        .map_err(|_| StorageError::Invalid(format!("invalid event partition name: {name}")))?;
+    // Acquire the partition lock before touching the rollup, in the same
+    // order as an event writer. The caller wraps both changes in a
+    // transaction, so a rollup failure must also roll back the drop.
     sqlx::query(&format!("DROP TABLE IF EXISTS events.{name}"))
         .execute(&mut *conn)
         .await?;
+    let day_start = day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp();
+    sqlx::query(
+        "DELETE FROM analytics.event_volume_hourly \
+         WHERE bucket >= $1 AND bucket < $2",
+    )
+    .bind(day_start)
+    .bind(day_start + 86_400)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 

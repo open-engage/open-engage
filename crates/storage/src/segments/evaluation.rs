@@ -37,7 +37,7 @@ pub struct EvaluationInput {
     pub consents: Vec<Option<String>>,
     pub email_hash: Option<Vec<u8>>,
     pub phone_hash: Option<Vec<u8>>,
-    pub marketing_consents: [Option<String>; 4],
+    pub marketing_consents: [Option<String>; 5],
     pub has_active_device: bool,
     /// Durable per-user input epoch read with these inputs; writers fence on it.
     pub epoch: i64,
@@ -45,6 +45,8 @@ pub struct EvaluationInput {
 
 pub enum Candidates<'a> {
     User(&'a str),
+    /// Bounded dirty users read with one shared predicate set.
+    Users(&'a [String]),
     Preview(i64),
     Reconcile {
         segment: Uuid,
@@ -140,6 +142,11 @@ where
         Candidates::User(user) => {
             q.push("SELECT ").push_bind(user).push("::text AS user_id");
         }
+        Candidates::Users(users) => {
+            q.push("SELECT DISTINCT u AS user_id FROM unnest(")
+                .push_bind(users)
+                .push("::text[]) AS u ORDER BY u");
+        }
         Candidates::Preview(limit) => {
             q.push("SELECT user_id FROM identity.profiles WHERE status='active' AND erased_at IS NULL ORDER BY user_id LIMIT ").push_bind(limit);
         }
@@ -190,7 +197,7 @@ where
             .push(" ORDER BY ic.occurred_at DESC, ic.recorded_at DESC, ic.consent_id DESC LIMIT 1)");
     }
     if preview {
-        for channel in ["email", "sms", "webhook", "push"] {
+        for channel in ["email", "sms", "webhook", "push", "in_app"] {
             q.push(", (SELECT ic.status FROM identity.consents ic WHERE ic.user_id=c.user_id AND ic.channel=")
                 .push_bind(channel.to_string())
                 .push(" AND ic.purpose='marketing' ORDER BY ic.occurred_at DESC, ic.recorded_at DESC, ic.consent_id DESC LIMIT 1)");
@@ -236,11 +243,12 @@ where
                 let sms = r.try_get::<Option<String>, _>(idx + 1)?;
                 let webhook = r.try_get::<Option<String>, _>(idx + 2)?;
                 let push = r.try_get::<Option<String>, _>(idx + 3)?;
-                [email, sms, webhook, push]
+                let in_app = r.try_get::<Option<String>, _>(idx + 4)?;
+                [email, sms, webhook, push, in_app]
             } else {
-                [None, None, None, None]
+                [None, None, None, None, None]
             };
-            let epoch_idx = if preview { idx + 5 } else { idx };
+            let epoch_idx = if preview { idx + 6 } else { idx };
             Ok(EvaluationInput {
                 user_id: r.try_get(0)?,
                 attributes: r.try_get(1)?,
@@ -253,7 +261,7 @@ where
                 email_hash: r.try_get(2)?,
                 phone_hash: r.try_get(3)?,
                 marketing_consents,
-                has_active_device: if preview { r.try_get(idx + 4)? } else { false },
+                has_active_device: if preview { r.try_get(idx + 5)? } else { false },
                 epoch: r.try_get(epoch_idx)?,
             })
         })

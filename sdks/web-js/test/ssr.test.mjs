@@ -9,8 +9,8 @@ test("SSR inert: createClient with no DOM env resolves ssr ack, no throw", async
   assert.deepEqual(await c.track("ev", {}), { queued: false, reason: "ssr" });
   assert.deepEqual(await c.identify("u_1", {}), { queued: false, reason: "ssr" });
   assert.deepEqual(await c.page("P", {}), { queued: false, reason: "ssr" });
-  assert.deepEqual(await c.consent({ grants: [] }), { queued: false, reason: "ssr" });
-  assert.deepEqual(await c.flush(), { sent: 0, duplicates: 0, rejected: 0, errors: [] });
+  assert.deepEqual(await c.consent({ grants: [] }), { queued: false, reason: "ssr", serverSync: "requires_backend" });
+  assert.deepEqual(await c.flush(), { sent: 0, duplicates: 0, rejected: 0, blocked: 0, deferred: 0, ambiguous: 0, errors: [] });
   assert.equal(c.droppedCount, 0);
   await c.reset();
 });

@@ -40,6 +40,8 @@ pub struct LedgerRecord {
     pub template_id: Option<Uuid>,
     pub recipient_hash: Option<Vec<u8>>,
     pub provider: String,
+    pub connection_id: Option<Uuid>,
+    pub allow_fallback: bool,
     pub provider_message_id: Option<String>,
     pub status: String,
     pub status_reason: Option<String>,
@@ -156,6 +158,12 @@ pub(crate) fn ledger_from(row: &sqlx::postgres::PgRow) -> LedgerRecord {
         template_id: get(row, "template_id"),
         recipient_hash: get(row, "recipient_hash"),
         provider: get(row, "provider"),
+        connection_id: get(row, "connection_id"),
+        allow_fallback: row
+            .try_get::<Option<bool>, _>("allow_fallback")
+            .ok()
+            .flatten()
+            .unwrap_or(true),
         provider_message_id: get(row, "provider_message_id"),
         status: get(row, "status"),
         status_reason: get(row, "status_reason"),
@@ -233,13 +241,11 @@ pub(crate) fn job_from(row: &sqlx::postgres::PgRow) -> JobRecord {
     }
 }
 
-pub(crate) const TEMPLATE_COLS: &str =
-    "template_id,name,channel,version,status,subject,body,from_email,from_name,reply_to,locale,fallback_locale,translations,created_at,updated_at";
-pub(crate) const LEDGER_COLS: &str = "message_id,user_id,channel,origin,idempotency_key,journey_id,run_id,node_id,journey_version,template_id,recipient_hash,provider,provider_message_id,status,status_reason,attempts,scheduled_at,sent_at,accepted_at,delivered_at,opened_at,clicked_at,bounced_at,failed_at,suppressed_at,reconciled_at,metadata,created_at,updated_at";
+pub(crate) const TEMPLATE_COLS: &str = "template_id,name,channel,version,status,subject,body,from_email,from_name,reply_to,locale,fallback_locale,translations,created_at,updated_at";
+pub(crate) const LEDGER_COLS: &str = "message_id,user_id,channel,origin,idempotency_key,journey_id,run_id,node_id,journey_version,template_id,recipient_hash,provider,connection_id,allow_fallback,provider_message_id,status,status_reason,attempts,scheduled_at,sent_at,accepted_at,delivered_at,opened_at,clicked_at,bounced_at,failed_at,suppressed_at,reconciled_at,metadata,created_at,updated_at";
 pub(crate) const DESTINATION_COLS: &str = "destination_id,name,status,endpoint_url,event_types,concurrency_limit,timeout_ms,max_attempts,signing_secret_ciphertext,signing_secret_nonce,signing_secret_rotated_at,last_tested_at,last_test_status,created_at,updated_at";
 pub(crate) const OUTBOUND_COLS: &str = "webhook_event_id,destination_id,event_type,subject_id,dedupe_key,payload,status,attempts,due_at,last_status_code,last_error,delivered_at,dead_lettered_at,replay_of,created_at,updated_at";
-pub(crate) const JOB_COLS: &str =
-    "job_id,kind,status,payload,dedupe_key,attempt,max_attempts,due_at,last_error,created_at,updated_at";
+pub(crate) const JOB_COLS: &str = "job_id,kind,status,payload,dedupe_key,attempt,max_attempts,due_at,last_error,created_at,updated_at";
 
 #[cfg(test)]
 mod tests {

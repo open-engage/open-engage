@@ -1,4 +1,5 @@
 use chrono::Utc;
+use open_engage_connectors::channels::ProviderRegistry;
 use open_engage_contracts::Config;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -16,9 +17,9 @@ use super::webhooks::process_webhook_job;
 // Tick + reconciler
 // ---------------------------------------------------------------------------
 
-/// Process-wide provider adapters. Built once so the HTTP clients (and
-/// their connection pools) are reused across ticks and sends instead of
-/// being reconstructed every second.
+/// Process-wide legacy adapters for the pre-routing provider dispatch path.
+/// Built once so the HTTP clients (and their connection pools) are reused
+/// across ticks and sends instead of being reconstructed every second.
 fn default_adapters() -> (&'static SesChannelAdapter, &'static TwilioChannelAdapter) {
     static EMAIL: std::sync::OnceLock<SesChannelAdapter> = std::sync::OnceLock::new();
     static SMS: std::sync::OnceLock<TwilioChannelAdapter> = std::sync::OnceLock::new();
@@ -32,10 +33,16 @@ fn default_adapters() -> (&'static SesChannelAdapter, &'static TwilioChannelAdap
 const TICK_MAX_JOBS: usize = 20;
 /// Lease for a claimed delivery job before the reconciler may reclaim it.
 const JOB_LEASE_SECONDS: i64 = 300;
+const JOB_KINDS: &[&str] = &[
+    "delivery.send",
+    "delivery.webhook",
+    crate::channels::JOB_KIND_CHANNEL_REFRESH_TOKEN,
+];
 
 pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
+    let registry = crate::channels::build_registry(pool).await?;
     let (email, sms) = default_adapters();
-    tick_with_adapters(pool, cfg, email, sms).await
+    tick_inner(pool, cfg, &registry, email, sms).await
 }
 
 pub async fn tick_with_adapters(
@@ -44,9 +51,35 @@ pub async fn tick_with_adapters(
     email_adapter: &dyn ChannelAdapter,
     sms_adapter: &dyn ChannelAdapter,
 ) -> Result<()> {
+    let registry = crate::channels::build_registry(pool).await?;
+    tick_inner(pool, cfg, &registry, email_adapter, sms_adapter).await
+}
+
+/// Tick with a caller-supplied provider registry (tests/embedded runners).
+/// Legacy email/sms adapters are still used for connections that have not
+/// been routed through `delivery.channel_connections` yet.
+pub async fn tick_with_registry(
+    pool: &PgPool,
+    cfg: &Config,
+    registry: &ProviderRegistry,
+) -> Result<()> {
+    let (email, sms) = default_adapters();
+    tick_inner(pool, cfg, registry, email, sms).await
+}
+
+async fn tick_inner(
+    pool: &PgPool,
+    cfg: &Config,
+    registry: &ProviderRegistry,
+    email_adapter: &dyn ChannelAdapter,
+    sms_adapter: &dyn ChannelAdapter,
+) -> Result<()> {
     // Reconciler: stale `sending` rows with no scheduled job retry.
     store::reconcile_stale_sending(pool).await?;
     store::recover_webhooks(pool).await?;
+    if let Err(error) = crate::channels::refresh::enqueue_due_refreshes(pool, Utc::now()).await {
+        tracing::warn!(%error, "token refresh enqueue failed");
+    }
     for _ in 0..TICK_MAX_JOBS {
         // Claim one job per short transaction (provider calls happen
         // outside any transaction).
@@ -54,25 +87,34 @@ pub async fn tick_with_adapters(
         let claimed = {
             let mut tx = pool.begin().await.map_err(EngineError::from)?;
             let until = Utc::now() + chrono::Duration::seconds(JOB_LEASE_SECONDS);
-            let jobs = store::claim_jobs(
-                &mut tx,
-                &["delivery.send", "delivery.webhook"],
-                job_lease,
-                until,
-                "delivery-worker",
-                1,
-            )
-            .await?;
+            let jobs =
+                store::claim_jobs(&mut tx, JOB_KINDS, job_lease, until, "delivery-worker", 1)
+                    .await?;
             tx.commit().await.map_err(EngineError::from)?;
             jobs.into_iter().next()
         };
         let Some(job) = claimed else {
             break;
         };
-        let result = if job.kind == "delivery.send" {
-            process_send_job(pool, cfg, &job, job_lease, email_adapter, sms_adapter).await
-        } else {
-            process_webhook_job(pool, cfg, &job, job_lease).await
+        let result = match job.kind.as_str() {
+            "delivery.send" => {
+                process_send_job(
+                    pool,
+                    cfg,
+                    registry,
+                    &job,
+                    job_lease,
+                    email_adapter,
+                    sms_adapter,
+                )
+                .await
+            }
+            "delivery.webhook" => process_webhook_job(pool, cfg, &job, job_lease).await,
+            crate::channels::JOB_KIND_CHANNEL_REFRESH_TOKEN => {
+                crate::channels::refresh::process_refresh_job(pool, cfg, registry, &job, job_lease)
+                    .await
+            }
+            _ => Ok(()),
         };
         if let Err(error) = result {
             tracing::warn!(job_id=%job.job_id,kind=%job.kind,%error,"delivery job failed");

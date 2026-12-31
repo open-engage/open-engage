@@ -242,14 +242,15 @@ async fn matched_reachability(
     all_hashes.dedup();
     let suppressions = store::active_suppressions_for_hashes(pool, &all_hashes).await?;
 
-    let mut stats: [HashMap<&str, usize>; 4] = [
+    let mut stats: [HashMap<&str, usize>; 5] = [
+        HashMap::new(),
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
         HashMap::new(),
     ];
     for row in matched {
-        let channels = ["email", "sms", "webhook", "push"];
+        let channels = ["email", "sms", "webhook", "push", "in_app"];
         for (idx, channel) in channels.iter().enumerate() {
             let entry = stats[idx].entry("matched").or_insert(0);
             *entry += 1;
@@ -268,6 +269,11 @@ async fn matched_reachability(
                     Some(identity_hash(keys, &row.user_id)),
                     row.has_active_device,
                     row.marketing_consents[3].as_deref() == Some("granted"),
+                ),
+                "in_app" => (
+                    Some(identity_hash(keys, &row.user_id)),
+                    true,
+                    row.marketing_consents[4].as_deref() == Some("granted"),
                 ),
                 _ => (
                     Some(identity_hash(keys, &row.user_id)),
@@ -307,6 +313,7 @@ async fn matched_reachability(
         "sms": stats[1].get("reachable").copied().unwrap_or(0),
         "webhook": stats[2].get("reachable").copied().unwrap_or(0),
         "push": stats[3].get("reachable").copied().unwrap_or(0),
+        "in_app": stats[4].get("reachable").copied().unwrap_or(0),
     });
     Ok(serde_json::json!({
         "reachable": reachable,
@@ -315,6 +322,7 @@ async fn matched_reachability(
             "sms": value_for(1),
             "webhook": value_for(2),
             "push": value_for(3),
+            "in_app": value_for(4),
         }
     }))
 }

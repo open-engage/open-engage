@@ -210,6 +210,27 @@ async fn limit_rows(svc: &super::Services) -> Vec<Value> {
             2,
             "sends / window",
         ),
+        (
+            "delivery.caps.channel.push",
+            "Delivery",
+            "Push user cap",
+            5,
+            "sends / window",
+        ),
+        (
+            "delivery.caps.channel.in_app",
+            "Delivery",
+            "In-app messages user cap",
+            5,
+            "sends / window",
+        ),
+        (
+            "delivery.caps.channel.webhook",
+            "Delivery",
+            "Webhook user cap",
+            5,
+            "sends / window",
+        ),
     ];
     for (key, group, label, default_max, unit) in cap_rows {
         let setting = open_engage_storage::delivery::get_setting(&svc.pool, key)
@@ -243,62 +264,55 @@ async fn limit_rows(svc: &super::Services) -> Vec<Value> {
     rows
 }
 
+fn channel_source(row: &ChannelSummary) -> &'static str {
+    if row.builtin {
+        "builtin"
+    } else if let Some(source) = row.default_credential_source.as_deref() {
+        match source {
+            "environment" => "environment connection (read-only)",
+            "builtin" => "builtin",
+            _ => "persisted connection",
+        }
+    } else if row.channel == ChannelKind::Webhook {
+        "database (signed webhook destinations)"
+    } else {
+        "not configured"
+    }
+}
+
 async fn channel_rows(svc: &super::Services) -> Vec<Value> {
-    let ProviderEnv {
-        ses,
-        twilio,
-        fcm: fcm_configured,
-        apns: apns_configured,
-    } = provider_env_status();
-    let active_destinations = dstore::destination_summary(&svc.pool)
+    let registry = open_engage_engine::channels::build_registry(&svc.pool)
         .await
-        .ok()
-        .map(|summary| summary.0);
-    let push_configured = fcm_configured || apns_configured;
-    let push_detail = match (fcm_configured, apns_configured) {
-        (true, true) => "FCM and APNs credentials are present in the environment; connectivity is not probed.",
-        (true, false) => "FCM credentials are present; APNs credentials are not set in the environment.",
-        (false, true) => "APNs credentials are present; FCM credentials are not set in the environment.",
-        (false, false) => {
-            "No FCM or APNs credentials in the environment; push sends fail as unconfigured until set."
+        .map_err(|error| tracing::warn!(%error, "governance registry build failed"))
+        .ok();
+    let report = cstore::channel_summary(&svc.pool).await;
+    match report {
+        Ok(report) => report
+            .channels
+            .iter()
+            .map(|row| {
+                let mut value = summary_channel_json(row, registry.as_ref());
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("key".into(), json!(row.channel.as_str()));
+                    obj.insert("source".into(), json!(channel_source(row)));
+                }
+                value
+            })
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "governance channel summary read failed");
+            ChannelKind::ALL
+                .iter()
+                .map(|channel| {
+                    let mut value = unknown_channel_json(*channel);
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("source".into(), json!("unavailable"));
+                    }
+                    value
+                })
+                .collect()
         }
     }
-    .to_string();
-    vec![
-        json!({
-            "key": "email", "label": "Email (SES)",
-            "status": if ses { "configured" } else { "not_configured" },
-            "source": "environment (AWS SES credentials)",
-            "detail": "Provider connectivity is not probed; credentials are environment-owned and read-only.",
-        }),
-        json!({
-            "key": "sms", "label": "SMS (Twilio)",
-            "status": if twilio { "configured" } else { "not_configured" },
-            "source": "environment (Twilio credentials)",
-            "detail": "Provider connectivity is not probed; credentials are environment-owned and read-only.",
-        }),
-        json!({
-            "key": "webhook", "label": "Webhooks",
-            "status": match active_destinations { Some(0) => "not_configured", Some(_) => "configured", None => "unknown" },
-            "source": "database (delivery.destinations)",
-            "detail": match active_destinations {
-                Some(n) => format!("{n} active webhook destination(s)."),
-                None => "Destinations could not be read.".to_string(),
-            },
-        }),
-        json!({
-            "key": "push", "label": "Push (FCM / APNs)",
-            "status": if push_configured { "configured" } else { "not_configured" },
-            "source": "environment (FCM / APNs credentials)",
-            "detail": push_detail,
-        }),
-        json!({
-            "key": "in_app", "label": "In-App Messages",
-            "status": "configured",
-            "source": "database (delivery.in_app_messages)",
-            "detail": "In-app messages are stored and served over the token-authenticated SDK/API; no external provider credentials are required.",
-        }),
-    ]
 }
 
 pub(super) async fn privacy_index(request: Request) -> laravel::Result<Page> {

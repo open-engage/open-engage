@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_URL: http://localhost:${OPENENGAGE_PORT:-8080}
+      APP_KEY: "${APP_KEY:?set APP_KEY (base64: followed by 32-byte standard base64)}"
+      SESSION_DRIVER: cookie
+      DATABASE_URL: "${OPENENGAGE_DATABASE_URL:?set OPENENGAGE_DATABASE_URL (PostgreSQL 18 URL)}"
+      OPENENGAGE_DATABASE_URL: "${OPENENGAGE_DATABASE_URL:?set OPENENGAGE_DATABASE_URL (PostgreSQL 18 URL)}"
+      # Required in production; generate 32-byte unpadded base64url values.
+      OPENENGAGE_MASTER_KEY: ${OPENENGAGE_MASTER_KEY:?set OPENENGAGE_MASTER_KEY (32-byte base64url)}
+      PII_HASH_KEY: ${PII_HASH_KEY:?set PII_HASH_KEY (32-byte base64url)}
+      OPENENGAGE_HTTP_ADDR: 0.0.0.0:8080
+      OPENENGAGE_METRICS_PUBLIC: ${OPENENGAGE_METRICS_PUBLIC:-false}
+      OPENENGAGE_DB_MAX_CONNECTIONS: ${OPENENGAGE_DB_MAX_CONNECTIONS:-20}
+    ports:
+      - "127.0.0.1:${OPENENGAGE_PORT:-8080}:8080"

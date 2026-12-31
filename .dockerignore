@@ -1,0 +1,11 @@
+.git
+**/target
+**/node_modules
+**/.env
+**/.env.*
+**/*.log
+**/.DS_Store
+apps/openengage/public/build
+apps/openengage/data
+apps/openengage/storage
+apps/openengage/.migration

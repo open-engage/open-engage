@@ -5,11 +5,19 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Raw HTTP result; transport failures throw [IOException] (retryable). */
+/** Raw HTTP result; transport failures throw [java.io.IOException] (retryable). */
 data class RawResponse(
     val status: Int,
     val bodyText: String,
     val retryAfterSeconds: Long?,
+)
+
+data class HttpRequest(
+    val method: String,
+    val apiHost: String,
+    val path: String,
+    val bodyJson: String?,
+    val headers: Map<String, String>,
 )
 
 data class BatchBodyResult(
@@ -21,30 +29,48 @@ data class BatchBodyResult(
     val errors: List<BatchErrorEntry> = emptyList(),
 )
 
+/** Injectable HTTP boundary used by tests and the platform transport. */
+interface HttpTransport {
+    fun execute(request: HttpRequest): RawResponse
+}
+
 /**
  * Platform HTTP transport (HttpURLConnection, 10 s timeouts, no redirect
- * following beyond platform default for POST). Auth: Authorization Bearer
- * with the write key (01 §5.1). No payload is ever logged.
+ * following). Auth: Authorization Bearer with the write key. No payload is
+ * ever logged.
  */
-object Transport {
+object Transport : HttpTransport {
     const val TIMEOUT_MS = 10_000
 
     fun postJson(apiHost: String, path: String, bodyJson: String, writeKey: String): RawResponse =
         requestJson(apiHost, "POST", path, bodyJson, writeKey)
 
-    fun requestJson(apiHost: String, method: String, path: String, bodyJson: String?, writeKey: String): RawResponse {
-        val conn = (URL(apiHost.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
-            requestMethod = method.uppercase()
+    fun requestJson(apiHost: String, method: String, path: String, bodyJson: String?, writeKey: String): RawResponse =
+        execute(
+            HttpRequest(
+                method = method,
+                apiHost = apiHost,
+                path = path,
+                bodyJson = bodyJson,
+                headers = mapOf(
+                    "Content-Type" to "application/json",
+                    "Authorization" to "Bearer $writeKey",
+                ),
+            ),
+        )
+
+    override fun execute(request: HttpRequest): RawResponse {
+        val conn = (URL(request.apiHost.trimEnd('/') + request.path).openConnection() as HttpURLConnection).apply {
+            requestMethod = request.method.uppercase()
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
-            doOutput = bodyJson != null
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Authorization", "Bearer $writeKey")
+            doOutput = request.bodyJson != null
+            request.headers.forEach { (k, v) -> setRequestProperty(k, v) }
             instanceFollowRedirects = false
         }
         try {
-            if (bodyJson != null) {
-                conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            if (request.bodyJson != null) {
+                conn.outputStream.use { it.write(request.bodyJson.toByteArray(Charsets.UTF_8)) }
             }
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
@@ -56,6 +82,7 @@ object Transport {
         }
     }
 
+    /** Legacy lenient parser retained for callers/tests that only inspect totals. */
     fun parseBatchBody(text: String): BatchBodyResult? {
         if (text.isBlank()) return null
         return try {

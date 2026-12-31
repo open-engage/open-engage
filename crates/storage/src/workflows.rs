@@ -3,7 +3,7 @@
 //! channel limits and provider responses.
 
 use chrono::{DateTime, Utc};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -147,8 +147,7 @@ pub async fn revoke_invitation(pool: &PgPool, invitation_id: Uuid) -> Result<boo
 // Role permissions
 // ---------------------------------------------------------------------------
 
-const ROLE_PERMISSION_SELECT: &str =
-    "role, can_read, can_author, can_import, can_dlq_retry, can_privacy_erase, can_admin, version, updated_at, updated_by";
+const ROLE_PERMISSION_SELECT: &str = "role, can_read, can_author, can_import, can_dlq_retry, can_privacy_erase, can_admin, version, updated_at, updated_by";
 
 pub async fn list_role_permissions(pool: &PgPool) -> Result<Vec<Value>> {
     let rows = sqlx::query(&format!(
@@ -430,12 +429,44 @@ pub async fn register_device(
     token_ciphertext: Option<&[u8]>,
     token_nonce: Option<&[u8]>,
 ) -> Result<Uuid> {
+    register_device_with_connection(
+        pool,
+        user_id,
+        token_hash,
+        token_prefix,
+        platform,
+        provider,
+        None,
+        locale,
+        token_ciphertext,
+        token_nonce,
+    )
+    .await
+}
+
+/// Register or refresh a device token with an optional push connection
+/// preference. Passing `None` preserves an existing preference.
+#[allow(clippy::too_many_arguments)]
+pub async fn register_device_with_connection(
+    pool: &PgPool,
+    user_id: &str,
+    token_hash: &[u8],
+    token_prefix: &str,
+    platform: &str,
+    provider: Option<&str>,
+    connection_id: Option<Uuid>,
+    locale: Option<&str>,
+    token_ciphertext: Option<&[u8]>,
+    token_nonce: Option<&[u8]>,
+) -> Result<Uuid> {
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO identity.devices (user_id, token_hash, token_prefix, platform, provider, locale, token_ciphertext, token_nonce) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+        "INSERT INTO identity.devices (user_id, token_hash, token_prefix, platform, provider, connection_id, locale, token_ciphertext, token_nonce) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (user_id, token_hash) DO UPDATE SET \
            status = 'active', token_prefix = EXCLUDED.token_prefix, platform = EXCLUDED.platform, \
-           provider = EXCLUDED.provider, locale = EXCLUDED.locale, token_ciphertext = EXCLUDED.token_ciphertext, \
+           provider = EXCLUDED.provider, \
+           connection_id = COALESCE(EXCLUDED.connection_id, identity.devices.connection_id), \
+           locale = EXCLUDED.locale, token_ciphertext = EXCLUDED.token_ciphertext, \
            token_nonce = EXCLUDED.token_nonce, last_seen_at = clock_timestamp(), \
            invalidated_at = NULL, invalidation_reason = NULL \
          RETURNING device_id",
@@ -445,12 +476,54 @@ pub async fn register_device(
     .bind(token_prefix)
     .bind(platform)
     .bind(provider)
+    .bind(connection_id)
     .bind(locale)
     .bind(token_ciphertext)
     .bind(token_nonce)
     .fetch_one(pool)
     .await?;
     Ok(id)
+}
+
+/// Set or clear a device's push connection preference. Rejects connections
+/// that are not a `push` channel connection.
+pub async fn set_device_connection_preference(
+    pool: &PgPool,
+    user_id: Option<&str>,
+    device_id: Uuid,
+    connection_id: Option<Uuid>,
+) -> Result<bool> {
+    if let Some(connection_id) = connection_id {
+        let channel: Option<String> = sqlx::query_scalar(
+            "SELECT channel FROM delivery.channel_connections WHERE connection_id = $1",
+        )
+        .bind(connection_id)
+        .fetch_optional(pool)
+        .await?;
+        match channel.as_deref() {
+            None => {
+                return Err(StorageError::NotFound(format!(
+                    "channel connection {connection_id} not found"
+                )));
+            }
+            Some("push") => {}
+            Some(other) => {
+                return Err(StorageError::Invalid(format!(
+                    "device connection must be a push connection, got '{other}'"
+                )));
+            }
+        }
+    }
+    let res = sqlx::query(
+        "UPDATE identity.devices SET connection_id = $3 \
+         WHERE device_id = $1 AND ($2::text IS NULL OR user_id = $2) AND status = 'active'",
+    )
+    .bind(device_id)
+    .bind(user_id)
+    .bind(connection_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
 }
 
 pub async fn invalidate_device(
@@ -510,6 +583,17 @@ pub async fn count_active_devices(pool: &PgPool, user_id: &str) -> Result<i64> {
     Ok(n)
 }
 
+#[derive(Debug, Clone)]
+pub struct ActiveDevice {
+    pub device_id: Uuid,
+    pub platform: String,
+    pub provider: String,
+    pub connection_id: Option<Uuid>,
+    pub locale: Option<String>,
+    pub token_ciphertext: Option<Vec<u8>>,
+    pub token_nonce: Option<Vec<u8>>,
+}
+
 pub async fn active_device_tokens(
     pool: &PgPool,
     user_id: &str,
@@ -523,27 +607,48 @@ pub async fn active_device_tokens(
         Option<Vec<u8>>,
     )>,
 > {
+    Ok(active_devices(pool, user_id)
+        .await?
+        .into_iter()
+        .map(|device| {
+            (
+                device.device_id,
+                device.platform,
+                device.provider,
+                device.locale,
+                device.token_ciphertext,
+                device.token_nonce,
+            )
+        })
+        .collect())
+}
+
+/// Active devices with provider key and optional connection preference for
+/// connection-aware push dispatch.
+pub async fn active_devices(pool: &PgPool, user_id: &str) -> Result<Vec<ActiveDevice>> {
     let rows = sqlx::query(
-        "SELECT device_id, platform, COALESCE(provider,'fcm'), locale, token_ciphertext, token_nonce \
-         FROM identity.devices WHERE user_id = $1 AND status = 'active' ORDER BY last_seen_at DESC LIMIT 50",
+        "SELECT device_id, platform, COALESCE(provider,'fcm') AS provider, connection_id, \
+                locale, token_ciphertext, token_nonce \
+         FROM identity.devices WHERE user_id = $1 AND status = 'active' \
+         ORDER BY last_seen_at DESC LIMIT 50",
     )
     .bind(user_id)
     .fetch_all(pool)
     .await?;
     use sqlx::Row;
-    Ok(rows
-        .iter()
+    rows.iter()
         .map(|row| {
-            (
-                row.get::<Uuid, _>("device_id"),
-                row.get::<String, _>("platform"),
-                row.get::<String, _>("provider"),
-                row.get::<Option<String>, _>("locale"),
-                row.get::<Option<Vec<u8>>, _>("token_ciphertext"),
-                row.get::<Option<Vec<u8>>, _>("token_nonce"),
-            )
+            Ok(ActiveDevice {
+                device_id: row.try_get("device_id")?,
+                platform: row.try_get("platform")?,
+                provider: row.try_get("provider")?,
+                connection_id: row.try_get("connection_id")?,
+                locale: row.try_get("locale")?,
+                token_ciphertext: row.try_get("token_ciphertext")?,
+                token_nonce: row.try_get("token_nonce")?,
+            })
         })
-        .collect())
+        .collect::<Result<Vec<_>>>()
 }
 
 // ---------------------------------------------------------------------------

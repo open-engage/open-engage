@@ -152,7 +152,7 @@ pub fn parse_call_with_retention(
                 "invalid_payload",
                 "",
                 "envelope must be a JSON object",
-            ))
+            ));
         }
     };
     if json_depth(raw) > 32 {
@@ -427,6 +427,33 @@ pub fn is_classified_key(key: &str) -> bool {
     PII_KEYS
         .iter()
         .any(|classified| key.eq_ignore_ascii_case(classified))
+}
+
+/// True when any object key at any depth is PII-classified. Used by the
+/// set-based ingestion path to fall back to the full PII scrubber/vault path.
+pub(super) fn contains_classified_key(map: &Map<String, Value>) -> bool {
+    let mut pending: Vec<&Value> = Vec::new();
+    for (key, child) in map {
+        if is_classified_key(key) {
+            return true;
+        }
+        pending.push(child);
+    }
+    while let Some(node) = pending.pop() {
+        match node {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    if is_classified_key(key) {
+                        return true;
+                    }
+                    pending.push(child);
+                }
+            }
+            Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Import values may be deeper than the HTTP envelope limit. Visit every

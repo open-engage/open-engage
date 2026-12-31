@@ -1,4 +1,5 @@
 use super::*;
+use crate::http::handlers::delivery::{LedgerQuery, list_ledger_filtered};
 use laravel::inertia::{self, props};
 use open_engage_engine::delivery as deng;
 use open_engage_engine::import_engine::{error_json, job_json};
@@ -14,28 +15,85 @@ pub(super) async fn sends_index(request: Request) -> laravel::Result<Page> {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
+    let component = "Dashboard/Sends";
     let query = query_map(&request);
     let limit = parse_limit(&query);
     let user_id = query.get("user_id").cloned();
     let status = query.get("status").cloned();
-    let channel = query.get("channel").cloned();
+    let channel = query
+        .get("channel")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let channels = match &channel {
+        Some(raw) => match ChannelKind::read_filter_channels(raw) {
+            Ok(list) => Some(list),
+            Err(_) => {
+                return Ok(fail(
+                    component,
+                    &session,
+                    422,
+                    "invalid_channel",
+                    "channel must be email, sms, push, in_app or webhook",
+                ));
+            }
+        },
+        None => None,
+    };
+    let provider = query
+        .get("provider")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let connection_filter = match query
+        .get("connection_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(raw) => match Uuid::parse_str(raw) {
+            Ok(id) => Some(id),
+            Err(_) => {
+                return Ok(fail(
+                    component,
+                    &session,
+                    422,
+                    "invalid_payload",
+                    "connection_id must be a UUID",
+                ));
+            }
+        },
+    };
     let journey_id = query
         .get("journey_id")
         .and_then(|v| Uuid::parse_str(v).ok());
     let run_id = query.get("run_id").and_then(|v| Uuid::parse_str(v).ok());
     let after = signed_after(svc, &query);
-    let rows = dstore::list_ledger(
-        &svc.pool,
-        user_id.as_deref(),
-        status.as_deref(),
-        channel.as_deref(),
-        journey_id,
-        run_id,
-        after,
-        limit + 1,
+    let rows = match list_ledger_filtered(
+        svc,
+        &LedgerQuery {
+            user_id: user_id.clone(),
+            status: status.clone(),
+            channels,
+            provider: provider.clone(),
+            connection_id: connection_filter,
+            journey_id,
+            run_id,
+            after,
+            limit: limit + 1,
+        },
     )
     .await
-    .map_err(|_| laravel::abort(500))?;
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return Ok(fail(
+                component,
+                &session,
+                500,
+                "internal_error",
+                "sends could not be read",
+            ));
+        }
+    };
     let has_more = rows.len() as i64 > limit;
     let page: Vec<&dstore::LedgerRecord> = rows.iter().take(limit as usize).collect();
     let next_cursor = if has_more {
@@ -45,7 +103,7 @@ pub(super) async fn sends_index(request: Request) -> laravel::Result<Page> {
         None
     };
     Ok(inertia::render(
-        "Dashboard/Sends",
+        component,
         props! {
             "sends" => json!({
                 "data": page.iter().map(|l| ledger_json(l)).collect::<Vec<_>>(),
@@ -53,6 +111,8 @@ pub(super) async fn sends_index(request: Request) -> laravel::Result<Page> {
             }),
             "filters" => json!({
                 "user_id": user_id, "status": status, "channel": channel,
+                "provider": provider,
+                "connection_id": connection_filter.map(|id| id.to_string()),
                 "journey_id": journey_id, "run_id": run_id,
             }),
             "session" => session_json(&session),
@@ -308,26 +368,51 @@ pub(super) async fn delivery_logs_index(request: Request) -> laravel::Result<Pag
         },
         None => None,
     };
-    let channel = match query.get("channel").filter(|value| !value.is_empty()) {
-        Some(value)
-            if matches!(
-                value.as_str(),
-                // Combined in_app + webhook view; expanded in the SQL layer.
-                "webhook" | "email" | "sms" | "push" | "in_app" | "in_app_webhook"
-            ) =>
-        {
-            Some(value.clone())
-        }
-        Some(_) => {
-            return Ok(fail(
-                component,
-                &session,
-                422,
-                "invalid_payload",
-                "channel must be webhook, email, sms, push, in_app or in_app_webhook",
-            ));
-        }
+    let channel = match query
+        .get("channel")
+        .map(|v| v.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => match ChannelKind::read_filter_channels(&value) {
+            // The deprecated read-only alias keeps its combined SQL expansion.
+            Ok(list) if list.len() > 1 => {
+                Some(open_engage_domain::IN_APP_WEBHOOK_ALIAS.to_string())
+            }
+            Ok(list) => list.first().map(|c| c.as_str().to_string()),
+            Err(_) => {
+                return Ok(fail(
+                    component,
+                    &session,
+                    422,
+                    "invalid_payload",
+                    "channel must be email, sms, push, in_app or webhook",
+                ));
+            }
+        },
         None => None,
+    };
+    let provider = query
+        .get("provider")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let connection_filter = match query
+        .get("connection_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(raw) => match Uuid::parse_str(raw) {
+            Ok(id) => Some(id),
+            Err(_) => {
+                return Ok(fail(
+                    component,
+                    &session,
+                    422,
+                    "invalid_payload",
+                    "connection_id must be a UUID",
+                ));
+            }
+        },
     };
     let response_code = match query.get("response_code").filter(|value| !value.is_empty()) {
         Some(value) => match value.parse::<i32>() {
@@ -364,27 +449,152 @@ pub(super) async fn delivery_logs_index(request: Request) -> laravel::Result<Pag
     };
     let limit = parse_limit(&query);
     let cursor = signed_after(svc, &query);
-    let filter = dashstore::DeliveryLogFilter {
-        status: status.clone(),
-        destination_id: destination_filter,
-        channel: channel.clone(),
-        response_code,
-        retryable,
-        cursor: cursor.clone(),
-        limit: limit + 1,
-    };
-    let mut rows = match dashstore::delivery_logs(&svc.pool, &filter).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!(%error, "dashboard delivery logs read failed");
-            return Ok(fail(
-                component,
-                &session,
-                500,
-                "internal_error",
-                "delivery logs could not be read",
-            ));
+    let filter_active = provider.is_some() || connection_filter.is_some();
+    let mut ledger_cache: HashMap<String, Option<dstore::LedgerRecord>> = HashMap::new();
+    let connection_providers: HashMap<Uuid, String> = if provider.is_some() {
+        match cstore::list_channel_connections(&svc.pool, None).await {
+            Ok(conns) => conns
+                .into_iter()
+                .map(|c| (c.connection_id, c.provider_key))
+                .collect(),
+            Err(error) => {
+                tracing::error!(%error, "dashboard delivery connection filter read failed");
+                return Ok(fail(
+                    component,
+                    &session,
+                    500,
+                    "internal_error",
+                    "delivery logs could not be read",
+                ));
+            }
         }
+    } else {
+        HashMap::new()
+    };
+    let (mut rows, totals) = if filter_active {
+        // Provider/connection filters live on the send ledger; scan filtered
+        // pages in order until the page plus totals are settled.
+        let mut collected: Vec<dashstore::DeliveryLogRow> = Vec::new();
+        let mut counts: HashMap<String, i64> = HashMap::new();
+        let mut scan_cursor = cursor.clone();
+        loop {
+            let batch = match dashstore::delivery_logs(
+                &svc.pool,
+                &dashstore::DeliveryLogFilter {
+                    status: status.clone(),
+                    destination_id: destination_filter,
+                    channel: channel.clone(),
+                    response_code,
+                    retryable,
+                    cursor: scan_cursor.clone(),
+                    limit: 500,
+                },
+            )
+            .await
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::error!(%error, "dashboard delivery logs read failed");
+                    return Ok(fail(
+                        component,
+                        &session,
+                        500,
+                        "internal_error",
+                        "delivery logs could not be read",
+                    ));
+                }
+            };
+            let fetched = batch.len() as i64;
+            if batch.is_empty() {
+                break;
+            }
+            scan_cursor = batch
+                .last()
+                .map(|row| (row.created_at, row.record_id.clone()));
+            for row in batch {
+                let ledger = if row.source == "send" {
+                    match ledger_cache.get(&row.record_id) {
+                        Some(cached) => cached.clone(),
+                        None => {
+                            let loaded = dstore::get_ledger(&svc.pool, &row.record_id)
+                                .await
+                                .ok()
+                                .flatten();
+                            ledger_cache.insert(row.record_id.clone(), loaded.clone());
+                            loaded
+                        }
+                    }
+                } else {
+                    None
+                };
+                if !ledger_matches(
+                    provider.as_deref(),
+                    connection_filter,
+                    &connection_providers,
+                    ledger.as_ref(),
+                ) {
+                    continue;
+                }
+                *counts.entry(row.status.clone()).or_default() += 1;
+                if collected.len() < (limit + 1) as usize {
+                    collected.push(row);
+                }
+            }
+            if fetched < 500 {
+                break;
+            }
+        }
+        (collected, counts)
+    } else {
+        let filter = dashstore::DeliveryLogFilter {
+            status: status.clone(),
+            destination_id: destination_filter,
+            channel: channel.clone(),
+            response_code,
+            retryable,
+            cursor: cursor.clone(),
+            limit: limit + 1,
+        };
+        let rows = match dashstore::delivery_logs(&svc.pool, &filter).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!(%error, "dashboard delivery logs read failed");
+                return Ok(fail(
+                    component,
+                    &session,
+                    500,
+                    "internal_error",
+                    "delivery logs could not be read",
+                ));
+            }
+        };
+        let totals = match dashstore::delivery_log_totals(
+            &svc.pool,
+            &dashstore::DeliveryLogFilter {
+                status: status.clone(),
+                destination_id: destination_filter,
+                channel: channel.clone(),
+                response_code,
+                retryable,
+                cursor: None,
+                limit: 1,
+            },
+        )
+        .await
+        {
+            Ok(totals) => totals,
+            Err(error) => {
+                tracing::error!(%error, "dashboard delivery totals read failed");
+                return Ok(fail(
+                    component,
+                    &session,
+                    500,
+                    "internal_error",
+                    "delivery totals could not be read",
+                ));
+            }
+        };
+        (rows, totals)
     };
     let has_more = rows.len() as i64 > limit;
     if has_more {
@@ -395,32 +605,6 @@ pub(super) async fn delivery_logs_index(request: Request) -> laravel::Result<Pag
             .map(|row| deng::encode_cursor(&svc.config.master_key, row.created_at, &row.record_id))
     } else {
         None
-    };
-    let totals = match dashstore::delivery_log_totals(
-        &svc.pool,
-        &dashstore::DeliveryLogFilter {
-            status: status.clone(),
-            destination_id: destination_filter,
-            channel: channel.clone(),
-            response_code,
-            retryable,
-            cursor: None,
-            limit: 1,
-        },
-    )
-    .await
-    {
-        Ok(totals) => totals,
-        Err(error) => {
-            tracing::error!(%error, "dashboard delivery totals read failed");
-            return Ok(fail(
-                component,
-                &session,
-                500,
-                "internal_error",
-                "delivery totals could not be read",
-            ));
-        }
     };
     let destinations = match dstore::list_destinations(&svc.pool, None, None, 200).await {
         Ok(rows) => rows,
@@ -438,6 +622,21 @@ pub(super) async fn delivery_logs_index(request: Request) -> laravel::Result<Pag
     let mut items: Vec<Value> = Vec::with_capacity(rows.len());
     for row in &rows {
         {
+            let row_ledger = if row.source == "send" {
+                match ledger_cache.get(&row.record_id) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let loaded = dstore::get_ledger(&svc.pool, &row.record_id)
+                            .await
+                            .ok()
+                            .flatten();
+                        ledger_cache.insert(row.record_id.clone(), loaded.clone());
+                        loaded
+                    }
+                }
+            } else {
+                None
+            };
             let retry_class = if row.source == "send" {
                 "not_replayable"
             } else if row.disposition_reason.is_some() {
@@ -484,6 +683,12 @@ pub(super) async fn delivery_logs_index(request: Request) -> laravel::Result<Pag
                 "destination_name": row.destination_name,
                 "channel": row.channel,
                 "event_type": row.event_type,
+                "provider": row_ledger.as_ref().map(|l| l.provider.clone()),
+                "connection_id": row_ledger
+                    .as_ref()
+                    .and_then(|l| l.connection_id)
+                    .map(|id| id.to_string()),
+                "allow_fallback": row_ledger.as_ref().map(|l| l.allow_fallback),
                 "status": row.status,
                 "attempts": row.attempts,
                 "max_attempts": row.max_attempts,
@@ -538,10 +743,44 @@ pub(super) async fn delivery_logs_index(request: Request) -> laravel::Result<Pag
                 "status": status,
                 "destination_id": destination_filter.map(|id| id.to_string()),
                 "channel": channel,
+                "provider": provider,
+                "connection_id": connection_filter.map(|id| id.to_string()),
                 "response_code": response_code,
                 "retryable": retryable,
             }),
             "session" => session_json(&session),
         },
     ))
+}
+
+/// Provider/connection filters only apply to send-ledger rows; webhook rows
+/// have no channel connection, so they never match an active filter.
+fn ledger_matches(
+    provider: Option<&str>,
+    connection_id: Option<Uuid>,
+    connection_providers: &HashMap<Uuid, String>,
+    ledger: Option<&dstore::LedgerRecord>,
+) -> bool {
+    if provider.is_none() && connection_id.is_none() {
+        return true;
+    }
+    let Some(record) = ledger else {
+        return false;
+    };
+    if let Some(id) = connection_id
+        && record.connection_id != Some(id)
+    {
+        return false;
+    }
+    if let Some(key) = provider {
+        let by_record = record.provider == key;
+        let by_connection = record
+            .connection_id
+            .and_then(|id| connection_providers.get(&id))
+            .is_some_and(|value| value == key);
+        if !by_record && !by_connection {
+            return false;
+        }
+    }
+    true
 }

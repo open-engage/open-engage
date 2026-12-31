@@ -16,12 +16,25 @@
 //! parity: `flush()` returns an all-zero [`FlushResult`] and performs no
 //! network I/O, `reset()` is a no-op. Both are documented no-ops (§3.4).
 
+mod receipt;
+mod retry;
+
+pub use receipt::{
+    validate_batch_receipt, ReceiptItemResult, ReceiptItemStatus, ReceiptVersion, ValidatedReceipt,
+    DUPLICATE_EVENT, IDENTITY_QUARANTINED, RECEIPT_VERSION_HEADER, RECEIPT_VERSION_V2,
+};
+pub use retry::{
+    RetryBudget, RetryDecision, DEFAULT_DEDUPE_WINDOW, DEFAULT_SAFETY_MARGIN,
+    DEFAULT_UNATTEMPTED_TTL,
+};
+
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 pub const LIBRARY_NAME: &str = "openengage-server-rust";
@@ -104,13 +117,20 @@ pub enum Error {
     /// Consent grants are posted sequentially; on the first failure the
     /// already-recorded grants are reported here (partial application is
     /// explicit, never silent) and later grants are not sent.
-    #[error("consent partially applied: {completed_count} of {total} grants recorded before failure: {problem}")]
+    #[error(
+        "consent partially applied: {completed_count} of {total} grants recorded before failure: {problem}"
+    )]
     ConsentPartial {
         completed: Vec<ConsentRecord>,
         completed_count: usize,
         total: usize,
         problem: Box<Problem>,
     },
+    /// A multi-chunk batch confirmed some rows and then hit a chunk problem.
+    /// Confirmed rows are final; ambiguous rows keep their original IDs for a
+    /// same-ID retry; unattempted rows were never sent.
+    #[error("batch partially confirmed: {0}")]
+    BatchPartial(Box<BatchOutcome>),
 }
 impl Error {
     fn into_problem(self) -> Problem {
@@ -118,6 +138,9 @@ impl Error {
             Error::Problem(p) => p,
             Error::Transport(m) => Problem::synthetic(0, "network_error", "Network error", &m),
             Error::ConsentPartial { problem, .. } => *problem,
+            Error::BatchPartial(outcome) => outcome.problem.unwrap_or_else(|| {
+                Problem::synthetic(0, "invalid_response", "Batch partial", "batch partial")
+            }),
         }
     }
 }
@@ -142,6 +165,9 @@ pub struct IngestAck {
     pub user_id: String,
     #[serde(default)]
     pub received_at: String,
+    /// Field errors carried by a `202` strict-schema or quarantine ack.
+    #[serde(default)]
+    pub errors: Vec<FieldError>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -167,6 +193,60 @@ pub struct BatchResult {
     pub rejected: usize,
     #[serde(default)]
     pub errors: Vec<BatchErrorEntry>,
+}
+
+/// A terminal, receipt-confirmed item outcome at its original batch index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchItemReceipt {
+    pub index: usize,
+    pub message_id: String,
+    pub status: ReceiptItemStatus,
+    /// `identity_quarantined` for accepted-with-warning, `duplicate_event`
+    /// for duplicates, the error code for rejections (e.g. `id_conflict`).
+    pub code: Option<String>,
+    /// Chunk that produced the receipt; `None` for a client-side rejection
+    /// such as `payload_too_large` before any request.
+    pub chunk: Option<usize>,
+}
+
+/// An item whose outcome is not confirmed; the original `message_id` must be
+/// reused if the caller retries it from its own outbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchUnresolvedItem {
+    pub index: usize,
+    pub message_id: String,
+    pub chunk: usize,
+}
+
+/// Per-item result of a multi-chunk batch. Confirmed rows are terminal;
+/// ambiguous rows were sent (or may have been) but the outcome is unknown;
+/// unattempted rows were never sent after an earlier chunk failed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchOutcome {
+    pub confirmed: Vec<BatchItemReceipt>,
+    pub ambiguous: Vec<BatchUnresolvedItem>,
+    pub unattempted: Vec<BatchUnresolvedItem>,
+    /// Counts and errors for the confirmed rows only; `received` equals
+    /// `confirmed.len()` so totals stay consistent.
+    pub result: BatchResult,
+    /// First chunk-level failure, if any.
+    pub problem: Option<Problem>,
+}
+impl fmt::Display for BatchOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} confirmed, {} ambiguous, {} unattempted",
+            self.confirmed.len(),
+            self.ambiguous.len(),
+            self.unattempted.len()
+        )
+    }
+}
+impl BatchOutcome {
+    pub fn is_complete(&self) -> bool {
+        self.problem.is_none() && self.ambiguous.is_empty() && self.unattempted.is_empty()
+    }
 }
 
 /// Result of `flush()`. Server-rust queues nothing, so this is always zero
@@ -296,6 +376,42 @@ impl BatchItem {
         self.context = context;
         self
     }
+    pub fn with_integrations(mut self, integrations: Value) -> Self {
+        self.integrations = integrations;
+        self
+    }
+}
+
+/// Optional caller-supplied envelope fields for single ingest calls.
+/// Supplying the same `messageId` and `timestamp` across retries keeps the
+/// envelope stable and lets server dedupe collapse duplicates.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallOptions {
+    pub message_id: Option<String>,
+    pub timestamp: Option<String>,
+    pub context: Option<Value>,
+    pub integrations: Option<Value>,
+}
+impl CallOptions {
+    pub fn new() -> Self {
+        CallOptions::default()
+    }
+    pub fn with_message_id(mut self, message_id: &str) -> Self {
+        self.message_id = Some(message_id.to_string());
+        self
+    }
+    pub fn with_timestamp(mut self, timestamp: &str) -> Self {
+        self.timestamp = Some(timestamp.to_string());
+        self
+    }
+    pub fn with_context(mut self, context: Value) -> Self {
+        self.context = Some(context);
+        self
+    }
+    pub fn with_integrations(mut self, integrations: Value) -> Self {
+        self.integrations = Some(integrations);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -357,9 +473,13 @@ pub struct ClientConfig {
     pub api_host: String,
     pub base_url: Option<String>,
     pub write_key: String,
-    /// Retries after the first attempt (default 3, 05 §2.6).
+    /// Retries after the first attempt (default 3, 05 §2.6). Workers with
+    /// their own retry loop should set this to 0 so the two retry budgets do
+    /// not multiply.
     pub max_retries: u32,
     pub request_timeout: Duration,
+    /// Maximum in-flight HTTP attempts across concurrent calls on a client.
+    pub max_in_flight: usize,
 }
 impl Default for ClientConfig {
     fn default() -> Self {
@@ -369,6 +489,7 @@ impl Default for ClientConfig {
             write_key: String::new(),
             max_retries: 3,
             request_timeout: Duration::from_secs(10),
+            max_in_flight: 16,
         }
     }
 }
@@ -387,6 +508,14 @@ impl ClientConfig {
         self.max_retries = max_retries;
         self
     }
+    pub fn with_request_timeout(mut self, request_timeout: Duration) -> Self {
+        self.request_timeout = request_timeout;
+        self
+    }
+    pub fn with_max_in_flight(mut self, max_in_flight: usize) -> Self {
+        self.max_in_flight = max_in_flight;
+        self
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -402,6 +531,7 @@ struct Inner {
     write_key: String,
     max_retries: u32,
     http: reqwest::Client,
+    in_flight: Arc<Semaphore>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -419,6 +549,7 @@ impl Client {
                 write_key: String::new(),
                 max_retries: 3,
                 http: reqwest::Client::new(),
+                in_flight: Arc::new(Semaphore::new(16)),
             }),
         })
     }
@@ -441,13 +572,25 @@ impl Client {
                 write_key: config.write_key.clone(),
                 max_retries: config.max_retries,
                 http,
+                in_flight: Arc::new(Semaphore::new(config.max_in_flight.max(1))),
             }),
         })
     }
 
     #[allow(clippy::result_large_err)]
     pub async fn identify(&self, user_id: &str, traits: Value) -> Result<IngestAck, Error> {
-        self.single(&BatchItem::identify(user_id, traits)).await
+        self.identify_with(user_id, traits, CallOptions::default())
+            .await
+    }
+    #[allow(clippy::result_large_err)]
+    pub async fn identify_with(
+        &self,
+        user_id: &str,
+        traits: Value,
+        options: CallOptions,
+    ) -> Result<IngestAck, Error> {
+        self.send_item(BatchItem::identify(user_id, traits), options)
+            .await
     }
     #[allow(clippy::result_large_err)]
     pub async fn track(
@@ -456,7 +599,18 @@ impl Client {
         event: &str,
         properties: Value,
     ) -> Result<IngestAck, Error> {
-        self.single(&BatchItem::track(user_id, event, properties))
+        self.track_with(user_id, event, properties, CallOptions::default())
+            .await
+    }
+    #[allow(clippy::result_large_err)]
+    pub async fn track_with(
+        &self,
+        user_id: &str,
+        event: &str,
+        properties: Value,
+        options: CallOptions,
+    ) -> Result<IngestAck, Error> {
+        self.send_item(BatchItem::track(user_id, event, properties), options)
             .await
     }
     #[allow(clippy::result_large_err)]
@@ -466,7 +620,18 @@ impl Client {
         name: Option<&str>,
         properties: Value,
     ) -> Result<IngestAck, Error> {
-        self.single(&BatchItem::page(user_id, name, properties))
+        self.page_with(user_id, name, properties, CallOptions::default())
+            .await
+    }
+    #[allow(clippy::result_large_err)]
+    pub async fn page_with(
+        &self,
+        user_id: &str,
+        name: Option<&str>,
+        properties: Value,
+        options: CallOptions,
+    ) -> Result<IngestAck, Error> {
+        self.send_item(BatchItem::page(user_id, name, properties), options)
             .await
     }
     #[allow(clippy::result_large_err)]
@@ -476,7 +641,18 @@ impl Client {
         name: Option<&str>,
         properties: Value,
     ) -> Result<IngestAck, Error> {
-        self.single(&BatchItem::screen(user_id, name, properties))
+        self.screen_with(user_id, name, properties, CallOptions::default())
+            .await
+    }
+    #[allow(clippy::result_large_err)]
+    pub async fn screen_with(
+        &self,
+        user_id: &str,
+        name: Option<&str>,
+        properties: Value,
+        options: CallOptions,
+    ) -> Result<IngestAck, Error> {
+        self.send_item(BatchItem::screen(user_id, name, properties), options)
             .await
     }
     #[allow(clippy::result_large_err)]
@@ -486,14 +662,48 @@ impl Client {
         group_id: &str,
         traits: Value,
     ) -> Result<IngestAck, Error> {
-        self.single(&BatchItem::group(user_id, group_id, traits))
+        self.group_with(user_id, group_id, traits, CallOptions::default())
+            .await
+    }
+    #[allow(clippy::result_large_err)]
+    pub async fn group_with(
+        &self,
+        user_id: &str,
+        group_id: &str,
+        traits: Value,
+        options: CallOptions,
+    ) -> Result<IngestAck, Error> {
+        self.send_item(BatchItem::group(user_id, group_id, traits), options)
             .await
     }
     /// Alias with previous-first argument order on all four SDKs (05 §2.1):
     /// `alias(previous_id, new_id)`; the wire carries `userId = new_id`.
     #[allow(clippy::result_large_err)]
     pub async fn alias(&self, previous_id: &str, new_id: &str) -> Result<IngestAck, Error> {
-        self.single(&BatchItem::alias(previous_id, new_id)).await
+        self.alias_with(previous_id, new_id, CallOptions::default())
+            .await
+    }
+    #[allow(clippy::result_large_err)]
+    pub async fn alias_with(
+        &self,
+        previous_id: &str,
+        new_id: &str,
+        options: CallOptions,
+    ) -> Result<IngestAck, Error> {
+        self.send_item(BatchItem::alias(previous_id, new_id), options)
+            .await
+    }
+
+    /// Send one ingest envelope (any [`BatchItem`], including anonymous-only
+    /// items) with caller-supplied [`CallOptions`]. Retries reuse the exact
+    /// same envelope bytes.
+    #[allow(clippy::result_large_err)]
+    pub async fn send_item(
+        &self,
+        item: BatchItem,
+        options: CallOptions,
+    ) -> Result<IngestAck, Error> {
+        self.single(&apply_call_options(item, options)).await
     }
 
     #[allow(clippy::result_large_err)]
@@ -505,113 +715,251 @@ impl Client {
         let body = build_item_value(item, &message_id);
         let path = format!("/v1/{}", item.kind.as_str());
         let value = self.send_json(&path, body, Auth::WriteKey).await?;
-        Ok(parse_ack(
-            &value,
-            &message_id,
-            item.user_id.as_deref().unwrap_or(""),
-        ))
+        parse_ack(&value, &message_id, item.user_id.as_deref().unwrap_or(""))
+            .map_err(Error::Problem)
     }
 
     /// Send a batch, chunking internally to ≤250 items / ≤400,000 B (and never
     /// above server caps). A single item over 32,768 B is not sent: it is
     /// reported as a per-record `payload_too_large` error at its original
-    /// index and its batch mates still succeed (SDK-069). Per-record errors
-    /// from 202 responses are re-based to the caller's original indexes.
+    /// index and its batch mates still succeed. Each chunk negotiates receipt
+    /// v2 (`X-OpenEngage-Receipt-Version: 2`) and validates it against that
+    /// chunk's submitted message IDs. Only HTTP 202 can settle a chunk; whole-
+    /// batch 409s and other non-202 2xx responses leave the chunk ambiguous.
+    /// On a chunk problem this returns
+    /// [`Error::Problem`] when nothing was confirmed, or
+    /// [`Error::BatchPartial`] when earlier chunks (or client-side
+    /// rejections) were already confirmed; use [`Self::batch_with_outcomes`]
+    /// for the per-item buckets.
     #[allow(clippy::result_large_err)]
     pub async fn batch(&self, events: Vec<BatchItem>) -> Result<BatchResult, Error> {
-        if events.is_empty() {
-            return Ok(BatchResult::default());
+        let outcome = self.batch_with_outcomes(events).await;
+        if let Some(problem) = outcome.problem.clone() {
+            if outcome.confirmed.is_empty() {
+                Err(Error::Problem(problem))
+            } else {
+                Err(Error::BatchPartial(Box::new(outcome)))
+            }
+        } else {
+            Ok(outcome.result.clone())
         }
-        // messageIds generated once per call, reused across chunk retries.
-        let mut values: Vec<Value> = Vec::with_capacity(events.len());
-        for item in &events {
-            let id = item
-                .message_id
-                .clone()
-                .unwrap_or_else(|| Uuid::now_v7().to_string());
-            values.push(build_item_value(item, &id));
-        }
-        let mut merged = BatchResult {
+    }
+
+    /// Send a batch and report every original index as confirmed (only from an
+    /// HTTP 202 receipt), ambiguous (outcome unknown; keep the original
+    /// `messageId` for a same-ID retry), or unattempted (never sent after an
+    /// earlier chunk failed).
+    pub async fn batch_with_outcomes(&self, events: Vec<BatchItem>) -> BatchOutcome {
+        let mut confirmed: Vec<BatchItemReceipt> = Vec::new();
+        let mut ambiguous: Vec<BatchUnresolvedItem> = Vec::new();
+        let mut unattempted: Vec<BatchUnresolvedItem> = Vec::new();
+        let mut result = BatchResult {
             request_id: String::new(),
-            received: events.len(),
+            received: 0,
             accepted: 0,
             duplicates: 0,
             rejected: 0,
             errors: Vec::new(),
         };
-        let mut sendable: Vec<(usize, Value, usize)> = Vec::new(); // (orig index, value, bytes)
-        for (idx, v) in values.iter().enumerate() {
-            let bytes = serde_json::to_string(v)
+        let mut problem: Option<Problem> = None;
+        if events.is_empty() {
+            return BatchOutcome {
+                confirmed,
+                ambiguous,
+                unattempted,
+                result,
+                problem,
+            };
+        }
+        // Envelopes (messageId and timestamp) are built once per call and
+        // reused byte-for-byte across chunk retries.
+        let mut values: Vec<(usize, String, Value)> = Vec::with_capacity(events.len());
+        for (idx, item) in events.iter().enumerate() {
+            let id = item
+                .message_id
+                .clone()
+                .unwrap_or_else(|| Uuid::now_v7().to_string());
+            let value = build_item_value(item, &id);
+            values.push((idx, id, value));
+        }
+        let mut sendable: Vec<(usize, String, Value, usize)> = Vec::new();
+        for (idx, id, v) in values {
+            let bytes = serde_json::to_string(&v)
                 .map(|s| s.len())
                 .unwrap_or(usize::MAX);
             if bytes > MAX_EVENT_BYTES {
-                merged.rejected += 1;
-                merged.errors.push(BatchErrorEntry {
+                let code = "payload_too_large".to_string();
+                result.rejected += 1;
+                result.errors.push(BatchErrorEntry {
                     index: idx,
-                    message_id: events[idx].message_id.clone(),
+                    message_id: Some(id.clone()),
                     field: String::new(),
-                    code: "payload_too_large".to_string(),
+                    code: code.clone(),
                     message: format!("event exceeds {MAX_EVENT_BYTES} bytes"),
                 });
+                confirmed.push(BatchItemReceipt {
+                    index: idx,
+                    message_id: id,
+                    status: ReceiptItemStatus::Rejected,
+                    code: Some(code),
+                    chunk: None,
+                });
             } else {
-                sendable.push((idx, v.clone(), bytes));
+                sendable.push((idx, id, v, bytes));
             }
         }
-        let mut chunks: Vec<Vec<(usize, Value, usize)>> = Vec::new();
-        let mut cur: Vec<(usize, Value, usize)> = Vec::new();
+        let mut chunks: Vec<Vec<(usize, String, Value, usize)>> = Vec::new();
+        let mut cur: Vec<(usize, String, Value, usize)> = Vec::new();
         let mut cur_bytes = 12usize; // {"batch":[]}
         for entry in sendable {
-            let extra = entry.2 + if cur.is_empty() { 0 } else { 1 };
+            let extra = entry.3 + if cur.is_empty() { 0 } else { 1 };
             if !cur.is_empty()
                 && (cur.len() >= MAX_CHUNK_ITEMS || cur_bytes + extra > MAX_CHUNK_BYTES)
             {
                 chunks.push(std::mem::take(&mut cur));
                 cur_bytes = 12;
             }
-            cur_bytes += entry.2 + if cur.is_empty() { 0 } else { 1 };
+            cur_bytes += entry.3 + if cur.is_empty() { 0 } else { 1 };
             cur.push(entry);
         }
         if !cur.is_empty() {
             chunks.push(cur);
         }
-        let mut request_ids: Vec<String> = Vec::new();
-        for chunk in &chunks {
-            let body =
-                json!({ "batch": chunk.iter().map(|(_, v, _)| v.clone()).collect::<Vec<_>>() });
-            let value = self.send_json("/v1/batch", body, Auth::WriteKey).await?;
-            let part = serde_json::from_value::<BatchResult>(value)
-                .ok()
-                .filter(|part| {
-                    part.received == chunk.len()
-                        && part
-                            .accepted
-                            .checked_add(part.duplicates)
-                            .and_then(|n| n.checked_add(part.rejected))
-                            == Some(chunk.len())
-                })
-                .ok_or_else(|| {
-                    Error::Problem(Problem::synthetic(
-                        0,
-                        "invalid_response",
-                        "Invalid batch receipt",
-                        "Batch counts do not account for the submitted items",
-                    ))
-                })?;
-            if !part.request_id.is_empty() {
-                request_ids.push(part.request_id.clone());
-            }
-            merged.accepted += part.accepted;
-            merged.duplicates += part.duplicates;
-            merged.rejected += part.rejected;
-            for mut e in part.errors {
-                if e.index < chunk.len() {
-                    e.index = chunk[e.index].0;
+
+        let mut stop = false;
+        for (chunk_no, chunk) in chunks.iter().enumerate() {
+            if stop {
+                for row in chunk {
+                    unattempted.push(BatchUnresolvedItem {
+                        index: row.0,
+                        message_id: row.1.clone(),
+                        chunk: chunk_no,
+                    });
                 }
-                merged.errors.push(e);
+                continue;
+            }
+            let chunk_ids: Vec<String> = chunk.iter().map(|row| row.1.clone()).collect();
+            let body = json!({
+                "batch": chunk.iter().map(|row| row.2.clone()).collect::<Vec<_>>()
+            });
+            let sent = self
+                .send_json_with_headers(
+                    "/v1/batch",
+                    body,
+                    Auth::WriteKey,
+                    &[(RECEIPT_VERSION_HEADER, RECEIPT_VERSION_V2)],
+                )
+                .await;
+            match sent {
+                Ok((202, value)) => match validate_batch_receipt(&value, &chunk_ids) {
+                    Ok(receipt) => {
+                        apply_validated_receipt(
+                            &receipt,
+                            chunk,
+                            chunk_no,
+                            &mut confirmed,
+                            &mut result,
+                        );
+                    }
+                    Err(p) => {
+                        for row in chunk {
+                            ambiguous.push(BatchUnresolvedItem {
+                                index: row.0,
+                                message_id: row.1.clone(),
+                                chunk: chunk_no,
+                            });
+                        }
+                        if problem.is_none() {
+                            problem = Some(p);
+                        }
+                        stop = true;
+                    }
+                },
+                Ok((status, _)) => {
+                    for row in chunk {
+                        ambiguous.push(BatchUnresolvedItem {
+                            index: row.0,
+                            message_id: row.1.clone(),
+                            chunk: chunk_no,
+                        });
+                    }
+                    if problem.is_none() {
+                        problem = Some(Problem::synthetic(
+                            status,
+                            "invalid_response",
+                            "Invalid response",
+                            &format!(
+                                "Batch endpoint returned HTTP {status}; only HTTP 202 can settle a receipt"
+                            ),
+                        ));
+                    }
+                    stop = true;
+                }
+                Err(err) => {
+                    let p = match err {
+                        Error::Problem(p) => p,
+                        Error::Transport(m) => {
+                            Problem::synthetic(0, "network_error", "Network error", &m)
+                        }
+                        Error::ConsentPartial { problem, .. } => *problem,
+                        Error::BatchPartial(outcome) => outcome.problem.unwrap_or_else(|| {
+                            Problem::synthetic(
+                                0,
+                                "invalid_response",
+                                "Batch partial",
+                                "batch partial",
+                            )
+                        }),
+                    };
+                    if is_terminal_chunk_rejection(&p) {
+                        for row in chunk {
+                            result.rejected += 1;
+                            result.errors.push(BatchErrorEntry {
+                                index: row.0,
+                                message_id: Some(row.1.clone()),
+                                field: String::new(),
+                                code: p.code.clone(),
+                                message: if p.title.is_empty() {
+                                    p.detail.clone()
+                                } else {
+                                    p.title.clone()
+                                },
+                            });
+                            confirmed.push(BatchItemReceipt {
+                                index: row.0,
+                                message_id: row.1.clone(),
+                                status: ReceiptItemStatus::Rejected,
+                                code: Some(p.code.clone()),
+                                chunk: Some(chunk_no),
+                            });
+                        }
+                    } else {
+                        for row in chunk {
+                            ambiguous.push(BatchUnresolvedItem {
+                                index: row.0,
+                                message_id: row.1.clone(),
+                                chunk: chunk_no,
+                            });
+                        }
+                    }
+                    if problem.is_none() {
+                        problem = Some(p);
+                    }
+                    stop = true;
+                }
             }
         }
-        merged.request_id = request_ids.join(",");
-        Ok(merged)
+        result.received = result.accepted + result.duplicates + result.rejected;
+        confirmed.sort_by_key(|c| c.index);
+        ambiguous.sort_by_key(|a| a.index);
+        unattempted.sort_by_key(|u| u.index);
+        BatchOutcome {
+            confirmed,
+            ambiguous,
+            unattempted,
+            result,
+            problem,
+        }
     }
 
     /// Record consent grants sequentially in list order (Bearer auth, 01 §6.10).
@@ -701,6 +1049,7 @@ impl Client {
             &format!("/v1/devices/{device_id}"),
             Some(body),
             Auth::Bearer,
+            &[],
         )
         .await
     }
@@ -716,7 +1065,8 @@ impl Client {
             Some(n) => format!("/v1/in-app/messages?user_id={user_id}&limit={n}"),
             None => format!("/v1/in-app/messages?user_id={user_id}"),
         };
-        self.send_request("GET", &path, None, Auth::Bearer).await
+        self.send_request("GET", &path, None, Auth::Bearer, &[])
+            .await
     }
 
     /// Mark an in-app message read (or another status) for a profile (X2).
@@ -749,7 +1099,8 @@ impl Client {
             Some(n) => format!("/v1/engagement/summary?days={n}"),
             None => "/v1/engagement/summary".to_string(),
         };
-        self.send_request("GET", &path, None, Auth::Bearer).await
+        self.send_request("GET", &path, None, Auth::Bearer, &[])
+            .await
     }
 
     /// Documented no-op (05 §3.4): server-rust queues nothing, so there is
@@ -763,7 +1114,19 @@ impl Client {
 
     #[allow(clippy::result_large_err)]
     async fn send_json(&self, path: &str, body: Value, auth: Auth) -> Result<Value, Error> {
-        self.send_request("POST", path, Some(body), auth).await
+        self.send_request("POST", path, Some(body), auth, &[]).await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn send_json_with_headers(
+        &self,
+        path: &str,
+        body: Value,
+        auth: Auth,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, Value), Error> {
+        self.send_request_with_status("POST", path, Some(body), auth, headers)
+            .await
     }
 
     #[allow(clippy::result_large_err)]
@@ -773,10 +1136,29 @@ impl Client {
         path: &str,
         body: Option<Value>,
         auth: Auth,
+        extra_headers: &[(&str, &str)],
     ) -> Result<Value, Error> {
+        self.send_request_with_status(method, path, body, auth, extra_headers)
+            .await
+            .map(|(_, value)| value)
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn send_request_with_status(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        auth: Auth,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(u16, Value), Error> {
         let url = format!("{}{}", self.inner.api_host, path);
         let mut last_err: Option<Error> = None;
         for attempt in 0..=self.inner.max_retries {
+            let _permit = match self.inner.in_flight.acquire().await {
+                Ok(p) => p,
+                Err(_) => return Err(Error::Transport("client closed".to_string())),
+            };
             let mut req = self.inner.http.request(
                 reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::POST),
                 &url,
@@ -790,6 +1172,9 @@ impl Client {
                     req.header("Authorization", format!("Bearer {}", self.inner.write_key))
                 }
             };
+            for (name, value) in extra_headers {
+                req = req.header(*name, *value);
+            }
             let resp = match req.send().await {
                 Ok(r) => r,
                 Err(e) => {
@@ -825,11 +1210,18 @@ impl Client {
                 }
             };
             if (200..300).contains(&status) {
+                // Empty and non-JSON 2xx bodies are malformed responses, never
+                // coerced into a positive ack.
                 if text.trim().is_empty() {
-                    return Ok(Value::Object(Map::new()));
+                    return Err(Error::Problem(Problem::synthetic(
+                        status,
+                        "invalid_response",
+                        "Invalid response",
+                        "Server returned an empty success body",
+                    )));
                 }
                 return match serde_json::from_str::<Value>(&text) {
-                    Ok(v) => Ok(v),
+                    Ok(v) => Ok((status, v)),
                     Err(_) => Err(Error::Problem(Problem::synthetic(
                         status,
                         "invalid_response",
@@ -941,18 +1333,132 @@ fn parse_problem(text: &str, status: u16, request_id: &str) -> Problem {
     }
 }
 
-fn parse_ack(value: &Value, fallback_message_id: &str, fallback_user_id: &str) -> IngestAck {
-    let mut ack: IngestAck = serde_json::from_value(value.clone()).unwrap_or_default();
+fn invalid_response_problem(detail: &str) -> Problem {
+    Problem::synthetic(200, "invalid_response", "Invalid response", detail)
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_ack(
+    value: &Value,
+    fallback_message_id: &str,
+    fallback_user_id: &str,
+) -> Result<IngestAck, Problem> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| invalid_response_problem("Single ingest ack is not a JSON object"))?;
+    // `accepted` is the one mandatory field; a body missing it (including
+    // `{}`) is malformed and must not become a default-success ack.
+    if !obj.get("accepted").is_some_and(Value::is_boolean) {
+        return Err(invalid_response_problem(
+            "Single ingest ack is missing boolean accepted",
+        ));
+    }
+    let mut ack: IngestAck = serde_json::from_value(value.clone())
+        .map_err(|_| invalid_response_problem("Single ingest ack has invalid field types"))?;
     if ack.message_id.is_none() {
         ack.message_id = Some(fallback_message_id.to_string());
     }
     if ack.user_id.is_empty() {
         ack.user_id = fallback_user_id.to_string();
     }
-    if ack.event_id.is_empty() && !ack.accepted && !ack.duplicate {
-        // Tolerate ack bodies that omit convenience fields; accepted stays as sent.
+    Ok(ack)
+}
+
+fn apply_call_options(mut item: BatchItem, options: CallOptions) -> BatchItem {
+    if let Some(message_id) = options.message_id {
+        item.message_id = Some(message_id);
     }
-    ack
+    if let Some(timestamp) = options.timestamp {
+        item.timestamp = Some(timestamp);
+    }
+    if let Some(context) = options.context {
+        item.context = context;
+    }
+    if let Some(integrations) = options.integrations {
+        item.integrations = integrations;
+    }
+    item
+}
+
+fn is_terminal_chunk_rejection(problem: &Problem) -> bool {
+    matches!(problem.status, 400..=499)
+        && !matches!(problem.status, 408 | 409 | 429)
+        && problem.code != "invalid_response"
+}
+
+#[allow(clippy::type_complexity)]
+fn apply_validated_receipt(
+    receipt: &ValidatedReceipt,
+    chunk: &[(usize, String, Value, usize)],
+    chunk_no: usize,
+    confirmed: &mut Vec<BatchItemReceipt>,
+    result: &mut BatchResult,
+) {
+    if !receipt.request_id.is_empty() {
+        if !result.request_id.is_empty() {
+            result.request_id.push(',');
+        }
+        result.request_id.push_str(&receipt.request_id);
+    }
+    result.accepted += receipt.accepted;
+    result.duplicates += receipt.duplicates;
+    result.rejected += receipt.rejected;
+    for err in &receipt.errors {
+        if let Some(row) = chunk.get(err.index) {
+            let mut e = err.clone();
+            e.index = row.0;
+            result.errors.push(e);
+        }
+    }
+    if let Some(results) = &receipt.results {
+        for res in results {
+            if let Some(row) = chunk.get(res.index) {
+                confirmed.push(BatchItemReceipt {
+                    index: row.0,
+                    message_id: row.1.clone(),
+                    status: res.status,
+                    code: res.code.clone(),
+                    chunk: Some(chunk_no),
+                });
+            }
+        }
+        return;
+    }
+    // Valid v1 fallback has no per-index results. Rejected and warning
+    // indexes are named by errors[]; every other item is closed as accepted
+    // (v1 totals still distinguish accepted vs duplicate counts, but cannot
+    // map every unmentioned index to one or the other).
+    let mut per_index: Vec<Vec<&str>> = vec![Vec::new(); chunk.len()];
+    for err in &receipt.errors {
+        if let Some(codes) = per_index.get_mut(err.index) {
+            codes.push(err.code.as_str());
+        }
+    }
+    for (i, row) in chunk.iter().enumerate() {
+        let codes = &per_index[i];
+        let (status, code) = if codes.contains(&DUPLICATE_EVENT) {
+            (
+                ReceiptItemStatus::Duplicate,
+                Some(DUPLICATE_EVENT.to_string()),
+            )
+        } else if codes.contains(&IDENTITY_QUARANTINED) {
+            (
+                ReceiptItemStatus::Accepted,
+                Some(IDENTITY_QUARANTINED.to_string()),
+            )
+        } else if let Some(first) = codes.first() {
+            (ReceiptItemStatus::Rejected, Some((*first).to_string()))
+        } else {
+            (ReceiptItemStatus::Accepted, None)
+        };
+        confirmed.push(BatchItemReceipt {
+            index: row.0,
+            message_id: row.1.clone(),
+            status,
+            code,
+            chunk: Some(chunk_no),
+        });
+    }
 }
 
 fn now_timestamp() -> String {

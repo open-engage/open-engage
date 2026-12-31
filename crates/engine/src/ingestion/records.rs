@@ -7,6 +7,7 @@ use open_engage_storage::ingestion as gdb;
 
 use crate::identity::{self, IdentKind, IdentifierInput, IdentityKeys};
 
+use super::content::content_fingerprint;
 use super::parsing::validate_schema;
 use super::types::PII_KEYS;
 use super::*;
@@ -77,6 +78,7 @@ pub(super) enum RecordOutcome {
         quarantined_identity: bool,
     },
     Duplicate,
+    Conflict,
     SchemaViolation {
         user_id: String,
         errors: Vec<(String, String)>,
@@ -98,6 +100,7 @@ pub(super) async fn process_record(
         None => Uuid::now_v7(),
     };
     let message_id = parsed.message_id.clone();
+    let (content_version, content_hash) = content_fingerprint(parsed);
 
     // Strict-schema check (read-only) runs before any write.
     let pre_strip = stored_properties_pre_strip(parsed);
@@ -117,10 +120,79 @@ pub(super) async fn process_record(
         }
     }
 
-    // Dedupe first: a duplicate must produce zero downstream rows.
-    let inserted = gdb::insert_dedupe(conn, event_id, message_id.as_deref()).await?;
-    if !inserted {
-        return Ok((RecordOutcome::Duplicate, event_id, message_id));
+    // Schema failures write only quarantine evidence: no dedupe reservation or
+    // identity side effects, so a corrected resubmission can still succeed.
+    if !schema_errors.is_empty() {
+        if let Some(decision) = gdb::dedupe_status(
+            conn,
+            event_id,
+            message_id.as_deref(),
+            content_version,
+            &content_hash,
+        )
+        .await?
+        {
+            let outcome = match decision {
+                gdb::DedupeDecision::Conflict => RecordOutcome::Conflict,
+                gdb::DedupeDecision::Duplicate | gdb::DedupeDecision::Inserted => {
+                    RecordOutcome::Duplicate
+                }
+            };
+            return Ok((outcome, event_id, message_id));
+        }
+        let et = event_type_of(parsed).unwrap_or_default();
+        let errors_json: Vec<Value> = schema_errors
+            .iter()
+            .map(|(field, message)| {
+                serde_json::json!({
+                    "field": field,
+                    "code": "schema_violation",
+                    "message": message,
+                })
+            })
+            .collect();
+        let redacted = redact(&pre_strip);
+        let canonical_payload =
+            serde_json::to_vec(&Value::Object(pre_strip.clone())).unwrap_or_default();
+        let digest = sha256_bytes(&canonical_payload);
+        gdb::insert_quarantine(
+            conn,
+            Some(event_id),
+            message_id.as_deref(),
+            &et,
+            schema_version,
+            &Value::Array(errors_json),
+            &redacted,
+            &digest,
+        )
+        .await?;
+        return Ok((
+            RecordOutcome::SchemaViolation {
+                user_id: String::new(),
+                errors: schema_errors,
+            },
+            event_id,
+            message_id,
+        ));
+    }
+
+    // Dedupe first: a duplicate/conflict must produce zero downstream rows.
+    match gdb::reserve_dedupe(
+        conn,
+        event_id,
+        message_id.as_deref(),
+        content_version,
+        &content_hash,
+    )
+    .await?
+    {
+        gdb::DedupeDecision::Inserted => {}
+        gdb::DedupeDecision::Duplicate => {
+            return Ok((RecordOutcome::Duplicate, event_id, message_id));
+        }
+        gdb::DedupeDecision::Conflict => {
+            return Ok((RecordOutcome::Conflict, event_id, message_id));
+        }
     }
 
     // --- identity resolution
@@ -196,43 +268,6 @@ pub(super) async fn process_record(
         parsed.call_type.trigger(),
     )
     .await?;
-
-    if !schema_errors.is_empty() {
-        let et = event_type_of(parsed).unwrap_or_default();
-        let errors_json: Vec<Value> = schema_errors
-            .iter()
-            .map(|(field, message)| {
-                serde_json::json!({
-                    "field": field,
-                    "code": "schema_violation",
-                    "message": message,
-                })
-            })
-            .collect();
-        let redacted = redact(&pre_strip);
-        let canonical_payload =
-            serde_json::to_vec(&Value::Object(pre_strip.clone())).unwrap_or_default();
-        let digest = sha256_bytes(&canonical_payload);
-        gdb::insert_quarantine(
-            conn,
-            Some(event_id),
-            message_id.as_deref(),
-            &et,
-            schema_version,
-            &Value::Array(errors_json),
-            &redacted,
-            &digest,
-        )
-        .await?;
-        return Ok((
-            RecordOutcome::SchemaViolation {
-                user_id: resolution.user_id,
-                errors: schema_errors,
-            },
-            event_id,
-            message_id,
-        ));
-    }
 
     let received_at = gdb::now(conn).await?;
     if parsed.call_type.writes_event() {

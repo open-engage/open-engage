@@ -28,31 +28,15 @@ pub struct SingleAck {
     pub rate: RateInfo,
 }
 
-#[allow(clippy::result_large_err)]
-pub async fn ingest_single(
-    pool: &PgPool,
-    keys: &IdentityKeys,
-    forced: CallType,
-    raw: &Value,
-) -> Result<SingleAck> {
-    // Concurrent identity creation can deadlock on profile/identifier row
-    // locks; the dedupe ledger makes a fresh-transaction retry safe.
-    let mut attempt: u32 = 0;
-    loop {
-        attempt += 1;
-        match ingest_single_once(pool, keys, forced, raw).await {
-            Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
-                tokio::time::sleep(std::time::Duration::from_millis(
-                    TX_RETRY_BASE_BACKOFF_MS * u64::from(attempt),
-                ))
-                .await;
-            }
-            other => return other,
-        }
-    }
+async fn backoff(attempt: u32) {
+    tokio::time::sleep(std::time::Duration::from_millis(
+        TX_RETRY_BASE_BACKOFF_MS * u64::from(attempt),
+    ))
+    .await;
 }
 
-async fn ingest_single_once(
+#[allow(clippy::result_large_err)]
+pub async fn ingest_single(
     pool: &PgPool,
     keys: &IdentityKeys,
     forced: CallType,
@@ -61,11 +45,45 @@ async fn ingest_single_once(
     let now = Utc::now();
     let parsed = parse_call_with_retention(raw, Some(forced), now, event_retention_days())
         .map_err(IngestError::Validation)?;
-    let rate = admit(pool, 1, false).await?;
+
+    // A failed admission transaction commits no charge, so retrying it is
+    // safe. Once it succeeds the request is charged exactly once.
+    let mut attempt: u32 = 0;
+    let rate = loop {
+        attempt += 1;
+        match admit(pool, 1, false).await {
+            Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
+                backoff(attempt).await;
+            }
+            other => break other?,
+        }
+    };
+
+    // Concurrent identity creation can deadlock on profile/identifier row
+    // locks; the dedupe ledger makes a fresh-transaction retry safe without
+    // charging quota again.
+    let mut attempt: u32 = 0;
+    loop {
+        attempt += 1;
+        match ingest_single_record(pool, keys, &parsed, rate.clone()).await {
+            Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
+                backoff(attempt).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+async fn ingest_single_record(
+    pool: &PgPool,
+    keys: &IdentityKeys,
+    parsed: &ParsedCall,
+    rate: RateInfo,
+) -> Result<SingleAck> {
     let mut tx = pool.begin().await?;
     set_tx_timeouts(&mut tx).await;
     savepoint(&mut tx, "sp_single").await?;
-    let (outcome, event_id, message_id) = match process_record(&mut tx, keys, &parsed, "http").await
+    let (outcome, event_id, message_id) = match process_record(&mut tx, keys, parsed, "http").await
     {
         Ok(v) => v,
         Err(e) => {
@@ -75,7 +93,9 @@ async fn ingest_single_once(
         }
     };
     match outcome {
-        RecordOutcome::Duplicate => {
+        // Single ingest remains v1: changed content on an existing ID keeps
+        // the original duplicate_event response instead of negotiating v2.
+        RecordOutcome::Duplicate | RecordOutcome::Conflict => {
             let _ = rollback_savepoint(&mut tx, "sp_single").await;
             tx.rollback().await?;
             Err(IngestError::Duplicate {
@@ -119,3 +139,7 @@ async fn ingest_single_once(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "single_retry_tests.rs"]
+mod single_retry_tests;

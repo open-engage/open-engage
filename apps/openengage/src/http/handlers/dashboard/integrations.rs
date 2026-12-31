@@ -1,13 +1,14 @@
 //! Integrations directory: a read-only, curated catalog over the
 //! paths that already work. Viewing this page never sends data anywhere and
-//! never probes a provider. Statuses report configuration *evidence* only:
-//! environment presence for operator-set providers, active destinations and
-//! the last recorded test for webhooks, and `unknown` when a read failed.
-//! Setup, test, rotation and disablement stay on the pages linked per entry.
+//! never probes a provider. Statuses report persisted *evidence* only:
+//! channel connections/summary, built-in in-app availability, and the signed
+//! webhook bridge summary; `unknown` when a read failed. Setup, test,
+//! rotation and disablement stay on the pages linked per entry.
 
 use super::*;
 use crate::http::handlers::connectors::common::{conn_json, flow_json_with_map, stats_json};
 use laravel::inertia::{self, props};
+use open_engage_storage::channels::ChannelSummary;
 use open_engage_storage::delivery as dstore;
 use serde_json::{Value, json};
 
@@ -15,12 +16,8 @@ use serde_json::{Value, json};
 /// with secrets, tokens or customer data are ever collected here.
 #[derive(Debug, Clone, Default)]
 struct Indicators {
-    ses: bool,
-    twilio: bool,
-    fcm: bool,
-    apns: bool,
-    /// `None` = the destinations read failed, so webhook status is unknown.
-    webhooks: Option<WebhookEvidence>,
+    /// Persisted five-channel summary rows; `None` when the read failed.
+    channels: Option<Vec<ChannelSummary>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -217,16 +214,274 @@ fn connector_cards(cc: &ConnectorCounts) -> Vec<Value> {
 const ALLOWED_STATUSES: &[&str] = &[
     "available",
     "configured",
+    "connected",
     "configured_unverified",
+    "needs_attention",
     "not_configured",
     "unknown",
 ];
 
+const CHANNEL_CARD_DEFS: [(ChannelKind, &str, &str, &str); 4] = [
+    (ChannelKind::Email, "ses-email", "ses", "Email"),
+    (ChannelKind::Sms, "twilio-sms", "twilio", "SMS"),
+    (ChannelKind::Push, "push-notifications", "fcm", "Push"),
+    (
+        ChannelKind::InApp,
+        "in-app-messages",
+        "openengage_in_app",
+        "In-app messages",
+    ),
+];
+
+fn empty_webhook_bridge() -> open_engage_storage::channels::WebhookBridgeSummary {
+    open_engage_storage::channels::WebhookBridgeSummary {
+        active_destinations: 0,
+        total_destinations: 0,
+        tested_destinations: 0,
+        passed_destinations: 0,
+        last_tested_at: None,
+        last_test_status: None,
+    }
+}
+
+fn webhook_evidence(ind: &Indicators) -> Option<WebhookEvidence> {
+    let rows = ind.channels.as_ref()?;
+    let row = rows.iter().find(|r| r.channel == ChannelKind::Webhook)?;
+    let bridge = row
+        .webhook_bridge
+        .clone()
+        .unwrap_or_else(empty_webhook_bridge);
+    Some(WebhookEvidence {
+        active: bridge.active_destinations,
+        disabled: (bridge.total_destinations - bridge.active_destinations).max(0),
+        last_tested_at: bridge.last_tested_at.map(fmt_ts),
+        last_test_delivered: bridge.passed_destinations > 0,
+    })
+}
+
+fn channel_copy(channel: ChannelKind) -> (&'static str, Vec<&'static str>, Vec<&'static str>) {
+    match channel {
+        ChannelKind::Email => (
+            "Send template email through a configured provider connection, with delivery \
+             feedback updating the send ledger and suppressions.",
+            vec![
+                "A connected email provider with a verified sending identity",
+                "Credentials saved under Channels (or supplied by the deployment environment)",
+                "Inbound callbacks configured if you want bounce and complaint feedback",
+            ],
+            vec![
+                "Open Channels, pick an email provider and save a connection.",
+                "Send a test from the connection page to verify delivery works.",
+                "Create an email template, preview it, then send a test message to yourself.",
+            ],
+        ),
+        ChannelKind::Sms => (
+            "Send template SMS through a configured provider connection, with opt-out and \
+             carrier feedback handled as suppressions.",
+            vec![
+                "A connected SMS provider with a sending number",
+                "Credentials saved under Channels (or supplied by the deployment environment)",
+                "Inbound callbacks configured so opt-outs suppress the recipient automatically",
+            ],
+            vec![
+                "Open Channels, pick an SMS provider and save a connection.",
+                "Send a test from the connection page to verify credentials.",
+                "Create an SMS template and send a test message that journey consent and caps allow.",
+            ],
+        ),
+        ChannelKind::Push => (
+            "Send push notifications to registered device tokens through a configured push provider.",
+            vec![
+                "A compatible push provider connection configured under Channels",
+                "Devices registered through the SDK device API",
+            ],
+            vec![
+                "Open Channels, choose a push provider and save a connection.",
+                "Register a test device token, then send a push template to that profile.",
+                "Check Delivery Logs; permanently rejected tokens are invalidated automatically.",
+            ],
+        ),
+        ChannelKind::InApp => (
+            "Store in-app messages in this workspace and serve them to your app over the \
+             authenticated SDK/API.",
+            vec!["An in-app template and a journey or API send that passes consent and caps"],
+            vec![
+                "Create an in-app template and add a send step to a journey (or use the messages API).",
+                "Fetch messages for a test profile with the SDK/API and confirm read tracking.",
+            ],
+        ),
+        ChannelKind::Webhook => (
+            "Receive signed outbound events at your own HTTPS endpoint.",
+            vec![],
+            vec![],
+        ),
+    }
+}
+
+fn channel_card(
+    ind: &Indicators,
+    registry: Option<&ProviderRegistry>,
+    channel: ChannelKind,
+    id: &str,
+    default_provider_key: &str,
+    fallback_name: &str,
+) -> Value {
+    let row = ind
+        .channels
+        .as_ref()
+        .and_then(|rows| rows.iter().find(|row| row.channel == channel));
+    let (status, ui_status, verification, status_detail) = match row {
+        None => (
+            "unknown",
+            "unknown",
+            "not_probed",
+            if ind.channels.is_none() {
+                "Channel status could not be read, so the status is unknown. Try again later."
+                    .to_string()
+            } else {
+                "Channel status is unavailable. Try again later.".to_string()
+            },
+        ),
+        Some(row) if row.builtin => (
+            "available",
+            "builtin",
+            "not_applicable",
+            summary_detail(row, None, "builtin"),
+        ),
+        Some(row) => {
+            let default_name = row
+                .default_provider_key
+                .as_deref()
+                .map(|key| summary_provider_json(registry, key))
+                .and_then(|p| p.get("name").and_then(Value::as_str).map(str::to_string));
+            let native = summary_status(row);
+            let detail = summary_detail(row, default_name.as_deref(), native);
+            match native {
+                "connected" => (
+                    "connected",
+                    "connected",
+                    if row.default_last_test_status.as_deref() == Some("passed") {
+                        "last_test_passed"
+                    } else {
+                        "last_test_delivered"
+                    },
+                    detail,
+                ),
+                "needs_attention" => ("needs_attention", "needs_attention", "not_probed", detail),
+                "configured_unverified" => (
+                    "configured_unverified",
+                    "configured_unverified",
+                    "not_probed",
+                    detail,
+                ),
+                _ => ("not_configured", "not_connected", "not_probed", detail),
+            }
+        }
+    };
+    let provider_key = row
+        .and_then(|row| row.default_provider_key.clone())
+        .unwrap_or_else(|| default_provider_key.to_string());
+    let manifest =
+        registry.and_then(|reg| chcommon::manifest_lookup(reg, &provider_key, &json!({})));
+    let name = manifest
+        .as_ref()
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| fallback_name.to_string());
+    let provider = manifest
+        .as_ref()
+        .map(|m| {
+            if m.provider_label.trim().is_empty() {
+                m.name.clone()
+            } else {
+                m.provider_label.clone()
+            }
+        })
+        .unwrap_or_else(|| name.clone());
+    let (logo, logo_key) = match &manifest {
+        Some(m) => (json!(m.logo), json!(m.logo.key)),
+        None => (Value::Null, Value::Null),
+    };
+    let accent = manifest
+        .as_ref()
+        .map(|m| m.accent.clone())
+        .unwrap_or_else(|| "#64748B".to_string());
+    let short = manifest
+        .as_ref()
+        .map(|m| m.short.clone())
+        .unwrap_or_else(|| fallback_name.chars().take(4).collect());
+    let sanitized_manifest = manifest.as_ref().map(sanitized_manifest_json);
+    let (purpose, prerequisites, instructions) = channel_copy(channel);
+    let action_href = if channel == ChannelKind::InApp {
+        "/delivery-logs?channel=in_app".to_string()
+    } else {
+        format!("/channels/{}/setup", channel.as_str())
+    };
+    let action_label = if channel == ChannelKind::InApp {
+        "Open in-app delivery logs"
+    } else {
+        "Configure channel"
+    };
+    let keywords = format!(
+        "{} channel provider connection {} {} {}",
+        chcommon::channel_label(channel),
+        name,
+        provider,
+        channel.as_str()
+    );
+    json!({
+        "id": id,
+        "name": name,
+        "provider": provider,
+        "category": "Channels",
+        "direction": "Data out",
+        "channel": channel.as_str(),
+        "provider_key": provider_key,
+        "logo": logo,
+        "logo_key": logo_key,
+        "manifest": sanitized_manifest.unwrap_or(Value::Null),
+        "purpose": purpose,
+        "setup_method": "Provider connection managed under Channels (credentials encrypted at rest; environment-provided connections read-only)",
+        "status": status,
+        "status_detail": status_detail,
+        "evidence": "Persisted delivery.channel_connections rows and delivery.destinations bridge summary (no live probe on page load).",
+        "verification": verification,
+        "data_exchanged": match channel {
+            ChannelKind::Email => vec![
+                "Rendered subject and body, recipient address resolved at send time",
+                "List-Unsubscribe headers pointing back to this workspace",
+            ],
+            ChannelKind::Sms => vec![
+                "Rendered message body and recipient number resolved at send time",
+                "Nothing else: templates render server-side and bodies are not stored in the send ledger",
+            ],
+            ChannelKind::Push => vec![
+                "Rendered title/body and your data payload, per device token",
+                "Device tokens stay encrypted at rest and are only decrypted at send time",
+            ],
+            _ => vec![
+                "Rendered title/body and data payload, stored per profile",
+                "Read status updates from your app",
+            ],
+        },
+        "prerequisites": prerequisites,
+        "instructions": instructions,
+        "action_href": action_href,
+        "action_label": action_label,
+        "requires_scope": "admin",
+        "keywords": keywords,
+        "accent": accent,
+        "short": short,
+        "default_provider_key": row.and_then(|row| row.default_provider_key.clone()),
+        "ui_status": ui_status,
+    })
+}
+
 /// The full catalog for one set of indicators. Pure so registry integrity
 /// can be tested across every indicator combination without a database.
-fn catalog(ind: &Indicators) -> Vec<Value> {
-    let (webhook_status, webhook_detail, webhook_evidence, webhook_verification) =
-        match &ind.webhooks {
+fn catalog(ind: &Indicators, registry: Option<&ProviderRegistry>) -> Vec<Value> {
+    let webhook_evidence = webhook_evidence(ind);
+    let (webhook_status, webhook_detail, webhook_evidence_text, webhook_verification) =
+        match &webhook_evidence {
             None => (
                 "unknown",
                 "Destinations could not be read, so the webhook status is unknown. \
@@ -275,25 +530,6 @@ fn catalog(ind: &Indicators) -> Vec<Value> {
                 "not_probed",
             ),
         };
-    let push_detail = match (ind.fcm, ind.apns) {
-        (true, true) => {
-            "FCM and APNs credentials are present in the environment. Connectivity \
-             is not probed and no test is sent from this page."
-        }
-        (true, false) => {
-            "FCM credentials are present; APNs credentials are not set in the \
-             environment. Connectivity is not probed."
-        }
-        (false, true) => {
-            "APNs credentials are present; FCM credentials are not set in the \
-             environment. Connectivity is not probed."
-        }
-        (false, false) => {
-            "No FCM or APNs credentials are set in the environment. Push sends \
-             fail as unconfigured until a deployment operator sets them and \
-             restarts the process."
-        }
-    };
     let mut entries = vec![
         json!({
             "id": "http-sdk-ingestion",
@@ -364,13 +600,13 @@ fn catalog(ind: &Indicators) -> Vec<Value> {
             "provider": "Open-Engage",
             "category": "Delivery",
             "direction": "Data out",
+            "status": webhook_status,
+            "status_detail": webhook_detail,
+            "evidence": webhook_evidence_text,
+            "verification": webhook_verification,
             "purpose": "Receive signed outbound events (journey and message lifecycle, \
              segment membership changes, profile deletions) at your own HTTPS endpoint.",
             "setup_method": "Create a destination in the console; secret shown once",
-            "status": webhook_status,
-            "status_detail": webhook_detail,
-            "evidence": webhook_evidence,
-            "verification": webhook_verification,
             "data_exchanged": [
                 "Event IDs, types and timestamps",
                 "Related journey, segment, message and user IDs (references only, no raw email or phone)",
@@ -390,154 +626,17 @@ fn catalog(ind: &Indicators) -> Vec<Value> {
             "requires_scope": "admin",
             "keywords": "webhook http events outbound signed hmac endpoint notify integration"
         }),
-        json!({
-            "id": "ses-email",
-            "name": "Email sending (Amazon SES)",
-            "provider": "Amazon SES",
-            "category": "Channels",
-            "direction": "Data out",
-            "purpose": "Send template email through your own AWS SES identity, with bounce \
-             and complaint feedback suppressing recipients.",
-            "setup_method": "Deployment environment variables (operator-set, restart required)",
-            "status": (if ind.ses {
-                "configured_unverified"
-            } else {
-                "not_configured"
-            }),
-            "status_detail": (if ind.ses {
-                "SES credentials are present in the environment. Connectivity is \
-                 not probed from this page, so this does not prove delivery works."
-            } else {
-                "No SES credentials are set in the environment. Email sends fail \
-                 as unconfigured until a deployment operator sets them and \
-                 restarts the process."
-            }),
-            "evidence": "Environment presence only; values are never shown.",
-            "verification": "not_probed",
-            "data_exchanged": [
-                "Rendered subject and body, recipient address resolved at send time",
-                "List-Unsubscribe headers pointing back to this workspace",
-            ],
-            "prerequisites": [
-                "An AWS account with SES access and a verified sending identity",
-                "OPENENGAGE_SES_* (or AWS_*) credentials set by the deployment operator",
-                "SNS topic configuration if you want bounce/complaint feedback",
-            ],
-            "instructions": [
-                "Have the deployment operator set the SES environment variables and restart the process.",
-                "Create an email template, preview it, then send a test message to yourself.",
-                "Check Sends and Delivery Logs for acceptance, bounces and suppressions.",
-            ],
-            "action_href": "/sends",
-            "action_label": "Open Sends",
-            "requires_scope": "admin",
-            "keywords": "email mail ses aws transactional"
-        }),
-        json!({
-            "id": "twilio-sms",
-            "name": "SMS sending (Twilio)",
-            "provider": "Twilio",
-            "category": "Channels",
-            "direction": "Data out",
-            "purpose": "Send template SMS through your own Twilio number, with opt-out and \
-             carrier feedback handled as suppressions.",
-            "setup_method": "Deployment environment variables (operator-set, restart required)",
-            "status": (if ind.twilio {
-                "configured_unverified"
-            } else {
-                "not_configured"
-            }),
-            "status_detail": (if ind.twilio {
-                "Twilio credentials are present in the environment. Connectivity \
-                 is not probed from this page, so this does not prove delivery works."
-            } else {
-                "No Twilio credentials are set in the environment. SMS sends fail \
-                 as unconfigured until a deployment operator sets them and \
-                 restarts the process."
-            }),
-            "evidence": "Environment presence only; values are never shown.",
-            "verification": "not_probed",
-            "data_exchanged": [
-                "Rendered message body and recipient number resolved at send time",
-                "Nothing else: templates render server-side and bodies are not stored in the send ledger",
-            ],
-            "prerequisites": [
-                "A Twilio account, number and credentials (account SID, auth token, from-number)",
-                "TWILIO_* variables set by the deployment operator; the auth token also verifies status callbacks",
-            ],
-            "instructions": [
-                "Have the deployment operator set the Twilio environment variables and restart the process.",
-                "Create an SMS template and send a test message that journey consent and caps allow.",
-                "Check Sends and Delivery Logs; STOP replies suppress the recipient automatically.",
-            ],
-            "action_href": "/sends",
-            "action_label": "Open Sends",
-            "requires_scope": "admin",
-            "keywords": "sms text twilio phone message mobile"
-        }),
-        json!({
-            "id": "push-notifications",
-            "name": "Push notifications (FCM / APNs)",
-            "provider": "Google FCM / Apple APNs",
-            "category": "Channels",
-            "direction": "Data out",
-            "purpose": "Send push notifications to registered device tokens.",
-            "setup_method": "Deployment environment variables (operator-set, restart required)",
-            "status": (if ind.fcm || ind.apns {
-                "configured_unverified"
-            } else {
-                "not_configured"
-            }),
-            "status_detail": push_detail,
-            "evidence": "Environment presence per provider; values are never shown.",
-            "verification": "not_probed",
-            "data_exchanged": [
-                "Rendered title/body and your data payload, per device token",
-                "Device tokens stay encrypted at rest and are only decrypted at send time",
-            ],
-            "prerequisites": [
-                "A compatible push provider. The FCM adapter uses a legacy server key. Check compatibility before relying on push delivery.",
-                "Devices registered through the SDK device API",
-            ],
-            "instructions": [
-                "Have the deployment operator set the FCM/APNs environment variables and restart the process.",
-                "Register a test device token, then send a push template to that profile.",
-                "Check Delivery Logs; permanently rejected tokens are invalidated automatically.",
-            ],
-            "action_href": "/delivery-logs?channel=push",
-            "action_label": "Open push delivery logs",
-            "requires_scope": "admin",
-            "keywords": "push notification fcm apns firebase apple google mobile device"
-        }),
-        json!({
-            "id": "in-app-messages",
-            "name": "In-app messages",
-            "provider": "Open-Engage",
-            "category": "Channels",
-            "direction": "Data out",
-            "purpose": "Store in-app messages in this workspace and serve them to your app \
-             over the authenticated SDK/API.",
-            "setup_method": "Built in — journey/API sends only, no external provider",
-            "status": "available",
-            "status_detail": "Available without external credentials. Messages are stored in \
-             PostgreSQL and read back by your app with the profile's key.",
-            "evidence": "Database-backed channel in this deployment.",
-            "verification": "not_applicable",
-            "data_exchanged": [
-                "Rendered title/body and data payload, stored per profile",
-                "Read status updates from your app",
-            ],
-            "prerequisites": ["An in-app template and a journey or API send that passes consent and caps"],
-            "instructions": [
-                "Create an in-app template and add a send step to a journey (or use the messages API).",
-                "Fetch messages for a test profile with the SDK/API and confirm read tracking.",
-            ],
-            "action_href": "/delivery-logs?channel=in_app_webhook",
-            "action_label": "Open in-app delivery logs",
-            "requires_scope": "admin",
-            "keywords": "in-app inbox message sdk app internal"
-        }),
     ];
+    for (channel, id, default_provider_key, fallback_name) in CHANNEL_CARD_DEFS {
+        entries.push(channel_card(
+            ind,
+            registry,
+            channel,
+            id,
+            default_provider_key,
+            fallback_name,
+        ));
+    }
     for e in &mut entries {
         if let Some(obj) = e.as_object_mut() {
             obj.insert("entry_type".to_string(), json!("builtin"));
@@ -553,28 +652,22 @@ pub(super) async fn integrations_index(request: Request) -> laravel::Result<Page
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
     let query = query_map(&request);
-    let env = provider_env_status();
-    let (webhooks, indicators_unavailable) = match dstore::destination_summary(&svc.pool).await {
-        Ok((active, disabled, last_success)) => (
-            Some(WebhookEvidence {
-                active,
-                disabled,
-                last_tested_at: last_success.map(fmt_ts),
-                last_test_delivered: last_success.is_some(),
-            }),
-            false,
-        ),
+    let summary_result = cstore::channel_summary(&svc.pool).await;
+    let (summary, summary_read_failed) = match summary_result {
+        Ok(report) => (Some(report), false),
         Err(error) => {
-            tracing::error!(%error, "integrations destinations read failed");
+            tracing::error!(%error, "integrations channel summary read failed");
             (None, true)
         }
     };
+    let registry = open_engage_engine::channels::build_registry(&svc.pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "integrations channel registry build failed");
+        })
+        .ok();
     let ind = Indicators {
-        ses: env.ses,
-        twilio: env.twilio,
-        fcm: env.fcm,
-        apns: env.apns,
-        webhooks,
+        channels: summary.as_ref().map(|report| report.channels.clone()),
     };
     let conn_result = dstore::list_connections(&svc.pool).await;
     let conn_read_failed = conn_result.is_err();
@@ -616,7 +709,7 @@ pub(super) async fn integrations_index(request: Request) -> laravel::Result<Page
         }
     };
     let connector_card_list = connector_cards(&cc);
-    let builtin_cards = catalog(&ind);
+    let builtin_cards = catalog(&ind, registry.as_ref());
     let connected_apps = (!conn_read_failed).then_some(
         connections
             .iter()
@@ -634,9 +727,29 @@ pub(super) async fn integrations_index(request: Request) -> laravel::Result<Page
     let flow_attention = (!flows_unavailable)
         .then_some(flows.iter().filter(|f| f.last_error.is_some()).count() as i64);
     let delivery_attention = (!stats_unavailable).then_some(stats.needs_action + stats.retrying);
-    let needs_attention = match (connection_attention, flow_attention, delivery_attention) {
-        (Some(c), Some(f), Some(d)) => Some(c + f + d),
+    let channel_attention = summary
+        .as_ref()
+        .map(|report| {
+            report
+                .channels
+                .iter()
+                .filter(|row| summary_status(row) == "needs_attention")
+                .count() as i64
+        })
+        .filter(|_| !summary_read_failed);
+    let needs_attention = match (
+        connection_attention,
+        flow_attention,
+        delivery_attention,
+        channel_attention,
+    ) {
+        (Some(c), Some(f), Some(d), Some(ch)) => Some(c + f + d + ch),
+        (Some(c), Some(f), Some(d), None) if summary_read_failed => Some(c + f + d),
         _ => None,
+    };
+    let channel_summary_props = match (&summary, &summary_read_failed) {
+        (Some(report), false) => summary_counts_json(report),
+        _ => empty_summary_counts_json(),
     };
     Ok(inertia::render(
         "Dashboard/Integrations",
@@ -663,13 +776,22 @@ pub(super) async fn integrations_index(request: Request) -> laravel::Result<Page
                     "connections": connection_attention,
                     "flows": flow_attention,
                     "deliveries": delivery_attention,
+                    "channels": channel_attention,
                 },
+                "provider_channels_total": channel_summary_props["provider_channels_total"],
+                "provider_channels_configured": channel_summary_props["provider_channels_configured"],
+                "provider_channels_verified": channel_summary_props["provider_channels_verified"],
+                "channels_total": channel_summary_props["channels_total"],
+                "channels_connected": channel_summary_props["channels_connected"],
+                "channels_needs_attention": channel_summary_props["channels_needs_attention"],
+                "channels_configured": channel_summary_props["channels_configured"],
+                "channels_unverified": channel_summary_props["channels_unverified"],
             }),
             "sync_stats" => if stats_unavailable { Value::Null } else { stats_json(&stats) },
             "roadmap" => json!(crate::http::handlers::connectors::catalog::roadmap_items()),
             "env" => open_engage_connectors::providers::oauth::env_status(),
-            "indicators_unavailable" => indicators_unavailable || conn_read_failed,
-            "webhooks_unavailable" => indicators_unavailable,
+            "indicators_unavailable" => summary_read_failed || conn_read_failed,
+            "webhooks_unavailable" => summary_read_failed,
             "connections_unavailable" => conn_read_failed,
             "flows_unavailable" => flows_unavailable,
             "deliveries_unavailable" => stats_unavailable,
@@ -688,20 +810,54 @@ pub(super) async fn integrations_index(request: Request) -> laravel::Result<Page
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
 
-    fn indicators(webhooks: Option<WebhookEvidence>) -> Indicators {
-        Indicators {
-            ses: false,
-            twilio: false,
-            fcm: false,
-            apns: false,
-            webhooks,
+    fn summary_row(channel: ChannelKind) -> ChannelSummary {
+        let builtin = channel == ChannelKind::InApp;
+        ChannelSummary {
+            channel,
+            connected: 0,
+            pending: 0,
+            needs_attention: 0,
+            unverified: 0,
+            total_connections: 0,
+            configured: builtin,
+            verified: builtin,
+            test_passed: builtin,
+            default_connection_id: None,
+            default_connection_name: None,
+            default_provider_key: builtin.then(|| "openengage_in_app".to_string()),
+            default_credential_source: None,
+            default_last_test_status: None,
+            default_last_tested_at: None,
+            default_health_status: None,
+            enabled_route_count: 0,
+            fallback_count: 0,
+            builtin,
+            builtin_status: builtin.then(|| "available".to_string()),
+            default_is_environment: false,
+            webhook_bridge: (channel == ChannelKind::Webhook).then(empty_webhook_bridge),
         }
     }
 
+    fn default_rows() -> Vec<ChannelSummary> {
+        ChannelKind::ALL.iter().map(|c| summary_row(*c)).collect()
+    }
+
+    fn indicators() -> Indicators {
+        Indicators {
+            channels: Some(default_rows()),
+        }
+    }
+
+    fn registry() -> ProviderRegistry {
+        ProviderRegistry::with_builtins().unwrap_or_else(|_| ProviderRegistry::new())
+    }
+
     fn all_entries(ind: &Indicators, cc: &ConnectorCounts) -> Vec<Value> {
+        let reg = registry();
         let mut v = connector_cards(cc);
-        v.extend(catalog(ind));
+        v.extend(catalog(ind, Some(&reg)));
         v
     }
 
@@ -755,6 +911,7 @@ mod tests {
             "secret_access",
             "client_secret",
             "credentials_ciphertext",
+            "server_key",
         ] {
             assert!(!text.contains(forbidden), "leaked {forbidden}");
         }
@@ -762,20 +919,28 @@ mod tests {
 
     #[test]
     fn registry_sound_when_nothing_configured() {
-        let entries = all_entries(
-            &indicators(Some(WebhookEvidence::default())),
-            &ConnectorCounts::default(),
-        );
+        let entries = all_entries(&indicators(), &ConnectorCounts::default());
         assert_eq!(entries.len(), 14);
         assert_registry_sound(&entries);
         let by_id = by_id(&entries);
         assert_eq!(by_id["signed-webhooks"]["status"], "not_configured");
         assert_eq!(by_id["ses-email"]["status"], "not_configured");
+        assert_eq!(by_id["ses-email"]["ui_status"], "not_connected");
         assert_eq!(by_id["twilio-sms"]["status"], "not_configured");
         assert_eq!(by_id["push-notifications"]["status"], "not_configured");
         assert_eq!(by_id["http-sdk-ingestion"]["status"], "available");
         assert_eq!(by_id["in-app-messages"]["status"], "available");
+        assert_eq!(by_id["in-app-messages"]["ui_status"], "builtin");
         assert_eq!(by_id["http-sdk-ingestion"]["entry_type"], "builtin");
+        assert_eq!(by_id["ses-email"]["entry_type"], "builtin");
+        assert_eq!(by_id["ses-email"]["channel"], "email");
+        assert_eq!(by_id["ses-email"]["action_href"], "/channels/email/setup");
+        assert_eq!(
+            by_id["in-app-messages"]["action_href"],
+            "/delivery-logs?channel=in_app"
+        );
+        assert_eq!(by_id["ses-email"]["logo_key"], "ses");
+        assert!(by_id["ses-email"]["manifest"].is_object());
         for provider in [
             "meta",
             "google_ads",
@@ -817,7 +982,7 @@ mod tests {
                 flow_errors: 0,
             },
         );
-        let entries = all_entries(&indicators(Some(WebhookEvidence::default())), &cc);
+        let entries = all_entries(&indicators(), &cc);
         assert_registry_sound(&entries);
         let map = by_id(&entries);
         assert_eq!(map["connector-meta"]["status"], "configured");
@@ -852,11 +1017,8 @@ mod tests {
     }
 
     #[test]
-    fn registry_sound_when_configured_and_destinations_unreadable() {
-        let mut ind = indicators(None);
-        ind.ses = true;
-        ind.twilio = true;
-        ind.fcm = true;
+    fn registry_sound_when_summary_unreadable() {
+        let ind = Indicators { channels: None };
         let cc = ConnectorCounts {
             read_failed: true,
             ..Default::default()
@@ -864,26 +1026,90 @@ mod tests {
         let entries = all_entries(&ind, &cc);
         assert_registry_sound(&entries);
         let map = by_id(&entries);
-        assert_eq!(map["ses-email"]["status"], "configured_unverified");
+        assert_eq!(map["ses-email"]["status"], "unknown");
+        assert_eq!(map["ses-email"]["ui_status"], "unknown");
         assert_eq!(map["signed-webhooks"]["status"], "unknown");
         assert_eq!(map["connector-meta"]["status"], "unknown");
         assert!(
             map["push-notifications"]["status_detail"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("APNs credentials are not set")
+                .contains("could not be read")
         );
     }
 
     #[test]
-    fn webhook_status_distinguishes_active_and_last_test() {
-        let ev = WebhookEvidence {
-            active: 2,
-            disabled: 1,
-            last_tested_at: Some("2026-12-29T10:00:00Z".to_string()),
-            last_test_delivered: true,
+    fn channel_cards_map_summary_statuses() {
+        let mut rows = default_rows();
+        for row in &mut rows {
+            match row.channel {
+                ChannelKind::Email => {
+                    row.connected = 1;
+                    row.total_connections = 1;
+                    row.configured = true;
+                    row.verified = true;
+                    row.test_passed = true;
+                    row.default_provider_key = Some("postmark".to_string());
+                    row.default_connection_name = Some("Main email".to_string());
+                    row.default_last_test_status = Some("passed".to_string());
+                    row.default_credential_source = Some("database".to_string());
+                }
+                ChannelKind::Sms => {
+                    row.needs_attention = 1;
+                    row.total_connections = 1;
+                    row.configured = true;
+                    row.default_provider_key = Some("twilio".to_string());
+                }
+                ChannelKind::Push => {
+                    row.unverified = 1;
+                    row.total_connections = 1;
+                    row.configured = true;
+                    row.default_provider_key = Some("fcm".to_string());
+                }
+                _ => {}
+            }
+        }
+        let ind = Indicators {
+            channels: Some(rows),
         };
-        let entries = catalog(&indicators(Some(ev)));
+        let reg = registry();
+        let entries = catalog(&ind, Some(&reg));
+        let map = by_id(&entries);
+        assert_eq!(map["ses-email"]["status"], "connected");
+        assert_eq!(map["ses-email"]["verification"], "last_test_passed");
+        assert_eq!(map["ses-email"]["provider_key"], "postmark");
+        assert_eq!(map["ses-email"]["name"], "Postmark");
+        assert_eq!(map["twilio-sms"]["status"], "needs_attention");
+        assert_eq!(map["push-notifications"]["status"], "configured_unverified");
+        assert_eq!(map["in-app-messages"]["status"], "available");
+        assert_eq!(map["in-app-messages"]["ui_status"], "builtin");
+    }
+
+    #[test]
+    fn webhook_status_distinguishes_active_and_last_test() {
+        let mut rows = default_rows();
+        assert!(rows.iter().any(|r| r.channel == ChannelKind::Webhook));
+        let Some(webhook) = rows.iter_mut().find(|r| r.channel == ChannelKind::Webhook) else {
+            return;
+        };
+        webhook.webhook_bridge = Some(open_engage_storage::channels::WebhookBridgeSummary {
+            active_destinations: 2,
+            total_destinations: 3,
+            tested_destinations: 1,
+            passed_destinations: 1,
+            last_tested_at: Some(
+                DateTime::parse_from_rfc3339("2026-12-29T10:00:00Z")
+                    .map(|d| d.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now()),
+            ),
+            last_test_status: Some("passed".to_string()),
+        });
+        let entries = catalog(
+            &Indicators {
+                channels: Some(rows),
+            },
+            Some(&registry()),
+        );
         let wh = entries
             .iter()
             .find(|e| e["id"] == "signed-webhooks")
@@ -895,6 +1121,12 @@ mod tests {
                 .as_str()
                 .unwrap_or_default()
                 .contains("A test delivery succeeded")
+        );
+        assert!(
+            wh["status_detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("1 disabled")
         );
     }
 }

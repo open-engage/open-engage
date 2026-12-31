@@ -128,9 +128,14 @@ pub(super) fn jitter_frac(range: f64) -> f64 {
 // ---------------------------------------------------------------------------
 
 pub(super) enum GateOutcome {
-    Claimed { retry_refence: bool },
+    Claimed {
+        retry_refence: bool,
+    },
     Suppressed,
-    Hold(DateTime<Utc>),
+    Hold {
+        when: DateTime<Utc>,
+        reason: &'static str,
+    },
     Terminal,
     AlreadySending,
     NotFound,
@@ -143,16 +148,23 @@ pub(super) async fn gate_and_claim(
     lease_id: Uuid,
     lease_until: DateTime<Utc>,
 ) -> Result<GateOutcome> {
-    let ledger = store::get_ledger(&mut *conn, message_id).await?;
-    let Some(ledger) = ledger else {
+    let locked = store::lock_ledger(&mut *conn, message_id).await?;
+    let Some(locked) = locked else {
         return Ok(GateOutcome::NotFound);
     };
+    let ledger = locked.ledger;
     match ledger.status.as_str() {
         "accepted" | "delivered" | "opened" | "clicked" | "bounced" | "failed" | "suppressed"
         | "reconciled" => return Ok(GateOutcome::Terminal),
         "sending" => {
-            // Provider-retry refence: gate already passed and counters were
-            // already incremented on the first claim.
+            if locked.lease_expired
+                && ledger.status_reason.as_deref() == Some("provider_rate_limited")
+                && ledger.provider_message_id.is_none()
+            {
+                return retry_claim(conn, cur, &ledger, lease_id, lease_until).await;
+            }
+            // Everything else is an ambiguous prior dispatch: re-fence only so
+            // the worker can reconcile or fail it for review.
             let refenced = store::refence_ledger(conn, message_id, lease_id, lease_until).await?;
             return Ok(if refenced {
                 GateOutcome::Claimed {
@@ -166,43 +178,21 @@ pub(super) async fn gate_and_claim(
     }
     if let Some(scheduled) = ledger.scheduled_at {
         if scheduled > Utc::now() {
-            return Ok(GateOutcome::Hold(scheduled));
+            return Ok(GateOutcome::Hold {
+                when: scheduled,
+                reason: "quiet_hours_hold",
+            });
         }
     }
-    // 0. Erased users never send.
-    if store::is_erased(&mut *conn, &ledger.user_id).await? {
-        store::suppress_ledger(conn, message_id, "user_erased").await?;
-        return Ok(GateOutcome::Suppressed);
+    if let Some(outcome) = check_recipient_policy(conn, cur, &ledger).await? {
+        return Ok(outcome);
     }
-    // Recipient hash (ledger first, then profile-derived).
-    let recipient_hash = match &ledger.recipient_hash {
-        Some(h) => h.clone(),
-        None => recipient_hash_for(cur, &ledger.channel, &ledger.user_id, None, None),
-    };
-    // 1. Suppression.
-    if store::is_suppressed(&mut *conn, &ledger.channel, &recipient_hash).await? {
-        store::suppress_ledger(conn, message_id, "suppressed").await?;
-        return Ok(GateOutcome::Suppressed);
-    }
-    // 2. Consent (latest per channel x purpose; default marketing).
-    let purpose = ledger
-        .metadata
-        .get("purpose")
-        .and_then(|v| v.as_str())
-        .unwrap_or("marketing")
-        .to_string();
-    let consent =
-        store::latest_consent(&mut *conn, &ledger.user_id, &ledger.channel, &purpose).await?;
-    let consent_ok = if purpose == "marketing" {
-        consent.as_deref() == Some("granted")
-    } else {
-        !matches!(consent.as_deref(), Some("denied") | Some("revoked"))
-    };
-    if !consent_ok {
-        store::suppress_ledger(conn, message_id, "consent_required").await?;
-        return Ok(GateOutcome::Suppressed);
-    }
-    // 3/4. Frequency caps (sharded counters, summed over the window).
+    // Serialize first-claim cap checks per user through the increment. This
+    // is a per-user lock, so huge users can become a throughput hot spot.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("delivery.send.caps:{}", ledger.user_id))
+        .execute(&mut *conn)
+        .await?;
     let caps = load_caps(conn).await;
     let global_key = format!("send.user.{}.global.1h", ledger.user_id);
     let global_used = store::counter_sum(&mut *conn, &global_key, caps.global_hours).await?;
@@ -217,38 +207,132 @@ pub(super) async fn gate_and_claim(
         store::suppress_ledger(conn, message_id, "frequency_cap_channel").await?;
         return Ok(GateOutcome::Suppressed);
     }
-    // 4b. Editable per-channel rate/concurrency limits (owner governance).
-    let channel_limit: Option<(i32, i32)> = sqlx::query_as(
-        "SELECT rate_per_second, concurrency FROM delivery.channel_limits WHERE channel = $1",
-    )
-    .bind(&ledger.channel)
-    .fetch_optional(&mut *conn)
-    .await
-    .ok()
-    .flatten();
-    if let Some((rate_per_second, concurrency)) = channel_limit {
-        let in_flight: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM delivery.send_ledger WHERE status = 'sending' AND channel = $1",
-        )
-        .bind(&ledger.channel)
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap_or(0);
-        let recent: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM delivery.send_ledger WHERE channel = $1 \
-               AND sent_at >= clock_timestamp() - interval '1 second'",
-        )
-        .bind(&ledger.channel)
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap_or(0);
-        if in_flight >= i64::from(concurrency) || recent >= i64::from(rate_per_second) {
-            let next = Utc::now() + chrono::Duration::seconds(1);
-            store::hold_ledger(conn, message_id, next, "channel_limit").await?;
-            return Ok(GateOutcome::Hold(next));
+    if let Some(next) = channel_limit_hold(conn, &ledger.channel, message_id).await? {
+        store::hold_ledger(conn, message_id, next, "channel_limit").await?;
+        return Ok(GateOutcome::Hold {
+            when: next,
+            reason: "channel_limit",
+        });
+    }
+    match quiet_decision(conn, &ledger).await? {
+        QuietDecision::Allowed => {}
+        QuietDecision::Hold(next) => {
+            store::hold_ledger(conn, message_id, next, "quiet_hours").await?;
+            return Ok(GateOutcome::Hold {
+                when: next,
+                reason: "quiet_hours_hold",
+            });
+        }
+        QuietDecision::Suppress => {
+            store::suppress_ledger(conn, message_id, "quiet_hours_hold").await?;
+            return Ok(GateOutcome::Suppressed);
         }
     }
-    // 5. Quiet hours: hold + jitter; re-checked here on every claim.
+    // Count only a successful claim, while still holding the cap lock.
+    if !store::claim_ledger(conn, message_id, lease_id, lease_until).await? {
+        return Ok(GateOutcome::AlreadySending);
+    }
+    let shards = counter_shards(conn).await;
+    store::counter_increment(conn, &global_key, Some(&ledger.user_id), shards).await?;
+    store::counter_increment(conn, &channel_key, Some(&ledger.user_id), shards).await?;
+    Ok(GateOutcome::Claimed {
+        retry_refence: false,
+    })
+}
+
+async fn retry_claim(
+    conn: &mut sqlx::PgConnection,
+    cur: &Config,
+    ledger: &store::LedgerRecord,
+    lease_id: Uuid,
+    lease_until: DateTime<Utc>,
+) -> Result<GateOutcome> {
+    let message_id = ledger.message_id.as_str();
+    if let Some(outcome) = check_recipient_policy(conn, cur, ledger).await? {
+        return Ok(outcome);
+    }
+    if let Some(next) = channel_limit_hold(conn, &ledger.channel, message_id).await? {
+        store::defer_retry_ledger(conn, message_id, next, "channel_limit").await?;
+        return Ok(GateOutcome::Hold {
+            when: next,
+            reason: "channel_limit",
+        });
+    }
+    match quiet_decision(conn, ledger).await? {
+        QuietDecision::Allowed => {}
+        QuietDecision::Hold(next) => {
+            store::defer_retry_ledger(conn, message_id, next, "quiet_hours").await?;
+            return Ok(GateOutcome::Hold {
+                when: next,
+                reason: "quiet_hours_hold",
+            });
+        }
+        QuietDecision::Suppress => {
+            store::suppress_ledger(conn, message_id, "quiet_hours_hold").await?;
+            return Ok(GateOutcome::Suppressed);
+        }
+    }
+    let admitted = store::admit_retry_ledger(conn, message_id, lease_id, lease_until).await?;
+    Ok(if admitted {
+        GateOutcome::Claimed {
+            retry_refence: false,
+        }
+    } else {
+        GateOutcome::AlreadySending
+    })
+}
+
+async fn check_recipient_policy(
+    conn: &mut sqlx::PgConnection,
+    cur: &Config,
+    ledger: &store::LedgerRecord,
+) -> Result<Option<GateOutcome>> {
+    let message_id = ledger.message_id.as_str();
+    if store::is_erased(&mut *conn, &ledger.user_id).await? {
+        store::suppress_ledger(conn, message_id, "user_erased").await?;
+        return Ok(Some(GateOutcome::Suppressed));
+    }
+    let recipient_hash = match &ledger.recipient_hash {
+        Some(h) => h.clone(),
+        None => recipient_hash_for(cur, &ledger.channel, &ledger.user_id, None, None),
+    };
+    if store::is_suppressed(&mut *conn, &ledger.channel, &recipient_hash).await? {
+        store::suppress_ledger(conn, message_id, "suppressed").await?;
+        return Ok(Some(GateOutcome::Suppressed));
+    }
+    let purpose = ledger
+        .metadata
+        .get("purpose")
+        .and_then(|v| v.as_str())
+        .unwrap_or("marketing")
+        .to_string();
+    let consent =
+        store::latest_consent(&mut *conn, &ledger.user_id, &ledger.channel, &purpose).await?;
+    if !consent_ok(consent.as_deref(), &purpose) {
+        store::suppress_ledger(conn, message_id, "consent_required").await?;
+        return Ok(Some(GateOutcome::Suppressed));
+    }
+    Ok(None)
+}
+
+pub(super) fn consent_ok(consent: Option<&str>, purpose: &str) -> bool {
+    if purpose == "marketing" {
+        consent == Some("granted")
+    } else {
+        !matches!(consent, Some("denied") | Some("revoked"))
+    }
+}
+
+enum QuietDecision {
+    Allowed,
+    Hold(DateTime<Utc>),
+    Suppress,
+}
+
+async fn quiet_decision(
+    conn: &mut sqlx::PgConnection,
+    ledger: &store::LedgerRecord,
+) -> Result<QuietDecision> {
     let quiet = load_quiet(conn, &ledger.metadata, &ledger.user_id).await;
     let (in_quiet, next_allowed) =
         match store::quiet_hours_next(conn, &quiet.tz, &quiet.start, &quiet.end).await {
@@ -258,28 +342,61 @@ pub(super) async fn gate_and_claim(
                 store::quiet_hours_next(conn, "UTC", &quiet.start, &quiet.end).await?
             }
         };
-    let hold_until = if in_quiet { next_allowed } else { None };
-    if let Some(next) = hold_until {
-        let jittered = next + chrono::Duration::seconds(jitter_secs(quiet.jitter_seconds));
-        if jittered - Utc::now() <= chrono::Duration::hours(24) {
-            store::hold_ledger(conn, message_id, jittered, "quiet_hours").await?;
-            return Ok(GateOutcome::Hold(jittered));
-        }
-        store::suppress_ledger(conn, message_id, "quiet_hours_hold").await?;
-        return Ok(GateOutcome::Suppressed);
+    if !in_quiet {
+        return Ok(QuietDecision::Allowed);
     }
-    // Pass: increment counters and claim in the same transaction.
-    let shards = counter_shards(conn).await;
-    store::counter_increment(conn, &global_key, Some(&ledger.user_id), shards).await?;
-    store::counter_increment(conn, &channel_key, Some(&ledger.user_id), shards).await?;
-    let claimed = store::claim_ledger(conn, message_id, lease_id, lease_until).await?;
-    Ok(if claimed {
-        GateOutcome::Claimed {
-            retry_refence: false,
-        }
+    let Some(next) = next_allowed else {
+        return Ok(QuietDecision::Allowed);
+    };
+    let jittered = next + chrono::Duration::seconds(jitter_secs(quiet.jitter_seconds));
+    if jittered - Utc::now() <= chrono::Duration::hours(24) {
+        Ok(QuietDecision::Hold(jittered))
     } else {
-        GateOutcome::AlreadySending
-    })
+        Ok(QuietDecision::Suppress)
+    }
+}
+
+/// Serialize configured per-channel capacity on the channel_limits row.
+/// The in-flight/recent counts approximate recent claims from send_ledger
+/// (one-second sent_at window; retries exclude their own row).
+async fn channel_limit_hold(
+    conn: &mut sqlx::PgConnection,
+    channel: &str,
+    message_id: &str,
+) -> Result<Option<DateTime<Utc>>> {
+    let channel_limit: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT rate_per_second, concurrency FROM delivery.channel_limits \
+         WHERE channel = $1 FOR UPDATE",
+    )
+    .bind(channel)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((rate_per_second, concurrency)) = channel_limit else {
+        return Ok(None);
+    };
+    let in_flight: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.send_ledger \
+         WHERE status = 'sending' AND channel = $1 AND message_id <> $2 \
+           AND (status_reason IS DISTINCT FROM 'provider_rate_limited' \
+                OR provider_message_id IS NOT NULL)",
+    )
+    .bind(channel)
+    .bind(message_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.send_ledger WHERE channel = $1 AND message_id <> $2 \
+           AND sent_at >= clock_timestamp() - interval '1 second'",
+    )
+    .bind(channel)
+    .bind(message_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if in_flight >= i64::from(concurrency) || recent >= i64::from(rate_per_second) {
+        Ok(Some(Utc::now() + chrono::Duration::seconds(1)))
+    } else {
+        Ok(None)
+    }
 }
 
 async fn channel_caps(conn: &mut sqlx::PgConnection, channel: &str) -> (i64, i64) {

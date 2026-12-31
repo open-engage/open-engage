@@ -34,9 +34,13 @@ import {
 import {
     EMPTY_INTEGRATION_FILTERS,
     attentionLink,
+    channelMarketplaceSummary,
     collectionState,
     filterIntegrations,
+    integrationActionHref,
     integrationCategories,
+    integrationUiStatus,
+    integrationUiStatusClass,
     summaryValue,
     type IntegrationEntry,
     type IntegrationFilters,
@@ -46,6 +50,7 @@ import { toast } from '../../lib/toast';
 import type { ErrorInfo, PageList, SessionInfo } from '../../lib/types';
 import { ConfirmDialog } from '../../components/confirm-dialog';
 import { Field, ProblemAlert } from '../../components/forms';
+import { ProviderLogo } from '../../components/providers/ProviderLogo';
 import { EmptyState, ErrorState, PageHeader, StatCard, StatusBadge, Ts } from '../../components/shared';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
@@ -116,29 +121,6 @@ function apiErrorText(error: ApiErrorInfo | null): string {
     return error?.detail || error?.title || 'Request failed';
 }
 
-function uiStatusPill(entry: IntegrationEntry): { label: string; className: string } {
-    const base = 'inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium';
-    if (entry.ui_status === 'unknown') {
-        return {
-            label: 'Status unavailable',
-            className: `${base} border-border bg-muted text-muted-foreground`,
-        };
-    }
-    if (entry.ui_status === 'needs_attention' || entry.attention_count) {
-        return { label: 'Needs attention', className: `${base} border-border bg-warning-tint text-on-warning-tint` };
-    }
-    if (entry.ui_status === 'connected') {
-        return { label: 'Connected', className: `${base} border-border bg-success-tint text-on-success-tint` };
-    }
-    if (entry.ui_status === 'not_connected') {
-        return { label: 'Not connected', className: `${base} border-border bg-muted text-muted-foreground` };
-    }
-    if ((entry.connected_count ?? 0) > 0) {
-        return { label: 'Connected', className: `${base} border-border bg-success-tint text-on-success-tint` };
-    }
-    return { label: 'Not connected', className: `${base} border-border bg-muted text-muted-foreground` };
-}
-
 function connectionStatusPill(status: string): { label: string; className: string } {
     const base = 'inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium';
     if (status === 'connected') {
@@ -175,10 +157,7 @@ export default function Integrations({
         const builtin = normalizeList<IntegrationEntry>(integrations);
         return [...thirdParty, ...builtin];
     }, [connector_cards, integrations]);
-    const connectionList = React.useMemo(
-        () => normalizeList<ConnectorConnection>(connections),
-        [connections],
-    );
+    const connectionList = React.useMemo(() => normalizeList<ConnectorConnection>(connections), [connections]);
     const flowList = React.useMemo(() => normalizeList<ConnectorFlow>(flows), [flows]);
     const categories = React.useMemo(() => integrationCategories(entries), [entries]);
     const [active, setActive] = React.useState<IntegrationFilters>({
@@ -259,7 +238,11 @@ export default function Integrations({
         const key = `test-conn-${conn.connection_id}`;
         setBusyId(key);
         setActionError(null);
-        const res = await apiPost<ConnTestData>(`/v1/connectors/connections/${conn.connection_id}/test`, {}, { csrf, quiet: true });
+        const res = await apiPost<ConnTestData>(
+            `/v1/connectors/connections/${conn.connection_id}/test`,
+            {},
+            { csrf, quiet: true },
+        );
         setBusyId(null);
         if (!res.ok) {
             setActionError(apiErrorText(res.error));
@@ -268,7 +251,9 @@ export default function Integrations({
         const data = res.data;
         if (data?.ok) {
             toast.success(data.detail ? `Connection test passed: ${data.detail}` : 'Connection test passed.');
-            setActionMessage(`Connection test passed for ${conn.name}${data.latency_ms != null ? ` (${data.latency_ms} ms)` : ''}.`);
+            setActionMessage(
+                `Connection test passed for ${conn.name}${data.latency_ms != null ? ` (${data.latency_ms} ms)` : ''}.`,
+            );
         } else {
             setActionError(data?.detail ?? 'Connection test failed.');
         }
@@ -304,7 +289,7 @@ export default function Integrations({
         for (const [key, value] of Object.entries(rotateCreds)) {
             if (value.trim()) credentials[key] = value;
         }
-        const publicConfig: Record<string, unknown> = { ...(manageConn.public_config ?? {}) };
+        const publicConfig: Record<string, unknown> = { ...manageConn.public_config };
         for (const [key, value] of Object.entries(rotateConfig)) {
             if (value.trim()) publicConfig[key] = value;
         }
@@ -312,10 +297,14 @@ export default function Integrations({
         if (Object.keys(credentials).length > 0) {
             body.credentials = credentials;
         }
-        const res = await apiPatch<ConnectorConnection>(`/v1/connectors/connections/${manageConn.connection_id}`, body, {
-            csrf,
-            quiet: true,
-        });
+        const res = await apiPatch<ConnectorConnection>(
+            `/v1/connectors/connections/${manageConn.connection_id}`,
+            body,
+            {
+                csrf,
+                quiet: true,
+            },
+        );
         setRotateBusy(false);
         if (res.ok) {
             toast.success('Credentials updated. Run a connection test to verify.');
@@ -350,7 +339,11 @@ export default function Integrations({
         const key = `status-${flow.flow_id}`;
         setBusyId(key);
         setActionError(null);
-        const res = await apiPatch<ConnectorFlow>(`/v1/connectors/flows/${flow.flow_id}`, { status }, { csrf, quiet: true });
+        const res = await apiPatch<ConnectorFlow>(
+            `/v1/connectors/flows/${flow.flow_id}`,
+            { status },
+            { csrf, quiet: true },
+        );
         setBusyId(null);
         if (!res.ok) {
             setActionError(
@@ -404,7 +397,13 @@ export default function Integrations({
         return (
             <div className="flex flex-wrap gap-1">
                 {canManage ? (
-                    <Button type="button" size="xs" variant="outline" disabled={busyBy(`test-flow-${flow.flow_id}`)} onClick={() => void testFlow(flow)}>
+                    <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={busyBy(`test-flow-${flow.flow_id}`)}
+                        onClick={() => void testFlow(flow)}
+                    >
                         {busyBy(`test-flow-${flow.flow_id}`) ? 'Testing…' : 'Test'}
                     </Button>
                 ) : null}
@@ -421,7 +420,13 @@ export default function Integrations({
                     </Button>
                 ) : null}
                 {canManage && flow.status === 'active' ? (
-                    <Button type="button" size="xs" variant="outline" disabled={busyBy(`status-${flow.flow_id}`)} onClick={() => void patchFlowStatus(flow, 'paused')}>
+                    <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={busyBy(`status-${flow.flow_id}`)}
+                        onClick={() => void patchFlowStatus(flow, 'paused')}
+                    >
                         Pause
                     </Button>
                 ) : null}
@@ -430,11 +435,26 @@ export default function Integrations({
                 flow.tested_ok &&
                 (flow.kind === 'audience_sync' || flow.kind === 'record_sync') &&
                 flow.segment_id ? (
-                    <Button type="button" size="xs" variant="outline" disabled={busyBy(`sync-${flow.flow_id}`)} onClick={() => void syncFlow(flow)}>
+                    <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={busyBy(`sync-${flow.flow_id}`)}
+                        onClick={() => void syncFlow(flow)}
+                    >
                         Sync now
                     </Button>
                 ) : null}
-                <Button type="button" size="xs" variant="outline" onClick={() => router.visit(`/integrations/setup?provider=${flow.provider}&connection_id=${flow.connection_id}&flow_id=${flow.flow_id}`)}>
+                <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                        router.visit(
+                            `/integrations/setup?provider=${flow.provider}&connection_id=${flow.connection_id}&flow_id=${flow.flow_id}`,
+                        )
+                    }
+                >
                     Edit
                 </Button>
                 {canManage ? (
@@ -487,15 +507,11 @@ export default function Integrations({
                 ? null
                 : connectionList.filter((connection) => connection.status === 'needs_attention').length),
         flows:
-            attention?.flows ??
-            (flows_unavailable ? null : flowList.filter((flow) => Boolean(flow.last_error)).length),
+            attention?.flows ?? (flows_unavailable ? null : flowList.filter((flow) => Boolean(flow.last_error)).length),
         deliveries: attention?.deliveries ?? (deliveries_unavailable ? null : 0),
     };
     const attentionUnavailable =
-        connections_unavailable ||
-        flows_unavailable ||
-        deliveries_unavailable ||
-        summary?.needs_attention === null;
+        connections_unavailable || flows_unavailable || deliveries_unavailable || summary?.needs_attention === null;
     const attentionHref = attentionLink({
         connections: attentionBreakdown.connections ?? 0,
         flows: attentionBreakdown.flows ?? 0,
@@ -514,14 +530,18 @@ export default function Integrations({
     ].filter(Boolean);
     const connectionsState = collectionState(connectionList, connections_unavailable);
     const flowsState = collectionState(flowList, flows_unavailable);
+    const channelSummary = channelMarketplaceSummary(summary, indicators_unavailable);
 
     return (
         <DashboardLayout>
-            <Head title="Integrations" />
+            <Head title="Marketplace" />
             <PageHeader
-                title="Integration Marketplace"
-                description="Connect third-party ad, analytics, CRM and messaging tools. Activate segments and events where your customers already are."
+                title="Marketplace"
+                description="Connect third-party ad, analytics, CRM and messaging tools. Channel providers are managed under Channels."
             >
+                <Button variant="outline" size="sm" render={<Link href="/channels" />}>
+                    Channels
+                </Button>
                 <Button variant="outline" size="sm" render={<Link href="/integrations/sync-runs" />}>
                     Sync runs
                 </Button>
@@ -536,7 +556,10 @@ export default function Integrations({
             {error ? <ErrorState error={error} /> : null}
 
             {unavailableSources.length > 0 ? (
-                <div className="mb-4 flex flex-wrap items-start gap-3 border border-border bg-warning-tint px-4 py-3 text-sm text-on-warning-tint" role="alert">
+                <div
+                    className="mb-4 flex flex-wrap items-start gap-3 border border-border bg-warning-tint px-4 py-3 text-sm text-on-warning-tint"
+                    role="alert"
+                >
                     <WarningCircleIcon aria-hidden="true" className="mt-0.5 shrink-0" />
                     <span className="min-w-0 flex-1">
                         Could not read {unavailableSources.join(', ')}. Unavailable values are not shown as zero or
@@ -548,7 +571,12 @@ export default function Integrations({
                 </div>
             ) : null}
 
-            <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+            <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-5">
+                <StatCard
+                    label="Channel providers configured"
+                    value={channelSummary.value}
+                    hint={channelSummary.hint}
+                />
                 <StatCard
                     label="Connected apps"
                     value={
@@ -559,25 +587,24 @@ export default function Integrations({
                                   connectionList.filter((c) => c.status === 'connected').length,
                               )
                     }
-                    hint={connections_unavailable ? 'Connections could not be read' : undefined}
+                    hint={
+                        connections_unavailable
+                            ? 'Connections could not be read'
+                            : 'Marketing app connections; channel providers are separate'
+                    }
                 />
                 <StatCard
                     label="Active flows"
                     value={
                         flows_unavailable
                             ? 'Unavailable'
-                            : summaryValue(
-                                  summary?.active_flows,
-                                  flowList.filter((f) => f.status === 'active').length,
-                              )
+                            : summaryValue(summary?.active_flows, flowList.filter((f) => f.status === 'active').length)
                     }
                     hint={flows_unavailable ? 'Flows could not be read' : undefined}
                 />
                 <StatCard
                     label="Provider accepted (24h)"
-                    value={
-                        deliveries_unavailable ? 'Unavailable' : summaryValue(summary?.delivered_24h, 0)
-                    }
+                    value={deliveries_unavailable ? 'Unavailable' : summaryValue(summary?.delivered_24h, 0)}
                     hint={
                         deliveries_unavailable
                             ? 'Delivery stats could not be read'
@@ -601,34 +628,59 @@ export default function Integrations({
                               ? `${attentionParts.join(' · ')} · Review work`
                               : 'No failed flows or batches reported'
                     }
-                    href={
-                        attentionUnavailable || attentionParts.length === 0 ? undefined : attentionHref
-                    }
+                    href={attentionUnavailable || attentionParts.length === 0 ? undefined : attentionHref}
                 />
             </div>
 
             <div className="mb-4 flex flex-wrap items-center gap-2" role="tablist" aria-label="Integrations views">
-                <button type="button" role="tab" aria-selected={tab === 'discover'} className={tabButtonClass('discover')} onClick={() => setTab('discover')}>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === 'discover'}
+                    className={tabButtonClass('discover')}
+                    onClick={() => setTab('discover')}
+                >
                     Discover
                 </button>
-                <button type="button" role="tab" aria-selected={tab === 'connected'} className={tabButtonClass('connected')} onClick={() => setTab('connected')}>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === 'connected'}
+                    className={tabButtonClass('connected')}
+                    onClick={() => setTab('connected')}
+                >
                     Connected apps{' '}
-                    <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{connectionList.length}</span>
+                    <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                        {connectionList.length}
+                    </span>
                 </button>
-                <button type="button" role="tab" aria-selected={tab === 'flows'} className={tabButtonClass('flows')} onClick={() => setTab('flows')}>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === 'flows'}
+                    className={tabButtonClass('flows')}
+                    onClick={() => setTab('flows')}
+                >
                     Flows{' '}
-                    <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{flowList.length}</span>
+                    <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                        {flowList.length}
+                    </span>
                 </button>
                 <Button variant="ghost" size="sm" render={<Link href="/integrations/sync-runs" />}>
                     Sync runs →
                 </Button>
                 {!canManage ? (
-                    <span className="text-xs text-muted-foreground">Ask a workspace administrator to connect third-party apps.</span>
+                    <span className="text-xs text-muted-foreground">
+                        Ask a workspace administrator to connect third-party apps.
+                    </span>
                 ) : null}
             </div>
 
             {actionError ? (
-                <div className="mb-4 border border-border bg-warning-tint px-4 py-3 text-sm text-on-warning-tint" role="alert">
+                <div
+                    className="mb-4 border border-border bg-warning-tint px-4 py-3 text-sm text-on-warning-tint"
+                    role="alert"
+                >
                     {actionError}
                 </div>
             ) : null}
@@ -649,7 +701,10 @@ export default function Integrations({
                                 Search integrations
                             </label>
                             <div className="relative">
-                                <MagnifyingGlassIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                                <MagnifyingGlassIcon
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                                />
                                 <Input
                                     id="integrations-search"
                                     type="search"
@@ -681,8 +736,15 @@ export default function Integrations({
                             title="No integrations match"
                             message={
                                 <>
-                                    Nothing matches the current search and category. Try a provider name or reset the filters.{' '}
-                                    <Button type="button" variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={() => setActive(EMPTY_INTEGRATION_FILTERS)}>
+                                    Nothing matches the current search and category. Try a provider name or reset the
+                                    filters.{' '}
+                                    <Button
+                                        type="button"
+                                        variant="link"
+                                        size="sm"
+                                        className="h-auto p-0 align-baseline"
+                                        onClick={() => setActive(EMPTY_INTEGRATION_FILTERS)}
+                                    >
                                         Reset filters
                                     </Button>
                                 </>
@@ -693,24 +755,137 @@ export default function Integrations({
                             {visible.map((entry) => {
                                 const providerId = entry.connector_provider ?? '';
                                 const isConnector = Boolean(providerId) || entry.entry_type === 'connector';
-                                if (isConnector) {
-                                    const fallbacks = connectorProviderFallbacks();
-                                    const fallback = fallbacks[providerId];
-                                    const accent = entry.accent || fallback?.accent || '#60A5FA';
-                                    const short = entry.short || fallback?.short || entry.name.slice(0, 1);
-                                    const pill = uiStatusPill(entry);
+                                if (entry.channel) {
+                                    const status = integrationUiStatus(entry);
+                                    const allowed = scopeSatisfied(entry.requires_scope);
+                                    const unverified = entry.ui_status === 'configured_unverified';
+                                    const unknown = entry.ui_status === 'unknown' || entry.status === 'unknown';
                                     return (
                                         <Card key={entry.id} className="flex flex-col">
                                             <CardHeader>
                                                 <div className="mb-2 flex items-center justify-between gap-2">
-                                                    <span
-                                                        className="grid size-10 place-items-center rounded-md border font-semibold"
-                                                        style={{ backgroundColor: `${accent}1f`, borderColor: `${accent}44`, color: accent }}
-                                                        aria-hidden="true"
-                                                    >
-                                                        {short}
+                                                    <ProviderLogo
+                                                        providerKey={entry.provider_key}
+                                                        name={entry.provider || entry.name}
+                                                        logo={
+                                                            entry.logo ??
+                                                            (entry.logo_key ? { key: entry.logo_key } : null)
+                                                        }
+                                                        short={entry.short}
+                                                        size="md"
+                                                    />
+                                                    <span className={integrationUiStatusClass(status)}>
+                                                        {status.label}
                                                     </span>
-                                                    <span className={pill.className}>{pill.label}</span>
+                                                </div>
+                                                <CardTitle>{entry.name}</CardTitle>
+                                                <CardDescription>
+                                                    {entry.channel} channel · {entry.provider}
+                                                </CardDescription>
+                                            </CardHeader>
+                                            <CardContent className="flex flex-1 flex-col gap-3 text-sm">
+                                                <p>{entry.purpose}</p>
+                                                {(entry.capabilities_summary ?? []).slice(0, 3).length > 0 ? (
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {(entry.capabilities_summary ?? []).slice(0, 3).map((cap) => (
+                                                            <span
+                                                                key={cap}
+                                                                className="rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground"
+                                                            >
+                                                                {cap}
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                ) : null}
+                                                <details className="mt-auto border-t border-border pt-3">
+                                                    <summary className="cursor-pointer font-medium text-on-primary-tint focus-visible:ring-2 focus-visible:ring-ring">
+                                                        Setup details &amp; data exchanged
+                                                    </summary>
+                                                    <div className="mt-3 space-y-3 break-words text-[13px] [overflow-wrap:anywhere]">
+                                                        <p className="font-medium">{entry.setup_method}</p>
+                                                        <p className="text-muted-foreground">{entry.status_detail}</p>
+                                                        {unverified ? (
+                                                            <p className="text-muted-foreground">
+                                                                Credentials saved — not verified. Run a connection test
+                                                                in Channels before counting this provider as connected.
+                                                            </p>
+                                                        ) : entry.ui_status === 'connected' &&
+                                                          entry.verification === 'last_test_passed' ? (
+                                                            <p className="text-muted-foreground">
+                                                                Verified by a passing connection test.
+                                                            </p>
+                                                        ) : null}
+                                                        {entry.prerequisites?.length ? (
+                                                            <div>
+                                                                <h3 className="mb-1 font-medium">You will need</h3>
+                                                                <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+                                                                    {entry.prerequisites.map((item) => (
+                                                                        <li key={item}>{item}</li>
+                                                                    ))}
+                                                                </ul>
+                                                            </div>
+                                                        ) : null}
+                                                        {entry.data_exchanged?.length ? (
+                                                            <div>
+                                                                <h3 className="mb-1 font-medium">Data exchanged</h3>
+                                                                <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+                                                                    {entry.data_exchanged.map((item) => (
+                                                                        <li key={item}>{item}</li>
+                                                                    ))}
+                                                                </ul>
+                                                            </div>
+                                                        ) : null}
+                                                    </div>
+                                                </details>
+                                                {!allowed ? (
+                                                    <p role="note" className="text-xs text-muted-foreground">
+                                                        Ask a workspace administrator to configure channel providers.
+                                                    </p>
+                                                ) : unknown ? (
+                                                    <p role="note" className="text-xs text-muted-foreground">
+                                                        Channel status could not be read. Retry this page before
+                                                        connecting or managing providers.
+                                                    </p>
+                                                ) : (
+                                                    <div className="flex flex-wrap gap-2">
+                                                        <Button
+                                                            variant="outline"
+                                                            size="sm"
+                                                            render={<Link href={integrationActionHref(entry)} />}
+                                                        >
+                                                            {entry.action_label || 'Configure channel'}
+                                                        </Button>
+                                                        {entry.channel !== 'in_app' ? (
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="sm"
+                                                                render={<Link href="/channels" />}
+                                                            >
+                                                                Channels
+                                                            </Button>
+                                                        ) : null}
+                                                    </div>
+                                                )}
+                                            </CardContent>
+                                        </Card>
+                                    );
+                                }
+                                if (isConnector) {
+                                    const fallbacks = connectorProviderFallbacks();
+                                    const fallback = fallbacks[providerId];
+                                    const short = entry.short || fallback?.short || entry.name.slice(0, 1);
+                                    const pill = integrationUiStatus(entry);
+                                    return (
+                                        <Card key={entry.id} className="flex flex-col">
+                                            <CardHeader>
+                                                <div className="mb-2 flex items-center justify-between gap-2">
+                                                    <ProviderLogo
+                                                        providerKey={providerId}
+                                                        name={entry.name}
+                                                        short={short}
+                                                        size="md"
+                                                    />
+                                                    <span className={integrationUiStatusClass(pill)}>{pill.label}</span>
                                                 </div>
                                                 <CardTitle>{entry.name}</CardTitle>
                                                 <CardDescription>{entry.category}</CardDescription>
@@ -720,7 +895,10 @@ export default function Integrations({
                                                 {(entry.capabilities_summary ?? []).slice(0, 3).length > 0 ? (
                                                     <div className="flex flex-wrap gap-1.5">
                                                         {(entry.capabilities_summary ?? []).slice(0, 3).map((cap) => (
-                                                            <span key={cap} className="rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground">
+                                                            <span
+                                                                key={cap}
+                                                                className="rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground"
+                                                            >
                                                                 {cap}
                                                             </span>
                                                         ))}
@@ -764,15 +942,35 @@ export default function Integrations({
                                                     </p>
                                                 ) : (entry.total_count ?? 0) > 0 ? (
                                                     <div className="flex flex-wrap gap-2">
-                                                        <Button type="button" size="sm" onClick={() => openManageProvider(providerId)}>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            onClick={() => openManageProvider(providerId)}
+                                                        >
                                                             Manage
                                                         </Button>
-                                                        <Button type="button" size="sm" variant="outline" onClick={() => router.visit(`/integrations/setup?provider=${providerId}`)}>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            onClick={() =>
+                                                                router.visit(
+                                                                    `/integrations/setup?provider=${providerId}`,
+                                                                )
+                                                            }
+                                                        >
                                                             Add flow
                                                         </Button>
                                                     </div>
                                                 ) : (
-                                                    <Button type="button" size="sm" className="self-start" onClick={() => router.visit(`/integrations/setup?provider=${providerId}`)}>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        className="self-start"
+                                                        onClick={() =>
+                                                            router.visit(`/integrations/setup?provider=${providerId}`)
+                                                        }
+                                                    >
                                                         Connect
                                                     </Button>
                                                 )}
@@ -806,7 +1004,9 @@ export default function Integrations({
                                                     <p className="font-medium">{entry.setup_method}</p>
                                                     <p className="text-muted-foreground">{entry.status_detail}</p>
                                                     {entry.verification === 'not_probed' && (
-                                                        <p className="text-muted-foreground">Check delivery logs after a test to verify the connection.</p>
+                                                        <p className="text-muted-foreground">
+                                                            Check delivery logs after a test to verify the connection.
+                                                        </p>
                                                     )}
                                                     {entry.prerequisites.length ? (
                                                         <div>
@@ -841,7 +1041,12 @@ export default function Integrations({
                                                 </div>
                                             </details>
                                             {allowed ? (
-                                                <Button variant="outline" size="sm" className="self-start" render={<Link href={entry.action_href} />}>
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    className="self-start"
+                                                    render={<Link href={entry.action_href} />}
+                                                >
                                                     {entry.action_label}
                                                 </Button>
                                             ) : (
@@ -865,7 +1070,10 @@ export default function Integrations({
                             <h2 className="mb-2 text-sm font-semibold">On the integration roadmap</h2>
                             <div className="flex flex-wrap gap-2">
                                 {roadmap.map((item) => (
-                                    <span key={item.id} className="rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground">
+                                    <span
+                                        key={item.id}
+                                        className="rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground"
+                                    >
                                         {item.name} · Coming soon
                                     </span>
                                 ))}
@@ -878,7 +1086,10 @@ export default function Integrations({
             {tab === 'connected' ? (
                 <section>
                     {connectionsState === 'unavailable' ? (
-                        <div role="alert" className="flex flex-wrap items-center gap-3 border border-border bg-warning-tint px-4 py-3 text-sm text-on-warning-tint">
+                        <div
+                            role="alert"
+                            className="flex flex-wrap items-center gap-3 border border-border bg-warning-tint px-4 py-3 text-sm text-on-warning-tint"
+                        >
                             <span className="min-w-0 flex-1">
                                 Connected apps could not be read. This is not the same as no accounts connected.
                             </span>
@@ -887,7 +1098,10 @@ export default function Integrations({
                             </Button>
                         </div>
                     ) : filteredConnections.length === 0 ? (
-                        <EmptyState title="No connected apps yet" message="Connect a provider from Discover to see it here." />
+                        <EmptyState
+                            title="No connected apps yet"
+                            message="Connect a provider from Discover to see it here."
+                        />
                     ) : (
                         <div className="overflow-x-auto">
                             <Table>
@@ -906,18 +1120,27 @@ export default function Integrations({
                                         const pill = connectionStatusPill(conn.status);
                                         const activeFlows =
                                             conn.active_flow_count ??
-                                            flowList.filter((f) => f.connection_id === conn.connection_id && f.status === 'active').length;
+                                            flowList.filter(
+                                                (f) => f.connection_id === conn.connection_id && f.status === 'active',
+                                            ).length;
                                         return (
                                             <TableRow key={conn.connection_id}>
                                                 <TableCell>
                                                     <div className="font-medium">{conn.name}</div>
-                                                    <div className="text-xs text-muted-foreground">{fallbackManifest(conn.provider).provider_label ?? conn.provider}</div>
+                                                    <div className="text-xs text-muted-foreground">
+                                                        {fallbackManifest(conn.provider).provider_label ??
+                                                            conn.provider}
+                                                    </div>
                                                 </TableCell>
                                                 <TableCell className="text-sm">{accountSummary(conn)}</TableCell>
                                                 <TableCell>{activeFlows}</TableCell>
                                                 <TableCell>
                                                     <Ts value={conn.last_tested_at} />
-                                                    {conn.last_test_status ? <div className="text-xs text-muted-foreground">{conn.last_test_status}</div> : null}
+                                                    {conn.last_test_status ? (
+                                                        <div className="text-xs text-muted-foreground">
+                                                            {conn.last_test_status}
+                                                        </div>
+                                                    ) : null}
                                                 </TableCell>
                                                 <TableCell>
                                                     <span className={pill.className}>{pill.label}</span>
@@ -925,11 +1148,24 @@ export default function Integrations({
                                                 <TableCell>
                                                     <div className="flex flex-wrap gap-1">
                                                         {canManage ? (
-                                                            <Button type="button" size="xs" variant="outline" disabled={busyId === `test-conn-${conn.connection_id}`} onClick={() => void testConnection(conn)}>
-                                                                {busyId === `test-conn-${conn.connection_id}` ? 'Testing…' : 'Test'}
+                                                            <Button
+                                                                type="button"
+                                                                size="xs"
+                                                                variant="outline"
+                                                                disabled={busyId === `test-conn-${conn.connection_id}`}
+                                                                onClick={() => void testConnection(conn)}
+                                                            >
+                                                                {busyId === `test-conn-${conn.connection_id}`
+                                                                    ? 'Testing…'
+                                                                    : 'Test'}
                                                             </Button>
                                                         ) : null}
-                                                        <Button type="button" size="xs" variant="outline" onClick={() => openManage(conn)}>
+                                                        <Button
+                                                            type="button"
+                                                            size="xs"
+                                                            variant="outline"
+                                                            onClick={() => openManage(conn)}
+                                                        >
                                                             Manage
                                                         </Button>
                                                         {canManage ? (
@@ -964,7 +1200,12 @@ export default function Integrations({
                             <label htmlFor="flows-connection-filter" className="mb-1 block text-sm font-medium">
                                 Connection
                             </label>
-                            <select id="flows-connection-filter" className={SELECT_CLASS} value={connFilter} onChange={(e) => setConnFilter(e.target.value)}>
+                            <select
+                                id="flows-connection-filter"
+                                className={SELECT_CLASS}
+                                value={connFilter}
+                                onChange={(e) => setConnFilter(e.target.value)}
+                            >
                                 <option value="">All connections</option>
                                 {connectionList.map((conn) => (
                                     <option key={conn.connection_id} value={conn.connection_id}>
@@ -975,18 +1216,28 @@ export default function Integrations({
                         </div>
                         {segmentFilter ? (
                             <span className="inline-flex items-center gap-2 border border-border bg-muted/40 px-2.5 py-1.5 text-sm">
-                                Showing flows for segment <code className="font-mono text-xs">{segmentFilter.slice(0, 8)}…</code>
+                                Showing flows for segment{' '}
+                                <code className="font-mono text-xs">{segmentFilter.slice(0, 8)}…</code>
                                 <Button type="button" variant="ghost" size="xs" onClick={() => setSegmentFilter('')}>
                                     Clear
                                 </Button>
                             </span>
                         ) : null}
-                        <Button type="button" size="sm" className="ml-auto" disabled={!canManage} onClick={() => setNewFlowOpen(true)}>
+                        <Button
+                            type="button"
+                            size="sm"
+                            className="ml-auto"
+                            disabled={!canManage}
+                            onClick={() => setNewFlowOpen(true)}
+                        >
                             New flow
                         </Button>
                     </div>
                     {flowsState === 'unavailable' ? (
-                        <div role="alert" className="flex flex-wrap items-center gap-3 border border-border bg-warning-tint px-4 py-3 text-sm text-on-warning-tint">
+                        <div
+                            role="alert"
+                            className="flex flex-wrap items-center gap-3 border border-border bg-warning-tint px-4 py-3 text-sm text-on-warning-tint"
+                        >
                             <span className="min-w-0 flex-1">
                                 Flows could not be read. This is not the same as having no flows.
                             </span>
@@ -995,7 +1246,10 @@ export default function Integrations({
                             </Button>
                         </div>
                     ) : filteredFlows.length === 0 ? (
-                        <EmptyState title="No flows yet" message="Create a flow from Discover or from a connected app." />
+                        <EmptyState
+                            title="No flows yet"
+                            message="Create a flow from Discover or from a connected app."
+                        />
                     ) : (
                         <div className="overflow-x-auto">
                             <Table>
@@ -1015,15 +1269,23 @@ export default function Integrations({
                                         <TableRow key={flow.flow_id}>
                                             <TableCell>
                                                 <div className="font-medium">{flow.name}</div>
-                                                <div className="text-xs text-muted-foreground">{targetSummary(flow)}</div>
+                                                <div className="text-xs text-muted-foreground">
+                                                    {targetSummary(flow)}
+                                                </div>
                                             </TableCell>
                                             <TableCell>
                                                 <div>{flow.connection_name}</div>
-                                                <div className="text-xs text-muted-foreground">{fallbackManifest(flow.provider).provider_label ?? flow.provider}</div>
+                                                <div className="text-xs text-muted-foreground">
+                                                    {fallbackManifest(flow.provider).provider_label ?? flow.provider}
+                                                </div>
                                             </TableCell>
                                             <TableCell>{flowKindLabel(flow.kind)}</TableCell>
                                             <TableCell>
-                                                <span className={flow.tested_ok ? 'text-success' : 'text-muted-foreground'}>
+                                                <span
+                                                    className={
+                                                        flow.tested_ok ? 'text-success' : 'text-muted-foreground'
+                                                    }
+                                                >
                                                     {flow.tested_ok ? 'Tested' : 'Untested'}
                                                 </span>
                                             </TableCell>
@@ -1061,7 +1323,9 @@ export default function Integrations({
                     <DialogHeader>
                         <DialogTitle>{manageConn?.name ?? 'Connection'}</DialogTitle>
                         <DialogDescription>
-                            {manageConn ? `${fallbackManifest(manageConn.provider).provider_label ?? manageConn.provider} · ${accountSummary(manageConn)}` : ''}
+                            {manageConn
+                                ? `${fallbackManifest(manageConn.provider).provider_label ?? manageConn.provider} · ${accountSummary(manageConn)}`
+                                : ''}
                         </DialogDescription>
                     </DialogHeader>
                     {manageConn ? (
@@ -1083,16 +1347,30 @@ export default function Integrations({
                                     <dt className="text-muted-foreground">Last test</dt>
                                     <dd>
                                         {manageConn.last_test_status ?? '—'} <Ts value={manageConn.last_tested_at} />
-                                        {manageConn.last_test_latency_ms != null ? ` (${manageConn.last_test_latency_ms} ms)` : ''}
+                                        {manageConn.last_test_latency_ms != null
+                                            ? ` (${manageConn.last_test_latency_ms} ms)`
+                                            : ''}
                                     </dd>
                                 </div>
                             </dl>
-                            {manageConn.last_test_error ? <p className="text-on-warning-tint">{manageConn.last_test_error}</p> : null}
-                            {manageConn.health_detail ? <p className="text-muted-foreground">{manageConn.health_detail}</p> : null}
+                            {manageConn.last_test_error ? (
+                                <p className="text-on-warning-tint">{manageConn.last_test_error}</p>
+                            ) : null}
+                            {manageConn.health_detail ? (
+                                <p className="text-muted-foreground">{manageConn.health_detail}</p>
+                            ) : null}
                             <div className="flex flex-wrap gap-2">
                                 {canManage ? (
-                                    <Button type="button" size="sm" variant="outline" disabled={busyId === `test-conn-${manageConn.connection_id}`} onClick={() => void testConnection(manageConn)}>
-                                        {busyId === `test-conn-${manageConn.connection_id}` ? 'Testing…' : 'Test connection'}
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={busyId === `test-conn-${manageConn.connection_id}`}
+                                        onClick={() => void testConnection(manageConn)}
+                                    >
+                                        {busyId === `test-conn-${manageConn.connection_id}`
+                                            ? 'Testing…'
+                                            : 'Test connection'}
                                     </Button>
                                 ) : null}
                                 {canManage ? (
@@ -1106,7 +1384,14 @@ export default function Integrations({
                                                 const config: Record<string, string> = {};
                                                 for (const field of manifestFor(manageConn.provider).config_fields) {
                                                     const value = manageConn.public_config?.[field.key];
-                                                    config[field.key] = typeof value === 'string' ? value : value != null ? String(value) : '';
+                                                    config[field.key] =
+                                                        typeof value === 'string'
+                                                            ? value
+                                                            : typeof value === 'number' || typeof value === 'boolean'
+                                                              ? String(value)
+                                                              : value != null
+                                                                ? JSON.stringify(value)
+                                                                : '';
                                                 }
                                                 setRotateConfig(config);
                                             }
@@ -1115,7 +1400,16 @@ export default function Integrations({
                                         Rotate credentials
                                     </Button>
                                 ) : null}
-                                <Button type="button" size="sm" variant="outline" onClick={() => router.visit(`/integrations/setup?provider=${manageConn.provider}&connection_id=${manageConn.connection_id}`)}>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                        router.visit(
+                                            `/integrations/setup?provider=${manageConn.provider}&connection_id=${manageConn.connection_id}`,
+                                        )
+                                    }
+                                >
                                     Add flow
                                 </Button>
                                 {canManage ? (
@@ -1132,40 +1426,75 @@ export default function Integrations({
                                     </Button>
                                 ) : null}
                             </div>
-                            {!canManage ? <p className="text-xs text-muted-foreground">Ask a workspace administrator to connect third-party apps.</p> : null}
+                            {!canManage ? (
+                                <p className="text-xs text-muted-foreground">
+                                    Ask a workspace administrator to connect third-party apps.
+                                </p>
+                            ) : null}
 
                             {showRotate && canManage ? (
                                 <div className="space-y-3 border border-border bg-muted/40 p-3">
                                     <p className="font-medium">Rotate credentials</p>
-                                    <p className="text-xs text-muted-foreground">Leave secret fields blank to keep the current values.</p>
+                                    <p className="text-xs text-muted-foreground">
+                                        Leave secret fields blank to keep the current values.
+                                    </p>
                                     {manifestFor(manageConn.provider).auth_fields.map((field) => (
-                                        <Field key={field.key} label={field.label} htmlFor={`rotate-${field.key}`} hint={field.help}>
+                                        <Field
+                                            key={field.key}
+                                            label={field.label}
+                                            htmlFor={`rotate-${field.key}`}
+                                            hint={field.help}
+                                        >
                                             <Input
                                                 id={`rotate-${field.key}`}
                                                 type={field.secret ? 'password' : 'text'}
                                                 autoComplete="off"
                                                 value={rotateCreds[field.key] ?? ''}
-                                                placeholder={field.secret ? 'Leave blank to keep current' : field.placeholder}
-                                                onChange={(e) => setRotateCreds((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                                                placeholder={
+                                                    field.secret ? 'Leave blank to keep current' : field.placeholder
+                                                }
+                                                onChange={(e) =>
+                                                    setRotateCreds((prev) => ({ ...prev, [field.key]: e.target.value }))
+                                                }
                                             />
                                         </Field>
                                     ))}
                                     {manifestFor(manageConn.provider).config_fields.map((field) => (
-                                        <Field key={field.key} label={field.label} htmlFor={`rotate-config-${field.key}`} hint={field.help}>
+                                        <Field
+                                            key={field.key}
+                                            label={field.label}
+                                            htmlFor={`rotate-config-${field.key}`}
+                                            hint={field.help}
+                                        >
                                             <Input
                                                 id={`rotate-config-${field.key}`}
                                                 value={rotateConfig[field.key] ?? ''}
                                                 placeholder={field.placeholder}
-                                                onChange={(e) => setRotateConfig((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                                                onChange={(e) =>
+                                                    setRotateConfig((prev) => ({
+                                                        ...prev,
+                                                        [field.key]: e.target.value,
+                                                    }))
+                                                }
                                             />
                                         </Field>
                                     ))}
                                     <ProblemAlert error={rotateError} />
                                     <div className="flex gap-2">
-                                        <Button type="button" size="sm" disabled={rotateBusy} onClick={() => void submitRotate()}>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            disabled={rotateBusy}
+                                            onClick={() => void submitRotate()}
+                                        >
                                             {rotateBusy ? 'Saving…' : 'Save credentials'}
                                         </Button>
-                                        <Button type="button" size="sm" variant="outline" onClick={() => setShowRotate(false)}>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() => setShowRotate(false)}
+                                        >
                                             Cancel
                                         </Button>
                                     </div>
@@ -1181,11 +1510,15 @@ export default function Integrations({
                                         {flowList
                                             .filter((f) => f.connection_id === manageConn.connection_id)
                                             .map((flow) => (
-                                                <div key={flow.flow_id} className="flex flex-wrap items-center justify-between gap-2 border border-border px-3 py-2">
+                                                <div
+                                                    key={flow.flow_id}
+                                                    className="flex flex-wrap items-center justify-between gap-2 border border-border px-3 py-2"
+                                                >
                                                     <div>
                                                         <div className="font-medium">{flow.name}</div>
                                                         <div className="text-xs text-muted-foreground">
-                                                            {flowKindLabel(flow.kind)} · {targetSummary(flow)} · {flow.tested_ok ? 'Tested' : 'Untested'}
+                                                            {flowKindLabel(flow.kind)} · {targetSummary(flow)} ·{' '}
+                                                            {flow.tested_ok ? 'Tested' : 'Untested'}
                                                         </div>
                                                     </div>
                                                     <StatusBadge value={flow.status} />
@@ -1198,7 +1531,14 @@ export default function Integrations({
                         </div>
                     ) : null}
                     <DialogFooter>
-                        <Button type="button" variant="outline" onClick={() => { setManageConnectionId(null); setManagingProvider(null); }}>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                                setManageConnectionId(null);
+                                setManagingProvider(null);
+                            }}
+                        >
                             Close
                         </Button>
                     </DialogFooter>
@@ -1209,13 +1549,20 @@ export default function Integrations({
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>New flow</DialogTitle>
-                        <DialogDescription>Pick a provider. You can reuse an existing connection in the wizard.</DialogDescription>
+                        <DialogDescription>
+                            Pick a provider. You can reuse an existing connection in the wizard.
+                        </DialogDescription>
                     </DialogHeader>
                     <div className="space-y-2">
                         <label htmlFor="new-flow-provider" className="text-sm font-medium">
                             Provider
                         </label>
-                        <select id="new-flow-provider" className={SELECT_CLASS} value={newFlowProvider} onChange={(e) => setNewFlowProvider(e.target.value)}>
+                        <select
+                            id="new-flow-provider"
+                            className={SELECT_CLASS}
+                            value={newFlowProvider}
+                            onChange={(e) => setNewFlowProvider(e.target.value)}
+                        >
                             {FALLBACK_MANIFESTS.map((m) => (
                                 <option key={m.id} value={m.id}>
                                     {m.name}
@@ -1227,7 +1574,10 @@ export default function Integrations({
                         <Button type="button" variant="outline" onClick={() => setNewFlowOpen(false)}>
                             Cancel
                         </Button>
-                        <Button type="button" onClick={() => router.visit(`/integrations/setup?provider=${newFlowProvider}`)}>
+                        <Button
+                            type="button"
+                            onClick={() => router.visit(`/integrations/setup?provider=${newFlowProvider}`)}
+                        >
                             Continue
                         </Button>
                     </DialogFooter>
@@ -1243,7 +1593,8 @@ export default function Integrations({
                 description={
                     disconnectTarget ? (
                         <>
-                            <strong>{disconnectTarget.name}</strong> and all of its flows will be removed. This cannot be undone.
+                            <strong>{disconnectTarget.name}</strong> and all of its flows will be removed. This cannot
+                            be undone.
                         </>
                     ) : null
                 }
@@ -1263,7 +1614,8 @@ export default function Integrations({
                 description={
                     deleteFlowTarget ? (
                         <>
-                            <strong>{deleteFlowTarget.name}</strong> will be deleted and stop syncing. This cannot be undone.
+                            <strong>{deleteFlowTarget.name}</strong> will be deleted and stop syncing. This cannot be
+                            undone.
                         </>
                     ) : null
                 }

@@ -64,6 +64,7 @@ These are hard constraints from the audit and `00-SPEC-INDEX.md`. They are norma
 | Imports | `POST /v1/imports`, `GET /v1/imports`, `GET /v1/imports/{import_id}`, `POST /v1/imports/{import_id}/pause`, `POST /v1/imports/{import_id}/resume`, `POST /v1/imports/{import_id}/cancel`, `GET /v1/imports/{import_id}/errors`, `GET /v1/imports/{import_id}/errors/export`, `GET /v1/imports/{import_id}/report` | `03-migration-and-import.md` §8 |
 | Privacy | `POST /v1/privacy/erasure`, `GET /v1/privacy/erasure`, `GET /v1/privacy/erasure/{request_id}`, `POST /v1/privacy/retention/purge` | §11.1–§11.4 |
 | Admin/ops | `GET /healthz`, `GET /readyz`, `GET /metrics`, `GET /openapi.json`, `GET /v1/limits`, `GET /v1/usage`, `GET /v1/audit-log` | §12 |
+| Analytics | `GET /v1/analytics/event-volume` | §21 |
 | Provider webhooks | `POST /webhooks/providers/ses`, `POST /webhooks/providers/twilio` | §13.1–§13.2 |
 | Unsubscribe | `GET /unsubscribe/{token}`, `POST /unsubscribe/{token}` | §13.3 |
 
@@ -106,7 +107,7 @@ Precedence: if `Authorization` is present it wins over `X-Write-Key`; a `Basic` 
 | Scope | Grants |
 |---|---|
 | `ingest:write` | All ingest endpoints (`/v1/identify`, `/v1/track`, `/v1/page`, `/v1/screen`, `/v1/group`, `/v1/alias`, `/v1/batch`) |
-| `read` | All `GET` endpoints (profiles/events, consents, segments + preview/members, journeys + runs, templates + preview, messages, destinations + deliveries, imports list/detail/errors/errors-export/report, exports download/poll, privacy erasure list/detail, audit log, limits, usage) and `GET /metrics` (unless public) |
+| `read` | All `GET` endpoints (profiles/events, consents, segments + preview/members, journeys + runs, templates + preview, messages, destinations + deliveries, imports list/detail/errors/errors-export/report, exports download/poll, privacy erasure list/detail, audit log, limits, usage, analytics event volume) and `GET /metrics` (unless public) |
 | `admin` | Mutating admin endpoints except erasure/imports: profile merge/unmerge/suppress, consents `POST`, segment create/update/delete/members/snapshot/reconcile/export-create, journey create/update/activate/pause/trigger/cancel, template create, message send, destination create/update/delete/test/replay, DSAR export create |
 | `import:manage` | Import writes: `POST /v1/imports`, `POST /v1/imports/{import_id}/pause`, `/resume`, `/cancel`. Import GETs (list, detail, errors, errors/export, report) require `read` (per `00-SPEC-INDEX.md` §4 and `03-migration-and-import.md` §8). |
 | `privacy:erase` | `DELETE /v1/profiles/{user_id}`, `POST /v1/privacy/erasure`, `POST /v1/privacy/retention/purge` |
@@ -155,7 +156,7 @@ A key lacking a required scope gets `403 insufficient_scope` with `detail` namin
 
 ### 1.6 Idempotency
 
-**Ingest (primary mechanism).** The body's `messageId` is the idempotency key. `events.events.event_id` and `events.ingest_dedupe.event_id` are UUIDs: the client `messageId` is used as `event_id` when it is a valid UUID, otherwise a UUID v7 is generated and the raw `messageId` is stored in `message_id`. Dedupe keys are `(event_id)` (PK) and `(message_id)` (partial unique index) in `events.ingest_dedupe`, for the dedupe window: **24 hours** by default (registry key `ingest.dedupe_window_hours`, allowed 24–72 hours). Dedupe is applied with `INSERT … ON CONFLICT DO NOTHING` in the same transaction as the event insert.
+**Ingest (primary mechanism).** The body's `messageId` is the idempotency key. `events.events.event_id` and `events.ingest_dedupe.event_id` are UUIDs: the client `messageId` is used as `event_id` when it is a valid UUID, otherwise a UUID v7 is generated and the raw `messageId` is stored in `message_id`. Dedupe keys are `(event_id)` (PK) and `(message_id)` (partial unique index) in `events.ingest_dedupe`, for the dedupe window: **24 hours** by default (registry key `ingest.dedupe_window_hours`, allowed 24–72 hours). Dedupe is applied with `INSERT … ON CONFLICT DO NOTHING` in the same transaction as the event insert. Accepted rows also store a versioned canonical content fingerprint (`content_version`, currently `1`, and a 32-byte SHA-256 `content_hash`) used to distinguish an identical replay (`duplicate_event`) from a changed payload under the same `messageId` (negotiated v2 batch: rejected `id_conflict`; v1 batch and single ingest keep `duplicate_event`). Identity values (`userId`, `anonymousId`, `groupId`, `previousId`) contribute to the hash; classified PII fields are stripped from its input, but excluding classified fields is **not an anonymity guarantee** because remaining fields and identity values can still be correlated or guessed; fingerprints are internal dedupe evidence, not for display or export. The dedupe window's `expires_at` is a **minimum retention boundary**, not immediate deletion: rows may outlive `expires_at` until physical cleanup purges them, and after physical purge the same `messageId` is no longer known to dedupe and may create a new effect. Pre-migration rows carry NULL fingerprint columns and conservatively keep `duplicate_event` behavior (never `id_conflict`).
 
 | Endpoint | First request | Duplicate inside the window | Duplicate after window |
 |---|---|---|---|
@@ -163,6 +164,8 @@ A key lacking a required scope gets `403 insufficient_scope` with `detail` namin
 | `/v1/batch` | `202` with counts | Record counted in `duplicates`, entry in `errors[]` with `code: "duplicate_event"` | Treated as a new event |
 
 If `messageId` is omitted, the server generates a UUID v7 `event_id` and the event cannot be deduplicated. The response returns both `event_id` and `message_id` (`null` when omitted).
+
+**Ambiguous-outcome retry budget (A01).** A queued SDK records `first_attempt_at` persistently *before* the first network attempt for a row. If that attempt's outcome is ambiguous (network error, timeout, `5xx`, or a malformed/unreadable `2xx` receipt — §2.4), the row may be retried with the **same** `messageId` only until `first_attempt_at + dedupe window − safety margin`, where the dedupe window defaults to 24 h (registry `ingest.dedupe_window_hours`, §4.9) and the safety margin defaults to **5 minutes**. Retries never mint a new `messageId` for the same row. This budget is deliberately distinct from the local *unattempted* queue TTL (05 §2.5, default 30 d): a never-attempted row is bounded by the TTL and the server retention window, while an attempted-but-ambiguous row is bounded by the shorter dedupe-derived deadline. After the ambiguous-retry deadline passes, the server no longer guarantees the retry is deduplicated, so the SDK must surface the row as expired-ambiguous (operator-visible, `onError`) instead of silently resending under a new ID; financial events reconcile through the customer backend's source outbox (A02/A07), not by client guessing. Single ingest endpoints have no receipt negotiation and remain v1 (§4.1); this budget still applies to their queued-SDK retries.
 
 **Admin writes (optional `Idempotency-Key` header).** The single-process runtime supports `POST`, `PUT`, `PATCH` and `DELETE` under `/v1/*` except ingest and imports. Requests are limited to 1 MiB, or 5 MiB for static member CSV uploads.
 
@@ -502,6 +505,7 @@ Response headers on that example: `X-RateLimit-Limit: 600`, `X-RateLimit-Remaini
 | `invalid_signature` | 401 | Provider webhook or unsubscribe token signature invalid/expired | No |
 | `insufficient_scope` | 403 | Key lacks required scope | No |
 | `forbidden` | 403 | Role policy denies the action | No |
+| `financial_source_untrusted` | 403 | Untrusted source sent `track` `order_completed`/`order_refunded` while `OPENENGAGE_FINANCIAL_EVENT_KEY_IDS` is configured (§4.10) | No |
 | `invalid_json` | 400 | Body is not valid JSON | No |
 | `invalid_payload` | 400 / 422 | Wrong shape/types, unknown field, invalid enum, bad limit | No |
 | `missing_identity` | 400 | Ingest without `userId` and `anonymousId` | No |
@@ -515,7 +519,8 @@ Response headers on that example: `X-RateLimit-Limit: 600`, `X-RateLimit-Remaini
 | `destination_url_blocked` | 422 | Destination URL rejected by SSRF policy; `errors[].code` is the SSRF reason (`private_address`, `link_local_address`, `loopback_address`, `hostname_blocked`, `denied_network`, `scheme_not_allowed`, `userinfo_not_allowed`, `port_not_allowed`, `egress_not_allowlisted`, `dns_resolution_failed`) | No |
 | `rate_limited` | 429 | API request-rate limit exceeded | Yes, after `Retry-After` |
 | `quota_exceeded` | 429 | Event quota (per-window or monthly) exceeded | Yes, after `Retry-After` |
-| `duplicate_event` | 409 / per-record | Same `messageId`/`event_id` within dedupe window | No (treat as success) |
+| `duplicate_event` | 409 on single ingest / per-record | Same `messageId`/`event_id` within dedupe window (same content, v1/single, or legacy NULL fingerprint); never a whole-batch 409 duplicate outcome | No (treat as success) |
+| `id_conflict` | per-record (negotiated v2 batch `202`) | Same `messageId` within dedupe window with changed canonical content (§1.6, §4.8); single and unnegotiated v1 keep `duplicate_event` | No |
 | `idempotency_key_conflict` | 409 | `Idempotency-Key` reused with a different request | No |
 | `idempotency_in_progress` | 409 | Same `Idempotency-Key` is still being processed | Yes, after 1 s |
 | `profile_not_found` | 404 | Unknown `user_id` | No |
@@ -601,9 +606,25 @@ Response headers on that example: `X-RateLimit-Limit: 600`, `X-RateLimit-Remaini
 | `accepted` | integer | Items persisted as new events/profile updates |
 | `duplicates` | integer | Items rejected as duplicates (`duplicate_event`) |
 | `rejected` | integer | Items failing validation (`schema_violation`, `payload_too_large`, `missing_identity`, etc.) |
-| `errors` | array | One entry per non-accepted item, in ascending `index` order; `index` is 0-based into `batch`; `messageId` is the item's `messageId` (or `null` if absent); `field` is the offending field path; `code` is from §2.3; `message` is human-readable |
+| `errors` | array | Error entries in ascending `index` order; `index` is 0-based into `batch`; `messageId` is the item's `messageId` (or `null` if absent); `field` is the offending field path; `code` is from §2.3; `message` is human-readable. A rejected item may carry several field-level entries at the same `index` with the same code (e.g. multiple `schema_violation` fields); `duplicate_event` is listed when reported (v1 may omit it); `identity_quarantined` is informational for an accepted item |
 
 Invariant: `received == accepted + duplicates + rejected`. The response is produced only after the transaction commits; a batch is never acknowledged partially in a way that loses an accepted item (I1). If the transaction fails, the response is a `5xx` Problem Details and the client retries with the same `messageId`s; dedupe makes the retry safe.
+
+**Negotiated v2 receipt (A01, batch only).** A client opts in per request by sending `X-OpenEngage-Receipt-Version: 2` on `POST /v1/batch`. Without that header the v1 receipt above is returned **unchanged** (no `receipt_version`, no `results[]`). With it, the HTTP `202` body keeps every v1 field (`request_id`, `received`, `accepted`, `duplicates`, `rejected`, `errors[]`) and adds exactly:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `receipt_version` | integer | Always numeric `2` in a negotiated response (never a string) |
+| `results` | array | One entry per submitted item, in any order, addressed by `index` |
+
+Each `results[]` entry is `{ "index": <0-based into batch>, "messageId": <the submitted item's original messageId, or null if the item had none>, "status": "accepted" \| "duplicate" \| "rejected", "code": <string \| null> }`. Status/code rules: `accepted` → `code: null`, except an identity-conflict-accepted item → `status: "accepted"` with `code: "identity_quarantined"` (a warning, never `rejected`); `duplicate` → `code: "duplicate_event"`; `rejected` → `code` is the §2.3 per-record code (`schema_violation`, `missing_identity`, `id_conflict`, …) and is never null. Within the dedupe window, replaying the same `messageId` with the **same canonical payload** is `duplicate`/`duplicate_event`, while the same `messageId` with a **changed canonical payload** (which excludes `messageId` itself and stripped classified PII fields, but includes identity values) is `rejected`/`id_conflict` in a negotiated v2 receipt; unnegotiated v1 batch and single ingest keep `duplicate_event`, and pre-migration rows with NULL fingerprints also conservatively report `duplicate_event`. No `event_id`, profile, or PII field is added. The canonical valid examples are `crates/contracts/fixtures/wire.json` → `receipts_v2.partial` (submitted ids: `receipts_v2.message_ids`), `receipts_v2.id_conflict`, and `receipts_v2.multi_field` (a single rejected item may have multiple field-level `errors[]` entries at its index with the same code).
+
+A client may apply a `202` receipt **only** when it validates under one of these two shapes; otherwise it is a **malformed/ambiguous ACK: the client must not drop any row** — it keeps the whole batch (same `messageId`s, §1.6 budget), backs off, and surfaces a safe `invalid_response` error (code only, no envelope/PII).
+
+- **Negotiated v2 receipt** (`receipt_version` and/or `results` present): `receipt_version` is numeric `2` (never a string); `received == accepted + duplicates + rejected == len(results)`; only `results[].index` values must be unique and must cover exactly `0..received−1`; every `results[].messageId` equals the submitted item's `messageId` at that index (or `null` only when that item had none); per-status counts equal the totals; and `errors[]` entries are consistent with `results[]`: each `errors[].index` is in range, each `errors[].messageId` matches the submitted `messageId` at that index, and the code set at each index agrees with its result status (`accepted` plain → no errors; `accepted` + `identity_quarantined` → only `identity_quarantined` warning entries; `duplicate` → `duplicate_event`; `rejected` → non-null rejection code with only matching-code entries). `errors[]` may repeat an index for distinct field-level entries of one rejection (same code, e.g. two `schema_violation` fields); unique rejected indexes count rejected items. Only one of `receipt_version`/`results` present, wrong version, missing/extra/duplicate result indexes, mismatched IDs, or contradictory codes/statuses are malformed.
+- **v1 fallback** (`receipt_version` and `results` **both absent**): valid only when non-negative integer counts satisfy `received == submitted size == accepted + duplicates + rejected`, `errors[]` is an array with in-range indexes and non-empty codes, any `errors[].messageId` present matches the submitted id at that index, repeated error indexes carry one consistent code (same field-level rejection rule), unique rejected indexes equal `rejected`, `identity_quarantined` indexes do not exceed `accepted`, and `duplicate_event` indexes do not exceed `duplicates` (v1 may omit duplicate error entries). A v1-shaped response to a request that did **not** negotiate v2 is also applied under these rules. Invalid totals, out-of-range indexes, mismatched IDs, or contradictory codes are malformed.
+
+The `receipts_v2.invalid_index` and `receipts_v2.invalid_id` fixtures are the canonical malformed v2 examples; `receipts.invalid_total` is the invalid v1 example, and `receipts.partial` is a valid v1 fallback example that omits duplicate error entries. Single ingest endpoints do not negotiate and remain v1 (§4.1).
 
 ---
 
@@ -1426,6 +1447,8 @@ All seven ingest endpoints are `POST`, authenticate with `ingest:write`, accept 
 | `POST /v1/alias` | `userId`, `previousId` (string, max 256) | Identity link `previousId → userId` per identity rules (no event row) |
 | `POST /v1/batch` | `batch` (array, 1–2,500 items) | Each item processed with its `type` |
 
+**Trusted financial sources (A02, opt-in).** `OPENENGAGE_FINANCIAL_EVENT_KEY_IDS` is a comma-separated allowlist of backend API key **UUID identifiers** (`Principal.api_key_id`), never secret keys. Unset preserves legacy acceptance. Configured empty or malformed fails closed for financial events (non-financial traffic is unaffected). When configured, `track` events `order_completed` and `order_refunded` from a non-allowlisted authenticated key are rejected before ingestion with `403 financial_source_untrusted` on single endpoints and on the whole batch (v1 and negotiated v2, no partial writes). The authenticated `api_key_id` after the existing `ingest:write` check is the only trust input; payload `context`, `source`, or client-declared flags never grant trust. Backend financial requests must be sent separately from client batches; this source check does not validate catalog property schemas.
+
 **Micro-batching (mandatory).** Concurrent ingest requests are grouped by the ingest writer into one database transaction of **at least 50 events** and at most **500 events** (or a 5 ms wait, whichever comes first). Each transaction performs, in order: validate → `events.ingest_dedupe` insert `ON CONFLICT DO NOTHING` → `events.events` insert → `segments.segment_dirty_users` upsert → journey signal/outbox rows. A response is written only after the transaction commits (`synchronous_commit = on`). This is required by the ingest ack targets (p95 ≤150 ms, p99 ≤300 ms) and the commit-rate analysis in `FINAL-ACTION-PLAN.md` §1.4 D13.
 
 **Anonymous-to-known behaviour**
@@ -1474,6 +1497,8 @@ All seven ingest endpoints are `POST`, authenticate with `ingest:write`, accept 
   ]
 }
 ```
+
+A rejected single record reports `user_id` as an empty string because no identity is resolved. It reserves no accepted deduplication key. A corrected record can reuse the same `messageId` once. Deduplication of already accepted messages and identity-conflict quarantine are unchanged. Earlier reservations are not released. Repeated invalid submissions may create multiple quarantine rows within retention. Single ingest never negotiates receipt v2: replaying an accepted `messageId` with changed canonical content still returns `409 duplicate_event` (not `id_conflict`), and pre-migration rows with NULL fingerprints also keep `duplicate_event`.
 
 **Common status codes (all single ingest endpoints)**
 
@@ -1564,7 +1589,7 @@ curl -sS -X POST http://localhost:8080/v1/identify \
 | `event` | string | **Yes** | — | `^[a-z][a-z0-9_]{0,99}$` (snake_case, ≤ 100 chars); stored as Event `type` |
 | `properties` | object | No | `{}` | Permissive by default (stored verbatim); max 500 keys; strict-schema opt-in may return `202` with `errors[]` |
 
-**Responses:** `200` ingest ack; `202` strict schema violation; errors per §4.1.
+**Responses:** `200` ingest ack; `202` strict schema violation; `403 financial_source_untrusted` when source allowlisting is configured and the key is not trusted for `order_completed`/`order_refunded`; errors per §4.1.
 
 ```bash
 curl -sS -X POST http://localhost:8080/v1/track \
@@ -1779,7 +1804,7 @@ curl -sS -X POST http://localhost:8080/v1/alias \
 
 #### 4.8 `POST /v1/batch`
 
-SDKs require non-negative integer receipt counts. `received` must equal both the submitted chunk size and `accepted + duplicates + rejected`. On a missing or inconsistent receipt the queued SDKs keep the batch behind retry backoff with the original message IDs. The synchronous server SDK surfaces `invalid_response` for an invalid JSON receipt. Earlier chunks may already have committed.
+SDKs require non-negative integer receipt counts. `received` must equal both the submitted chunk size and `accepted + duplicates + rejected`. A negotiated request may receive a valid v1 fallback only when both `receipt_version` and `results` are absent and the v1 totals/errors/IDs are consistent (§2.4). On a missing or inconsistent receipt the queued SDKs keep the batch behind retry backoff with the original message IDs. The synchronous server SDK surfaces `invalid_response` for an invalid JSON receipt. Earlier chunks may already have committed.
 
 | Property | Value |
 |---|---|
@@ -1802,15 +1827,17 @@ SDKs require non-negative integer receipt counts. `received` must equal both the
 
 | Status | Body |
 |---|---|
-| `202` | Batch result: `request_id`, `received`, `accepted`, `duplicates`, `rejected`, `errors[]` (§2.4). Returned for every structurally valid batch envelope, even when `accepted = 0` |
+| `202` | Batch result: `request_id`, `received`, `accepted`, `duplicates`, `rejected`, `errors[]` (§2.4). With request header `X-OpenEngage-Receipt-Version: 2`, additionally numeric `receipt_version: 2` and per-index `results[]` (exactly the v1 counts/errors plus those two fields — §2.4). Returned for every structurally valid batch envelope, even when `accepted = 0` |
 | `400` | `invalid_json`, `invalid_payload` (missing/empty `batch`, item not an object, unknown item `type`), `missing_identity` (not used at envelope level — it is per item) |
+| `403` | `financial_source_untrusted` when any item is a `track` `order_completed`/`order_refunded` from a key not allowlisted by configured `OPENENGAGE_FINANCIAL_EVENT_KEY_IDS`; whole batch is rejected before ingestion with no partial writes for both v1 and negotiated v2 (returns Problem Details, not a `202` receipt) |
+| `409` | Not a batch duplicate outcome: duplicates are reported in the `202` receipt (`duplicates` / per-record `duplicate_event`). Any whole-batch `409` response is ambiguous to clients — never confirm any row; `409 duplicate_event` is single-ingest only |
 | `413` | `payload_too_large` (envelope > 512,000 bytes) |
 | `422` | `invalid_payload` (more than 2,500 items) |
 | `401`/`403`/`404`/`429`/`500`/`503` | Per §2.3 |
 
-**Per-record error codes** (`errors[].code`): `duplicate_event`, `missing_identity`, `invalid_payload`, `schema_violation`, `payload_too_large`, `invalid_timestamp`, `event_out_of_retention`, `identity_quarantined` (message explains; the record is accepted with `quarantined: true` — see note).
+**Per-record error codes** (`errors[].code`): `duplicate_event`, `missing_identity`, `invalid_payload`, `schema_violation`, `payload_too_large`, `invalid_timestamp`, `event_out_of_retention`, `identity_quarantined` (message explains; the record is accepted with `quarantined: true` — see note), `id_conflict` (negotiated v2 only: same `messageId` within the dedupe window with changed canonical content; counted in `rejected`, never `duplicates`; unnegotiated v1 and single ingest keep `duplicate_event`, and legacy NULL-fingerprint rows also keep `duplicate_event`). A rejected item may emit several `errors[]` entries at the same `index` for distinct field-level violations of the same code; clients count unique rejected indexes.
 
-> **Quarantine inside a batch:** an item whose identifiers conflict with another profile is still accepted under its own resolved profile and counted in `accepted`; the conflict is recorded in `identity.merge_log` (`action = 'quarantine'`, `status = 'open'`) and reported in `errors[]` with `code: "identity_quarantined"` while `index` remains accepted. To keep the `received = accepted + duplicates + rejected` invariant, `identity_quarantined` entries are **informational** and are the only error entries whose item is counted in `accepted`.
+> **Quarantine inside a batch:** an item whose identifiers conflict with another profile is still accepted under its own resolved profile and counted in `accepted`; the conflict is recorded in `identity.merge_log` (`action = 'quarantine'`, `status = 'open'`) and reported in `errors[]` with `code: "identity_quarantined"` while `index` remains accepted. To keep the `received = accepted + duplicates + rejected` invariant, `identity_quarantined` entries are **informational** and are the only error entries whose item is counted in `accepted`. In a negotiated v2 receipt (§2.4) the same item appears in `results[]` as `status: "accepted"`, `code: "identity_quarantined"` — never as `rejected`.
 
 **Example**
 
@@ -1878,6 +1905,43 @@ curl -sS -X POST http://localhost:8080/v1/batch \
 }
 ```
 
+**Negotiated v2 variant of the example above** (same batch, request header `X-OpenEngage-Receipt-Version: 2`; the submitted `messageId`s are `m-0101`, `m-0102`, `m-0103`, `m-0102`):
+
+```json
+{
+  "request_id": "0194b2c3-d4e5-7f6a-8b9c-d0e1f2a3b4c5",
+  "received": 4,
+  "accepted": 2,
+  "duplicates": 1,
+  "rejected": 1,
+  "receipt_version": 2,
+  "results": [
+    { "index": 0, "messageId": "m-0101", "status": "accepted", "code": null },
+    { "index": 1, "messageId": "m-0102", "status": "accepted", "code": null },
+    { "index": 2, "messageId": "m-0103", "status": "rejected", "code": "schema_violation" },
+    { "index": 3, "messageId": "m-0102", "status": "duplicate", "code": "duplicate_event" }
+  ],
+  "errors": [
+    {
+      "index": 2,
+      "messageId": "m-0103",
+      "field": "properties.price",
+      "code": "schema_violation",
+      "message": "expected type number, got string"
+    },
+    {
+      "index": 3,
+      "messageId": "m-0102",
+      "field": "messageId",
+      "code": "duplicate_event",
+      "message": "event already accepted within the dedupe window"
+    }
+  ]
+}
+```
+
+Without the negotiation header, the identical request returns the v1 example above with no `receipt_version`/`results` keys. A malformed v2 receipt (duplicate/missing index, mismatched `messageId`, inconsistent totals) must never cause a queued SDK to drop rows (§2.4).
+
 ---
 
 ### 4.9 Size and batch limits (v0.1 contract)
@@ -1916,11 +1980,16 @@ curl -sS -X POST http://localhost:8080/v1/batch \
 | Unknown top-level field | Ignored | Ignored per item |
 | `properties` with arbitrary keys (default mode) | Stored verbatim → `200` | Stored verbatim → counted `accepted` |
 | `properties` violating an opted-in strict JSON Schema 2020-12 (`events.event_schemas` row with `mode = 'strict'` for this event type) | `202` + `errors[]` + row in `events.event_quarantine` | Per-record error `schema_violation` + quarantine row |
-| Duplicate `messageId` | `409 duplicate_event` | Counted `duplicates` + `errors[]` entry |
+| Duplicate `messageId` (same canonical content) | `409 duplicate_event` | Counted `duplicates` + `errors[]` entry; negotiated v2: `results[]` entry `status: "duplicate"`, `code: "duplicate_event"` (v1 may omit the duplicate error entry) |
+| Changed canonical content under same `messageId` | `409 duplicate_event` (single stays v1) | Unnegotiated v1 and legacy NULL-fingerprint rows keep `duplicate_event`; negotiated v2: counted `rejected` with `results[]` `status: "rejected"`, `code: "id_conflict"` and `errors[]` `id_conflict` |
+| Malformed/ambiguous `202` receipt (client-side) | n/a (single stays v1) | Queued SDK drops **no** rows: keeps batch with original `messageId`s (§1.6 budget), backs off, surfaces safe `invalid_response`. Applies to invalid/contradictory totals/indexes/`messageId`s/errors in v2 or v1 fallback; a valid v1 fallback with both `receipt_version` and `results` absent is accepted (§2.4) |
 | Identifier of an erased profile | New profile + new DEK created; `reason = 'erasure'` suppression blocks sends; `200` accepted | Same per item |
 | Shared identifier conflict | `200` with `quarantined: true` | Counted `accepted` + informational `identity_quarantined` error entry |
+| Untrusted financial `track` (`order_completed`/`order_refunded`) with `OPENENGAGE_FINANCIAL_EVENT_KEY_IDS` configured | `403 financial_source_untrusted` before ingestion | Whole batch `403 financial_source_untrusted` before ingestion (v1 and v2), no partial writes |
 | Body > limit | `413 payload_too_large` | `413` > 512,000; per-record if item > 32,768 |
 | Wrong `Content-Type` | `415 unsupported_media_type` | `415 unsupported_media_type` |
+
+**SDK event catalog (A02): conditional financial source enforcement, not schema validation.** The authoritative machine-readable catalog is `crates/contracts/fixtures/event-catalog.json` (human mirror: `docs/sdk-event-catalog.md`), covering `product_viewed`, `checkout_started`, `order_completed`, `order_refunded`, and `notification_opened` with owner, exact trigger, source trust, consent purpose, identity, deduplication key, typed properties, example payloads, and migration rules. Operators can opt in to source enforcement for financial events (`order_completed`, `order_refunded`) with `OPENENGAGE_FINANCIAL_EVENT_KEY_IDS`: unset preserves legacy acceptance, configured empty/malformed fails closed for financial events, and a valid allowlist accepts only the listed authenticated API key UUID identifiers (`Principal.api_key_id`, never secret keys) for `track` financial events on single endpoints and whole batches (v1/v2, no partial writes); untrusted requests get `403 financial_source_untrusted`. A client-set `context`/`source`/tag never confers backend trust. The catalog property schemas and all other event names are **still not enforced** generically: any snake_case event name and any property shape are accepted unless an operator opts in to a strict `events.event_schemas` row; source enforcement must not be described as catalog schema validation. Financial events remain catalogued as trusted-backend-only (`financial_backend_required`, support status `planned`) — emitted from the customer backend's committed transaction/outbox via the server SDK and sent separately from client batches, never from a client page/screen observation. See §5.3.
 
 Strict event schema registry: rows in `events.event_schemas` (`event_type, version, json_schema jsonb, mode ('permissive'|'strict'), status ('draft'|'active'|'deprecated'), created_by, created_at, updated_at`) define JSON Schema 2020-12 schemas for `properties`. Default mode is permissive (no schema rows). Strict validation is opt-in; a strict-schema failure never drops the record silently: it is quarantined in `events.event_quarantine` (`quarantine_id, event_id, message_id, event_type, schema_version, errors, payload_redacted, payload_sha256, received_at, expires_at`; 30-day retention) and reported with `202` + `errors[]`. Quarantine replay/management API is not part of v0.1 (`OUT_OF_SCOPE_V1`; operator SQL only).
 
@@ -1991,11 +2060,15 @@ The SDK is browser-only in v0.1; it sends Segment-compatible JSON over `fetch` w
 
 | Response | SDK behaviour |
 |---|---|
-| `200`/`202` | Remove accepted items; for `202` remove rejected items and invoke `onError` per error entry |
-| `409 duplicate_event` (single) | Treat as accepted; remove from queue |
+| `202` batch (valid receipt) | Remove **only** items the valid receipt closes; invoke `onError` per rejected item — **only for a receipt that validates** (§2.4): negotiated v2 requires numeric `receipt_version: 2`, unique `results[]` indexes covering `0..received−1`, per-index `messageId` match, consistent totals, and per-index `errors[]` agreeing with result status/code (repeated index allowed only for same-code field-level rejection entries; `id_conflict` is a rejected outcome, `identity_quarantined` accepted-with-warning); a v1 fallback is valid only when both `receipt_version` and `results` are absent and v1 totals/`errors[]` indexes/IDs are consistent (v1 may omit duplicate errors). A malformed or ambiguous `202` removes **nothing**: keep the batch with its original `messageId`s (§1.6 budget), back off, surface safe `invalid_response` (code only, no envelope) |
+| `200` single ingest | Treat as accepted; remove from queue |
+| `409 duplicate_event` (single ingest only) | Treat as accepted; remove from queue. A batch request is never single-ingest semantics, even when it contains one item: whole-batch `409` is ambiguous (below) |
+| `200`/`204`/other non-`202` `2xx` batch, or any batch `409` | Ambiguous: keep the whole batch with its original `messageId`s (§1.6 budget), back off, surface one safe `invalid_response` (code only, no envelope); only HTTP `202` with a valid receipt confirms batch rows. Applies to a 1-item batch too, and to every whole-batch `409` (including `duplicate_event`) |
+| `401`/`403` (credentials/source policy) | Pause the queue instead of dropping rows: preserve every row and `messageId`, surface the safe Problem once (no envelope), and resume only after credentials/key or source policy configuration changes (SDK-specific credential fingerprint). Never silently discard or retry in a hot loop while the credential/policy is unchanged |
 | `429` | Read `Retry-After` seconds (default 1, min 1, max 3600); pause the queue until then; do not drop events; preserve batch `messageId`s |
 | `5xx`, network error, timeout (10 s `AbortController`) | Exponential backoff `min(60000, 1000 * 2^attempt)` ms + 0–200 ms jitter; keep events queued; retry on next timer tick |
-| `400`, `401`, `403`, `410`, `413`, `415`, `422` | Non-retryable: remove the batch from the queue, invoke `onError(problem, envelope)` for each envelope; `flush()` result counts them in `rejected` |
+| `413` | Split when possible: for a batch with more than one item, halve the batch cap and retry the same rows/messageIds; a single-item or unsplittable `413` is non-retryable (remove, `onError`, counted `rejected`) |
+| `400`, `410`, `415`, `422` | Non-retryable: remove the batch from the queue, invoke `onError(problem, envelope)` for each envelope; `flush()` result counts them in `rejected` |
 
 **Example: SDK usage**
 
@@ -2053,6 +2126,18 @@ Server-side SDKs (`sdks/server-rust`, plus web-js/android/ios clients) are thin 
 - Identity: generate a UUID v7 `messageId` per call when the caller does not supply one; preserve caller-supplied `messageId` values across retries (dedupe depends on it, §1.6).
 - Retries: retry `429` (honouring `Retry-After`), `5xx` and network errors with exponential backoff; never retry other `4xx`. Surface non-2xx responses as the RFC 9457 Problem Details fields of §2.1 (`code`, `errors[]` included).
 - Batching/flush semantics mirror §5.1 where the SDK queues offline.
+- Batch receipts: queued SDKs send `X-OpenEngage-Receipt-Version: 2` on `POST /v1/batch` and validate the negotiated receipt (valid v2, or valid v1 fallback only when both `receipt_version` and `results` are absent) before dropping any row (§2.4); without the header the v1 receipt is unchanged. Negotiated v2 reports changed canonical content for an existing `messageId` as rejected `id_conflict`; unnegotiated v1 and single ingest keep `duplicate_event`. Single ingest calls remain v1. The synchronous server SDK surfaces a malformed receipt as safe `invalid_response` (code/counts only, never envelope values) and, for multi-chunk `batch(...)`, returns per-chunk confirmed/ambiguous/unattempted outcomes with original caller indexes — earlier chunks having committed never makes a later ambiguous chunk "rejected". Only HTTP `202` with a valid receipt confirms a batch chunk; non-`202` `2xx` and every whole-batch `409` (even a 1-item chunk) stay ambiguous with their original `messageId`s, and `409 duplicate_event` is a duplicate outcome only on single ingest. The synchronous SDK has no persistent queue: `401`/`403` surface the typed Problem without retry, and a server `413` surfaces the typed Problem (its chunks are already ≤250 items / 400,000 bytes, below the server envelope cap; it does not dynamically re-split).
+- **No privileged keys in client SDKs.** Web/mobile SDKs hold only an `ingest:write` write key; they never hold `admin`/`privacy:erase` keys and never call admin, profile-mutation, consent-record, or privacy endpoints directly. Server privacy operations (erasure, export, retention purge) run through the customer's authenticated backend. **Local consent ≠ server consent sync:** a client SDK may gate queueing on locally persisted consent, but recording consent server-side (§6.10, `admin` scope, internal `user_id`) is a backend operation; until a user-bound backend operation exists (A03, planned), unsupported direct client sync must fail explicitly with reason `requires_backend` — never a silent success, a fabricated sync, or a privileged-key workaround. The same `requires_backend` result applies to any other direct client attempt at a server privacy operation.
+- Event catalog: ship the §5.3 catalog examples/triggers in SDK docs; do not claim the server enforces catalog source trust or schemas yet.
+
+### 5.3 SDK event catalog (A02)
+
+Authoritative machine-readable catalog: `crates/contracts/fixtures/event-catalog.json` (`catalog_version: 1`; human mirror `docs/sdk-event-catalog.md`, validated by `crates/contracts` tests). It defines five canonical events — `product_viewed`, `checkout_started`, `order_completed`, `order_refunded`, `notification_opened` — each with owner, exact trigger, source kind and trust level, consent purpose, identity requirement, deduplication key, typed/required `properties`, a full example `track` envelope, an invalid-example description, and migration rules. Two distinctions are normative in every SDK doc that cites the catalog:
+
+- **`support_status: "supported"`** (`product_viewed`, `checkout_started`): client-observable events an integrator may emit from web/mobile SDKs today under the catalog trigger/dedup rules.
+- **`support_status: "planned"`** (`order_completed`, `order_refunded`, `notification_opened`): the catalog shape is defined, but trusted emission is planned — financial events require the customer backend (committed transaction + source outbox, server SDK; `trust: "financial_backend_required"`, money as integer `amount_minor` + ISO-4217 `currency`), and `notification_opened` requires verified-interaction capture (delivery/receipt/display is never an open).
+
+**Enforcement status: conditional financial source only; schema validation is `not_enforced`.** With `OPENENGAGE_FINANCIAL_EVENT_KEY_IDS` configured, the server enforces the financial-event source allowlist against `Principal.api_key_id` (`403 financial_source_untrusted`, whole batch rejected for v1/v2, no partial writes — §4.10); unset preserves legacy acceptance and empty/malformed config fails closed for financial events. Catalog property schemas and all other events remain unenforced; a client cannot self-certify as a backend. Per-event schema validation remains the opt-in strict registry (§4.10), with old queued envelopes remaining readable across catalog versions (§15.2).
 
 ---
 
@@ -5946,7 +6031,7 @@ Usage is visible in `GET /v1/usage` (`monthly_event_quota`, `monthly_event_quota
 
 ### 15.1 Versioning
 
-- The API is versioned in the URL path: `/v1`. There is no header-based version negotiation.
+- The API is versioned in the URL path: `/v1`. There is no header-based *API* version negotiation. The single additive exception is batch-receipt negotiation (A01): `X-OpenEngage-Receipt-Version: 2` on `POST /v1/batch` opts the *response receipt* into `receipt_version: 2` + `results[]` (§2.4); absent the header the v1 receipt is unchanged, and single ingest endpoints never negotiate.
 - `GET /openapi.json` serves the OpenAPI 3.1.0 document for `v1` (`info.version: "0.1.0"`). It is generated at build time from `crates/contracts` and embedded in the binary; its bytes are the contract.
 - The ingest wire shape (camelCase Segment-compatible) is frozen within `v1`.
 
@@ -5959,6 +6044,9 @@ Usage is visible in `GET /v1/usage` (`monthly_event_quota`, `monthly_event_quota
 | Add a response field | Yes | Clients must ignore unknown response fields |
 | Add a new error `code` for a new condition | Yes | Existing codes keep their meaning |
 | Add a new enum value to a response enum | Yes | Clients must treat unknown enum values tolerantly |
+| Add an opt-in negotiated response extension (e.g. batch `receipt_version: 2` + `results[]` behind `X-OpenEngage-Receipt-Version: 2`) | Yes | Header-gated and additive: unnegotiated responses byte-shape-unchanged; old SDK queues and old parser paths keep working; a negotiated client accepts the unnegotiated shape only as a valid v1 fallback when both `receipt_version` and `results` are absent, and treats a malformed v1 fallback or partial/wrong v2 shape as ambiguous, dropping no rows (§2.4) |
+| Add an optional property / new event to the SDK event catalog (`event-catalog.json`) | Yes (catalog minor) | Additive catalog change; previous `schema_version` envelopes remain readable and emittable for the compat window named in the event's `migration` note |
+| Remove/rename/retype a catalog property, change a catalog trigger or dedup key, change the financial money shape | **No** (catalog minor) | New per-event `schema_version` + tested compat/read alias where a legacy shape exists (e.g. legacy `order_completed.total` — alias planned, not yet implemented); no silent reinterpretation of queued envelopes |
 | Remove/rename a request or response field, change a type or the meaning of a status code | **No** | Requires `/v2` |
 | Tighten validation on an existing optional field | **No** | Requires `/v2` |
 | Change the HMAC string-to-sign or webhook envelope | **No** | New version field/header would be added and old scheme kept for at least 12 months |
@@ -6081,3 +6169,128 @@ projection. Inspector payloads are allow-listed and masked server-side; raw
 payloads and endpoint query strings are not serialized. Overview metrics use
 UTC half-open windows and equal preceding windows with selected ranges
 `1h|24h|7d|30d`.
+
+---
+
+## 20. Channel integrations (2026-12-30)
+
+Provider-agnostic channel connections, routing and custom providers build on
+the canonical `ChannelKind` values `email|sms|push|in_app|webhook`. The legacy
+read-only alias `in_app_webhook` is accepted only on message/delivery-log read
+filters (expanding to `in_app` + `webhook`) and rejected on all writes, routes,
+templates and channel endpoints. Webhook remains outbound destinations/outbox
+and is exposed in the summary through its bridge; direct sends support
+`email|sms|push|in_app` only.
+
+### 20.1 Endpoints
+
+| Method | Path | Scope | Notes |
+|---|---|---|---|
+| GET | `/v1/channels` | `read` | Five-channel summary from persisted state only (no provider calls or per-request env reads). Response `{data:[row x5], summary:{channels_total,channels_connected,channels_needs_attention,channels_configured,channels_unverified,provider_channels_total,provider_channels_configured,provider_channels_verified}}`. `provider_channels_*` exclude built-in `in_app` and total `4` (email/SMS/push/webhook). Row keys: `channel,label,status,connected,configured,verified,test_passed,builtin,detail,connected_providers,active_connections,pending_connections,needs_attention,unverified_connections,total_connections,enabled_route_count,fallback_count,default_connection_id,default_connection_name,default_provider,default_credential_source,default_is_environment,default_last_test_status,default_last_tested_at,default_health_status,builtin_status,webhook_bridge`. `status` precedence: `builtin > connected > needs_attention > configured_unverified > not_configured`; `verified` requires a persisted passing test. |
+| GET | `/v1/channels/{channel}/providers` | `read` | `{channel,channel_label,count,data:[manifest...]}` from builtin + active custom providers. Manifests include `provider_key,name,channel,source,logo,capabilities,auth_types,setup_fields,oauth,oauth_configured` and never secrets. |
+| GET | `/v1/channels/{channel}/connections` | `read` | List non-secret connections; default excludes `disabled`, `?include_disabled=true` includes them. |
+| POST | `/v1/channels/{channel}/connections` | `admin` | Body `{provider_key,name?,auth_type?,public_config?,credentials?}`. Starts `pending` (or `connected` where config-only); secret-like keys in `public_config` are stripped; built-in `openengage_in_app` / `signed_webhook` cannot be created. Returns `201` + `Location` with `{connection,routing,manifest,capabilities,callback_url}`. |
+| GET | `/v1/channels/connections/{connection_id}` | `read` | Connection detail (same envelope); includes health/test metadata and `has_credentials` only. |
+| PATCH | `/v1/channels/connections/{connection_id}` | `admin` | Body subset `{name,auth_type,public_config,credentials}`; credential keys merge and bump `secret_version`, clearing stale test/health evidence; channel/provider are immutable. Environment connections return `409 connection_read_only`. |
+| DELETE | `/v1/channels/connections/{connection_id}` | `admin` | Deletes a database connection; environment connections return `409 connection_read_only`. |
+| POST | `/v1/channels/connections/{connection_id}/test` | `admin` | Non-destructive probe/config check; no ledger row or customer send. Returns `200 {ok,capability,detail,latency_ms,checked_at,connection}`; provider runtime failures persist a failed test and return `200 {ok:false,...}`. `409 connection_not_found/disabled`, `422 test_unsupported_for_provider/provider_unsupported_capability`. |
+| POST | `/v1/channels/connections/{connection_id}/disable` | `admin` | Sets `disabled` and clears route enabled/default state. |
+| POST | `/v1/channels/connections/{connection_id}/enable` | `admin` | Re-enables with derived `connected|needs_attention|pending`; never auto-promotes a default route. |
+| GET | `/v1/channels/{channel}/route` | `read` | `{channel,channel_label,default_connection_id,default,fallbacks,routes}`. |
+| PUT | `/v1/channels/{channel}/route` | `admin` | Body `{default_connection_id,fallback_connection_ids}` atomically replacing the channel route. Defaults must be connected/healthy same-channel connections; duplicates/disabled/cross-channel targets are rejected; audit `route.updated`. |
+| GET | `/v1/channels/custom-providers` | `read` | `{count,data}` declarative custom HTTP providers. |
+| POST | `/v1/channels/custom-providers` | `admin` | Create declarative custom provider (`201 {provider}`); duplicate `409 custom_provider_exists`. |
+| POST | `/v1/channels/custom-providers/validate` | `admin` | Validate draft definition through the shared SSRF/template/HMAC validator without persisting. |
+| GET | `/v1/channels/custom-providers/{provider_key}` | `read` | `{provider,manifest}`. |
+| PATCH | `/v1/channels/custom-providers/{provider_key}` | `admin` | Update definition; disabling emits `custom_provider.updated` + `custom_provider.disabled`. |
+| DELETE | `/v1/channels/custom-providers/{provider_key}` | `admin` | Delete; referenced providers return `409 custom_provider_in_use`. |
+| GET/POST | `/v1/channels/custom-providers/{provider_key}/validate` | `read`/`admin` | Validate the stored provider definition. |
+| GET | `/v1/channels/oauth/{provider_key}/start?channel=...` | `admin` | Starts OAuth only when the manifest supports OAuth and app credentials are server-configured; otherwise `422 provider_unsupported_capability` or `oauth_not_configured`. |
+| GET | `/v1/channels/oauth/callback` | public (signed state) | Verifies short-lived signed state, exchanges tokens, encrypts/persists connection, redirects to `/channels/{channel}/setup` with safe `oauth=error&code=...` codes; never touches the marketing `/integrations/oauth/callback` flow. |
+| POST | `/webhooks/providers/{provider_key}/{connection_id}` | public (provider signature) | Per-connection callback route (1 MiB cap). Verifies signature through the provider adapter with decrypted connection credentials before parsing or DB writes, then applies events idempotently via the callback service. `200 {received,applied,duplicate,events}`; `2xx` only after durable insert; `503 storage_unavailable` on storage/registry failure. |
+
+### 20.2 Send, template and read additions
+
+- `POST /v1/messages/send` accepts mutually exclusive optional
+  `connection_id` (pin; `allow_fallback=false`) or `provider_key` (restrict
+  fallback candidates to that provider; `allow_fallback=true`). Explicit null
+  selectors suppress a template's default `connection_id`. Direct-send channels
+  are `email|sms|push|in_app`; webhook returns `422 invalid_channel`. Safe
+  validation errors include `connection_not_found`,
+  `connection_channel_mismatch`, `connection_unhealthy`, `invalid_provider`,
+  `provider_unsupported_capability`, `channel_not_configured` and
+  `no_healthy_provider`.
+- Template create/update accepts direct-send channels only and a nullable
+  validated `connection_id`; preview returns `title/body/connection_id` without
+  sending.
+- Ledger JSON adds `connection_id` and `allow_fallback`. `/v1/messages`, `/sends`
+  and `/delivery-logs` accept canonical channels plus optional
+  `provider`/`connection_id`; the read-only `in_app_webhook` alias expands to
+  `in_app` + `webhook`.
+- `/console/nav` exposes `provider_channels_total=4`, configured/verified/
+  connected/unverified counts and per-channel status/default provider/logo
+  metadata; Marketplace channel cards expose sanitized manifests and truthful
+  statuses.
+
+### 20.3 Errors, secrets and logo metadata
+
+- Errors use Problem Details with stable codes including `invalid_channel`,
+  `invalid_provider`, `invalid_payload` (field errors `invalid_public_config`,
+  `invalid_credentials`, `invalid_id`, `duplicate_connection`, `unknown_field`),
+  `invalid_auth_type`, `secret_field_missing`, `invalid_endpoint_url`,
+  `ssrf_blocked`, `connection_not_found`, `connection_channel_mismatch`,
+  `connection_unhealthy`, `connection_read_only`,
+  `provider_unsupported_capability`, `oauth_not_configured`,
+  `oauth_state_invalid`, `oauth_exchange_failed`, `custom_provider_exists`,
+  `custom_provider_not_found`, `custom_provider_in_use`, `payload_too_large`,
+  `provider_auth_failed`, `provider_unavailable`, `provider_rate_limited`,
+  `provider_config_invalid`, `provider_rejected`, `provider_ambiguous`,
+  `callback_signature_invalid`, `callback_provider_mismatch`,
+  `invalid_callback_payload`, `callback_apply_failed` and
+  `storage_unavailable`. Secret values never appear in responses, errors,
+  audit rows, logs or fixtures; credentials are encrypted at rest and only
+  decrypted inside adapters/engine.
+- Manifest `logo` is local metadata: `logo.key` selects the bundled frontend
+  asset (`resources/js/assets/providers/manifest.json`) and `logo.src`
+  (`/provider-logos/{key}.svg`) is informational, not a served URL. The
+  frontend resolves assets by key (no hotlinks) and renders a monogram/text
+  fallback for keys without an approved asset (`apns` per Apple trademark
+  restrictions, custom providers and unknown keys).
+
+## 21. Authenticated analytics report (2026-12-31)
+
+### 21.1 `GET /v1/analytics/event-volume`
+
+Requires scope `read` (missing credentials `401 missing_credentials`, unknown
+key `401 invalid_api_key`, missing scope `403 insufficient_scope`). Query:
+
+| Parameter | Rule |
+|---|---|
+| `hours` | Optional strict decimal integer in `1..=720`; absent defaults to `24`. Any other value (`0`, `721`, negative, decimal, non-numeric, empty) returns `422 invalid_payload` with `errors[0].field = "hours"`. |
+
+The report covers the dense UTC hourly windows `[start, end)` where `end` is
+the current UTC hour boundary (`floor(epoch/3600)*3600`, epoch seconds) and
+`start = end - hours*3600`. Buckets are ordered ascending with no holes:
+`buckets[i].bucket = start + i*3600` for `0 <= i < hours`.
+
+```json
+{
+  "start": 1798675200,
+  "end": 1798682400,
+  "hours": 2,
+  "buckets": [
+    {"bucket": 1798675200, "http": 2, "batch": 0, "sdk": 0, "imported": 1},
+    {"bucket": 1798678800, "http": 0, "batch": 1, "sdk": 1, "imported": 0}
+  ]
+}
+```
+
+- Counts read the PostgreSQL-maintained `analytics.event_volume_hourly` rollup
+  (bounded concurrency 2, 3 s statement and request timeout). Busy or
+  unavailable PostgreSQL returns `503 service_unavailable`.
+- Source totals use `events.events.occurred_at` hour and `source` mapping
+  `http`, `batch`, `sdk`, `import` → `imported`; the current UTC hour is never
+  included. Statement-level triggers on `events.events` update the rollup in
+  the writing transaction, including backdated, updated and deleted events.
+  Retention removes a dropped UTC day's rollup rows in the same transaction
+  as its partition drop.
