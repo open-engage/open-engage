@@ -55,17 +55,22 @@ impl CanonicalError {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CanonicalJson(String);
 
+/// Strictly parse JSON bytes, rejecting duplicate object keys at any depth.
+pub fn parse_strict_json(bytes: &[u8]) -> Result<Value, CanonicalError> {
+    let value: StrictValue = serde_json::from_slice(bytes).map_err(|error| {
+        if error.to_string().contains("duplicate key") {
+            CanonicalError::DuplicateKey
+        } else {
+            CanonicalError::InvalidJson(error.to_string())
+        }
+    })?;
+    Ok(value.into_value())
+}
+
 impl CanonicalJson {
     /// Strictly parse JSON text, rejecting duplicate keys, and validate properties bounds.
     pub fn parse_json(text: &str) -> Result<Self, CanonicalError> {
-        let value: StrictValue = serde_json::from_str(text).map_err(|error| {
-            if error.to_string().contains("duplicate key") {
-                CanonicalError::DuplicateKey
-            } else {
-                CanonicalError::InvalidJson(error.to_string())
-            }
-        })?;
-        Self::from_properties(&value.into_value())
+        Self::from_properties(&parse_strict_json(text.as_bytes())?)
     }
 
     /// Validate and canonicalize event properties.
@@ -226,7 +231,9 @@ fn write_number(number: &Number, out: &mut String) -> Result<(), CanonicalError>
         out.push('0');
         return Ok(());
     }
-    if value.fract() == 0.0 {
+    // Exact integer decimals only in the interoperable range; larger finite floats use
+    // shortest round-trip scientific form so decoders can recover the same f64.
+    if value.fract() == 0.0 && value.abs() < 1e21 {
         out.push_str(&format!("{value:.0}"));
         return Ok(());
     }

@@ -15,7 +15,7 @@ mod validated_str;
 pub mod event;
 pub mod rule;
 
-pub use canonical::{canonicalize, CanonicalError, CanonicalJson};
+pub use canonical::{canonicalize, parse_strict_json, CanonicalError, CanonicalJson};
 pub use channel::{ChannelKind, IN_APP_WEBHOOK_ALIAS};
 pub use event::{
     content_hash, CustomerId, EventDraft, EventEnvelope, EventId, EventSource, EventType,

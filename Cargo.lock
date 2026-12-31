@@ -3034,6 +3034,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "open-engage-formats"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "open-engage-domain",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+]
+
+[[package]]
 name = "open-engage-migrators"
 version = "0.1.0"
 dependencies = [

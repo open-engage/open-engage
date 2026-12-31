@@ -77,10 +77,11 @@ One implementation in `domain`/`formats`, no per-consumer encoders.
    keys on decode are rejected (configurable strict mode).
 2. UTF-8, no insignificant whitespace; escape only `"`, `\` and control chars `< 0x20`
    (`\uXXXX` lowercase hex); non-ASCII emitted as UTF-8, not escaped.
-3. Numbers: integers with no exponent when exact; non-integers use shortest round-trip
-   representation; `-0` normalized to `0`; `NaN`/`Infinity` rejected. Decoding preserves
-   numeric semantics via `serde_json::Number`; content hashing must be independent of
-   input formatting.
+3. Numbers: finite values with an integral value and `abs() < 1e21` use fixed decimal
+   notation with no exponent; all other finite values use the shortest round-trip
+   representation (scientific notation where needed); `-0` normalized to `0`; `NaN`/`Infinity`
+   rejected. Decoding preserves numeric semantics via `serde_json::Number`; content hashing
+   must be independent of input formatting.
 4. `properties` hashed as `SHA-256("v1|" || canonical_bytes)` for `content_hash v1`-compatible
    dedupe (existing format documented in code, preserved where compatible [V]); a versioned
    prefix allows future canonicalization changes without mis-hashing.

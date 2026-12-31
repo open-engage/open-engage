@@ -9,14 +9,14 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 3 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts) |
-| Pending | 77 | `FMT-001` in progress; ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 4 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec) |
+| Pending | 76 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | Experiment-gated defaults remain provisional by design |
 
 **Validated:** 80 tasks, no missing dependencies, no cycles, max depth 17. Next ready tasks:
-`FMT-001` (event encoding, implementation in progress), `CORE-004` (repository foundations),
-`BASE-002` (parity corpus/oracle), `MIG-002`, and experiment-gated `EXP-001…EXP-008`.
+`BASE-002` (parity corpus/oracle, critical), `MIG-002` (migration chain, critical),
+`CORE-004` (repository foundations, high), and experiment-gated `EXP-001…EXP-008`.
 
 ## Completed tasks and evidence
 
@@ -34,6 +34,13 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
   [`evidence/CORE-001.md`](evidence/CORE-001.md). Pure `EventEnvelope`/`RuleAst`/`CanonicalJson`
   types; determinism, bounds and server-owned field rejection covered by 13 RED→GREEN tests.
   Workspace check and clippy pass.
+- **FMT-001** — Canonical event encoding and schema versioning. Evidence:
+  [`evidence/FMT-001.md`](evidence/FMT-001.md). New pure `open-engage-formats` crate:
+  `EventCodec`/`EventCodecV1` v1 wire layout with checksum, version dispatch, strict canonical
+  envelope decode, 64 KiB record/32 KiB property bounds (enforced on encode and decode, with a
+  bounded serializer) and tenant-field rejection; 10 RED→GREEN contract/property tests including
+  unicode, extreme floats and 200 generated envelopes.
+  Legacy `content_hash v1` incompatibility explicitly versioned/deferred per spec §15.
 
 ## Quality gate results
 
@@ -43,7 +50,7 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001` and `BASE-001` complete; `FMT-001` implementation in working tree; `CORE-004`, `BASE-002`, `MIG-002` ready |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001` and `BASE-001` complete; `BASE-002`, `MIG-002`, `CORE-004` ready |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
 | Experiments EXP-001…008 | **NOT EXECUTED** | Headless/disposable PostgreSQL 18 runs required; defaults stay provisional |

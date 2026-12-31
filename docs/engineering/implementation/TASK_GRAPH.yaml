@@ -1,7 +1,7 @@
 schema_version: 1
 generated_at: '2026-12-31'
 goal: Foundation-first infrastructure reconstruction (GOAL 02 implementation active)
-status_note: GOV-001, BASE-001, and CORE-001 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. BASE-001 disposable PostgreSQL 18 baseline artifacts under benchmarks/results/BASE-001/20261231T094230Z/. Remaining tasks pending until executed and verified.
+status_note: GOV-001, BASE-001, CORE-001, and FMT-001 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. BASE-001 disposable PostgreSQL 18 baseline artifacts under benchmarks/results/BASE-001/20261231T094230Z/. Remaining tasks pending until executed and verified.
 milestones:
   M00: Repository safety, reproducible baseline and parity harness
   M01: Decisions, canonical contracts, migration foundation and experiments
@@ -409,7 +409,7 @@ tasks:
   milestone: M02
   owner: rust-engineer
   priority: critical
-  status: pending
+  status: completed
   depends_on:
   - CORE-001
   specification: specifications/event-model.md
