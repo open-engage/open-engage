@@ -1,6 +1,6 @@
 # Implementation status and quality gates
 
-Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `712d1a9`,
+Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `4f8cbc9`,
 baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
@@ -9,9 +9,9 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 22 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository), `DUR-001` (durable runtime outbox/tasks/leases/fencing, migration 0017), `FMT-002` (Parquet block writer/reader with Zstd, stats, projection/streaming), `BASE-002` (parity corpus v4 and differential oracle harness, 367 cases), `SRCH-001` (transactional entity search indexes, migration 0018), `DUR-002` (gap-free checkpoint protocols, migration 0019), `EXP-008` (backup/PITR/restore drill baseline, provisional 3-run synthetic disposable PG18), `ING-001` (unified chunked ingestion behind endpoint flag), `FMT-003` (block manifest schema and crash-safe visibility, migration 0020), `FMT-004` (promoted property columns and reader schema evolution, migration 0021), `EXP-003` (whole-block vs per-column chunks, quiet-host run satisfies §4; owner OQ-06 decision pending), `EXP-004` (row-log vs block WAL/storage/compaction, 435/435 checks, 2× headroom sufficient, variance waiver disclosed; OQ-05 owner decision pending) |
-| In review | 0 | None in graph (only `pending`/`completed`); `DUR-004` review fixes in progress |
-| Pending | 58 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 23 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository), `DUR-001` (durable runtime outbox/tasks/leases/fencing, migration 0017), `FMT-002` (Parquet block writer/reader with Zstd, stats, projection/streaming), `BASE-002` (parity corpus v4 and differential oracle harness, 367 cases), `SRCH-001` (transactional entity search indexes, migration 0018), `DUR-002` (gap-free checkpoint protocols, migration 0019), `EXP-008` (backup/PITR/restore drill baseline, provisional 3-run synthetic disposable PG18), `ING-001` (unified chunked ingestion behind endpoint flag), `FMT-003` (block manifest schema and crash-safe visibility, migration 0020), `FMT-004` (promoted property columns and reader schema evolution, migration 0021), `EXP-003` (whole-block vs per-column chunks, quiet-host run satisfies §4; owner OQ-06 decision pending), `EXP-004` (row-log vs block WAL/storage/compaction, 435/435 checks, 2× headroom sufficient, variance waiver disclosed; OQ-05 owner decision pending), `STO-002` (block store repository audit/regression tests + large-block bounded-memory benchmark; no production/migration change; residual whole-block memory risk escalated) |
+| In review | 0 | None in graph (only `pending`/`completed`); `DUR-004` second fix re-review pending |
+| Pending | 57 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | Gated tasks have unmet `depends_on` only |
 
@@ -46,10 +46,18 @@ compressed/94.6 block-direct DB B/event, hybrid job WAL 3198.5 B/event, promoted
 +1.72 B/event (1.92%), 2× compaction headroom sufficient / 1.3× insufficient;
 `row_log_1m_reference` WAL spread 23.24% >20% disclosed as an owner-visible waiver with all
 runs retained; failed attempt 1 disclosed/not cited; OQ-05 owner default decision pending; no
-production code, no migration). In-flight work: `DUR-004` review fixes in progress. Ready
-tasks include `STO-002`, `DUR-005`,
-`RES-001`, `ID-001`, `SEG-001`, `WF-001`, `INT-001` and `LIFE-004`; `EXP-005` and `EXP-006`
-remain open experiments (`SRCH-002` and `SEG-003` gated accordingly).
+production code, no migration). `STO-002` integrated at `39e404d`/`4f8cbc9` and independently
+approved (audit confirmed FMT-003's `BlockRepo`/`PgBlockRepo` already met transactional
+store/fetch/supersede with read checksum/size verification; added corrupted-bytea/no-partial-read
+and `MAX_BLOCK_BYTES` guard tests plus a 1/16/64/128 MiB PostgreSQL 18 large-block benchmark:
+20/20 writes, 60/60 reads, per-operation bounded-heap assertions, artifact
+`benchmarks/results/STO-002/20261231T203519Z/` hashes 13/13; residual whole-block `load_block`
+and pool-buffer retention memory cost is disclosed and escalated to STO-004/resource-management
+follow-up; no production code or migration change; migration head remains 21; `STO-003` and
+`STO-004` unblocked). In-flight work: `DUR-004` second fix re-review pending. Ready tasks now
+include `STO-003`, `STO-004`, `DUR-005`, `RES-001`, `ID-001`, `SEG-001`, `WF-001`, `INT-001`
+and `LIFE-004`; `EXP-005` and `EXP-006` remain open experiments (`SRCH-002` and `SEG-003` gated
+accordingly).
 
 ## Completed tasks and evidence
 
@@ -263,6 +271,21 @@ remain open experiments (`SRCH-002` and `SEG-003` gated accordingly).
   storage-cost models, ADR-003/ADR-004/ADR-018, experimental-results and OQ-05 reconciled;
   no production code or migration. Integrated at `587b918`/`712d1a9`; independent re-review
   approved.
+- **STO-002** — Block store repository in PostgreSQL (`BYTEA` + manifest). Evidence:
+  [`evidence/STO-002.md`](evidence/STO-002.md); artifact
+  [`benchmarks/results/STO-002/20261231T203519Z/`](../../benchmarks/results/STO-002/20261231T203519Z/README.md).
+  Audit confirmed FMT-003's `BlockRepo`/`PgBlockRepo` already implements transactional
+  store/fetch/supersede, manifest visibility and read-time checksum/size verification; STO-002
+  adds corrupted-`bytea`/no-partial-read and `MAX_BLOCK_BYTES + 1` guard tests and a large-block
+  benchmark (1/16/64/128 MiB on fresh PostgreSQL 18.7 databases: 20/20 writes, 60/60 reads,
+  all checksums/exact bytes verified; medians 128 MiB write 840.14 ms / read 501.85 ms;
+  per-operation heap guard passed, 1 MiB write spread 35.7% disclosed). No production code,
+  API, dependency or migration change (head 21). Independent review approved; residual
+  whole-block `load_block` and SQLx pool-buffer retention memory risk (up to ~6× block retained
+  live at 128 MiB; process peak 984.82 MiB heap / 2244 MiB RSS across runs) is escalated to
+  STO-004/resource-management follow-up and is not waived. Integrated at `39e404d`/`4f8cbc9`.
+  `STO-003`/`STO-004` unblocked; goal-branch verification passed `block_manifest` 7/7,
+  benchmark unit tests 4/4, SQL-boundary 0/0 and dependency checks.
 
 ## Quality gate results
 
@@ -272,7 +295,7 @@ remain open experiments (`SRCH-002` and `SEG-003` gated accordingly).
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007`, `STO-001`, `DUR-001`, `FMT-002`, `BASE-002`, `SRCH-001`, `DUR-002`, `EXP-008`, `ING-001`, `FMT-003`, `FMT-004`, `EXP-003` and `EXP-004` complete; `DUR-004` fixes in progress |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007`, `STO-001`, `DUR-001`, `FMT-002`, `BASE-002`, `SRCH-001`, `DUR-002`, `EXP-008`, `ING-001`, `FMT-003`, `FMT-004`, `EXP-003`, `EXP-004` and `STO-002` complete; `DUR-004` second fix re-review pending |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
 | Experiments EXP-001…008 | **PARTIAL** | EXP-001 (Python harness, Rust gate open), EXP-002, EXP-007 and EXP-008 measured (EXP-008 provisional 3-run baseline); EXP-003 and EXP-004 integrated (EXP-003 recommends per-column chunks pending OQ-06; EXP-004 measured WAL/storage/compaction headroom and row-log WAL variance waiver; OQ-05 owner default decision pending); EXP-005/EXP-006 pending; gated defaults stay provisional |
@@ -292,19 +315,23 @@ remain open experiments (`SRCH-002` and `SEG-003` gated accordingly).
    provisional single-host restore baseline, and EXP-005/EXP-006 are pending.
 3. **Open/deferred product/ops decisions:** OQ-10, OQ-12…OQ-20 are tracked in
    [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md); none is silently waived.
-4. **Migration/parity:** existing dashboard/product paths are still on legacy architecture
+4. **Large-block read memory:** STO-002 measured whole-block `BlockRepo::load_block`
+   memory/copy cost and SQLx pool-buffer retention (up to ~6× block live after drop at 128 MiB;
+   process heap 984.82 MiB / RSS 2244.11 MiB across runs); the 256 MiB cap bounds a single block
+   but long-lived concurrent reads need explicit pool/streaming follow-up in `STO-004`/
+   resource-management. Not a blocker for STO-002's transactional/checksum/benchmark criteria.
+5. **Migration/parity:** existing dashboard/product paths are still on legacy architecture
    until their migration tasks complete.
 
 ## Resume instructions
 
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
-   Ready tasks include `STO-002`, `DUR-005`, `RES-001`, `ID-001`, `SEG-001`, `WF-001`,
-   `INT-001` and `LIFE-004`; `DUR-004` fixes are in progress.
-3. Integrate `DUR-004` as review clears, dispatch `STO-002`,
-   `DUR-005`, `RES-001`, `ID-001`, `SEG-001`, `WF-001`, `INT-001`, `LIFE-004` and the
-   remaining ready tasks with capacity/disk limits, and update evidence files and this
-   status after each completed task.
+   Ready tasks include `STO-003`, `STO-004`, `DUR-005`, `RES-001`, `ID-001`, `SEG-001`,
+   `WF-001`, `INT-001` and `LIFE-004`; `DUR-004` second fix re-review is pending.
+3. Integrate `DUR-004` as review clears, dispatch `STO-003`, `STO-004`, `DUR-005`, `RES-001`,
+   `ID-001`, `SEG-001`, `WF-001`, `INT-001`, `LIFE-004` and the remaining ready tasks with
+   capacity/disk limits, and update evidence files and this status after each completed task.
 
 ## Stop condition
 
