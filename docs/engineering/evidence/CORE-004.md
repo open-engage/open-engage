@@ -3,7 +3,7 @@
 - **Task:** CORE-004 — Repository architecture foundations: storage traits, crate/module boundaries, role flags
 - **Status:** in-review (criteria 1 and 3 met; criterion 2 partially met)
 - **Date:** 2026-12-31
-- **Branch:** `desxz/core-004-foundations`
+- **Branch:** `desxz/core-004-foundations`; integrated onto `desxz/goal-02-architectural-implementation` at `9c508a0` (2026-12-31)
 - **Owner role:** platform-architect
 
 ## Acceptance criteria mapping
@@ -65,6 +65,8 @@ Independent read-only reviews (general subagents) found and drove these fixes:
 3. **Follow-up review of `27f8c7c`:**
    - **Medium — remaining SQL checker bypasses/regression (`pub use sqlx::query;`, `use crate::db::query; query(...)`, `use sqlx::{self, *};`, `use sqlx::*;` call growth, `as _` underscore false positives).** Fixed: `USE_STMT` includes `pub(...) use`; re-exported SQL imports count once; SQL-named bindings are tracked from non-sqlx imports too; wildcard/prelude imports count the import plus unqualified SQL references/executor methods; anonymous `as _` imports count once and never add `_` to tracked locals. Self-tests increased to 24; legacy baseline remains 73 sites/26 files because existing legacy files use direct `sqlx::` paths. Docs now state the checker is a source lint/not a cross-file name resolver.
    - **Low — role-gating tests only verified route registration.** Partially addressed: capability matrix and route registration are tested, plus binary/CLI role tests; middleware omission and actual tick-registration branches are still verified by code inspection rather than a direct test assertion (framework `Application` does not expose middleware/tick lists publicly). This remains a test-coverage limitation, not a behavior claim.
+
+4. **Final verification of `9c508a0`:** independent read-only re-review **approved** the commit; confirmed the `pub use`/cross-module, wildcard/grouped-wildcard, call-growth and `as _` probes are fixed, self-tests/dependency checks pass, and docs accurately describe the checker as a source lint. Non-blocking Low: conservative overcounts in rare mixed prelude/wildcard import combinations; baseline remains exactly 73 sites/26 files.
 
 ## Verification commands/results (final state)
 

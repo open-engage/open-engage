@@ -1,7 +1,7 @@
 # Implementation status and quality gates
 
-Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, baseline HEAD `4606307`
-(BASE-001 measured at `9887bf8`, product code identical to `4606307`).
+Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `9c508a0`,
+baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
 
@@ -10,13 +10,29 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 | State | Count | Notes |
 | --- | ---: | --- |
 | Completed | 4 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec) |
-| Pending | 76 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| In review | 1 | `CORE-004` integrated at `9c508a0` and independently approved; criterion 2 partially met via ADR-016/ADR-022 legacy allowlist baseline |
+| Pending | 75 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
-| Blocked | 0 | Experiment-gated defaults remain provisional by design |
+| Blocked | 0 | CORE-004's acceptance residual is explicitly tracked, not waived; dependents remain gated |
 
 **Validated:** 80 tasks, no missing dependencies, no cycles, max depth 17. Next ready tasks:
-`BASE-002` (parity corpus/oracle, critical), `MIG-002` (migration chain, critical),
-`CORE-004` (repository foundations, high), and experiment-gated `EXP-001…EXP-008`.
+`BASE-002` (parity corpus/oracle, critical; in flight), `MIG-002` (migration chain,
+critical; in flight), and experiment-gated `EXP-001…EXP-008`. `CORE-004` is in review, so its
+dependents (`STO-001`, `ING-001`, `DUR-001`, `SRCH-001`) remain gated.
+
+## In-review tasks and evidence
+
+- **CORE-004** — Repository architecture foundations: storage traits, crate/module boundaries,
+  role flags. Evidence: [`evidence/CORE-004.md`](evidence/CORE-004.md). Integrated on goal branch
+  at `9c508a0`; independent re-review approved. Criteria 1 (object-safe `EventStore`/`EventReader`/
+  `ProjectionStore` traits + adapters) and 3 (role flag stub with `--role`/`OPENENGAGE_ROLE`
+  gating) met. Criterion 2 ("no SQL outside storage/migrators") is **partially met**:
+  `scripts/check-sql-boundaries.py` fails new/grown production SQL outside
+  `crates/storage`/`crates/migrators`, and pins 73 pre-existing legacy sites across 26 files
+  (`apps/openengage` 10/15, `crates/engine` 16/58) in `scripts/legacy-sql-allowlist.txt` per
+  ADR-016's allowlist-start rule; full confinement remains incremental `LEG-*`/`STO-*` work.
+  Role stub limitations (non-API roles still start the default framework HTTP listener,
+  worker-centric readiness, no analytics tick) are deferred to RES-001.
 
 ## Completed tasks and evidence
 
@@ -50,7 +66,7 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001` and `BASE-001` complete; `BASE-002`, `MIG-002`, `CORE-004` ready |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001` and `BASE-001` complete; `CORE-004` integrated/in review; `BASE-002`, `MIG-002` in flight |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
 | Experiments EXP-001…008 | **NOT EXECUTED** | Headless/disposable PostgreSQL 18 runs required; defaults stay provisional |
@@ -68,13 +84,18 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
    [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md); none is silently waived.
 4. **Migration/parity:** existing dashboard/product paths are still on legacy architecture
    until their migration tasks complete.
+5. **CORE-004 criterion 2 residual:** 73 legacy production SQL sites outside
+   `crates/storage`/`crates/migrators` are allowlisted (no growth allowed); closing the
+   criterion fully requires draining them under `LEG-*`/`STO-*` or an explicit owner decision
+   accepting the ADR-016 allowlist baseline. CORE-004's dependent tasks stay gated meanwhile.
 
 ## Resume instructions
 
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
-3. Continue with the highest-priority ready tasks; update evidence files and this status
-   after each completed task.
+3. Resolve `CORE-004`'s criterion-2 residual (drain legacy SQL or record an explicit owner
+   decision on the ADR-016 allowlist baseline), then integrate reviewed `MIG-002`/`BASE-002`
+   work and update evidence files and this status after each completed task.
 
 ## Stop condition
 
