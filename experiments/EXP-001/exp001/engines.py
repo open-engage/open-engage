@@ -286,12 +286,20 @@ def _parse_duckdb_evidence(explain_text, analyze_text, profile, parquet_path, qu
     ]
     profiles = profile or {}
     total_bytes_read = profiles.get("total_bytes_read")
-    pruning = None
+    scans = profiles.get("scans") or []
+    scan_filters_present = ("Filters:" in combined) or any(
+        bool(scan.get("filters")) for scan in scans
+    )
+    bytes_read_below_file_size = (
+        total_bytes_read is not None and total_bytes_read < file_size
+    )
+    # DuckDB does not expose row-group skip counters; require both a filtered
+    # scan node and bytes read below file size as bytes-read/plan evidence.
+    filtered_scan_bytes_read_evidence = None
     if query.get("expects_row_group_pruning"):
-        if total_bytes_read is not None:
-            pruning = total_bytes_read < file_size
-        else:
-            pruning = False
+        filtered_scan_bytes_read_evidence = (
+            scan_filters_present and bytes_read_below_file_size
+        )
     scan_is_parquet = "READ_PARQUET" in combined
     return {
         "explain_text": explain_text,
@@ -300,12 +308,18 @@ def _parse_duckdb_evidence(explain_text, analyze_text, profile, parquet_path, qu
         "scan_is_parquet": scan_is_parquet,
         "projection_clause_present": "Projections:" in combined,
         "projection_pushdown": scan_is_parquet and not ("properties" in columns_mentioned),
-        "predicate_pushdown": ("Filters:" in combined) and (query.get("has_predicate", False)),
+        "predicate_pushdown": (
+            scan_is_parquet
+            and query.get("has_predicate", False)
+            and scan_filters_present
+        ),
         "properties_referenced": "properties" in columns_mentioned,
         "columns_mentioned": columns_mentioned,
         "file_size_bytes": file_size,
         "pruning_bytes_read": total_bytes_read,
-        "row_group_pruning_evidence": pruning,
+        "scan_filters_present": scan_filters_present,
+        "bytes_read_below_file_size": bytes_read_below_file_size,
+        "filtered_scan_bytes_read_evidence": filtered_scan_bytes_read_evidence,
     }
 
 

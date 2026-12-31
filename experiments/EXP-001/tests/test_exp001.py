@@ -186,7 +186,9 @@ class ParityTest(unittest.TestCase):
         for word in ("projection", "range", "equality", "aggregation", "sort", "limit"):
             self.assertIn(word, kinds)
         for q in queries.QUERIES:
-            self.assertEqual(q["sql"], q["sql"])  # single engine-independent SQL text
+            self.assertTrue(q["sql"])
+            self.assertTrue(q["required_columns"])
+            self.assertNotIn("properties", q["required_columns"])
             self.assertNotIn("read_parquet", q["sql"])
 
     def test_identical_results_and_parity_hash(self):
@@ -230,7 +232,9 @@ class ParityTest(unittest.TestCase):
                 self.assertLess(
                     df_e["row_groups_matched"], df_e["row_groups_total"], name
                 )
-                self.assertTrue(du_e["row_group_pruning_evidence"], name)
+                self.assertTrue(du_e["scan_filters_present"], name)
+                self.assertTrue(du_e["bytes_read_below_file_size"], name)
+                self.assertTrue(du_e["filtered_scan_bytes_read_evidence"], name)
         # Projection query must not read the wide properties column.
         self.assertEqual(
             set(df_ev["projection_narrow"]["projection_columns"])
@@ -313,6 +317,342 @@ class ArtifactsTest(unittest.TestCase):
         self.assertEqual(engines.canonical_value(Decimal("42")), 42)
         self.assertEqual(engines.canonical_value("abc"), "abc")
         self.assertIsNone(engines.canonical_value(None))
+
+
+class DecisionRulesTest(unittest.TestCase):
+    def _records(self, per_run):
+        records = []
+        for engine_name in ("datafusion", "duckdb"):
+            for query in queries.QUERIES:
+                name = query["name"]
+                for run_index, value in enumerate(per_run[name][engine_name]):
+                    for sample in range(2):
+                        records.append(
+                            {
+                                "record_type": "latency",
+                                "engine": engine_name,
+                                "phase": "timed",
+                                "query": name,
+                                "run_index": run_index,
+                                "sample": sample,
+                                "latency_ms": value,
+                                "peak_rss_bytes_after": 100 * 1024 * 1024,
+                            }
+                        )
+            for run_index in range(2):
+                records.append(
+                    {
+                        "record_type": "run_summary",
+                        "engine": engine_name,
+                        "run_index": run_index,
+                        "baseline_rss_bytes": 50 * 1024 * 1024,
+                        "peak_rss_bytes": 100 * 1024 * 1024,
+                    }
+                )
+        return records
+
+    def _synthetic_latency(self, query_values):
+        latency = {}
+        for engine_name in ("datafusion", "duckdb"):
+            latency[engine_name] = {"queries": {}}
+            for query in queries.QUERIES:
+                spec = query_values[query["name"]][engine_name]
+                latency[engine_name]["queries"][query["name"]] = {
+                    "p50_ms": spec["p50"],
+                    "p95_ms": spec["p95"],
+                    "per_run_p50_ms": spec["runs_p50"],
+                    "per_run_p95_ms": spec["runs_p95"],
+                }
+        return latency
+
+    def test_aggregate_latency_reports_run_variance_and_threshold(self):
+        import run_exp001
+
+        per_run = {}
+        for query in queries.QUERIES:
+            per_run[query["name"]] = {
+                "datafusion": [5.0, 5.0],
+                "duckdb": [4.0, 4.0],
+            }
+        per_run["projection_narrow"] = {
+            "datafusion": [10.0, 20.0],
+            "duckdb": [7.0, 7.0],
+        }
+        records = self._records(per_run)
+        latency = run_exp001.aggregate_latency(records, runs=2, samples=2)
+        q = latency["datafusion"]["queries"]["projection_narrow"]
+        self.assertEqual(q["per_run_p50_ms"], [10.0, 20.0])
+        self.assertEqual(q["per_run_p95_ms"], [10.0, 20.0])
+        self.assertEqual(q["per_run_p50_median_ms"], 15.0)
+        self.assertEqual(q["per_run_p95_median_ms"], 15.0)
+        self.assertAlmostEqual(q["per_run_p50_spread_pct"], 66.7, places=1)
+        self.assertEqual(len(q["per_run"]), 2)
+        self.assertEqual(q["per_run"][1]["p50_ms"], 20.0)
+        variance = run_exp001.build_variance_analysis(latency)
+        self.assertTrue(variance["provisional"])
+        self.assertEqual(variance["threshold_pct"], 20.0)
+        flagged_p50 = {
+            (r["engine"], r["query"])
+            for r in variance["per_run_p50_spread_above_threshold"]
+        }
+        self.assertEqual(flagged_p50, {("datafusion", "projection_narrow")})
+        flagged_p95 = {
+            (r["engine"], r["query"])
+            for r in variance["per_run_p95_spread_above_threshold"]
+        }
+        self.assertEqual(flagged_p95, {("datafusion", "projection_narrow")})
+
+    def test_comparison_decision_ratios_thresholds_and_sensitivity(self):
+        import run_exp001
+
+        values = {}
+        for query in queries.QUERIES:
+            values[query["name"]] = {
+                "datafusion": {
+                    "p50": 11.0,
+                    "p95": 11.0,
+                    "runs_p50": [11.0] * 5,
+                    "runs_p95": [11.0] * 5,
+                },
+                "duckdb": {
+                    "p50": 10.0,
+                    "p95": 10.0,
+                    "runs_p50": [10.0] * 5,
+                    "runs_p95": [10.0] * 5,
+                },
+            }
+        values["projection_narrow"] = {
+            "datafusion": {
+                "p50": 14.5,
+                "p95": 18.0,
+                "runs_p50": [10.0] * 5,
+                "runs_p95": [16.0] * 5,
+            },
+            "duckdb": {
+                "p50": 10.0,
+                "p95": 10.0,
+                "runs_p50": [7.0] * 5,
+                "runs_p95": [10.0] * 5,
+            },
+        }
+        comparison = run_exp001._comparison(self._synthetic_latency(values))
+        self.assertTrue(comparison["datafusion_within_1_5x_duckdb_on_aggregate_narrow_p50"])
+        self.assertFalse(comparison["datafusion_within_1_5x_duckdb_on_aggregate_narrow_p95"])
+        self.assertFalse(
+            comparison["datafusion_exceeds_2x_duckdb_on_any_aggregate_narrow_p95"]
+        )
+        self.assertAlmostEqual(
+            comparison["max_aggregate_narrow_p95_ratio"], 1.8, places=3
+        )
+        pq = comparison["per_query"]["projection_narrow"]
+        self.assertAlmostEqual(pq["ratio_of_median_per_run_p50"], 10.0 / 7.0, places=3)
+        self.assertAlmostEqual(pq["ratio_of_median_per_run_p95"], 1.6, places=3)
+        self.assertTrue(
+            comparison[
+                "datafusion_within_1_5x_duckdb_on_aggregate_narrow_ratio_of_median_per_run_p50"
+            ]
+        )
+        self.assertFalse(
+            comparison[
+                "datafusion_within_1_5x_duckdb_on_aggregate_narrow_ratio_of_median_per_run_p95"
+            ]
+        )
+        self.assertAlmostEqual(
+            comparison["max_aggregate_narrow_ratio_of_median_per_run_p50"],
+            10.0 / 7.0,
+            places=3,
+        )
+
+        values["projection_narrow"]["datafusion"]["p50"] = 25.0
+        values["projection_narrow"]["datafusion"]["p95"] = 25.0
+        values["projection_narrow"]["datafusion"]["runs_p50"] = [25.0] * 5
+        values["projection_narrow"]["datafusion"]["runs_p95"] = [25.0] * 5
+        comparison = run_exp001._comparison(self._synthetic_latency(values))
+        self.assertTrue(
+            comparison["datafusion_exceeds_2x_duckdb_on_any_aggregate_narrow_p50"]
+        )
+        self.assertTrue(
+            comparison["datafusion_exceeds_2x_duckdb_on_any_aggregate_narrow_p95"]
+        )
+
+
+class ReproducibilityTest(unittest.TestCase):
+    def test_build_commands_is_portable_and_includes_quiet_timeout(self):
+        import run_exp001
+
+        commands = run_exp001.build_commands(
+            rows=1_000_000,
+            seed=20261201,
+            row_group_size=65536,
+            runs=5,
+            warmup=1,
+            samples=4,
+            require_quiet=30.0,
+            quiet_timeout=420.0,
+        )
+        text = "\n".join(commands)
+        self.assertNotIn("/private/var/folders", text)
+        self.assertNotIn("exp001-venv/bin", text)
+        self.assertIn("python3 -m venv", text)
+        self.assertIn('RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"', text)
+        self.assertIn('--run-id "$RUN_ID"', text)
+        self.assertIn("--require-quiet 30", text)
+        self.assertIn("--quiet-timeout 420", text)
+        self.assertIn("shasum -a 256 -c SHA256SUMS", text)
+
+    def test_write_artifacts_renders_variance_and_portable_reproduce(self):
+        import run_exp001
+
+        tmp = tempfile.mkdtemp(prefix="exp001-artifacts-test-")
+        try:
+            run_dir = Path(tmp) / "run"
+            (run_dir / "raw").mkdir(parents=True)
+            per_run = {}
+            for query in queries.QUERIES:
+                per_run[query["name"]] = {
+                    "datafusion": [5.0, 5.0],
+                    "duckdb": [4.0, 4.0],
+                }
+            per_run["projection_narrow"] = {
+                "datafusion": [10.0, 20.0],
+                "duckdb": [7.0, 7.0],
+            }
+            records = DecisionRulesTest()._records(per_run)
+            latency = run_exp001.aggregate_latency(records, runs=2, samples=2)
+            for engine_name in ("datafusion", "duckdb"):
+                latency[engine_name]["warmup_per_run"] = 1
+            comparison = run_exp001._comparison(latency)
+            pushdown = {
+                engine_name: {
+                    query["name"]: {
+                        "projection_pushdown": True,
+                        "predicate_pushdown": bool(query.get("has_predicate")),
+                        "properties_referenced": False,
+                        "row_groups_total": 16,
+                        "row_groups_matched": 2,
+                        "row_groups_pruned": 14,
+                        "file_size_bytes": 1000,
+                        "profile": {"total_bytes_read": 100},
+                    }
+                    for query in queries.QUERIES
+                }
+                for engine_name in ("datafusion", "duckdb")
+            }
+            parity_records = [
+                {
+                    "engine": engine_name,
+                    "query": query["name"],
+                    "result_sha256": "a" * 64,
+                    "matches_reference": True,
+                    "matches_other_engine": True,
+                }
+                for engine_name in ("datafusion", "duckdb")
+                for query in queries.QUERIES
+            ]
+            commands = run_exp001.build_commands(
+                rows=1000,
+                seed=1,
+                row_group_size=100,
+                runs=2,
+                warmup=1,
+                samples=2,
+                require_quiet=30.0,
+                quiet_timeout=420.0,
+            )
+            config = {
+                "commands": commands,
+                "parameters": {},
+                "source_sha256": {},
+            }
+            environment = {
+                "os": "test-os",
+                "cpu_model": "test-cpu",
+                "logical_cpus": 2,
+                "memory_bytes": 1024,
+                "python_version": "3.12",
+                "packages": {"datafusion": "x", "duckdb": "y"},
+                "repository_commit": "abc",
+                "repository_branch": "test",
+                "lockfile_sha256": "def",
+            }
+            footprint = {
+                "packages": [
+                    {
+                        "package": "duckdb",
+                        "version": "1.5.2",
+                        "installed_distribution_mb": 1.0,
+                        "package_dir_mb": 1.0,
+                        "native_files": [],
+                        "wheel": None,
+                        "license": "MIT",
+                    }
+                ],
+                "cargo_lock_datafusion_crate_present": False,
+                "cargo_lock_duckdb_crate_present": False,
+            }
+            fixture_manifest = {
+                "rows": 1000,
+                "seed": 1,
+                "row_group_size": 100,
+                "compression": "zstd",
+                "file_size_bytes": 1000,
+                "sha256": "b" * 64,
+                "payload_class_counts": {"sparse": 1, "typical": 1, "verbose": 1},
+                "payload_bytes": {
+                    "sparse": {"mean": 256},
+                    "typical": {"mean": 1024},
+                    "verbose": {"mean": 4096},
+                },
+            }
+            cancellation = {
+                "duckdb": {
+                    "supported": True,
+                    "interrupted": True,
+                    "stop_latency_ms": 1.0,
+                    "usable_after": True,
+                    "post_check_rows": 1000,
+                },
+                "datafusion": {
+                    "supported": False,
+                    "usable_after": True,
+                    "reason": "test",
+                },
+            }
+            run_exp001.write_artifacts(
+                run_dir,
+                "20260101T000000Z",
+                config,
+                environment,
+                {"required_seconds": 30, "ok": True, "waited_seconds": 30},
+                fixture_manifest,
+                parity_records,
+                pushdown,
+                latency,
+                cancellation,
+                footprint,
+                comparison,
+                ["test limitation"],
+            )
+            summary = json.loads((run_dir / "summary.json").read_text())
+            self.assertTrue(summary["variance_analysis"]["provisional"])
+            self.assertEqual(
+                summary["variance_analysis"]["per_run_p50_spread_above_threshold"][0][
+                    "query"
+                ],
+                "projection_narrow",
+            )
+            self.assertEqual(
+                (run_dir / "commands.txt").read_text().strip().splitlines(), commands
+            )
+            summary_md = (run_dir / "summary.md").read_text()
+            self.assertIn("Run-to-run variance", summary_md)
+            self.assertIn("provisional", summary_md.lower())
+            readme = (run_dir / "README.md").read_text()
+            self.assertIn("Run-to-run variance", readme)
+            self.assertIn("--quiet-timeout 420", readme)
+            self.assertNotIn("/private/var/folders", readme)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -54,12 +54,16 @@
     "datafusion_exceeds_2x_duckdb_on_any_aggregate_narrow_p95": false,
     "datafusion_within_1_5x_duckdb_on_aggregate_narrow_p50": true,
     "datafusion_within_1_5x_duckdb_on_aggregate_narrow_p95": false,
+    "datafusion_within_1_5x_duckdb_on_aggregate_narrow_ratio_of_median_per_run_p50": true,
+    "datafusion_within_1_5x_duckdb_on_aggregate_narrow_ratio_of_median_per_run_p95": false,
     "datafusion_within_1_5x_duckdb_on_all_queries_p50": true,
     "datafusion_within_1_5x_duckdb_on_all_queries_p95": false,
     "integration_criteria_measured": false,
     "integration_criteria_note": "Python-binding harness does not measure Rust single-binary build, custom PostgreSQL TableProvider, FFI ownership, memory pools/spill under limits, or concurrent throughput; ADR-008 integration criteria remain unverified.",
     "max_aggregate_narrow_p50_ratio": 1.457,
     "max_aggregate_narrow_p95_ratio": 1.981,
+    "max_aggregate_narrow_ratio_of_median_per_run_p50": 1.457,
+    "max_aggregate_narrow_ratio_of_median_per_run_p95": 1.503,
     "max_all_queries_p50_ratio": 1.457,
     "max_all_queries_p95_ratio": 1.981,
     "per_query": {
@@ -69,7 +73,11 @@
         "datafusion_p50_ms": 9.326250059530139,
         "datafusion_p95_ms": 9.930625092238188,
         "duckdb_p50_ms": 6.644165841862559,
-        "duckdb_p95_ms": 7.246125023812056
+        "duckdb_p95_ms": 7.246125023812056,
+        "median_per_run_p50_ratio": 1.431,
+        "median_per_run_p95_ratio": 1.412,
+        "ratio_of_median_per_run_p50": 1.445,
+        "ratio_of_median_per_run_p95": 1.465
       },
       "narrow_filtered_aggregate": {
         "datafusion_over_duckdb_p50_ratio": 1.295,
@@ -77,7 +85,11 @@
         "datafusion_p50_ms": 4.722582874819636,
         "datafusion_p95_ms": 5.298208212479949,
         "duckdb_p50_ms": 3.645417047664523,
-        "duckdb_p95_ms": 3.910415805876255
+        "duckdb_p95_ms": 3.910415805876255,
+        "median_per_run_p50_ratio": 1.303,
+        "median_per_run_p95_ratio": 1.344,
+        "ratio_of_median_per_run_p50": 1.296,
+        "ratio_of_median_per_run_p95": 1.283
       },
       "predicate_equality": {
         "datafusion_over_duckdb_p50_ratio": 1.322,
@@ -85,7 +97,11 @@
         "datafusion_p50_ms": 2.7814588975161314,
         "datafusion_p95_ms": 3.0811249744147062,
         "duckdb_p50_ms": 2.104041865095496,
-        "duckdb_p95_ms": 2.825249917805195
+        "duckdb_p95_ms": 2.825249917805195,
+        "median_per_run_p50_ratio": 1.328,
+        "median_per_run_p95_ratio": 1.32,
+        "ratio_of_median_per_run_p50": 1.324,
+        "ratio_of_median_per_run_p95": 1.328
       },
       "predicate_range": {
         "datafusion_over_duckdb_p50_ratio": 1.171,
@@ -93,7 +109,11 @@
         "datafusion_p50_ms": 2.3984999861568213,
         "datafusion_p95_ms": 2.7014589868485928,
         "duckdb_p50_ms": 2.047749934718013,
-        "duckdb_p95_ms": 2.2361669689416885
+        "duckdb_p95_ms": 2.2361669689416885,
+        "median_per_run_p50_ratio": 1.169,
+        "median_per_run_p95_ratio": 1.21,
+        "ratio_of_median_per_run_p50": 1.177,
+        "ratio_of_median_per_run_p95": 1.25
       },
       "projection_narrow": {
         "datafusion_over_duckdb_p50_ratio": 1.457,
@@ -101,7 +121,11 @@
         "datafusion_p50_ms": 10.348082985728979,
         "datafusion_p95_ms": 15.430666040629148,
         "duckdb_p50_ms": 7.104499964043498,
-        "duckdb_p95_ms": 7.790624862536788
+        "duckdb_p95_ms": 7.790624862536788,
+        "median_per_run_p50_ratio": 1.477,
+        "median_per_run_p95_ratio": 1.434,
+        "ratio_of_median_per_run_p50": 1.457,
+        "ratio_of_median_per_run_p95": 1.503
       },
       "sort_limit": {
         "datafusion_over_duckdb_p50_ratio": 0.481,
@@ -109,19 +133,25 @@
         "datafusion_p50_ms": 6.770416861400008,
         "datafusion_p95_ms": 8.006541058421135,
         "duckdb_p50_ms": 14.088709140196443,
-        "duckdb_p95_ms": 15.468999976292253
+        "duckdb_p95_ms": 15.468999976292253,
+        "median_per_run_p50_ratio": 0.453,
+        "median_per_run_p95_ratio": 0.493,
+        "ratio_of_median_per_run_p50": 0.444,
+        "ratio_of_median_per_run_p95": 0.495
       }
     }
   },
   "config": {
     "commands": [
-      "python3 -m venv /private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv",
-      "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/pip install datafusion==56.0.0 duckdb==1.5.2 pyarrow==24.0.0",
+      "# Reproduce in a fresh shell from the repository root. Existing run directories are never overwritten; use a new RUN_ID.",
+      "RUN_ID=\"$(date -u +%Y%m%dT%H%M%SZ)\"",
+      "VENV=\"${TMPDIR:-/tmp}/exp001-venv\"",
+      "python3 -m venv \"$VENV\"",
+      "\"$VENV/bin/python\" -m pip install datafusion==56.0.0 duckdb==1.5.2 pyarrow==24.0.0",
       "cd experiments/EXP-001",
-      "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python -m unittest discover -s tests -v",
-      "# wait until pgrep -x cargo and pgrep -x rustc show none for ~30s (runner enforces --require-quiet 30)",
-      "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python run_exp001.py --rows 1000000 --seed 20261201 --row-group-size 65536 --runs 5 --warmup 1 --samples 4 --run-id 20261231T162427Z --require-quiet 30",
-      "cd ../.. && (cd benchmarks/results/EXP-001/20261231T162427Z && shasum -a 256 -c SHA256SUMS)"
+      "\"$VENV/bin/python\" -m unittest discover -s tests -v",
+      "\"$VENV/bin/python\" run_exp001.py --rows 1000000 --seed 20261201 --row-group-size 65536 --runs 5 --warmup 1 --samples 4 --run-id \"$RUN_ID\" --require-quiet 30 --quiet-timeout 420",
+      "cd ../.. && (cd benchmarks/results/EXP-001/\"$RUN_ID\" && shasum -a 256 -c SHA256SUMS)"
     ],
     "engine_packages": {
       "datafusion_python": "56.0.0",
@@ -138,8 +168,12 @@
       "Latency statistics: 5 independent worker runs x (1 warmup + 4 timed samples) = 20 timed samples per query per engine; p50/p95 are nearest-rank (n=20; p95 rank 19).",
       "DataFusion Python 56.0.0 exposes no query cancellation/timeout API; cancellation measured only for DuckDB interrupt(). Rust-level DataFusion cancellation is unverified.",
       "Footprint measured is the Python wheel/installed package footprint (prebuilt binary wheels); Rust release binary size, clean Rust build time, dependency/license audit of Rust crates and FFI integration cost were not measured.",
-      "Pushdown for DuckDB is evidenced by EXPLAIN scan-node properties/filters plus profiling bytes read; row-group skipping counters are not exposed by DuckDB EXPLAIN ANALYZE. DataFusion row-group pruning comes from EXPLAIN ANALYZE metrics.",
-      "Synthetic fixture/payload compressibility may differ from production; only one run_id on this host was collected."
+      "Pushdown for DuckDB is evidenced by EXPLAIN scan-node filters plus profiling bytes read below the file size; bytes read can also drop from column projection alone and DuckDB does not expose row-group skip counters, so this is bytes-read/plan evidence rather than direct row-group-pruning proof. DataFusion row-group pruning comes from EXPLAIN ANALYZE metrics.",
+      "Timing scope asymmetry: the DuckDB timer includes Python fetchall() row conversion, while the DataFusion timer stops after collect() and excludes Python row conversion.",
+      "RSS is process peak-so-far from ru_maxrss (a worker high-water mark), not isolated per-query memory; baseline RSS is current process RSS sampled before queries.",
+      "The quiet cargo/rustc window was checked before fixture generation (7.519 s), parity and pushdown stages, not immediately before latency workers; the recorded quiet_check has no timestamp, so its exact gap to the first latency worker is not derivable from raw artifacts.",
+      "Synthetic fixture/payload compressibility may differ from production; only one run_id on this host was collected.",
+      "Methodology \u00a74 variance caveat: per-run p50 spread exceeds 20% for datafusion/projection_narrow 52.9%, duckdb/predicate_equality 34.8%; per-run p95 spread exceeds 20% for datafusion/projection_narrow 95.8%, datafusion/sort_limit 22.5%, datafusion/narrow_filtered_aggregate 28.1%, duckdb/predicate_range 35.4%, duckdb/predicate_equality 50.5%. Latency numbers are provisional and methodology requires more runs or noise reduction before publishing; no extra runs were fabricated."
     ],
     "methodology": "docs/engineering/benchmarks/methodology.md",
     "parameters": {
@@ -148,6 +182,7 @@
       "concurrency": 1,
       "memory_limit": null,
       "percentile_method": "nearest-rank (methodology \u00a74)",
+      "quiet_timeout_seconds": 420.0,
       "require_quiet_seconds": 30.0,
       "row_group_size": 65536,
       "rows": 1000000,
@@ -156,6 +191,21 @@
       "seed": 20261201,
       "timed_samples_per_query_per_engine": 20,
       "warmup_per_run": 1
+    },
+    "provenance": {
+      "command_normalization": "Original commands used a host-specific venv path and omitted --quiet-timeout 420 from recorded commands; raw/logs/*.log and environment.txt retain the actual host paths. Normalized commands use a portable venv and fresh RUN_ID; the measured invocation used --quiet-timeout 420 and existing run ID 20261231T162427Z.",
+      "derived_files_refreshed": [
+        "README.md",
+        "config.json",
+        "commands.txt",
+        "summary.json",
+        "summary.md"
+      ],
+      "legacy_pushdown_field": "Archived raw/summary pushdown evidence field row_group_pruning_evidence is a bytes-read proxy (total_bytes_read < file_size); it is not a DuckDB row-group skip counter.",
+      "measured_run_baseline_commit": "6bafa08",
+      "note": "This measured run was executed on 2026-12-31 with the pre-polish harness (baseline commit `6bafa08`). In a follow-up polish commit (no benchmark rerun), derived report files `README.md`, `config.json`, `commands.txt`, `summary.json` and `summary.md` were refreshed from the immutable raw artifacts to add run-to-run variance/sensitivity disclosure, correct DuckDB pushdown wording and portable reproduction commands; `raw/**`, `query-plans/**`, `fixture-manifest.json`, `environment.txt` and `summary.csv` are byte-identical to the measured run, and `SHA256SUMS` was regenerated. `config.json` `source_sha256` records the pre-polish harness hashes; commands are normalized to a portable venv and a fresh `RUN_ID`, while `raw/logs/*.log` and `environment.txt` retain the actual host-specific invocation paths (the measured run used existing run ID `20261231T162427Z`, which rerun refuses to overwrite). The measured run's quiet check ran before fixture generation/parity/pushdown and raw `quiet_check` has no timestamp. The archived raw/summary pushdown field `row_group_pruning_evidence` is a legacy bytes-read proxy (`total_bytes_read < file_size`); raw plans/profile show scan-node filters and bytes read below file size, but DuckDB exposes no row-group skip counters.",
+      "raw_artifacts_unchanged": "raw/**, query-plans/**, fixture-manifest.json, environment.txt and summary.csv are byte-identical to the measured run; SHA256SUMS regenerated.",
+      "source_sha256_note": "source_sha256 records the pre-polish harness hashes used for the measured run; harness files were polished afterwards without rerunning the benchmark."
     },
     "queries": [
       {
@@ -650,6 +700,39 @@
           "p95_ms": 9.930625092238188,
           "peak_rss_bytes_after_query": 249495552,
           "peak_rss_mb_after_query": 237.94,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 9.061165852472186,
+              "p95_ms": 9.55200009047985,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 9.375083027407527,
+              "p95_ms": 10.138167068362236,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 9.245666209608316,
+              "p95_ms": 9.598624892532825,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 8.969624992460012,
+              "p95_ms": 9.90804098546505,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 9.15037514641881,
+              "p95_ms": 9.930625092238188,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 9.15037514641881,
           "per_run_p50_ms": [
             9.061165852472186,
             9.375083027407527,
@@ -657,6 +740,16 @@
             8.969624992460012,
             9.15037514641881
           ],
+          "per_run_p50_spread_pct": 4.4,
+          "per_run_p95_median_ms": 9.90804098546505,
+          "per_run_p95_ms": [
+            9.55200009047985,
+            10.138167068362236,
+            9.598624892532825,
+            9.90804098546505,
+            9.930625092238188
+          ],
+          "per_run_p95_spread_pct": 5.9,
           "samples_ms": [
             8.827416924759746,
             8.862207876518369,
@@ -689,6 +782,39 @@
           "p95_ms": 5.298208212479949,
           "peak_rss_bytes_after_query": 286359552,
           "peak_rss_mb_after_query": 273.09,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 4.643917083740234,
+              "p95_ms": 4.956833086907864,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 4.854083992540836,
+              "p95_ms": 6.290375022217631,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 4.751292057335377,
+              "p95_ms": 5.298208212479949,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 4.62808390147984,
+              "p95_ms": 4.919334081932902,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 4.642083076760173,
+              "p95_ms": 4.89949993789196,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 4.643917083740234,
           "per_run_p50_ms": [
             4.643917083740234,
             4.854083992540836,
@@ -696,6 +822,16 @@
             4.62808390147984,
             4.642083076760173
           ],
+          "per_run_p50_spread_pct": 4.9,
+          "per_run_p95_median_ms": 4.956833086907864,
+          "per_run_p95_ms": [
+            4.956833086907864,
+            6.290375022217631,
+            5.298208212479949,
+            4.919334081932902,
+            4.89949993789196
+          ],
+          "per_run_p95_spread_pct": 28.1,
           "samples_ms": [
             4.578833002597094,
             4.623875021934509,
@@ -728,6 +864,39 @@
           "p95_ms": 3.0811249744147062,
           "peak_rss_bytes_after_query": 215826432,
           "peak_rss_mb_after_query": 205.83,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 2.725166967138648,
+              "p95_ms": 2.7814588975161314,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.7848330792039633,
+              "p95_ms": 3.10533307492733,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.882458968088031,
+              "p95_ms": 3.0811249744147062,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.871209057047963,
+              "p95_ms": 3.06020793505013,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.663166029378772,
+              "p95_ms": 3.037999849766493,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 2.7848330792039633,
           "per_run_p50_ms": [
             2.725166967138648,
             2.7848330792039633,
@@ -735,6 +904,16 @@
             2.871209057047963,
             2.663166029378772
           ],
+          "per_run_p50_spread_pct": 7.9,
+          "per_run_p95_median_ms": 3.06020793505013,
+          "per_run_p95_ms": [
+            2.7814588975161314,
+            3.10533307492733,
+            3.0811249744147062,
+            3.06020793505013,
+            3.037999849766493
+          ],
+          "per_run_p95_spread_pct": 10.6,
           "samples_ms": [
             2.592707984149456,
             2.624833956360817,
@@ -767,6 +946,39 @@
           "p95_ms": 2.7014589868485928,
           "peak_rss_bytes_after_query": 215564288,
           "peak_rss_mb_after_query": 205.58,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 2.315583173185587,
+              "p95_ms": 2.5082079228013754,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.427582861855626,
+              "p95_ms": 2.604125067591667,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.3984999861568213,
+              "p95_ms": 2.6909580919891596,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.4699580390006304,
+              "p95_ms": 2.7014589868485928,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.304749796167016,
+              "p95_ms": 2.889165887609124,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 2.3984999861568213,
           "per_run_p50_ms": [
             2.315583173185587,
             2.427582861855626,
@@ -774,6 +986,16 @@
             2.4699580390006304,
             2.304749796167016
           ],
+          "per_run_p50_spread_pct": 6.9,
+          "per_run_p95_median_ms": 2.6909580919891596,
+          "per_run_p95_ms": [
+            2.5082079228013754,
+            2.604125067591667,
+            2.6909580919891596,
+            2.7014589868485928,
+            2.889165887609124
+          ],
+          "per_run_p95_spread_pct": 14.2,
           "samples_ms": [
             2.2351250518113375,
             2.2565829567611217,
@@ -806,6 +1028,39 @@
           "p95_ms": 15.430666040629148,
           "peak_rss_bytes_after_query": 208961536,
           "peak_rss_mb_after_query": 199.28,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 9.455542080104351,
+              "p95_ms": 11.172125115990639,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 10.371374897658825,
+              "p95_ms": 11.296957964077592,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 10.235083987936378,
+              "p95_ms": 12.45762500911951,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 14.61916696280241,
+              "p95_ms": 20.755500067025423,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 9.20883403159678,
+              "p95_ms": 9.936500107869506,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 10.235083987936378,
           "per_run_p50_ms": [
             9.455542080104351,
             10.371374897658825,
@@ -813,6 +1068,16 @@
             14.61916696280241,
             9.20883403159678
           ],
+          "per_run_p50_spread_pct": 52.9,
+          "per_run_p95_median_ms": 11.296957964077592,
+          "per_run_p95_ms": [
+            11.172125115990639,
+            11.296957964077592,
+            12.45762500911951,
+            20.755500067025423,
+            9.936500107869506
+          ],
+          "per_run_p95_spread_pct": 95.8,
           "samples_ms": [
             8.389791939407587,
             8.795500034466386,
@@ -845,6 +1110,39 @@
           "p95_ms": 8.006541058421135,
           "peak_rss_bytes_after_query": 274104320,
           "peak_rss_mb_after_query": 261.41,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 7.240875158458948,
+              "p95_ms": 7.64258299022913,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.770416861400008,
+              "p95_ms": 8.006541058421135,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.076500052586198,
+              "p95_ms": 6.907624891027808,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.088749971240759,
+              "p95_ms": 8.62591597251594,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.251459009945393,
+              "p95_ms": 7.365750148892403,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 6.251459009945393,
           "per_run_p50_ms": [
             7.240875158458948,
             6.770416861400008,
@@ -852,6 +1150,16 @@
             6.088749971240759,
             6.251459009945393
           ],
+          "per_run_p50_spread_pct": 18.6,
+          "per_run_p95_median_ms": 7.64258299022913,
+          "per_run_p95_ms": [
+            7.64258299022913,
+            8.006541058421135,
+            6.907624891027808,
+            8.62591597251594,
+            7.365750148892403
+          ],
+          "per_run_p95_spread_pct": 22.5,
           "samples_ms": [
             5.972125101834536,
             5.984832998365164,
@@ -934,6 +1242,39 @@
           "p95_ms": 7.246125023812056,
           "peak_rss_bytes_after_query": 112721920,
           "peak_rss_mb_after_query": 107.5,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 6.3320419285446405,
+              "p95_ms": 6.763458019122481,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.706333020702004,
+              "p95_ms": 7.424874929711223,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 7.161791902035475,
+              "p95_ms": 7.246125023812056,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.240166956558824,
+              "p95_ms": 6.7235000897198915,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.321500055491924,
+              "p95_ms": 6.644165841862559,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 6.3320419285446405,
           "per_run_p50_ms": [
             6.3320419285446405,
             6.706333020702004,
@@ -941,6 +1282,16 @@
             6.240166956558824,
             6.321500055491924
           ],
+          "per_run_p50_spread_pct": 14.6,
+          "per_run_p95_median_ms": 6.763458019122481,
+          "per_run_p95_ms": [
+            6.763458019122481,
+            7.424874929711223,
+            7.246125023812056,
+            6.7235000897198915,
+            6.644165841862559
+          ],
+          "per_run_p95_spread_pct": 11.5,
           "samples_ms": [
             6.145291030406952,
             6.234833039343357,
@@ -973,6 +1324,39 @@
           "p95_ms": 3.910415805876255,
           "peak_rss_bytes_after_query": 126550016,
           "peak_rss_mb_after_query": 120.69,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 3.6753329914063215,
+              "p95_ms": 3.910415805876255,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 3.724875161424279,
+              "p95_ms": 3.8624161388725042,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 3.48845892585814,
+              "p95_ms": 3.6472908686846495,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 3.5828750114887953,
+              "p95_ms": 3.660124959424138,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 3.475375007838011,
+              "p95_ms": 4.074124852195382,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 3.5828750114887953,
           "per_run_p50_ms": [
             3.6753329914063215,
             3.724875161424279,
@@ -980,6 +1364,16 @@
             3.5828750114887953,
             3.475375007838011
           ],
+          "per_run_p50_spread_pct": 7.0,
+          "per_run_p95_median_ms": 3.8624161388725042,
+          "per_run_p95_ms": [
+            3.910415805876255,
+            3.8624161388725042,
+            3.6472908686846495,
+            3.660124959424138,
+            4.074124852195382
+          ],
+          "per_run_p95_spread_pct": 11.1,
           "samples_ms": [
             3.335542045533657,
             3.3914160449057817,
@@ -1012,6 +1406,39 @@
           "p95_ms": 2.825249917805195,
           "peak_rss_bytes_after_query": 107331584,
           "peak_rss_mb_after_query": 102.36,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 1.9782499875873327,
+              "p95_ms": 2.304916037246585,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.1250001154839993,
+              "p95_ms": 2.351708011701703,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.7107498608529568,
+              "p95_ms": 3.235833952203393,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.104041865095496,
+              "p95_ms": 2.260291948914528,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.0050418097525835,
+              "p95_ms": 2.0712909754365683,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 2.104041865095496,
           "per_run_p50_ms": [
             1.9782499875873327,
             2.1250001154839993,
@@ -1019,6 +1446,16 @@
             2.104041865095496,
             2.0050418097525835
           ],
+          "per_run_p50_spread_pct": 34.8,
+          "per_run_p95_median_ms": 2.304916037246585,
+          "per_run_p95_ms": [
+            2.304916037246585,
+            2.351708011701703,
+            3.235833952203393,
+            2.260291948914528,
+            2.0712909754365683
+          ],
+          "per_run_p95_spread_pct": 50.5,
           "samples_ms": [
             1.8978752195835114,
             1.94995803758502,
@@ -1051,6 +1488,39 @@
           "p95_ms": 2.2361669689416885,
           "peak_rss_bytes_after_query": 106692608,
           "peak_rss_mb_after_query": 101.75,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 2.0376669708639383,
+              "p95_ms": 2.2332090884447098,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.047749934718013,
+              "p95_ms": 2.152249915525317,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.051832852885127,
+              "p95_ms": 2.8150000143796206,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.0210000220686197,
+              "p95_ms": 2.119458047673106,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 2.0382499787956476,
+              "p95_ms": 2.0537918899208307,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 2.0382499787956476,
           "per_run_p50_ms": [
             2.0376669708639383,
             2.047749934718013,
@@ -1058,6 +1528,16 @@
             2.0210000220686197,
             2.0382499787956476
           ],
+          "per_run_p50_spread_pct": 1.5,
+          "per_run_p95_median_ms": 2.152249915525317,
+          "per_run_p95_ms": [
+            2.2332090884447098,
+            2.152249915525317,
+            2.8150000143796206,
+            2.119458047673106,
+            2.0537918899208307
+          ],
+          "per_run_p95_spread_pct": 35.4,
           "samples_ms": [
             1.9720830023288727,
             1.9954999443143606,
@@ -1090,6 +1570,39 @@
           "p95_ms": 7.790624862536788,
           "peak_rss_bytes_after_query": 105611264,
           "peak_rss_mb_after_query": 100.72,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 7.177792023867369,
+              "p95_ms": 7.790624862536788,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 7.024166872724891,
+              "p95_ms": 7.971624843776226,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.904790876433253,
+              "p95_ms": 7.518667029216886,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 7.124041207134724,
+              "p95_ms": 7.35283293761313,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 6.94608292542398,
+              "p95_ms": 7.231167051941156,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 7.024166872724891,
           "per_run_p50_ms": [
             7.177792023867369,
             7.024166872724891,
@@ -1097,6 +1610,16 @@
             7.124041207134724,
             6.94608292542398
           ],
+          "per_run_p50_spread_pct": 3.9,
+          "per_run_p95_median_ms": 7.518667029216886,
+          "per_run_p95_ms": [
+            7.790624862536788,
+            7.971624843776226,
+            7.518667029216886,
+            7.35283293761313,
+            7.231167051941156
+          ],
+          "per_run_p95_spread_pct": 9.8,
           "samples_ms": [
             6.115500116720796,
             6.504999939352274,
@@ -1129,6 +1652,39 @@
           "p95_ms": 15.468999976292253,
           "peak_rss_bytes_after_query": 126156800,
           "peak_rss_mb_after_query": 120.31,
+          "per_run": [
+            {
+              "n": 4,
+              "p50_ms": 13.318165903910995,
+              "p95_ms": 15.502707799896598,
+              "run_index": 0
+            },
+            {
+              "n": 4,
+              "p50_ms": 14.598124893382192,
+              "p95_ms": 15.43704210780561,
+              "run_index": 1
+            },
+            {
+              "n": 4,
+              "p50_ms": 14.343083137646317,
+              "p95_ms": 15.468999976292253,
+              "run_index": 2
+            },
+            {
+              "n": 4,
+              "p50_ms": 13.452374842017889,
+              "p95_ms": 13.819749932736158,
+              "run_index": 3
+            },
+            {
+              "n": 4,
+              "p50_ms": 14.088709140196443,
+              "p95_ms": 15.147208934649825,
+              "run_index": 4
+            }
+          ],
+          "per_run_p50_median_ms": 14.088709140196443,
           "per_run_p50_ms": [
             13.318165903910995,
             14.598124893382192,
@@ -1136,6 +1692,16 @@
             13.452374842017889,
             14.088709140196443
           ],
+          "per_run_p50_spread_pct": 9.1,
+          "per_run_p95_median_ms": 15.43704210780561,
+          "per_run_p95_ms": [
+            15.502707799896598,
+            15.43704210780561,
+            15.468999976292253,
+            13.819749932736158,
+            15.147208934649825
+          ],
+          "per_run_p95_spread_pct": 10.9,
           "samples_ms": [
             13.119708048179746,
             13.200666988268495,
@@ -1173,8 +1739,12 @@
     "Latency statistics: 5 independent worker runs x (1 warmup + 4 timed samples) = 20 timed samples per query per engine; p50/p95 are nearest-rank (n=20; p95 rank 19).",
     "DataFusion Python 56.0.0 exposes no query cancellation/timeout API; cancellation measured only for DuckDB interrupt(). Rust-level DataFusion cancellation is unverified.",
     "Footprint measured is the Python wheel/installed package footprint (prebuilt binary wheels); Rust release binary size, clean Rust build time, dependency/license audit of Rust crates and FFI integration cost were not measured.",
-    "Pushdown for DuckDB is evidenced by EXPLAIN scan-node properties/filters plus profiling bytes read; row-group skipping counters are not exposed by DuckDB EXPLAIN ANALYZE. DataFusion row-group pruning comes from EXPLAIN ANALYZE metrics.",
-    "Synthetic fixture/payload compressibility may differ from production; only one run_id on this host was collected."
+    "Pushdown for DuckDB is evidenced by EXPLAIN scan-node filters plus profiling bytes read below the file size; bytes read can also drop from column projection alone and DuckDB does not expose row-group skip counters, so this is bytes-read/plan evidence rather than direct row-group-pruning proof. DataFusion row-group pruning comes from EXPLAIN ANALYZE metrics.",
+    "Timing scope asymmetry: the DuckDB timer includes Python fetchall() row conversion, while the DataFusion timer stops after collect() and excludes Python row conversion.",
+    "RSS is process peak-so-far from ru_maxrss (a worker high-water mark), not isolated per-query memory; baseline RSS is current process RSS sampled before queries.",
+    "The quiet cargo/rustc window was checked before fixture generation (7.519 s), parity and pushdown stages, not immediately before latency workers; the recorded quiet_check has no timestamp, so its exact gap to the first latency worker is not derivable from raw artifacts.",
+    "Synthetic fixture/payload compressibility may differ from production; only one run_id on this host was collected.",
+    "Methodology \u00a74 variance caveat: per-run p50 spread exceeds 20% for datafusion/projection_narrow 52.9%, duckdb/predicate_equality 34.8%; per-run p95 spread exceeds 20% for datafusion/projection_narrow 95.8%, datafusion/sort_limit 22.5%, datafusion/narrow_filtered_aggregate 28.1%, duckdb/predicate_range 35.4%, duckdb/predicate_equality 50.5%. Latency numbers are provisional and methodology requires more runs or noise reduction before publishing; no extra runs were fabricated."
   ],
   "methodology": "docs/engineering/benchmarks/methodology.md",
   "parity": {
@@ -1423,6 +1993,7 @@
       }
     ]
   },
+  "provenance_note": "This measured run was executed on 2026-12-31 with the pre-polish harness (baseline commit `6bafa08`). In a follow-up polish commit (no benchmark rerun), derived report files `README.md`, `config.json`, `commands.txt`, `summary.json` and `summary.md` were refreshed from the immutable raw artifacts to add run-to-run variance/sensitivity disclosure, correct DuckDB pushdown wording and portable reproduction commands; `raw/**`, `query-plans/**`, `fixture-manifest.json`, `environment.txt` and `summary.csv` are byte-identical to the measured run, and `SHA256SUMS` was regenerated. `config.json` `source_sha256` records the pre-polish harness hashes; commands are normalized to a portable venv and a fresh `RUN_ID`, while `raw/logs/*.log` and `environment.txt` retain the actual host-specific invocation paths (the measured run used existing run ID `20261231T162427Z`, which rerun refuses to overwrite). The measured run's quiet check ran before fixture generation/parity/pushdown and raw `quiet_check` has no timestamp. The archived raw/summary pushdown field `row_group_pruning_evidence` is a legacy bytes-read proxy (`total_bytes_read < file_size`); raw plans/profile show scan-node filters and bytes read below file size, but DuckDB exposes no row-group skip counters.",
   "pushdown": {
     "datafusion": {
       "aggregation_group_by": {
@@ -1839,5 +2410,107 @@
   "run_id": "20261231T162427Z",
   "schema": 1,
   "task": "EXP-001",
-  "timestamp_utc": "2026-12-31T16:25:14Z"
+  "timestamp_utc": "2026-12-31T16:25:14Z",
+  "variance_analysis": {
+    "caveat": "Methodology \u00a74 states: if run spread exceeds 20% (median range), increase runs or fix the source of noise before publishing. Per-run p50 spread exceeds 20% for datafusion projection_narrow 52.9%, duckdb predicate_equality 34.8%; per-run p95 spread exceeds 20% for datafusion projection_narrow 95.8%, datafusion sort_limit 22.5%, datafusion narrow_filtered_aggregate 28.1%, duckdb predicate_range 35.4%, duckdb predicate_equality 50.5%. Per-run p95 is computed within a single run and with 4 timed samples/run equals that run's maximum, so it is coarse. Latency numbers are provisional pending more runs or noise reduction; no extra runs were fabricated.",
+    "methodology": "docs/engineering/benchmarks/methodology.md \u00a74",
+    "per_run_p50_spread_above_threshold": [
+      {
+        "engine": "datafusion",
+        "median_per_run_p50_ms": 10.235083987936378,
+        "per_run_p50_ms": [
+          9.455542080104351,
+          10.371374897658825,
+          10.235083987936378,
+          14.61916696280241,
+          9.20883403159678
+        ],
+        "query": "projection_narrow",
+        "spread_pct": 52.9
+      },
+      {
+        "engine": "duckdb",
+        "median_per_run_p50_ms": 2.104041865095496,
+        "per_run_p50_ms": [
+          1.9782499875873327,
+          2.1250001154839993,
+          2.7107498608529568,
+          2.104041865095496,
+          2.0050418097525835
+        ],
+        "query": "predicate_equality",
+        "spread_pct": 34.8
+      }
+    ],
+    "per_run_p95_spread_above_threshold": [
+      {
+        "engine": "datafusion",
+        "median_per_run_p95_ms": 11.296957964077592,
+        "per_run_p95_ms": [
+          11.172125115990639,
+          11.296957964077592,
+          12.45762500911951,
+          20.755500067025423,
+          9.936500107869506
+        ],
+        "query": "projection_narrow",
+        "spread_pct": 95.8
+      },
+      {
+        "engine": "datafusion",
+        "median_per_run_p95_ms": 7.64258299022913,
+        "per_run_p95_ms": [
+          7.64258299022913,
+          8.006541058421135,
+          6.907624891027808,
+          8.62591597251594,
+          7.365750148892403
+        ],
+        "query": "sort_limit",
+        "spread_pct": 22.5
+      },
+      {
+        "engine": "datafusion",
+        "median_per_run_p95_ms": 4.956833086907864,
+        "per_run_p95_ms": [
+          4.956833086907864,
+          6.290375022217631,
+          5.298208212479949,
+          4.919334081932902,
+          4.89949993789196
+        ],
+        "query": "narrow_filtered_aggregate",
+        "spread_pct": 28.1
+      },
+      {
+        "engine": "duckdb",
+        "median_per_run_p95_ms": 2.152249915525317,
+        "per_run_p95_ms": [
+          2.2332090884447098,
+          2.152249915525317,
+          2.8150000143796206,
+          2.119458047673106,
+          2.0537918899208307
+        ],
+        "query": "predicate_range",
+        "spread_pct": 35.4
+      },
+      {
+        "engine": "duckdb",
+        "median_per_run_p95_ms": 2.304916037246585,
+        "per_run_p95_ms": [
+          2.304916037246585,
+          2.351708011701703,
+          3.235833952203393,
+          2.260291948914528,
+          2.0712909754365683
+        ],
+        "query": "predicate_equality",
+        "spread_pct": 50.5
+      }
+    ],
+    "provisional": true,
+    "spread_definition": "(max - min) / median * 100 over per-run nearest-rank p50/p95",
+    "threshold_pct": 20.0
+  }
 }

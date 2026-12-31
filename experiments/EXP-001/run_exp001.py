@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,10 @@ def build_limitations(rows, runs, warmup, samples):
         "Latency statistics: %d independent worker runs x (%d warmup + %d timed samples) = %d timed samples per query per engine; p50/p95 are nearest-rank (n=%d; p95 rank %d)." % (runs, warmup, samples, timed, timed, int((0.95 * timed) + 0.999999)),
         "DataFusion Python 56.0.0 exposes no query cancellation/timeout API; cancellation measured only for DuckDB interrupt(). Rust-level DataFusion cancellation is unverified.",
         "Footprint measured is the Python wheel/installed package footprint (prebuilt binary wheels); Rust release binary size, clean Rust build time, dependency/license audit of Rust crates and FFI integration cost were not measured.",
-        "Pushdown for DuckDB is evidenced by EXPLAIN scan-node properties/filters plus profiling bytes read; row-group skipping counters are not exposed by DuckDB EXPLAIN ANALYZE. DataFusion row-group pruning comes from EXPLAIN ANALYZE metrics.",
+        "Pushdown for DuckDB is evidenced by EXPLAIN scan-node filters plus profiling bytes read below the file size; bytes read can also drop from column projection alone and DuckDB does not expose row-group skip counters, so this is bytes-read/plan evidence rather than direct row-group-pruning proof. DataFusion row-group pruning comes from EXPLAIN ANALYZE metrics.",
+        "Timing scope asymmetry: the DuckDB timer includes Python fetchall() row conversion, while the DataFusion timer stops after collect() and excludes Python row conversion.",
+        "RSS is process peak-so-far from ru_maxrss (a worker high-water mark), not isolated per-query memory; baseline RSS is current process RSS sampled before queries.",
+        "The quiet cargo/rustc window is checked once before latency workers and is not monitored continuously during timing.",
         "Synthetic fixture/payload compressibility may differ from production; only one run_id on this host was collected.",
     ]
 
@@ -67,6 +71,43 @@ def _sha256_file(path):
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def build_commands(
+    rows,
+    seed,
+    row_group_size,
+    runs,
+    warmup,
+    samples,
+    require_quiet,
+    quiet_timeout,
+):
+    return [
+        "# Reproduce in a fresh shell from the repository root. Existing run directories are never overwritten; use a new RUN_ID.",
+        'RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"',
+        'VENV="${TMPDIR:-/tmp}/exp001-venv"',
+        'python3 -m venv "$VENV"',
+        '"$VENV/bin/python" -m pip install datafusion==56.0.0 duckdb==1.5.2 pyarrow==24.0.0',
+        "cd experiments/EXP-001",
+        '"$VENV/bin/python" -m unittest discover -s tests -v',
+        (
+            '"$VENV/bin/python" run_exp001.py --rows %d --seed %d '
+            "--row-group-size %d --runs %d --warmup %d --samples %d "
+            '--run-id "$RUN_ID" --require-quiet %g --quiet-timeout %g'
+        )
+        % (
+            rows,
+            seed,
+            row_group_size,
+            runs,
+            warmup,
+            samples,
+            require_quiet,
+            quiet_timeout,
+        ),
+        'cd ../.. && (cd benchmarks/results/EXP-001/"$RUN_ID" && shasum -a 256 -c SHA256SUMS)',
+    ]
 
 
 def _source_hashes():
@@ -130,6 +171,7 @@ def wait_for_quiet(required_seconds=30.0, poll_seconds=2.0, timeout_seconds=300.
                     "ok": True,
                     "transitions": transitions,
                     "checked_processes": ["cargo", "rustc"],
+                    "timestamp_unix": time.time(),
                 }
         else:
             quiet_since = None
@@ -140,6 +182,7 @@ def wait_for_quiet(required_seconds=30.0, poll_seconds=2.0, timeout_seconds=300.
                 "ok": False,
                 "transitions": transitions,
                 "checked_processes": ["cargo", "rustc"],
+                "timestamp_unix": time.time(),
             }
         time.sleep(poll_seconds)
 
@@ -373,8 +416,10 @@ def validate_pushdown_evidence(pushdown):
         if query.get("expects_row_group_pruning"):
             if not df_e.get("row_groups_pruned", 0) or df_e["row_groups_pruned"] <= 0:
                 failures.append("datafusion/%s row groups pruned is not > 0" % name)
-            if not du_e.get("row_group_pruning_evidence"):
-                failures.append("duckdb/%s row-group pruning evidence missing" % name)
+            if not du_e.get("filtered_scan_bytes_read_evidence"):
+                failures.append(
+                    "duckdb/%s filtered scan + bytes-read evidence missing" % name
+                )
     return failures
 
 
@@ -528,16 +573,43 @@ def aggregate_latency(records, runs, samples):
                     % (engine_name, name, runs * samples, len(values))
                 )
             summary = stats.summarize(values)
-            per_run_p50 = []
+            per_run = []
             for run_index in range(runs):
                 run_values = [
                     r["latency_ms"] for r in q_rows if r["run_index"] == run_index
                 ]
-                per_run_p50.append(stats.nearest_rank_percentile(run_values, 50))
+                per_run.append(
+                    {
+                        "run_index": run_index,
+                        "n": len(run_values),
+                        "p50_ms": stats.nearest_rank_percentile(run_values, 50),
+                        "p95_ms": stats.nearest_rank_percentile(run_values, 95),
+                    }
+                )
+            per_run_p50 = [r["p50_ms"] for r in per_run]
+            per_run_p95 = [r["p95_ms"] for r in per_run]
+            median_p50 = statistics.median(per_run_p50)
+            median_p95 = statistics.median(per_run_p95)
+            spread_p50 = (
+                round((max(per_run_p50) - min(per_run_p50)) / median_p50 * 100.0, 1)
+                if median_p50
+                else None
+            )
+            spread_p95 = (
+                round((max(per_run_p95) - min(per_run_p95)) / median_p95 * 100.0, 1)
+                if median_p95
+                else None
+            )
             peak_after = max(r["peak_rss_bytes_after"] for r in q_rows)
             summary.update(
                 {
+                    "per_run": per_run,
                     "per_run_p50_ms": per_run_p50,
+                    "per_run_p95_ms": per_run_p95,
+                    "per_run_p50_median_ms": median_p50,
+                    "per_run_p95_median_ms": median_p95,
+                    "per_run_p50_spread_pct": spread_p50,
+                    "per_run_p95_spread_pct": spread_p95,
                     "peak_rss_bytes_after_query": peak_after,
                     "peak_rss_mb_after_query": round(peak_after / 1024 / 1024, 2),
                 }
@@ -634,22 +706,46 @@ def run_cancellation(parquet_path, expected_rows, raw_dir, log_dir):
 # --------------------------------------------------------------------------- #
 # Summary / artifact writing
 # --------------------------------------------------------------------------- #
+def _ratio(numerator, denominator):
+    if numerator is None or denominator in (None, 0):
+        return None
+    return round(numerator / denominator, 3)
+
+
 def _comparison(latency):
     df = latency["datafusion"]["queries"]
     du = latency["duckdb"]["queries"]
     comparison = {}
     for query in queries.QUERIES:
         name = query["name"]
+        df_p50_runs = list(df[name].get("per_run_p50_ms") or [df[name]["p50_ms"]])
+        du_p50_runs = list(du[name].get("per_run_p50_ms") or [du[name]["p50_ms"]])
+        df_p95_runs = list(df[name].get("per_run_p95_ms") or [df[name]["p95_ms"]])
+        du_p95_runs = list(du[name].get("per_run_p95_ms") or [du[name]["p95_ms"]])
+        p50_run_ratios = [
+            a / b for a, b in zip(df_p50_runs, du_p50_runs) if b
+        ]
+        p95_run_ratios = [
+            a / b for a, b in zip(df_p95_runs, du_p95_runs) if b
+        ]
         comparison[name] = {
-            "datafusion_over_duckdb_p50_ratio": round(
-                df[name]["p50_ms"] / du[name]["p50_ms"], 3
-            )
-            if du[name]["p50_ms"]
+            "datafusion_over_duckdb_p50_ratio": _ratio(
+                df[name]["p50_ms"], du[name]["p50_ms"]
+            ),
+            "datafusion_over_duckdb_p95_ratio": _ratio(
+                df[name]["p95_ms"], du[name]["p95_ms"]
+            ),
+            "ratio_of_median_per_run_p50": _ratio(
+                statistics.median(df_p50_runs), statistics.median(du_p50_runs)
+            ),
+            "ratio_of_median_per_run_p95": _ratio(
+                statistics.median(df_p95_runs), statistics.median(du_p95_runs)
+            ),
+            "median_per_run_p50_ratio": round(statistics.median(p50_run_ratios), 3)
+            if p50_run_ratios
             else None,
-            "datafusion_over_duckdb_p95_ratio": round(
-                df[name]["p95_ms"] / du[name]["p95_ms"], 3
-            )
-            if du[name]["p95_ms"]
+            "median_per_run_p95_ratio": round(statistics.median(p95_run_ratios), 3)
+            if p95_run_ratios
             else None,
             "duckdb_p50_ms": du[name]["p50_ms"],
             "datafusion_p50_ms": df[name]["p50_ms"],
@@ -668,6 +764,12 @@ def _comparison(latency):
     ]
     narrow_ratios_p95 = [
         comparison[n]["datafusion_over_duckdb_p95_ratio"] for n in narrow_names
+    ]
+    narrow_sensitivity_p50 = [
+        comparison[n]["ratio_of_median_per_run_p50"] for n in narrow_names
+    ]
+    narrow_sensitivity_p95 = [
+        comparison[n]["ratio_of_median_per_run_p95"] for n in narrow_names
     ]
     all_ratios_p50 = [
         comparison[q["name"]]["datafusion_over_duckdb_p50_ratio"]
@@ -693,6 +795,12 @@ def _comparison(latency):
         "datafusion_exceeds_2x_duckdb_on_any_aggregate_narrow_p95": any(
             r > 2.0 for r in narrow_ratios_p95
         ),
+        "datafusion_within_1_5x_duckdb_on_aggregate_narrow_ratio_of_median_per_run_p50": all(
+            r <= 1.5 for r in narrow_sensitivity_p50
+        ),
+        "datafusion_within_1_5x_duckdb_on_aggregate_narrow_ratio_of_median_per_run_p95": all(
+            r <= 1.5 for r in narrow_sensitivity_p95
+        ),
         "datafusion_within_1_5x_duckdb_on_all_queries_p50": all(
             r <= 1.5 for r in all_ratios_p50
         ),
@@ -701,6 +809,12 @@ def _comparison(latency):
         ),
         "max_aggregate_narrow_p50_ratio": max(narrow_ratios_p50),
         "max_aggregate_narrow_p95_ratio": max(narrow_ratios_p95),
+        "max_aggregate_narrow_ratio_of_median_per_run_p50": max(
+            narrow_sensitivity_p50
+        ),
+        "max_aggregate_narrow_ratio_of_median_per_run_p95": max(
+            narrow_sensitivity_p95
+        ),
         "max_all_queries_p50_ratio": max(all_ratios_p50),
         "max_all_queries_p95_ratio": max(all_ratios_p95),
         "integration_criteria_measured": False,
@@ -710,6 +824,102 @@ def _comparison(latency):
             "limits, or concurrent throughput; ADR-008 integration criteria remain unverified."
         ),
     }
+
+
+def build_variance_analysis(latency):
+    threshold = 20.0
+    flagged_p50 = []
+    flagged_p95 = []
+    for engine_name in ("datafusion", "duckdb"):
+        for query in queries.QUERIES:
+            name = query["name"]
+            q = latency[engine_name]["queries"][name]
+            spread_p50 = q.get("per_run_p50_spread_pct")
+            if spread_p50 is not None and spread_p50 > threshold:
+                flagged_p50.append(
+                    {
+                        "engine": engine_name,
+                        "query": name,
+                        "spread_pct": spread_p50,
+                        "per_run_p50_ms": q.get("per_run_p50_ms"),
+                        "median_per_run_p50_ms": q.get("per_run_p50_median_ms"),
+                    }
+                )
+            spread_p95 = q.get("per_run_p95_spread_pct")
+            if spread_p95 is not None and spread_p95 > threshold:
+                flagged_p95.append(
+                    {
+                        "engine": engine_name,
+                        "query": name,
+                        "spread_pct": spread_p95,
+                        "per_run_p95_ms": q.get("per_run_p95_ms"),
+                        "median_per_run_p95_ms": q.get("per_run_p95_median_ms"),
+                    }
+                )
+    provisional = bool(flagged_p50 or flagged_p95)
+    p50_text = (
+        ", ".join(
+            "%s %s %.1f%%" % (r["engine"], r["query"], r["spread_pct"])
+            for r in flagged_p50
+        )
+        or "none"
+    )
+    p95_text = (
+        ", ".join(
+            "%s %s %.1f%%" % (r["engine"], r["query"], r["spread_pct"])
+            for r in flagged_p95
+        )
+        or "none"
+    )
+    caveat = (
+        "Methodology §4 states: if run spread exceeds 20%% (median range), increase "
+        "runs or fix the source of noise before publishing. Per-run p50 spread "
+        "exceeds 20%% for %s; per-run p95 spread exceeds 20%% for %s. Per-run p95 "
+        "is computed within a single run and with 4 timed samples/run equals that "
+        "run's maximum, so it is coarse. Latency numbers are provisional pending "
+        "more runs or noise reduction; no extra runs were fabricated."
+        % (p50_text, p95_text)
+    )
+    return {
+        "methodology": "docs/engineering/benchmarks/methodology.md §4",
+        "threshold_pct": threshold,
+        "spread_definition": "(max - min) / median * 100 over per-run nearest-rank p50/p95",
+        "per_run_p50_spread_above_threshold": flagged_p50,
+        "per_run_p95_spread_above_threshold": flagged_p95,
+        "provisional": provisional,
+        "caveat": caveat,
+    }
+
+
+def variance_limitations(variance):
+    if variance["provisional"]:
+        p50 = (
+            ", ".join(
+                "%s/%s %.1f%%"
+                % (r["engine"], r["query"], r["spread_pct"])
+                for r in variance["per_run_p50_spread_above_threshold"]
+            )
+            or "none"
+        )
+        p95 = (
+            ", ".join(
+                "%s/%s %.1f%%"
+                % (r["engine"], r["query"], r["spread_pct"])
+                for r in variance["per_run_p95_spread_above_threshold"]
+            )
+            or "none"
+        )
+        return (
+            "Methodology §4 variance caveat: per-run p50 spread exceeds 20%% for %s; "
+            "per-run p95 spread exceeds 20%% for %s. Latency numbers are provisional "
+            "and methodology requires more runs or noise reduction before publishing; "
+            "no extra runs were fabricated."
+            % (p50, p95)
+        )
+    return (
+        "Methodology §4 variance check: no per-run p50/p95 spread exceeded 20%; "
+        "per-run p95 is still coarse when each run has only 4 timed samples."
+    )
 
 
 def _fmt(value, digits=3):
@@ -732,9 +942,12 @@ def write_artifacts(
     footprint,
     comparison,
     limitations,
+    provenance_note=None,
+    timestamp_utc=None,
 ):
     run_dir = Path(run_dir)
     raw_dir = run_dir / "raw"
+    variance = build_variance_analysis(latency)
     # raw environment / footprint jsonl
     with open(raw_dir / "environment.jsonl", "w", encoding="utf-8") as handle:
         handle.write(json.dumps(environment, sort_keys=True) + "\n")
@@ -793,7 +1006,7 @@ def write_artifacts(
                 "row_groups_matched",
                 "row_groups_pruned",
                 "duckdb_pruning_bytes_read",
-                "row_group_pruning_evidence",
+                "filtered_scan_bytes_read_evidence",
             ]
         )
         parity_hash = {
@@ -821,7 +1034,7 @@ def write_artifacts(
                         ev.get("row_groups_matched", ""),
                         ev.get("row_groups_pruned", ""),
                         ev.get("pruning_bytes_read", ""),
-                        ev.get("row_group_pruning_evidence", ""),
+                        ev.get("filtered_scan_bytes_read_evidence", ""),
                     ]
                 )
 
@@ -831,7 +1044,8 @@ def write_artifacts(
         "run_id": run_id,
         "evidence_label": "Measured (this goal)",
         "methodology": "docs/engineering/benchmarks/methodology.md",
-        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime(
+        "timestamp_utc": timestamp_utc
+        or datetime.datetime.now(datetime.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         ),
         "environment": environment,
@@ -859,10 +1073,13 @@ def write_artifacts(
         },
         "latency": latency,
         "comparison": comparison,
+        "variance_analysis": variance,
         "cancellation": cancellation,
         "footprint": footprint,
         "limitations": limitations,
     }
+    if provenance_note:
+        summary["provenance_note"] = provenance_note
     (run_dir / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -880,12 +1097,14 @@ def write_artifacts(
     md.append("## Result")
     md.append("")
     md.append("- **Correctness/parity:** PASS — all six queries produced identical canonical results/hashes across both engines and matched the independent pyarrow reference (see `raw/parity.jsonl`).")
-    md.append("- **Pushdown assertions:** PASS — projection and predicate pushdown observed in both engines' plans; DataFusion pruned row groups via Parquet statistics; DuckDB profiling read fewer bytes than the fixture size on range-pruned queries (see `raw/pushdown.jsonl`, `query-plans/`).")
+    md.append("- **Pushdown assertions:** PASS — projection and predicate pushdown observed in both engines' plans; DataFusion pruned row groups via Parquet statistics; DuckDB plans/profile show scan-node filters and profiling read fewer bytes than the fixture size on range-pruned queries (bytes-read/plan evidence; DuckDB exposes no row-group skip counters; see `raw/pushdown.jsonl`, `query-plans/`).")
     md.append("- **Cancellation:** DuckDB `interrupt()` stopped an in-flight query and the connection stayed usable; DataFusion Python 56.0.0 exposes no cancellation API (honestly recorded in `raw/cancellation.jsonl`).")
+    if variance["provisional"]:
+        md.append("- **Variance caveat (provisional):** " + variance["caveat"])
     md.append("")
     md.append("### Latency and memory (nearest-rank percentiles, warm OS cache, n=%d timed samples/query/engine)" % latency["datafusion"]["timed_samples_per_query"])
     md.append("")
-    md.append("| Engine | Query | p50 (ms) | p95 (ms) | min (ms) | max (ms) | Peak RSS after query (MB) | Result parity SHA256 |")
+    md.append("| Engine | Query | p50 (ms) | p95 (ms) | min (ms) | max (ms) | Peak RSS-so-far after query (MB) | Result parity SHA256 |")
     md.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |")
     parity_hash = {(r["engine"], r["query"]): r["result_sha256"] for r in parity_records}
     for engine_name in ("datafusion", "duckdb"):
@@ -906,7 +1125,7 @@ def write_artifacts(
                 )
             )
     md.append("")
-    md.append("Engine-wide peak process RSS (per-worker `ru_maxrss`, baseline after imports/fixture open):")
+    md.append("Engine-wide peak process RSS (per-worker `ru_maxrss` high-water mark; baseline is current process RSS after imports/fixture open; not per-query isolated memory):")
     md.append("")
     md.append("| Engine | Baseline RSS (MB) | Peak RSS (MB) | Runs |")
     md.append("| --- | ---: | ---: | --- |")
@@ -925,23 +1144,51 @@ def write_artifacts(
             )
         )
     md.append("")
+    md.append("### Run-to-run variance (methodology §4)")
+    md.append("")
+    md.append(variance["caveat"])
+    md.append("")
+    md.append("| Engine | Query | Per-run p50 (ms) | Median per-run p50 (ms) | p50 spread % | Per-run p95 (ms) | Median per-run p95 (ms) | p95 spread % |")
+    md.append("| --- | --- | --- | ---: | ---: | --- | ---: | ---: |")
+    for engine_name in ("datafusion", "duckdb"):
+        for query in queries.QUERIES:
+            name = query["name"]
+            q = latency[engine_name]["queries"][name]
+            md.append(
+                "| %s | %s | %s | %s | %s | %s | %s | %s |"
+                % (
+                    engine_name,
+                    name,
+                    ", ".join(_fmt(v) for v in q.get("per_run_p50_ms", [])),
+                    _fmt(q.get("per_run_p50_median_ms")),
+                    _fmt(q.get("per_run_p50_spread_pct"), 1),
+                    ", ".join(_fmt(v) for v in q.get("per_run_p95_ms", [])),
+                    _fmt(q.get("per_run_p95_median_ms")),
+                    _fmt(q.get("per_run_p95_spread_pct"), 1),
+                )
+            )
+    md.append("")
     md.append("### DataFusion / DuckDB latency ratios")
     md.append("")
-    md.append("| Query | p50 ratio | p95 ratio |")
-    md.append("| --- | ---: | ---: |")
+    md.append("| Query | p50 ratio | p95 ratio | Per-run median p50 ratio | Per-run median p95 ratio |")
+    md.append("| --- | ---: | ---: | ---: | ---: |")
     for query in queries.QUERIES:
         name = query["name"]
         c = comparison["per_query"][name]
         md.append(
-            "| %s | %s× | %s× |"
+            "| %s | %s× | %s× | %s× | %s× |"
             % (
                 name,
                 _fmt(c["datafusion_over_duckdb_p50_ratio"], 2),
                 _fmt(c["datafusion_over_duckdb_p95_ratio"], 2),
+                _fmt(c.get("ratio_of_median_per_run_p50"), 3),
+                _fmt(c.get("ratio_of_median_per_run_p95"), 3),
             )
         )
     md.append("")
-    md.append("Pre-registered ADR-008 rule facts (no fabricated integration claims): aggregate/narrow p50 max ratio %s×, p95 max ratio %s×; aggregate/narrow within 1.5×: p50=%s, p95=%s; any aggregate/narrow >2×: p50=%s, p95=%s; all-query max ratio p50=%s× / p95=%s×. Integration criteria (Rust single binary, PostgreSQL-backed TableProvider, FFI, memory pools/spill, concurrency) were **not measured** in this Python-binding harness." % (
+    md.append("Per-run median ratios compare median per-run p50/p95 across engines; median-of-per-run ratios are in `summary.json` (`median_per_run_*_ratio`).")
+    md.append("")
+    md.append("Pre-registered ADR-008 rule facts (no fabricated integration claims): aggregate/narrow p50 max ratio %s×, p95 max ratio %s×; aggregate/narrow within 1.5×: p50=%s, p95=%s; any aggregate/narrow >2×: p50=%s, p95=%s; all-query max ratio p50=%s× / p95=%s×. Sensitivity using median-of-per-run values: aggregate/narrow max ratio p50=%s×, p95=%s×; within 1.5×: p50=%s, p95=%s. Integration criteria (Rust single binary, PostgreSQL-backed TableProvider, FFI, memory pools/spill, concurrency) were **not measured** in this Python-binding harness." % (
         _fmt(comparison["max_aggregate_narrow_p50_ratio"], 2),
         _fmt(comparison["max_aggregate_narrow_p95_ratio"], 2),
         comparison["datafusion_within_1_5x_duckdb_on_aggregate_narrow_p50"],
@@ -950,6 +1197,10 @@ def write_artifacts(
         comparison["datafusion_exceeds_2x_duckdb_on_any_aggregate_narrow_p95"],
         _fmt(comparison["max_all_queries_p50_ratio"], 2),
         _fmt(comparison["max_all_queries_p95_ratio"], 2),
+        _fmt(comparison.get("max_aggregate_narrow_ratio_of_median_per_run_p50"), 3),
+        _fmt(comparison.get("max_aggregate_narrow_ratio_of_median_per_run_p95"), 3),
+        comparison.get("datafusion_within_1_5x_duckdb_on_aggregate_narrow_ratio_of_median_per_run_p50"),
+        comparison.get("datafusion_within_1_5x_duckdb_on_aggregate_narrow_ratio_of_median_per_run_p95"),
     ))
     md.append("")
     md.append("### Pushdown evidence")
@@ -1072,7 +1323,7 @@ def write_artifacts(
         )
     )
     md.append(
-        "- Repository: %s on `%s`; lockfile sha256 `%s`; quiet check (cargo/rustc absent for %ss): %s (waited %ss)."
+        "- Repository: %s on `%s`; lockfile sha256 `%s`; quiet check (cargo/rustc absent for %ss, run before fixture/parity/pushdown stages): %s (waited %ss)."
         % (
             environment.get("repository_commit"),
             environment.get("repository_branch"),
@@ -1083,6 +1334,11 @@ def write_artifacts(
         )
     )
     md.append("")
+    if provenance_note:
+        md.append("## Provenance note")
+        md.append("")
+        md.append(provenance_note)
+        md.append("")
     md.append("## Limitations and unverified items")
     md.append("")
     for item in limitations:
@@ -1117,14 +1373,41 @@ def write_artifacts(
     readme.append("## Result")
     readme.append("")
     readme.append("- Both engines passed identical-result parity/reference assertions on all six queries (projection, range/equality predicate, group-by aggregation, sort/limit, filtered aggregate).")
-    readme.append("- Latency/memory/footprint/pushdown/cancellation raw data and derived tables are in `summary.md`, `summary.json` and `raw/`; pre-registered ADR-008 rule ratios: aggregate/narrow max p50 %s×, p95 %s×; all-query max p50 %s×, p95 %s×." % (
+    readme.append("- Latency/memory/footprint/pushdown/cancellation raw data and derived tables are in `summary.md`, `summary.json` and `raw/`; pre-registered ADR-008 rule ratios: aggregate/narrow max p50 %s×, p95 %s×; all-query max p50 %s×, p95 %s×; median-of-per-run sensitivity max aggregate/narrow p50 %s×, p95 %s×." % (
         _fmt(comparison["max_aggregate_narrow_p50_ratio"], 2),
         _fmt(comparison["max_aggregate_narrow_p95_ratio"], 2),
         _fmt(comparison["max_all_queries_p50_ratio"], 2),
         _fmt(comparison["max_all_queries_p95_ratio"], 2),
+        _fmt(comparison.get("max_aggregate_narrow_ratio_of_median_per_run_p50"), 3),
+        _fmt(comparison.get("max_aggregate_narrow_ratio_of_median_per_run_p95"), 3),
     ))
+    readme.append("- Pushdown: projection/predicate pushdown observed; DataFusion pruned row groups via Parquet statistics; DuckDB plans/profile show scan-node filters and bytes read below file size (no DuckDB row-group skip counters exposed; bytes-read/plan evidence only).")
     readme.append("- DuckDB cancellation via `interrupt()` passed; DataFusion Python binding has no cancellation/timeout API and this gap is recorded honestly.")
     readme.append("- Recommendation and reversal cost are recorded in `docs/engineering/adr/ADR-008-analytics-engine-datafusion.md`; evidence summary in `docs/engineering/evidence/EXP-001.md`.")
+    if variance["provisional"]:
+        readme.append("- **Latency numbers are provisional:** " + variance["caveat"])
+    readme.append("")
+    readme.append("## Run-to-run variance (provisional)")
+    readme.append("")
+    readme.append(variance["caveat"])
+    readme.append("")
+    readme.append("| Engine | Query | Per-run p50 (ms) | p50 spread % | Per-run p95 (ms) | p95 spread % |")
+    readme.append("| --- | --- | --- | ---: | --- | ---: |")
+    for engine_name in ("datafusion", "duckdb"):
+        for query in queries.QUERIES:
+            name = query["name"]
+            q = latency[engine_name]["queries"][name]
+            readme.append(
+                "| %s | %s | %s | %s | %s | %s |"
+                % (
+                    engine_name,
+                    name,
+                    ", ".join(_fmt(v) for v in q.get("per_run_p50_ms", [])),
+                    _fmt(q.get("per_run_p50_spread_pct"), 1),
+                    ", ".join(_fmt(v) for v in q.get("per_run_p95_ms", [])),
+                    _fmt(q.get("per_run_p95_spread_pct"), 1),
+                )
+            )
     readme.append("")
     readme.append("## Verdict")
     readme.append("")
@@ -1140,13 +1423,18 @@ def write_artifacts(
         environment.get("python_version"),
         json.dumps(environment.get("packages"), sort_keys=True),
     ))
-    readme.append("- Commit `%s` on `%s`; quiet check cargo/rustc absent for %ss before timing: %s." % (
+    readme.append("- Commit `%s` on `%s`; quiet check cargo/rustc absent for %ss (checked before fixture/parity/pushdown stages, not immediately before latency workers): %s." % (
         environment.get("repository_commit"),
         environment.get("repository_branch"),
         quiet.get("required_seconds"),
         quiet.get("ok"),
     ))
     readme.append("")
+    if provenance_note:
+        readme.append("## Provenance")
+        readme.append("")
+        readme.append(provenance_note)
+        readme.append("")
     readme.append("## Limitations")
     readme.append("")
     for item in limitations:
@@ -1199,24 +1487,16 @@ def main(argv=None):
     log_dir = raw_dir / "logs"
     log_dir.mkdir()
 
-    commands = [
-        "python3 -m venv /private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv",
-        "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/pip install datafusion==56.0.0 duckdb==1.5.2 pyarrow==24.0.0",
-        "cd experiments/EXP-001",
-        "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python -m unittest discover -s tests -v",
-        "# wait until pgrep -x cargo and pgrep -x rustc show none for ~30s (runner enforces --require-quiet 30)",
-        "/private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python run_exp001.py --rows %d --seed %d --row-group-size %d --runs %d --warmup %d --samples %d --run-id %s --require-quiet 30"
-        % (
-            args.rows,
-            args.seed,
-            args.row_group_size,
-            args.runs,
-            args.warmup,
-            args.samples,
-            run_id,
-        ),
-        "cd ../.. && (cd benchmarks/results/EXP-001/%s && shasum -a 256 -c SHA256SUMS)" % run_id,
-    ]
+    commands = build_commands(
+        rows=args.rows,
+        seed=args.seed,
+        row_group_size=args.row_group_size,
+        runs=args.runs,
+        warmup=args.warmup,
+        samples=args.samples,
+        require_quiet=args.require_quiet,
+        quiet_timeout=args.quiet_timeout,
+    )
 
     limitations = build_limitations(args.rows, args.runs, args.warmup, args.samples)
     env = collect_environment()
@@ -1240,6 +1520,7 @@ def main(argv=None):
             "cache_state": "warm OS page cache after warmup (no cache drop)",
             "memory_limit": None,
             "require_quiet_seconds": args.require_quiet,
+            "quiet_timeout_seconds": args.quiet_timeout,
         },
         "queries": queries.QUERIES,
         "source_sha256": _source_hashes(),
@@ -1256,22 +1537,6 @@ def main(argv=None):
     quiet = None
     tmp_dir = tempfile.mkdtemp(prefix="exp001-fixture-")
     try:
-        print("[EXP-001] waiting for quiet cargo/rustc window (%ss)..." % args.require_quiet, flush=True)
-        quiet = wait_for_quiet(
-            required_seconds=args.require_quiet,
-            poll_seconds=args.quiet_poll,
-            timeout_seconds=args.quiet_timeout,
-        )
-        if not quiet["ok"]:
-            raise RuntimeError(
-                "cargo/rustc not quiet for %ss within %ss"
-                % (args.require_quiet, args.quiet_timeout)
-            )
-        print("[EXP-001] quiet window acquired after %ss" % quiet["waited_seconds"], flush=True)
-        # Re-read git state after quiet wait (HEAD could not change, but be explicit).
-        env = collect_environment()
-        config["source_sha256"] = _source_hashes()
-
         parquet_path = os.path.join(tmp_dir, "events.parquet")
         t0 = time.perf_counter()
         manifest = fixture.generate_fixture(
@@ -1290,6 +1555,21 @@ def main(argv=None):
         parity_records, _reference = run_parity(parquet_path, raw_dir)
         print("[EXP-001] pushdown/EXPLAIN assertions...", flush=True)
         pushdown = run_pushdown(parquet_path, raw_dir, plans_dir)
+        print("[EXP-001] waiting for quiet cargo/rustc window (%ss)..." % args.require_quiet, flush=True)
+        quiet = wait_for_quiet(
+            required_seconds=args.require_quiet,
+            poll_seconds=args.quiet_poll,
+            timeout_seconds=args.quiet_timeout,
+        )
+        if not quiet["ok"]:
+            raise RuntimeError(
+                "cargo/rustc not quiet for %ss within %ss"
+                % (args.require_quiet, args.quiet_timeout)
+            )
+        print("[EXP-001] quiet window acquired after %ss" % quiet["waited_seconds"], flush=True)
+        # Re-read git state right before timing (HEAD could not change, but be explicit).
+        env = collect_environment()
+        config["source_sha256"] = _source_hashes()
         print("[EXP-001] latency/memory workers...", flush=True)
         latency = run_latency(
             parquet_path,
@@ -1306,6 +1586,9 @@ def main(argv=None):
         print("[EXP-001] footprint...", flush=True)
         footprint = collect_footprint()
         comparison = _comparison(latency)
+        variance = build_variance_analysis(latency)
+        limitations = limitations + [variance_limitations(variance)]
+        config["limitations"] = limitations
         write_artifacts(
             run_dir,
             run_id,
