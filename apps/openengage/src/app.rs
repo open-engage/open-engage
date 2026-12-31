@@ -4,6 +4,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::time::ToSpan;
 use laravel::{Application, inertia};
 
+use crate::config::role::Role;
 use crate::http::middleware::HandleInertiaRequests;
 use crate::routes;
 use crate::services::services;
@@ -11,62 +12,83 @@ use crate::services::services;
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
-    Application::configure()
+    configure_for_role(Role::AllInOne)
+}
+
+/// Build the application for a selected role. All-in-one keeps the exact
+/// registration order of the original single-process entry point.
+pub fn configure_for_role(role: Role) -> ApplicationBuilder {
+    let builder = Application::configure()
         .with_commands(|commands, _| {
             commands.add::<crate::console::UserCli>();
             commands.add::<crate::console::ApiKeyCli>();
             commands.add::<crate::console::AuditCli>();
         })
         .with_migrations(migrations())
-        .with_schema(laravel::db::schema!("database/schema"))
-        .with_routing(|routing, _| {
-            routing
-                .web(routes::web::routes)
-                .api(routes::api::routes)
-                .api_prefix("/v1")
-                .routes(routes::plain::routes)
-                .health("/up");
-        })
-        .with_middleware(|middleware, _| {
-            // Our oe_session cookie is self-signed (HMAC), so EncryptCookies
-            // must pass it through unchanged instead of decrypting/dropping it.
-            middleware.replace(laravel::cookie::EncryptCookies::except(["oe_session"]));
-            middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests));
-            });
-        })
-        .with_ticks(|ticks, _| {
-            // Each domain gets its own cadence. A slow provider or import must
-            // not delay timers, privacy work or segment freshness.
-            macro_rules! register_worker {
-                ($module:ident,$beat:ident) => {
-                    ticks
-                        .every(1.seconds(), || async {
-                            let svc = services().await?;
-                            match open_engage_engine::$module::tick(&svc.pool, &svc.config).await {
-                                Ok(_) => $beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
-                                Err(error) => tracing::warn!(worker = stringify!($module), %error, "worker tick failed"),
-                            }
-                            Ok(())
-                        })
-                        .name(stringify!($module))
-                        .immediately();
-                };
+        .with_schema(laravel::db::schema!("database/schema"));
+    let builder = if role.runs_api() {
+        builder
+            .with_routing(|routing, _| {
+                routing
+                    .web(routes::web::routes)
+                    .api(routes::api::routes)
+                    .api_prefix("/v1")
+                    .routes(routes::plain::routes)
+                    .health("/up");
+            })
+            .with_middleware(|middleware, _| {
+                // Our oe_session cookie is self-signed (HMAC), so EncryptCookies
+                // must pass it through unchanged instead of decrypting/dropping it.
+                middleware.replace(laravel::cookie::EncryptCookies::except(["oe_session"]));
+                middleware.web(|web| {
+                    web.append(inertia::middleware(HandleInertiaRequests));
+                });
+            })
+    } else {
+        builder
+    };
+    if role.runs_workers() || role.runs_compaction() {
+        let workers = role.runs_workers();
+        let compaction = role.runs_compaction();
+        builder.with_ticks(move |ticks, _| {
+            if workers {
+                // Each domain gets its own cadence. A slow provider or import must
+                // not delay timers, privacy work or segment freshness.
+                macro_rules! register_worker {
+                    ($module:ident,$beat:ident) => {
+                        ticks
+                            .every(1.seconds(), || async {
+                                let svc = services().await?;
+                                match open_engage_engine::$module::tick(&svc.pool, &svc.config).await {
+                                    Ok(_) => $beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
+                                    Err(error) => tracing::warn!(worker = stringify!($module), %error, "worker tick failed"),
+                                }
+                                Ok(())
+                            })
+                            .name(stringify!($module))
+                            .immediately();
+                    };
+                }
+                register_worker!(segments, SEGMENTS);
+                register_worker!(journeys, JOURNEYS);
+                register_worker!(delivery, DELIVERY);
+                register_worker!(security, PRIVACY);
+                register_worker!(import_engine, IMPORT);
+                register_worker!(connectors, CONNECTORS);
             }
-            register_worker!(segments, SEGMENTS);
-            register_worker!(journeys, JOURNEYS);
-            register_worker!(delivery, DELIVERY);
-            register_worker!(security, PRIVACY);
-            register_worker!(import_engine, IMPORT);
-            register_worker!(connectors, CONNECTORS);
-            ticks
-                .every(60.seconds(), || async {
-                    maintain_partitions(services().await?).await;
-                    Ok(())
-                })
-                .name("event-partitions")
-                .immediately();
+            if compaction {
+                ticks
+                    .every(60.seconds(), || async {
+                        maintain_partitions(services().await?).await;
+                        Ok(())
+                    })
+                    .name("event-partitions")
+                    .immediately();
+            }
         })
+    } else {
+        builder
+    }
 }
 
 static SEGMENTS: AtomicI64 = AtomicI64::new(0);

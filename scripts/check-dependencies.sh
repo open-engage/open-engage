@@ -33,6 +33,8 @@ for name in graph:
 forbidden = {
     "open-engage-domain": {"sqlx", "reqwest", "laravel-rust", "open-engage-storage", "open-engage-engine"},
     "open-engage-contracts": {"sqlx", "reqwest", "laravel-rust", "open-engage-storage", "open-engage-engine"},
+    "open-engage-connectors": {"sqlx", "open-engage-storage", "open-engage-engine"},
+    "open-engage-formats": {"sqlx", "open-engage-storage", "open-engage-engine", "openengage"},
     "open-engage-storage": {"open-engage-engine", "open-engage-sdk", "openengage"},
     "open-engage-engine": {"openengage", "open-engage-sdk"},
 }
@@ -66,3 +68,6 @@ if errors:
     sys.exit(1)
 print(f"dependency checks ok: {len(members)} workspace packages, {duplicates} reviewed duplicate versions")
 PY
+
+python3 "$root/scripts/check-sql-boundaries.py" --root "$root"
+python3 "$root/scripts/test_sql_boundaries.py" -q

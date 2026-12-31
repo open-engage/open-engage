@@ -3,7 +3,7 @@
 - **Milestone:** M01
 - **Priority:** high
 - **Owner role:** platform-architect
-- **Status:** pending (not started; research goal does not execute tasks)
+- **Status:** in-review (criteria 1 and 3 implemented/tested; criterion 2 partially met via ADR-022 allowlist for 73 legacy SQL sites)
 - **Dependencies:** CORE-001
 - **Referenced ADRs:** ADR-016, ADR-014
 - **Referenced specifications:** `docs/engineering/adr/ADR-016-repository-architecture.md`
@@ -92,3 +92,13 @@ None yet (prepares legacy removal).
 ## Evidence / references
 - `docs/engineering/adr/ADR-016-repository-architecture.md`, `TASK_GRAPH.yaml` CORE-004, `SYSTEM_INVARIANTS.md`, ADR-016, ADR-014.
 - Current repository state verified at HEAD `4606307`; all quantitative claims/decisions remain recommendations for owner approval.
+
+## Implementation evidence (in review)
+
+- **Acceptance mapping:**
+  1. Storage traits — **met.** `EventStore`, `EventReader`, `ProjectionStore` added in `crates/storage/src/stores.rs` with object-safe boxed futures and adapters delegating to existing `ingestion`/`analytics` functions; existing analytics HTTP handler wired to `ProjectionStore`; storage trait tests 6/6 pass.
+  2. Dependency direction / SQL confinement — **partially met.** `docs/engineering/DEPENDENCY_DIRECTION.md` matches the actual crate graph and `scripts/check-dependencies.sh` forbids new edges. New production SQL outside `crates/storage`/`crates/migrators` fails `scripts/check-sql-boundaries.py`, but 73 legacy production SQL sites across 26 files remain and are pinned by exact counts in `scripts/legacy-sql-allowlist.txt` per ADR-022 (apps 10 files/15 sites, engine 16 files/58 sites). Full confinement is not achieved; removal is incremental `LEG-*`/`STO-*` work.
+  3. Role-selectable entry point stub — **met for stub scope.** `Role` (`AllInOne` default, `ServeApi`, `Worker`, `Compaction`, `Analytics`) is resolved from `--role`/`--role=` or `OPENENGAGE_ROLE` (process env/`.env`); invalid/missing/non-UTF-8 values exit 2. `app::configure_for_role` gates app routes/middleware and worker/compaction ticks; default `all-in-one` order unchanged; role tests 11/11 pass. Full process/listener separation, per-role budgets, and role-aware readiness remain RES-001.
+- **Files changed:** `crates/storage/src/stores.rs`, `crates/storage/src/lib.rs`, `crates/storage/tests/storage_traits.rs`, `crates/engine/tests/storage_traits.rs`, `apps/openengage/src/config/role.rs`, `apps/openengage/src/config/mod.rs`, `apps/openengage/src/app.rs`, `apps/openengage/src/main.rs`, `apps/openengage/src/lib.rs`, `apps/openengage/src/http/handlers/analytics.rs`, `apps/openengage/tests/role_flags.rs`, `scripts/check-sql-boundaries.py`, `scripts/test_sql_boundaries.py`, `scripts/legacy-sql-allowlist.txt`, `scripts/check-dependencies.sh`, `docs/engineering/DEPENDENCY_DIRECTION.md`.
+- **Verification:** `python3 scripts/test_sql_boundaries.py` (19 passed); `./scripts/check-dependencies.sh` (10 workspace packages, 44 duplicate baseline; SQL check 73 allowlisted sites/26 files, 0 unallowlisted); `cargo test -p open-engage-storage --test storage_traits` (6 passed); `cargo test -p openengage --test role_flags` (11 passed); targeted `cargo check`/`cargo clippy --all-targets -- -D warnings` for storage/engine/openengage passed; scoped rustfmt checks on changed Rust files passed. DB-backed `crates/engine/tests/storage_traits.rs` passed earlier with disposable PG18 `oe-pg18-core004` port `55436` (1 passed; full workspace suite then 607 passed/0 failed/2 ignored), but final re-run could not access OrbStack Docker socket (`EOF`) and failed `MissingUrl`; storage adapter code was unchanged after that passing run.
+- **Review:** Independent read-only review found five issues (CLI `--role` argv conflict, non-API middleware/listener behavior, SQL lint import/whitespace/prefix bypasses, cfg(test) comment/string/byte-string stripping hazards, non-UTF-8 role handling); all were fixed with regression tests and re-verified. Full evidence and review record: `docs/engineering/evidence/CORE-004.md`.

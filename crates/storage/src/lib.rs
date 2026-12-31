@@ -124,4 +124,10 @@ pub mod maintenance;
 pub mod metrics;
 pub mod security;
 pub mod segments;
+pub mod stores;
 pub mod workflows;
+
+pub use stores::{
+    BoxFuture, EventReader, EventStore, EventVolumeProjectionStore, NewEvent, ProfileEventQuery,
+    ProjectionStore, RowLogEventReader, RowLogEventStore,
+};

@@ -6,7 +6,8 @@ use std::time::Duration;
 use laravel::prelude::*;
 use open_engage_contracts::codes;
 use open_engage_domain::Scope;
-use open_engage_storage::analytics::{self as store, VolumeBucket};
+use open_engage_storage::analytics::VolumeBucket;
+use open_engage_storage::{EventVolumeProjectionStore, ProjectionStore};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
@@ -69,7 +70,8 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
             ));
         }
     };
-    let end = match store::report_anchor_hour(&svc.pool).await {
+    let projections = EventVolumeProjectionStore::new(svc.pool.clone());
+    let end = match projections.report_anchor_hour().await {
         Ok(anchor) => anchor,
         Err(_) => {
             return Ok(service_unavailable(
@@ -95,7 +97,7 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
     let wait = Duration::from_millis(QUERY_TIMEOUT_MS as u64 + 1000);
     let outcome = tokio::time::timeout(
         wait,
-        store::event_volume_hourly(&svc.pool, start, end, QUERY_TIMEOUT_MS),
+        projections.event_volume_hourly(start, end, QUERY_TIMEOUT_MS),
     )
     .await;
     let rows = match outcome {
