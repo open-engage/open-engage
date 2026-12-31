@@ -42,15 +42,21 @@ Production SQL belongs in `crates/storage` (repositories, traits) or
 Rust sources under `crates/*/src`, `apps/*/src`, and `sdks/*/src` for
 `sqlx::query*`, `sqlx::raw_sql`, `sqlx::Executor`, and `sqlx::QueryBuilder`
 (whitespace-tolerant, word-bounded, including `*_unchecked!` macros) plus SQL
-imports/aliases (`use sqlx::query`, grouped imports, `sqlx::prelude::*`,
-`use sqlx as ...`, `extern crate sqlx as ...`) counted per call/reference site
-after masking comments and string/char/byte/C/raw literals. It removes inline `#[cfg(test)]` items
+imports/aliases (`use sqlx::query`, grouped imports, `sqlx::prelude::*` and
+wildcard imports, `pub use` re-exports, cross-module imports of SQL-named
+symbols, `use sqlx as ...`, `extern crate sqlx as ...`) counted per
+call/reference site (wildcard/prelude imports count the import plus unqualified
+SQL calls/executor methods) after masking comments and string/char/byte/C/raw
+literals. Anonymous `as _` imports count once without treating every `_` token
+as a site. It removes inline `#[cfg(test)]` items
 (including `#[cfg(all(test, ...))]`) and excludes `tests/`/`examples/`
 directories, `tests.rs`, `*_tests.rs`, and the test-only `crates/testkit` crate;
 `#[cfg(not(test))]` production code stays scanned. Type imports (`sqlx::PgPool`,
 `sqlx::Acquire`) and error types (`sqlx::Error`) are not SQL sites and are not
 flagged. `scripts/test_sql_boundaries.py` self-tests the checker and is run by
-`scripts/check-dependencies.sh`.
+`scripts/check-dependencies.sh`. The checker is a source lint, not a Rust name
+resolver; aliases/re-exports chained through additional third modules are not
+followed across files, so architecture review remains required for new SQL.
 
 **Current state is not yet fully confined.** The boundary check fails on new or
 grown SQL, but 73 legacy production SQL sites across 26 files remain outside

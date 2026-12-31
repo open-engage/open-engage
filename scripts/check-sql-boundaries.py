@@ -34,7 +34,7 @@ SQL_NAMES = (
 )
 SQL_NAMES_ALT = "|".join(SQL_NAMES)
 DIRECT_SQLX = re.compile(rf"\bsqlx\s*::\s*(?:{SQL_NAMES_ALT})\b")
-USE_STMT = re.compile(r"\buse\s+[^;]+;", re.S)
+USE_STMT = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?use\s+[^;]+;", re.S)
 SQLX_PATH = re.compile(r"\bsqlx\s*::")
 SQL_IMPORT_NAME = re.compile(rf"\b(?:{SQL_NAMES_ALT}|prelude)\b")
 SQLX_GLOB = re.compile(r"\bsqlx\s*::\s*\*")
@@ -431,6 +431,10 @@ def _imports_sqlx(stmt: str, aliases: set[str]) -> bool:
     return any(re.search(rf"\b{re.escape(alias)}\s*::", stmt) for alias in aliases)
 
 
+def _is_reexport(stmt: str) -> bool:
+    return bool(re.match(r"\s*pub\b", stmt))
+
+
 def count_sql_sites(prod: str) -> int:
     hits = 0
     aliases: set[str] = set()
@@ -447,19 +451,32 @@ def count_sql_sites(prod: str) -> int:
             covered.append((match.start(), match.end()))
 
     imported_locals: set[str] = set()
+    wildcard_sql = False
     for match in use_matches:
         stmt = match.group(0)
-        if not _imports_sqlx(stmt, aliases):
+        is_sqlx_use = _imports_sqlx(stmt, aliases)
+        bindings: list[tuple[str, bool]] = []
+        for name_match in IMPORT_NAME_PATTERN.finditer(stmt):
+            alias = name_match.group(2)
+            bindings.append((alias or name_match.group(1), alias == "_"))
+        if not is_sqlx_use and not bindings:
             continue
         covered.append((match.start(), match.end()))
-        if SQLX_GLOB.search(stmt) or re.search(r"\bprelude\b", stmt):
-            # A wildcard/prelude import exposes SQL traits such as Executor
-            # without naming call sites; keep it as one conservative site.
+        if is_sqlx_use and ("*" in stmt or re.search(r"\bprelude\b", stmt)):
+            # A wildcard/prelude import exposes SQL calls/traits without
+            # naming them; count the import and every unqualified SQL call.
             hits += 1
-            continue
-        for name_match in IMPORT_NAME_PATTERN.finditer(stmt):
-            local = name_match.group(2) or name_match.group(1)
-            imported_locals.add(local)
+            wildcard_sql = True
+        if _is_reexport(stmt) and bindings:
+            # Re-exported SQL API is a site even without a call in this file.
+            hits += 1
+        for local, anonymous in bindings:
+            if anonymous:
+                # `as _` has no usable local name; count the import once
+                # instead of letting `_` bindings inflate counts.
+                hits += 1
+            else:
+                imported_locals.add(local)
 
     remaining = blank_ranges(prod, covered)
     hits += len(DIRECT_SQLX.findall(remaining))
@@ -469,6 +486,13 @@ def count_sql_sites(prod: str) -> int:
     for local in sorted(imported_locals):
         local_ref = re.compile(rf"(?<![:\w.]){re.escape(local)}\b")
         hits += len(local_ref.findall(remaining))
+    if wildcard_sql:
+        unqualified = re.compile(rf"(?<![:\w.])(?:{SQL_NAMES_ALT})\b")
+        hits += len(unqualified.findall(remaining))
+        methods = re.compile(
+            r"\.\s*(?:execute|execute_many|fetch|fetch_one|fetch_all|fetch_optional)\s*\("
+        )
+        hits += len(methods.findall(remaining))
     return hits
 
 

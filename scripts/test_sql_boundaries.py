@@ -187,6 +187,55 @@ use sqlx::query as _;
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("apps/demo/src/extern_alias.rs (2 site(s))", result.stderr)
 
+    def test_reexport_and_cross_module_sql_imports_are_detected(self):
+        write(
+            self.root,
+            "apps/demo/src/reexport.rs",
+            "pub use sqlx::query;\n",
+        )
+        write(
+            self.root,
+            "apps/demo/src/consumer.rs",
+            'use crate::db::query;\n'
+            'pub fn load(pool: &sqlx::PgPool) { let _ = query("SELECT 1").execute(pool); }\n',
+        )
+        result = run_checker(self.root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("apps/demo/src/reexport.rs (1 site(s))", result.stderr)
+        self.assertIn("apps/demo/src/consumer.rs (1 site(s))", result.stderr)
+
+    def test_wildcard_and_grouped_wildcard_sql_calls_are_counted(self):
+        write(
+            self.root,
+            "apps/demo/src/wildcard.rs",
+            'use sqlx::*;\n'
+            'pub fn a() { let _ = query("SELECT 1"); }\n'
+            'pub fn b() { let _ = query("SELECT 2"); }\n'
+            'pub fn c() { let _ = query("SELECT 3"); }\n',
+        )
+        write(
+            self.root,
+            "apps/demo/src/grouped_wildcard.rs",
+            'use sqlx::{self, *};\n'
+            'pub fn a() { let _ = query("SELECT 1"); }\n'
+            'pub fn b() { let _ = query_as("SELECT 2"); }\n',
+        )
+        result = run_checker(self.root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("apps/demo/src/wildcard.rs (4 site(s))", result.stderr)
+        self.assertIn("apps/demo/src/grouped_wildcard.rs (3 site(s))", result.stderr)
+
+    def test_anonymous_import_alias_ignores_underscore_bindings(self):
+        write(
+            self.root,
+            "apps/demo/src/anonymous.rs",
+            'use sqlx::query as _;\n'
+            'pub fn a() { let _ = 1; let _ = 2; let _ = 3; }\n',
+        )
+        result = run_checker(self.root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("apps/demo/src/anonymous.rs (1 site(s))", result.stderr)
+
     def test_non_sql_sqlx_imports_are_clean(self):
         write(
             self.root,
