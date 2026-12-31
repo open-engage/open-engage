@@ -76,19 +76,22 @@ Raw results template (empty — pending execution):
 
 - **Status:** **Completed — Measured (this goal)**. Evidence: [EXP-002.md](../evidence/EXP-002.md);
   artifact: [README.md](../../../benchmarks/results/EXP-002/20261231T152428Z/README.md).
-  **265/268 checks passed**; 260 required checks with **0 required failures**; 3 non-required
-  fixed-row-group block-target misses are documented below.
+  **241/244 checks passed** after excluding the retracted invalid `parquet_zstd3_rg131072`
+  variant (see errata below); 236 required checks with **0 required failures** and 8 info
+  checks, including 3 non-required fixed-row-group block-target misses documented below.
 - **Gate:** ADR-004 (codec/size calibrated by experiment); task `EXP-002`; downstream
   `FMT-002`, `EXP-003`/`EXP-004`.
 - **Hypothesis:** Parquet+Zstd over canonical event columns compresses 512 B JSON event
   payloads materially better than the row-log baseline (historical **Measured (historical)**
   1,124 B/event vs 512 B raw payload) at acceptable encode/decode CPU, with mature pruning.
-- **Variants (executed):** (a) row log/JSONB baseline on disposable PostgreSQL 18 (direct COPY
-  into fresh schema matching `events.events` columns/checks/PK + 2 secondary B-tree indexes,
-  fillfactor=100; not the Rust engine); (b) Parquet + Zstd levels **1/3/6/9**, row groups
-  65,536 vs 131,072 rows, dictionary on/off, page checksums on, target block sizes 64 MiB vs
-  256 MiB uncompressed including adaptive row-group configs; (c) Arrow IPC uncompressed and
-  Zstd level 3; custom binary format rejected.
+- **Variants (executed, valid results):** (a) row log/JSONB baseline on disposable PostgreSQL 18
+  (direct COPY into fresh schema matching `events.events` columns/checks/PK + 2 secondary
+  B-tree indexes, fillfactor=100; not the Rust engine); (b) Parquet + Zstd levels **1/3/6/9**,
+  fixed 65,536-row row groups, dictionary on/off, page checksums on, target block sizes
+  64 MiB vs 256 MiB uncompressed including calibrated fixed-row-group configs (hand-picked
+  16,384/4,096 rows); (c) Arrow IPC uncompressed and Zstd level 3; custom binary format
+  rejected. The run-time harness also emitted a `parquet_zstd3_rg131072` variant, but its
+  raw rows are 65,536-row duplicates and are retracted/excluded (see errata).
 - **Dataset:** deterministic canonical-JSON fixture (seed `20261231`, clock anchor
   `2026-12-31T00:00:00Z`): sparse 256 B, reference 512 B, typical 1,024 B, verbose 4,096 B,
   with promoted property columns and an unpromoted JSON property blob (`raw/fixture-manifest.json`).
@@ -141,7 +144,6 @@ four-distribution matrix and min–max are in the artifact):
 | parquet_zstd1_rg65536 | 92.8 | 1.34 | 0.58 | 502.6 | 5.76 | 2.82 |
 | parquet_zstd6_rg65536 | 84.8 | 4.04 | 0.52 | 466.6 | 20.37 | 2.26 |
 | parquet_zstd9_rg65536 | 78.2 | 6.83 | 0.56 | 421.6 | 32.34 | 1.99 |
-| parquet_zstd3_rg131072 | 91.4 | 1.40 | 0.62 | 495.4 | 5.87 | 2.60 |
 | parquet_zstd3_rg65536_nodict | 86.5 | 1.43 | 0.59 | 490.5 | 5.83 | 2.45 |
 | ipc_uncompressed | 635.0 | 0.07 | 0.32 | 4219.0 | 0.36 | 1.83 |
 | ipc_zstd3 | 91.5 | 1.05 | 0.42 | 487.7 | 5.24 | 2.01 |
@@ -153,16 +155,16 @@ Full streaming scale, N=1,000,000 (single run; compressed B/ev):
 | parquet_zstd3_rg65536 | 48.0 | 91.0 | 150.0 | 494.9 |
 | parquet_zstd1_rg65536 | 53.0 | 92.5 | 153.5 | 502.3 |
 | parquet_zstd6_rg65536 | 43.2 | 84.6 | 142.0 | 466.4 |
-| parquet_zstd3_rg131072 | 48.0 | 91.0 | 150.0 | 494.9 |
 | ipc_zstd3 | 49.2 | 91.3 | 149.1 | 487.5 |
 | ipc_uncompressed | 379.0 | 635.0 | 1147.0 | 4219.0 |
 
 Default full encode/decode µs/ev: sparse 0.93/0.49, reference 1.41/0.59, typical 2.26/0.84,
 verbose 6.09/2.79. Level 9 was measured at 100k only (B/ev 41.9/78.2/129.2/421.6). Full
-`ipc_uncompressed` uses a discarding counting sink (no ~4.2 GB verbose file), so its reported
-near-zero encode time is not a valid CPU measurement; its 100k round-trip was verified.
-Levels 1/6, rg131,072 and IPC uncompressed are size/hash-only at 1M (round-trip/determinism
-verified at 100k ×5); zstd3/65k and IPC zstd3 are stream round-trip verified at 1M.
+`ipc_uncompressed` uses a discarding counting sink (no ~4.2 GB verbose file), so its encode
+time is not a valid CPU measurement; derived summary stores null timing fields and reports
+render `—`. Its 100k round-trip was verified.
+Levels 1/6 and IPC uncompressed are size/hash-only at 1M (round-trip/determinism verified
+at 100k ×5); zstd3/65k and IPC zstd3 are stream round-trip verified at 1M.
 
 Block splitting, N=1,000,000 (targets are uncompressed Arrow row-group bytes; encode excludes
 fixture generation/SHA computation and includes block file write; decode includes SHA verify):
@@ -186,7 +188,23 @@ Exact failed checks (all `stage=blocks`, `check=block_target_met`, `required=fal
 (71.69 MiB); verbose fixed rg65,536/64 MiB max 276,499,114 B (263.69 MiB); verbose fixed
 rg65,536/256 MiB max 276,499,114 B (263.69 MiB). These are expected consequences of a fixed
 row-group size exceeding the target at larger payloads, not harness bugs or noise; every
-required adaptive target check passed. Full records: `raw/checks.jsonl`, `raw/blocks.jsonl`.
+required calibrated fixed-row-group target check passed. Full records: `raw/checks.jsonl`,
+`raw/blocks.jsonl`.
+
+**Errata (2026-12-31 review):** the `parquet_zstd3_rg131072` artifact rows are **retracted and
+excluded** from all tables and claims above. The run-time Parquet writer passed batches smaller
+than `row_group_size` to `write_batch`, so requested 131,072-row groups were written as
+65,536-row groups; every raw `rg131072` timing/full row duplicates `parquet_zstd3_rg65536`
+(identical encoded bytes and SHA-256 across all four distributions), and 24 raw measurement rows
+plus 24 raw checks are excluded. Raw files, `config.json` and `environment.txt` remain immutable
+run records (with legacy labels/fields and host metadata); derived `summary.json`/reports carry
+the errata. The `adaptive_to_fit_target` block label is corrected to `calibrated_fixed_rows`
+(hand-picked fixed row-group sizes, not runtime selection); `cleanup.no_datasets_committed` was
+dropped as unverified; counting-sink `ipc_uncompressed` full encode timing is null/`—`. Derived
+checks are **241/244 passed, 236 required, 8 info, 0 required failures** (3 info target misses).
+The valid measurements were not rerun; runtime harness hash `7ca61be1…` differs from committed
+harness hash `e608e0bc…` after post-run fixes. Full provenance and verification:
+[EXP-002.md](../evidence/EXP-002.md).
 
 Row-group pruning, default Parquet at 1M (16 row groups; single filtered read per predicate):
 
@@ -224,7 +242,7 @@ storage or DataFusion/DuckDB integration (EXP-003/EXP-004/EXP-001). Full list in
 - **Row groups/block sizing:** use a **64 MiB** uncompressed target with row groups calibrated
   to payload/column size — 65,536 rows works for sparse/reference, ~16,384 for ~1 KB typical and
   ~4,096 for ~4 KB verbose. A **256 MiB** target works with 65,536 rows for sparse/reference/
-  typical and needs adaptive row groups for verbose (16,384 rows → 197.77 MiB max). Do **not**
+  typical and needs calibrated fixed-row-group sizing for verbose (16,384 rows → 197.77 MiB max). Do **not**
   assume fixed rg65,536 meets a hard 64 MiB target for all payload classes; EXP-004 should
   calibrate the final row-group/block policy, TOAST interaction, WAL and promoted-column cost.
 - **Integrity:** keep Parquet page checksums enabled and external SHA-256 mandatory on read.

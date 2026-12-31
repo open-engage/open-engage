@@ -48,6 +48,8 @@ TEMP_BUDGET_BYTES = 1024**3
 STREAM_BATCH_SIZE = 16384
 IPC_FULL_BATCH_SIZE = 65536
 FULL_SOURCE_BATCH_SIZE = 65536
+ROW_GROUP_SELECTION_FIXED = "fixed_65536_rows"
+ROW_GROUP_SELECTION_CALIBRATED = "calibrated_fixed_rows"
 
 TIMING_VARIANTS = [
     {
@@ -159,7 +161,7 @@ for _dist in fixture.DISTRIBUTIONS:
                 "variant": f"parquet_zstd3_rg65536_{_tname}",
                 "row_group_size": 65536,
                 "target_bytes": _target,
-                "row_group_selection": "fixed_65536_rows",
+                "row_group_selection": ROW_GROUP_SELECTION_FIXED,
             }
         )
 BLOCK_CONFIGS.extend(
@@ -169,21 +171,21 @@ BLOCK_CONFIGS.extend(
             "variant": "parquet_zstd3_rg16384_block64MiB",
             "row_group_size": 16384,
             "target_bytes": 64 * MIB,
-            "row_group_selection": "adaptive_to_fit_target",
+            "row_group_selection": ROW_GROUP_SELECTION_CALIBRATED,
         },
         {
             "distribution": "verbose",
             "variant": "parquet_zstd3_rg4096_block64MiB",
             "row_group_size": 4096,
             "target_bytes": 64 * MIB,
-            "row_group_selection": "adaptive_to_fit_target",
+            "row_group_selection": ROW_GROUP_SELECTION_CALIBRATED,
         },
         {
             "distribution": "verbose",
             "variant": "parquet_zstd3_rg16384_block256MiB",
             "row_group_size": 16384,
             "target_bytes": 256 * MIB,
-            "row_group_selection": "adaptive_to_fit_target",
+            "row_group_selection": ROW_GROUP_SELECTION_CALIBRATED,
         },
     ]
 )
@@ -394,8 +396,10 @@ def config_payload(args) -> dict:
             "zstd_level": 3,
             "targets": {"block64MiB": 64 * MIB, "block256MiB": 256 * MIB},
             "fixed_row_group_size": 65536,
-            "adaptive_configs": [
-                c for c in BLOCK_CONFIGS if c["row_group_selection"] != "fixed_65536_rows"
+            "calibrated_fixed_configs": [
+                c
+                for c in BLOCK_CONFIGS
+                if c["row_group_selection"] == ROW_GROUP_SELECTION_CALIBRATED
             ],
         },
         "rowlog": {
@@ -807,6 +811,7 @@ def run_full_parquet(
         "encode_wall_s_incl_fixture_generation": encode_total_s,
         "fixture_generation_excluded_wall_s": fixture_gen_s,
         "encode_includes_file_write": True,
+        "encode_timing_valid": True,
         "checksum_compute_wall_s": checksum_compute_s,
         "checksum_compute_us_per_event": checksum_compute_s * 1e6 / n,
         "encoded_mb_per_s": size / encode_s / 1e6 if encode_s else 0.0,
@@ -902,6 +907,7 @@ def run_full_ipc(
             "encode_wall_s_incl_fixture_generation": encode_total_s,
             "fixture_generation_excluded_wall_s": fixture_gen_s,
             "encode_includes_file_write": False,
+            "encode_timing_valid": False,
             "checksum_compute_wall_s": None,
             "checksum_compute_us_per_event": None,
             "encoded_mb_per_s": size / encode_s / 1e6 if encode_s else 0.0,
@@ -953,6 +959,7 @@ def run_full_ipc(
         "encode_wall_s_incl_fixture_generation": encode_total_s,
         "fixture_generation_excluded_wall_s": fixture_gen_s,
         "encode_includes_file_write": True,
+        "encode_timing_valid": True,
         "checksum_compute_wall_s": checksum_compute_s,
         "checksum_compute_us_per_event": checksum_compute_s * 1e6 / n,
         "encoded_mb_per_s": size / encode_s / 1e6 if encode_s else 0.0,
@@ -1199,7 +1206,8 @@ def run_blocks_stage(out: Path, args, config: dict) -> None:
                     "block_compressed_bytes_max": max(compressed),
                     "block_compressed_bytes_mean": statistics.mean(compressed),
                     "target_met": target_met,
-                    "target_required": bcfg["row_group_selection"] == "adaptive_to_fit_target",
+                    "target_required": bcfg["row_group_selection"]
+                    == ROW_GROUP_SELECTION_CALIBRATED,
                     "encode_wall_s": encode_s,
                     "encode_us_per_event": encode_s * 1e6 / args.full_n,
                     "encode_wall_s_incl_fixture_generation": encode_total_s,
@@ -1223,9 +1231,13 @@ def run_blocks_stage(out: Path, args, config: dict) -> None:
                     "temp_cleaned": True,
                     "timestamp": now_iso(),
                 }
-                if bcfg["row_group_selection"] == "adaptive_to_fit_target" and not target_met:
+                if (
+                    bcfg["row_group_selection"] == ROW_GROUP_SELECTION_CALIBRATED
+                    and not target_met
+                ):
                     raise CodecError(
-                        f"adaptive block config failed target for {variant}: max={max(uncompressed)}"
+                        f"calibrated fixed-row-group block config failed target for {variant}: "
+                        f"max={max(uncompressed)}"
                     )
                 append_jsonl(measures_path, record)
                 for detail in block_details:
@@ -1362,6 +1374,34 @@ def summarize_records(records: list[dict], fields: list[str]) -> dict:
         field: summarize_values([record[field] for record in records])
         for field in fields
         if all(record.get(field) is not None for record in records)
+    }
+
+
+def mark_check_required(check: dict) -> dict:
+    check["required"] = True
+    return check
+
+
+def build_cleanup_summary(
+    records: list[dict],
+    full_records: list[dict],
+    block_records: list[dict],
+    disk_free_after_bytes: int,
+    process_max_rss_bytes: int,
+) -> dict:
+    return {
+        "temp_peak_bytes": max(
+            [r.get("temp_peak_bytes", 0) or 0 for r in records] or [0]
+        ),
+        "temp_budget_bytes": TEMP_BUDGET_BYTES,
+        "temp_files_cleaned": all(
+            r.get("temp_cleaned", True) for r in full_records + block_records
+        ),
+        "disk_free_before_bytes": max(
+            [r.get("disk_free_bytes", 0) or 0 for r in records] or [0]
+        ),
+        "disk_free_after_bytes": disk_free_after_bytes,
+        "process_max_rss_bytes": process_max_rss_bytes,
     }
 
 
@@ -1677,6 +1717,77 @@ def disposable_pg_command(config: dict, action: str) -> str:
     )
 
 
+def reproduce_commands(config: dict, artifact_path: str) -> list[str]:
+    cli = config["cli_args"]
+    return [
+        'cd "$(git rev-parse --show-toplevel)"',
+        "python3 experiments/EXP-002/run.py --stage all --out-dir " + artifact_path
+        + f" --runs {cli['runs']} --timing-n {cli['timing_n']}"
+        + f" --full-n {cli['full_n']} --pg-n {cli['pg_n']}"
+        + f" --pg-runs {cli['pg_runs']}"
+        + f" --pg-container {cli['pg_container']}"
+        + f" --pg-port {cli['pg_port']}",
+        "# disposable PG18 setup/teardown:",
+        disposable_pg_command(config, "up"),
+        disposable_pg_command(config, "down"),
+    ]
+
+
+def render_full_encode_us(record: dict) -> str:
+    value = record.get("encode_us_per_event")
+    if (
+        value is None
+        or record.get("encode_timing_valid") is False
+        or record.get("encode_includes_file_write") is False
+        or record.get("verification") == "size_only_counting_sink_no_disk_file"
+    ):
+        return "—"
+    return f"{value:.2f}"
+
+
+def render_errata_provenance(summary: dict) -> list[str]:
+    errata = summary.get("errata") or []
+    provenance = summary.get("provenance") or {}
+    if not errata and not provenance:
+        return []
+    lines = ["## Errata and provenance", ""]
+    for item in errata:
+        lines.append(f"- **Erratum:** {item}")
+    if provenance:
+        run_hash = provenance.get("run_harness_source_sha256")
+        committed_hash = provenance.get("committed_harness_source_sha256")
+        if run_hash:
+            lines.append(
+                f"- **Run-time harness source SHA-256:** `{run_hash}` "
+                "(recorded in `environment.txt` and `config.json`)."
+            )
+        if committed_hash:
+            lines.append(
+                f"- **Committed harness source SHA-256:** `{committed_hash}`. "
+                "The committed harness is not claimed to be byte-for-byte identical to the "
+                "run-time harness; see post-run changes below."
+            )
+        post_run_changes = provenance.get("post_run_changes") or []
+        if post_run_changes:
+            lines.append("- **Post-run changes (do not alter raw measurements):**")
+            for item in post_run_changes:
+                lines.append(f"  - {item}")
+        if provenance.get("raw_files_immutable"):
+            lines.append(
+                "- **Raw immutability:** `raw/measures.jsonl`, `raw/blocks.jsonl`, "
+                "`raw/checks.jsonl`, `raw/progress.log`, `raw/unit-tests.log`, `raw/commands.log`, "
+                "`environment.txt`, and `config.json` are immutable run records; derived "
+                "`summary.json`, `README.md`, `summary.md`, and `SHA256SUMS` were regenerated "
+                "with the errata above."
+            )
+        if provenance.get("host_metadata_note"):
+            lines.append(f"- **Host metadata:** {provenance['host_metadata_note']}")
+        if provenance.get("raw_checks_schema_note"):
+            lines.append(f"- **Raw checks schema:** {provenance['raw_checks_schema_note']}")
+    lines.append("")
+    return lines
+
+
 def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str, str]:
     timing = summary["timing"]
     full = summary["full"]
@@ -1686,6 +1797,7 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
     artifact_path = summary["artifact_path"]
     label = "**Measured (this goal)**"
     dists = list(fixture.DISTRIBUTIONS)
+    has_rg131072 = "parquet_zstd3_rg131072" in timing
     lines = []
     lines.append("# EXP-002 — Parquet+Zstd vs Arrow IPC vs row-log/JSONB block format")
     lines.append("")
@@ -1700,6 +1812,10 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
                  "`raw/measures.jsonl`, `raw/blocks.jsonl`, `raw/checks.jsonl`, `summary.json`; "
                  "historical/model numbers are not used as results.")
     lines.append("")
+    lines.extend(render_errata_provenance(summary))
+    row_groups_phrase = (
+        "row groups 65,536 vs 131,072 rows" if has_rg131072 else "row group 65,536 rows"
+    )
     lines.append("## Question, hypothesis, variants, acceptance")
     lines.append("")
     lines.append("- **Question:** which encoding/compression and row-group/block sizing should "
@@ -1709,8 +1825,9 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
                  "acceptable encode/decode CPU, with useful row-group pruning; accept if "
                  "≥2× lower total bytes/event than row baseline on reference payload and "
                  "encode ≤100 µs/event single-threaded.")
-    lines.append("- **Variants:** Parquet+Zstd levels 1/3/6/9, row groups 65,536 vs 131,072 rows, "
-                 "dictionary on/off, page checksums on; Arrow IPC uncompressed and Zstd level 3; "
+    lines.append(f"- **Variants:** Parquet+Zstd levels 1/3/6/9, {row_groups_phrase} plus "
+                 "calibrated fixed-row-group block configs, dictionary on/off, page checksums on; "
+                 "Arrow IPC uncompressed and Zstd level 3; "
                  "row-log/JSONB baseline on disposable PostgreSQL 18 (fresh schema per run, direct "
                  "COPY, same columns/checks/PK/2 B-tree indexes, fillfactor=100, not the Rust engine).")
     lines.append("- **Controls:** single host/process, same deterministic fixture rows per "
@@ -1759,6 +1876,8 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
         lines.append("| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |")
         for vdef in TIMING_VARIANTS:
             variant = vdef["variant"]
+            if variant not in timing:
+                continue
             entry = timing[variant][dist]
             st = entry["stats"]
             def mr(field, digits=2):
@@ -1775,19 +1894,23 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
         lines.append("")
     lines.append("## Full streaming scale — N=1,000,000 per distribution (single run per variant)")
     lines.append("")
+    size_only_phrase = "levels 1/6" + (", rg131072" if has_rg131072 else "") + ", IPC uncompressed"
     lines.append("Full encode wall includes block file write where a file was written and excludes "
                  "fixture batch generation and SHA-256 computation (both timed separately in raw "
                  "records); decode includes external SHA-256 verification. zstd3/65k and IPC zstd3 "
-                 "are stream round-trip verified against regenerated fixture batches; levels 1/6, "
-                 "rg131072 and IPC uncompressed are size/hash-only at 1M (round-trip and determinism "
+                 "are stream round-trip verified against regenerated fixture batches; "
+                 f"{size_only_phrase} are size/hash-only at 1M (round-trip and determinism "
                  "verified at 100k ×5 above). `ipc_uncompressed` full size uses a discarding seekable "
-                 "counting sink to avoid a ~4.2 GB temporary file for verbose.")
+                 "counting sink to avoid a ~4.2 GB temporary file for verbose; its encode timing is "
+                 "not a valid CPU measurement and is shown as `—`.")
     lines.append("")
     lines.append("| Distribution | Variant | Compressed B/ev | Ratio vs payload | Encode µs/ev | Decode µs/ev | Verification |")
     lines.append("| --- | --- | ---: | ---: | ---: | ---: | --- |")
     for dist in dists:
         for vdef in FULL_VARIANTS:
             variant = vdef["variant"]
+            if variant not in full:
+                continue
             record = full[variant][dist]
             dec = (
                 f"{record['decode_us_per_event']:.2f}"
@@ -1797,7 +1920,7 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
             lines.append(
                 f"| {dist} | {variant} | {record['encoded_bytes_per_event']:.1f} | "
                 f"{record['compressed_ratio_vs_payload']:.3f} | "
-                f"{record['encode_us_per_event']:.2f} | {dec} | {record['verification']} |"
+                f"{render_full_encode_us(record)} | {dec} | {record['verification']} |"
             )
     lines.append("")
     lines.append("### Row-group statistics and pruning (Parquet zstd3 rg65k, N=1,000,000)")
@@ -1821,8 +1944,9 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
     lines.append("")
     lines.append("Targets are uncompressed Arrow row-group bytes: 64 MiB and 256 MiB. With a fixed "
                  "65,536-row row group, larger payload classes produce row groups above the smaller "
-                 "target (recorded as `target_met=false`, not hidden); adaptive row-group sizes "
-                 "show the target is reachable when row-group row count is calibrated to payload size. "
+                 "target (recorded as `target_met=false`, not hidden); calibrated fixed-row-group "
+                 "configurations (hand-picked 16,384/4,096 rows, not runtime row-group selection) show the "
+                 "target is reachable when row-group row count is calibrated to payload size. "
                  "Encode wall includes block file write and excludes fixture generation and SHA-256 "
                  "computation; decode includes external SHA-256 verification. Per-block audit "
                  "(hashes, sizes, row groups) is in `raw/blocks.jsonl`.")
@@ -1832,6 +1956,8 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
     for bcfg in BLOCK_CONFIGS:
         dist = bcfg["distribution"]
         variant = bcfg["variant"]
+        if variant not in blocks or dist not in blocks[variant]:
+            continue
         record = blocks[variant][dist]
         single = full["parquet_zstd3_rg65536"][dist]["encoded_bytes"]
         overhead = record["total_compressed_bytes"] - single
@@ -1895,12 +2021,12 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
     limitations = [
         "Synthetic deterministic fixture (fixed templates/vocabulary/padding) compresses better than arbitrary customer JSON; absolute B/event is not a production capacity guarantee (R-19).",
         "Single Apple M1 host/process, PyArrow 24.0.0 / zstd library via PyArrow, not Rust `arrow`/`parquet`; CPU is not a server-class measurement; no DataFusion/DuckDB integration in this experiment (EXP-001).",
-        "Timing matrix N=100,000 ×5 runs; full scale N=1,000,000 is single run per variant/distribution (size/hash-only for levels 1/6, rg131072, IPC uncompressed). p95 equals max for n=5 (sample-size caveat); no p99 claim.",
+        f"Timing matrix N=100,000 ×5 runs; full scale N=1,000,000 is single run per variant/distribution (size/hash-only for {size_only_phrase}). p95 equals max for n=5 (sample-size caveat); no p99 claim.",
         "Row-log baseline is direct COPY/SQL at N=50,000 ×5, not the Rust ingest engine and excludes partitioning/dedupe/signals/consumers, WAL, TOAST compression tuning and page/btree bloat beyond one fresh load; total bytes include PK + 2 secondary indexes.",
-        "Block targets use uncompressed Arrow `nbytes` rounded to 64 MiB / 256 MiB. Fixed 65,536-row row groups exceed the 64 MiB target for typical/verbose payloads and the 256 MiB target for verbose; adaptive row-group sizes demonstrate feasibility but change compression/row-group granularity.",
+        "Block targets use uncompressed Arrow `nbytes` rounded to 64 MiB / 256 MiB. Fixed 65,536-row row groups exceed the 64 MiB target for typical/verbose payloads and the 256 MiB target for verbose; calibrated fixed-row-group configurations (hand-picked 16,384/4,096 rows) demonstrate feasibility but change compression/row-group granularity and add per-block overhead.",
         "Page checksum kept on (ADR-004 defence-in-depth); external SHA-256 is mandatory on read and included in decode timing. Parquet page-checksum overhead was not isolated as a separate variant.",
         "TEMPORARY files deleted per configuration; peak temporary disk recorded in summary; PG container is disposable and torn down after the run; co-tenant containers may exist on the same Docker VM.",
-        "Declination: full 1M uncompressed Arrow IPC round-trip not written to disk (would require ~4.2 GB for verbose, exceeding temp budget); exact size measured with discarding seekable counting sink and uncompressed round-trip verified at 100k ×5.",
+        "Declination: full 1M uncompressed Arrow IPC round-trip not written to disk (would require ~4.2 GB for verbose, exceeding temp budget); exact size measured with discarding seekable counting sink and uncompressed round-trip verified at 100k ×5; its full encode timing is shown as `—` because it is not a valid CPU measurement.",
     ]
     for item in limitations:
         lines.append(f"- {item}")
@@ -1908,16 +2034,7 @@ def render_markdown_report(out: Path, summary: dict, config: dict) -> tuple[str,
     lines.append("## Reproduce / commands")
     lines.append("")
     lines.append("```")
-    lines.append(f"cd {REPO_ROOT}")
-    lines.append("python3 experiments/EXP-002/run.py --stage all --out-dir " + artifact_path
-                 + f" --runs {config['cli_args']['runs']} --timing-n {config['cli_args']['timing_n']}"
-                 + f" --full-n {config['cli_args']['full_n']} --pg-n {config['cli_args']['pg_n']}"
-                 + f" --pg-runs {config['cli_args']['pg_runs']}"
-                 + f" --pg-container {config['cli_args']['pg_container']}"
-                 + f" --pg-port {config['cli_args']['pg_port']}")
-    lines.append("# disposable PG18 setup/teardown:")
-    lines.append(disposable_pg_command(config, "up"))
-    lines.append(disposable_pg_command(config, "down"))
+    lines.extend(reproduce_commands(config, artifact_path))
     lines.append("```")
     lines.append("")
     lines.append("Raw rows: `raw/measures.jsonl`; per-block: `raw/blocks.jsonl`; checks: "
@@ -1979,6 +2096,7 @@ def run_finalize_stage(out: Path, args, config: dict) -> None:
     info_checks = []
 
     def require(check: dict) -> None:
+        mark_check_required(check)
         required_checks.append(check)
         if not check["passed"]:
             raise CodecError(f"required check failed: {check}")
@@ -2212,7 +2330,20 @@ def run_finalize_stage(out: Path, args, config: dict) -> None:
                 for r in full_records
                 if r["distribution"] == dist and r["variant"] == variant
             )
-            summary["full"][variant][dist] = record
+            derived = dict(record)
+            if (
+                derived.get("encode_includes_file_write") is False
+                or derived.get("verification") == "size_only_counting_sink_no_disk_file"
+            ):
+                derived["encode_timing_valid"] = False
+                for field in (
+                    "encode_wall_s",
+                    "encode_us_per_event",
+                    "encoded_mb_per_s",
+                    "payload_mb_per_s",
+                ):
+                    derived[field] = None
+            summary["full"][variant][dist] = derived
 
     # Block records keyed variant -> dist and attach single-file comparison.
     summary["blocks"] = {bcfg["variant"]: {} for bcfg in BLOCK_CONFIGS}
@@ -2301,21 +2432,13 @@ def run_finalize_stage(out: Path, args, config: dict) -> None:
         "info_count": len(info_checks),
         "items_file": "raw/checks.jsonl",
     }
-    summary["cleanup"] = {
-        "temp_peak_bytes": max(
-            [r.get("temp_peak_bytes", 0) or 0 for r in records] or [0]
-        ),
-        "temp_budget_bytes": TEMP_BUDGET_BYTES,
-        "temp_files_cleaned": all(
-            r.get("temp_cleaned", True) for r in full_records + block_records
-        ),
-        "disk_free_before_bytes": max(
-            [r.get("disk_free_bytes", 0) or 0 for r in records] or [0]
-        ),
-        "disk_free_after_bytes": disk_free(REPO_ROOT),
-        "process_max_rss_bytes": max_rss_bytes(),
-        "no_datasets_committed": True,
-    }
+    summary["cleanup"] = build_cleanup_summary(
+        records,
+        full_records,
+        block_records,
+        disk_free(REPO_ROOT),
+        max_rss_bytes(),
+    )
     if summary["cleanup"]["temp_peak_bytes"] > TEMP_BUDGET_BYTES:
         raise CodecError(
             f"temporary disk peak exceeded budget: {summary['cleanup']['temp_peak_bytes']} > {TEMP_BUDGET_BYTES}"

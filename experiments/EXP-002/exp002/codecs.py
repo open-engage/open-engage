@@ -100,10 +100,8 @@ def parquet_encode_bytes(source, config: ParquetConfig, schema: pa.Schema | None
     sink = pa.BufferOutputStream()
     try:
         writer = _parquet_writer(sink, schema, config)
-        for batch in _batches(source, schema):
-            if batch.schema != schema:
-                raise CodecError("batch schema does not match writer schema")
-            writer.write_batch(batch, row_group_size=config.row_group_size)
+        for table in _row_group_tables(source, config, schema):
+            writer.write_table(table, row_group_size=config.row_group_size)
         writer.close()
         return sink.getvalue().to_pybytes()
     except CodecError:
@@ -131,10 +129,8 @@ def parquet_encode_file(
             write_page_checksum=config.write_page_checksum,
             dictionary_pagesize_limit=config.dictionary_pagesize_limit,
         ) as writer:
-            for batch in _batches(source, schema):
-                if batch.schema != schema:
-                    raise CodecError("batch schema does not match writer schema")
-                writer.write_batch(batch, row_group_size=config.row_group_size)
+            for table in _row_group_tables(source, config, schema):
+                writer.write_table(table, row_group_size=config.row_group_size)
     except CodecError:
         raise
     except Exception as exc:
@@ -153,6 +149,8 @@ def _row_group_tables(
     pending_rows = 0
     target = config.row_group_size
     for batch in _batches(source, schema):
+        if batch.schema != schema:
+            raise CodecError("batch schema does not match writer schema")
         offset = 0
         while offset < batch.num_rows:
             take = min(target - pending_rows, batch.num_rows - offset)

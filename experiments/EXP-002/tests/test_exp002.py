@@ -168,6 +168,34 @@ class ParquetCodecTest(unittest.TestCase):
         self.assertTrue(fixture.tables_logically_equal(self.table, decoded))
         self.assertEqual(fixture.logical_digest(decoded), fixture.logical_digest(self.table))
 
+    def test_row_groups_rechunk_batches_smaller_than_row_group_size(self):
+        table = fixture.table("reference", 5000, batch_size=700)
+        cfg = blockcodecs.ParquetConfig(zstd_level=3, row_group_size=2100)
+        expected_rows = [2100, 2100, 800]
+
+        data = blockcodecs.parquet_encode_bytes(
+            batches_of(table, 700), cfg, schema=table.schema
+        )
+        meta = blockcodecs.parquet_metadata(data)
+        self.assertEqual(
+            [meta.row_group(i).num_rows for i in range(meta.num_row_groups)],
+            expected_rows,
+        )
+        self.assertTrue(
+            fixture.tables_logically_equal(table, blockcodecs.parquet_decode_bytes(data))
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rechunked.parquet"
+            blockcodecs.parquet_encode_file(
+                batches_of(table, 700), cfg, path, schema=table.schema
+            )
+            meta = blockcodecs.parquet_metadata(path)
+            self.assertEqual(
+                [meta.row_group(i).num_rows for i in range(meta.num_row_groups)],
+                expected_rows,
+            )
+
     def test_parquet_determinism(self):
         cfg = blockcodecs.ParquetConfig(zstd_level=3, row_group_size=1000)
         a = blockcodecs.parquet_encode_bytes(self.table, cfg)
@@ -421,6 +449,249 @@ class ReportTest(unittest.TestCase):
                 "OPENENGAGE_PG18_CONTAINER=oe-pg18-test OPENENGAGE_PG18_PORT=55555 "
                 f"bash bench/postgres18/disposable.sh {action}",
             )
+
+    def test_block_configs_use_calibrated_fixed_labels(self):
+        import run
+
+        labels = {c["row_group_selection"] for c in run.BLOCK_CONFIGS}
+        self.assertEqual(labels, {"fixed_65536_rows", "calibrated_fixed_rows"})
+        args = run.build_parser().parse_args(["--out-dir", "benchmarks/results/EXP-002/test"])
+        payload = run.config_payload(args)
+        serialized = json.dumps(payload)
+        self.assertNotIn("adaptive", serialized)
+        self.assertIn("calibrated_fixed_configs", payload["blocks"])
+        self.assertEqual(
+            len(payload["blocks"]["calibrated_fixed_configs"]), 3
+        )
+
+    def test_reproduce_commands_are_repo_relative(self):
+        import run
+
+        config = {
+            "cli_args": {
+                "runs": 5,
+                "timing_n": 100000,
+                "full_n": 1000000,
+                "pg_n": 50000,
+                "pg_runs": 5,
+                "pg_container": "oe-pg18-test",
+                "pg_port": "55555",
+            }
+        }
+        lines = run.reproduce_commands(config, "benchmarks/results/EXP-002/run")
+        self.assertEqual(lines[0], 'cd "$(git rev-parse --show-toplevel)"')
+        joined = "\n".join(lines)
+        self.assertNotIn("/Users/", joined)
+        self.assertIn("--out-dir benchmarks/results/EXP-002/run", joined)
+        self.assertIn(
+            "OPENENGAGE_PG18_CONTAINER=oe-pg18-test OPENENGAGE_PG18_PORT=55555 "
+            "bash bench/postgres18/disposable.sh up",
+            joined,
+        )
+        self.assertIn(
+            "OPENENGAGE_PG18_CONTAINER=oe-pg18-test OPENENGAGE_PG18_PORT=55555 "
+            "bash bench/postgres18/disposable.sh down",
+            joined,
+        )
+
+    def test_full_encode_timing_hidden_for_counting_sink(self):
+        import run
+
+        self.assertEqual(run.render_full_encode_us({"encode_us_per_event": 1.414}), "1.41")
+        self.assertEqual(
+            run.render_full_encode_us(
+                {"encode_us_per_event": 0.001, "encode_includes_file_write": False}
+            ),
+            "—",
+        )
+        self.assertEqual(
+            run.render_full_encode_us(
+                {
+                    "encode_us_per_event": 0.001,
+                    "verification": "size_only_counting_sink_no_disk_file",
+                }
+            ),
+            "—",
+        )
+        self.assertEqual(run.render_full_encode_us({"encode_us_per_event": None}), "—")
+        self.assertEqual(
+            run.render_full_encode_us(
+                {"encode_us_per_event": 1.2, "encode_timing_valid": False}
+            ),
+            "—",
+        )
+
+    def test_cleanup_summary_drops_unverified_dataset_claim(self):
+        import run
+
+        cleanup = run.build_cleanup_summary(
+            [{"temp_peak_bytes": 123, "disk_free_bytes": 1000}],
+            [{"temp_cleaned": True}],
+            [{"temp_cleaned": False}],
+            900,
+            555,
+        )
+        self.assertNotIn("no_datasets_committed", cleanup)
+        self.assertEqual(cleanup["temp_peak_bytes"], 123)
+        self.assertEqual(cleanup["disk_free_before_bytes"], 1000)
+        self.assertEqual(cleanup["disk_free_after_bytes"], 900)
+        self.assertEqual(cleanup["process_max_rss_bytes"], 555)
+        self.assertFalse(cleanup["temp_files_cleaned"])
+
+    def test_mark_check_required_sets_flag(self):
+        import run
+
+        check = {"check": "x", "passed": True}
+        self.assertIs(run.mark_check_required(check), check)
+        self.assertTrue(check["required"])
+
+    def test_errata_provenance_rendering(self):
+        import run
+
+        lines = run.render_errata_provenance(
+            {
+                "errata": ["excluded invalid variant rows"],
+                "provenance": {
+                    "run_harness_source_sha256": "runhash",
+                    "committed_harness_source_sha256": "committedhash",
+                    "post_run_changes": ["fixed row-group rechunking"],
+                    "raw_files_immutable": True,
+                    "host_metadata_note": "raw files include host metadata",
+                    "raw_checks_schema_note": "raw checks omit required on old rows",
+                },
+            }
+        )
+        text = "\n".join(lines)
+        for expected in (
+            "## Errata and provenance",
+            "**Erratum:** excluded invalid variant rows",
+            "runhash",
+            "committedhash",
+            "fixed row-group rechunking",
+            "Raw immutability",
+            "Host metadata",
+            "Raw checks schema",
+        ):
+            self.assertIn(expected, text)
+
+    def test_report_dynamically_filters_variants_and_invalid_timing(self):
+        import run
+
+        def stat(value):
+            return {"median": value, "min": value, "max": value}
+
+        dists = list(fixture.DISTRIBUTIONS)
+        by_dist = {}
+        timing = {}
+        full = {}
+        rowlog = {}
+        for dist in dists:
+            by_dist[dist] = {
+                "parquet_full_default_bytes_per_event": 100.0,
+                "rowlog_total_bytes_per_event_median": 1000.0,
+                "row_over_parquet_ratio": 10.0,
+                "parquet_timing_default_encode_us_per_event_median": 1.0,
+                "parquet_timing_default_decode_us_per_event_median": 0.5,
+            }
+            timing.setdefault("ipc_uncompressed", {})[dist] = {
+                "roundtrip_all": True,
+                "deterministic": True,
+                "stats": {
+                    "encoded_bytes_per_event": stat(2.0),
+                    "compressed_ratio_vs_payload": stat(0.5),
+                    "encode_us_per_event": stat(1.0),
+                    "decode_us_per_event": stat(0.5),
+                    "encoded_mb_per_s": stat(10.0),
+                },
+            }
+            full.setdefault("parquet_zstd3_rg65536", {})[dist] = {
+                "encoded_bytes_per_event": 100.0,
+                "compressed_ratio_vs_payload": 0.2,
+                "encode_us_per_event": 1.0,
+                "decode_us_per_event": 0.5,
+                "verification": "file_encode_size_sha_stream_roundtrip",
+                "metadata_checks": {"actual_row_groups": 1, "passed": True},
+                "pruning": {
+                    "row_groups_selected_time_eq": 1,
+                    "total_row_groups": 1,
+                    "filtered_read_rows": 1,
+                    "filtered_read_wall_ms": 1.0,
+                    "row_groups_selected_time_ge": 1,
+                    "row_groups_selected_event_type_eq": 1,
+                },
+            }
+            full.setdefault("ipc_uncompressed", {})[dist] = {
+                "encoded_bytes_per_event": 2.0,
+                "compressed_ratio_vs_payload": 0.5,
+                "encode_us_per_event": 0.001,
+                "encode_includes_file_write": False,
+                "verification": "size_only_counting_sink_no_disk_file",
+                "decode_us_per_event": None,
+            }
+            rowlog[dist] = {
+                "roundtrip_all": True,
+                "stats": {
+                    name: stat(1.0)
+                    for name in (
+                        "total_bytes_per_event",
+                        "heap_plus_toast_per_event",
+                        "index_bytes_per_event",
+                        "properties_pg_column_size_avg",
+                        "encode_cpu_us_per_event",
+                        "insert_net_wall_us_per_event",
+                        "scan_net_us_per_event",
+                    )
+                },
+            }
+        summary = {
+            "artifact_path": "benchmarks/results/EXP-002/test",
+            "fixture": {},
+            "timing": timing,
+            "full": full,
+            "blocks": {},
+            "rowlog": rowlog,
+            "comparison": {
+                "by_distribution": by_dist,
+                "acceptance": {
+                    "reference_ratio": 10.0,
+                    "reference_at_least_2x": True,
+                    "reference_default_encode_us_per_event_median": 1.0,
+                    "default_encode_under_100us": True,
+                    "verdict": "ok",
+                },
+            },
+            "checks": {
+                "total": 1,
+                "passed_count": 1,
+                "required_failed": 0,
+            },
+            "errata": ["raw invalid variant rows are excluded"],
+            "provenance": {
+                "run_harness_source_sha256": "runhash",
+                "committed_harness_source_sha256": "committedhash",
+            },
+        }
+        config = {
+            "fixture": {"clock_anchor_utc": "2026-12-31T00:00:00+00:00"},
+            "cli_args": {
+                "runs": 5,
+                "timing_n": 100000,
+                "full_n": 1000000,
+                "pg_n": 50000,
+                "pg_runs": 5,
+                "pg_container": "oe-pg18-test",
+                "pg_port": "55555",
+            },
+        }
+        report, _ = run.render_markdown_report(Path("."), summary, config)
+        self.assertIn('cd "$(git rev-parse --show-toplevel)"', report)
+        self.assertNotIn("/Users/", report)
+        self.assertNotIn("parquet_zstd3_rg131072", report)
+        self.assertNotIn("adaptive", report.lower())
+        self.assertIn("calibrated fixed-row-group", report)
+        self.assertIn("| sparse | ipc_uncompressed | 2.0 | 0.500 | — | — |", report)
+        self.assertIn("raw invalid variant rows are excluded", report)
+        self.assertIn("## Errata and provenance", report)
 
 
 if __name__ == "__main__":
