@@ -680,6 +680,100 @@ async fn concurrent_same_event_id_and_message_id_has_exactly_one_winner() -> Tes
 }
 
 #[tokio::test]
+async fn concurrent_message_id_race_returns_winner_event_id_to_loser() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let repo = PgEventLogRepo::new();
+        let base = Utc::now() - Duration::minutes(1);
+        let barrier = Arc::new(Barrier::new(2));
+        let message_id = "sto001-message-race";
+        let first_id = Uuid::now_v7();
+        let second_id = Uuid::now_v7();
+        let first_event = prepared(
+            first_id,
+            base,
+            "usr_sto001_message_race",
+            "page_viewed",
+            json!({"side": "a"}),
+            Some(message_id),
+            9,
+        );
+        let second_event = prepared(
+            second_id,
+            base + Duration::milliseconds(1),
+            "usr_sto001_message_race",
+            "page_viewed",
+            json!({"side": "a"}),
+            Some(message_id),
+            9,
+        );
+        let repo = &repo;
+        let pool = &db.pool;
+        let run = |barrier: Arc<Barrier>, event: PreparedEvent| async move {
+            let mut tx = pool.begin().await?;
+            barrier.wait().await;
+            let outcome = repo
+                .append_chunk(&mut tx, std::slice::from_ref(&event))
+                .await?;
+            tx.commit().await?;
+            Ok::<_, Box<dyn std::error::Error>>(outcome)
+        };
+        let (first, second) = tokio::join!(
+            run(barrier.clone(), first_event.clone()),
+            run(barrier, second_event.clone())
+        );
+        let first = first?;
+        let second = second?;
+        let winner_id = match (first.results[0].disposition, second.results[0].disposition) {
+            (AppendDisposition::Accepted, AppendDisposition::Duplicate) => first_id,
+            (AppendDisposition::Duplicate, AppendDisposition::Accepted) => second_id,
+            (a, b) => return Err(format!("unexpected dispositions: {a:?}, {b:?}").into()),
+        };
+        let loser_id = if winner_id == first_id {
+            second_id
+        } else {
+            first_id
+        };
+        for result in [&first.results[0], &second.results[0]] {
+            assert_eq!(result.event_id, winner_id);
+            assert_eq!(result.input_index, 0);
+        }
+
+        let ids = vec![first_id, second_id];
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events.events WHERE event_id = ANY($1::uuid[])",
+        )
+        .bind(&ids)
+        .fetch_one(&db.pool)
+        .await?;
+        let dedupe: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events.ingest_dedupe WHERE event_id = ANY($1::uuid[])",
+        )
+        .bind(&ids)
+        .fetch_one(&db.pool)
+        .await?;
+        let signals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM journeys.journey_signals WHERE event_id = ANY($1::uuid[])",
+        )
+        .bind(&ids)
+        .fetch_one(&db.pool)
+        .await?;
+        let loser_events: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id = $1")
+                .bind(loser_id)
+                .fetch_one(&db.pool)
+                .await?;
+        assert_eq!((events, dedupe, signals, loser_events), (1, 1, 1, 0));
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn concurrent_conflicting_fingerprint_rejects_loser_with_id_conflict() -> TestResult {
     let db = TestDb::fresh().await?;
     let result: TestResult = async {
@@ -818,49 +912,64 @@ async fn append_chunk_classifies_constraint_and_transient_errors_without_leaking
         tx.commit().await?;
 
         sqlx::raw_sql(
-            "CREATE FUNCTION public.sto001_raise_transient() RETURNS trigger LANGUAGE plpgsql AS \
-             $$ BEGIN RAISE EXCEPTION 'could not serialize access' USING ERRCODE = '40001'; END $$",
+            "CREATE TABLE public.sto001_error_code (code text NOT NULL); \
+             INSERT INTO public.sto001_error_code (code) VALUES ('40001')",
         )
         .execute(&db.pool)
         .await?;
         sqlx::raw_sql(
-            "CREATE TRIGGER sto001_raise_transient BEFORE INSERT ON segments.segment_dirty_users \
-             FOR EACH ROW EXECUTE FUNCTION public.sto001_raise_transient()",
+            "CREATE FUNCTION public.sto001_raise_configured() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ DECLARE err text; \
+                BEGIN SELECT code INTO err FROM public.sto001_error_code LIMIT 1; \
+                RAISE EXCEPTION 'injected transient failure' USING ERRCODE = err; END $$",
         )
         .execute(&db.pool)
         .await?;
-        let transient = prepared(
-            Uuid::now_v7(),
-            base,
-            "usr_sto001_transient",
-            "page_viewed",
-            json!({}),
-            None,
-            3,
-        );
-        let mut tx = db.pool.begin().await?;
-        let error = repo
-            .append_chunk(&mut tx, std::slice::from_ref(&transient))
-            .await
-            .err()
-            .ok_or("transient failure must fail")?;
-        assert_eq!(error.code(), "append_retryable");
-        assert!(error.is_retryable());
-        assert!(!error.to_string().contains("could not serialize access"));
-        let events_inside: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id = $1")
-                .bind(transient.event_id)
-                .fetch_one(&mut *tx)
+        sqlx::raw_sql(
+            "CREATE TRIGGER sto001_raise_configured BEFORE INSERT ON segments.segment_dirty_users \
+             FOR EACH ROW EXECUTE FUNCTION public.sto001_raise_configured()",
+        )
+        .execute(&db.pool)
+        .await?;
+        for code in ["40001", "08006", "53200", "57P01"] {
+            sqlx::query("UPDATE public.sto001_error_code SET code = $1")
+                .bind(code)
+                .execute(&db.pool)
                 .await?;
-        assert_eq!(events_inside, 0);
-        tx.rollback().await?;
+            let transient = prepared(
+                Uuid::now_v7(),
+                base,
+                "usr_sto001_transient",
+                "page_viewed",
+                json!({}),
+                None,
+                3,
+            );
+            let mut tx = db.pool.begin().await?;
+            let error = repo
+                .append_chunk(&mut tx, std::slice::from_ref(&transient))
+                .await
+                .err()
+                .ok_or("transient failure must fail")?;
+            assert_eq!(error.code(), "append_retryable", "sqlstate {code}");
+            assert!(error.is_retryable(), "sqlstate {code}");
+            assert!(!error.to_string().contains("injected transient failure"));
+            let events_inside: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id = $1")
+                    .bind(transient.event_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            assert_eq!(events_inside, 0);
+            tx.rollback().await?;
+        }
 
-        sqlx::raw_sql("DROP TRIGGER sto001_raise_transient ON segments.segment_dirty_users")
-            .execute(&db.pool)
-            .await?;
-        sqlx::raw_sql("DROP FUNCTION public.sto001_raise_transient()")
-            .execute(&db.pool)
-            .await?;
+        sqlx::raw_sql(
+            "DROP TRIGGER sto001_raise_configured ON segments.segment_dirty_users; \
+             DROP FUNCTION public.sto001_raise_configured(); \
+             DROP TABLE public.sto001_error_code",
+        )
+        .execute(&db.pool)
+        .await?;
         Ok(())
     }
     .await;
@@ -874,6 +983,7 @@ async fn append_chunk_classifies_constraint_and_transient_errors_without_leaking
 async fn duplicate_and_conflict_dispositions_follow_event_id_and_message_id_dedupe() -> TestResult {
     let db = TestDb::fresh().await?;
     let result: TestResult = async {
+        seed_event_forward_flow(&db.pool).await?;
         let repo = PgEventLogRepo::new();
         let base = Utc::now() - Duration::minutes(1);
         let event_id = Uuid::now_v7();
@@ -892,6 +1002,14 @@ async fn duplicate_and_conflict_dispositions_follow_event_id_and_message_id_dedu
             .await?;
         assert_eq!(outcome.accepted, 1);
         tx.commit().await?;
+        let epoch_after_original: i64 = sqlx::query_scalar(
+            "SELECT generation FROM segments.segment_user_epochs \
+             WHERE user_key=sha256(convert_to($1,'UTF8'))",
+        )
+        .bind("usr_sto001_dedupe")
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(epoch_after_original, 1);
 
         let repo = &repo;
         let pool = &db.pool;
@@ -902,10 +1020,12 @@ async fn duplicate_and_conflict_dispositions_follow_event_id_and_message_id_dedu
             Ok::<_, Box<dyn std::error::Error>>(outcome)
         };
 
-        // Exact replay -> duplicate.
+        // Exact replay -> duplicate, original event_id returned.
         let replay = run(original.clone()).await?;
         assert_eq!(replay.duplicates, 1);
         assert_eq!(replay.results[0].disposition, AppendDisposition::Duplicate);
+        assert_eq!(replay.results[0].event_id, event_id);
+        assert_eq!(replay.results[0].input_index, 0);
 
         // Same event_id, different fingerprint -> rejected id_conflict.
         let mut changed = original.clone();
@@ -917,11 +1037,15 @@ async fn duplicate_and_conflict_dispositions_follow_event_id_and_message_id_dedu
             conflict.results[0].disposition,
             AppendDisposition::Rejected(AppendRejectCode::IdConflict)
         );
+        assert_eq!(conflict.results[0].event_id, event_id);
+        assert_eq!(conflict.results[0].input_index, 0);
         assert_eq!(AppendRejectCode::IdConflict.as_str(), "id_conflict");
 
-        // Same message_id with a fresh event_id and different content -> rejected.
+        // Same message_id with a fresh event_id and different content -> rejected
+        // with the original committed event_id.
+        let message_conflict_id = Uuid::now_v7();
         let mut message_conflict = original.clone();
-        message_conflict.event_id = Uuid::now_v7();
+        message_conflict.event_id = message_conflict_id;
         message_conflict.content_hash = [55u8; 32];
         let conflict = run(message_conflict).await?;
         assert_eq!(conflict.rejected, 1);
@@ -929,16 +1053,22 @@ async fn duplicate_and_conflict_dispositions_follow_event_id_and_message_id_dedu
             conflict.results[0].disposition,
             AppendDisposition::Rejected(AppendRejectCode::IdConflict)
         );
+        assert_eq!(conflict.results[0].event_id, event_id);
+        assert_eq!(conflict.results[0].input_index, 0);
 
-        // Same message_id with a fresh event_id and identical fingerprint -> duplicate.
+        // Same message_id with a fresh event_id and identical fingerprint -> duplicate
+        // with the original committed event_id.
+        let message_dup_id = Uuid::now_v7();
         let mut message_dup = original.clone();
-        message_dup.event_id = Uuid::now_v7();
+        message_dup.event_id = message_dup_id;
         let duplicate = run(message_dup).await?;
         assert_eq!(duplicate.duplicates, 1);
         assert_eq!(
             duplicate.results[0].disposition,
             AppendDisposition::Duplicate
         );
+        assert_eq!(duplicate.results[0].event_id, event_id);
+        assert_eq!(duplicate.results[0].input_index, 0);
 
         let events: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM events.events WHERE user_id = 'usr_sto001_dedupe'",
@@ -961,6 +1091,51 @@ async fn duplicate_and_conflict_dispositions_follow_event_id_and_message_id_dedu
         .fetch_one(&db.pool)
         .await?;
         assert_eq!((events, dedupe, signals, dirty), (1, 1, 1, 1));
+        let losers = vec![message_conflict_id, message_dup_id];
+        let loser_events: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id = ANY($1::uuid[])")
+                .bind(&losers)
+                .fetch_one(&db.pool)
+                .await?;
+        let loser_signals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM journeys.journey_signals WHERE event_id = ANY($1::uuid[])",
+        )
+        .bind(&losers)
+        .fetch_one(&db.pool)
+        .await?;
+        let loser_dedupe: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events.ingest_dedupe WHERE event_id = ANY($1::uuid[])",
+        )
+        .bind(&losers)
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!((loser_events, loser_signals, loser_dedupe), (0, 0, 0));
+        let deliveries: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM delivery.connector_deliveries WHERE subject_id = 'usr_sto001_dedupe'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM delivery.jobs WHERE kind = 'connector.deliver'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        let delivered_event_id: String = sqlx::query_scalar(
+            "SELECT payload->>'event_id' FROM delivery.connector_deliveries \
+             WHERE subject_id = 'usr_sto001_dedupe'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!((deliveries, jobs), (1, 1));
+        assert_eq!(delivered_event_id, event_id.to_string());
+        let epoch_after_duplicates: i64 = sqlx::query_scalar(
+            "SELECT generation FROM segments.segment_user_epochs \
+             WHERE user_key=sha256(convert_to($1,'UTF8'))",
+        )
+        .bind("usr_sto001_dedupe")
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(epoch_after_duplicates, 1);
         Ok(())
     }
     .await;

@@ -18,7 +18,8 @@ use crate::{ingestion, segments, StorageError};
 
 /// Default maximum number of events accepted by one append call.
 pub const DEFAULT_MAX_CHUNK_ROWS: usize = 250;
-/// Default maximum estimated encoded size accepted by one append call.
+/// Default maximum estimated encoded size accepted by one append call
+/// (512,000 bytes, decimal 512 KB, not 524,288 binary KiB).
 pub const DEFAULT_MAX_CHUNK_BYTES: usize = 512_000;
 
 const SAVEPOINT_NAME: &str = "sto001_append_chunk";
@@ -196,10 +197,7 @@ impl AppendError {
                         retryable: false,
                     };
                 }
-                if matches!(
-                    sqlstate.as_deref(),
-                    Some("40001" | "40P01" | "55P03" | "57014")
-                ) {
+                if sqlstate.as_deref().is_some_and(is_retryable_sqlstate) {
                     return Self::Database {
                         code: "append_retryable",
                         sqlstate,
@@ -231,6 +229,18 @@ impl AppendError {
             },
         }
     }
+}
+
+/// Transient SQLSTATEs worth retrying in a fresh transaction: serialization
+/// failure, deadlock, lock not available, query canceled, connection exception
+/// class `08`, insufficient resources class `53`, and server shutdown classes
+/// `57P01`/`57P02`/`57P03`.
+fn is_retryable_sqlstate(sqlstate: &str) -> bool {
+    matches!(
+        sqlstate,
+        "40001" | "40P01" | "55P03" | "57014" | "57P01" | "57P02" | "57P03"
+    ) || sqlstate.starts_with("08")
+        || sqlstate.starts_with("53")
 }
 
 /// Write side of the raw event log used by the ingestion engine.
@@ -343,7 +353,7 @@ async fn append_rows(
     let mut accepted_users: Vec<&str> = Vec::new();
     for &index in ordered {
         let event = &events[index];
-        let disposition = match ingestion::reserve_dedupe(
+        let reservation = ingestion::reserve_dedupe_with_winner(
             tx,
             event.event_id,
             event.message_id.as_deref(),
@@ -351,8 +361,8 @@ async fn append_rows(
             &event.content_hash,
         )
         .await
-        .map_err(AppendError::from_storage)?
-        {
+        .map_err(AppendError::from_storage)?;
+        let disposition = match reservation.decision {
             ingestion::DedupeDecision::Inserted => {
                 ingestion::insert_event(
                     tx,
@@ -390,7 +400,7 @@ async fn append_rows(
             }
         };
         results.push(AppendEventResult {
-            event_id: event.event_id,
+            event_id: reservation.event_id,
             input_index: index,
             disposition,
         });

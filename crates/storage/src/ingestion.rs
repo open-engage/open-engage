@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::Row;
 use sqlx::postgres::PgConnection;
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::Result;
@@ -70,9 +70,9 @@ async fn stored_fingerprint(
     conn: &mut PgConnection,
     event_id: Uuid,
     message_id: Option<&str>,
-) -> Result<Option<(Option<i16>, Option<Vec<u8>>)>> {
-    let row: Option<(Option<i16>, Option<Vec<u8>>)> = sqlx::query_as(
-        "SELECT content_version, content_hash FROM events.ingest_dedupe \
+) -> Result<Option<(Uuid, Option<i16>, Option<Vec<u8>>)>> {
+    let row: Option<(Uuid, Option<i16>, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT event_id, content_version, content_hash FROM events.ingest_dedupe \
          WHERE event_id = $1 OR ($2::text IS NOT NULL AND message_id = $2) \
          LIMIT 1",
     )
@@ -81,6 +81,15 @@ async fn stored_fingerprint(
     .fetch_optional(conn)
     .await?;
     Ok(row)
+}
+
+/// Dedupe reservation with the committed event id that owns the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DedupeReservation {
+    pub decision: DedupeDecision,
+    /// Winning committed event id, or the supplied id when the reservation was
+    /// inserted or no conflicting row is visible in a stale snapshot.
+    pub event_id: Uuid,
 }
 
 /// Insert into the dedupe ledger. `ON CONFLICT DO NOTHING` catches both the
@@ -94,6 +103,23 @@ pub async fn reserve_dedupe(
     content_version: i16,
     content_hash: &[u8],
 ) -> Result<DedupeDecision> {
+    Ok(
+        reserve_dedupe_with_winner(conn, event_id, message_id, content_version, content_hash)
+            .await?
+            .decision,
+    )
+}
+
+/// Reserve a dedupe key and return the committed winning event id for
+/// duplicate/conflict decisions, including `message_id` collisions with a
+/// fresh input event id.
+pub async fn reserve_dedupe_with_winner(
+    conn: &mut PgConnection,
+    event_id: Uuid,
+    message_id: Option<&str>,
+    content_version: i16,
+    content_hash: &[u8],
+) -> Result<DedupeReservation> {
     let row = sqlx::query(
         "INSERT INTO events.ingest_dedupe \
          (event_id, message_id, content_version, content_hash) \
@@ -107,19 +133,23 @@ pub async fn reserve_dedupe(
     .fetch_optional(&mut *conn)
     .await?;
     if row.is_some() {
-        return Ok(DedupeDecision::Inserted);
+        return Ok(DedupeReservation {
+            decision: DedupeDecision::Inserted,
+            event_id,
+        });
     }
     // A concurrent transaction may have committed the conflicting row while
     // this statement waited; a fresh statement snapshot sees it. If nothing
     // is visible, stay conservative and treat it as a duplicate.
     match stored_fingerprint(&mut *conn, event_id, message_id).await? {
-        Some((version, hash)) => Ok(compare_fingerprint(
-            version,
-            hash,
-            content_version,
-            content_hash,
-        )),
-        None => Ok(DedupeDecision::Duplicate),
+        Some((winner_event_id, version, hash)) => Ok(DedupeReservation {
+            decision: compare_fingerprint(version, hash, content_version, content_hash),
+            event_id: winner_event_id,
+        }),
+        None => Ok(DedupeReservation {
+            decision: DedupeDecision::Duplicate,
+            event_id,
+        }),
     }
 }
 
@@ -133,7 +163,9 @@ pub async fn dedupe_status(
 ) -> Result<Option<DedupeDecision>> {
     Ok(stored_fingerprint(conn, event_id, message_id)
         .await?
-        .map(|(version, hash)| compare_fingerprint(version, hash, content_version, content_hash)))
+        .map(|(_, version, hash)| {
+            compare_fingerprint(version, hash, content_version, content_hash)
+        }))
 }
 
 // ---------------------------------------------------------------- fast track batches
