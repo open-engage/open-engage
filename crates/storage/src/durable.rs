@@ -78,8 +78,10 @@ pub fn backoff_delay(attempts: i32, policy: BackoffPolicy) -> Duration {
 /// Typed repository error with stable problem codes and explicit retryability.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
-    #[error("database error: {0}")]
-    Db(#[from] sqlx::Error),
+    /// Sanitized database failure: raw driver/server detail is discarded and
+    /// only the retryability classification is retained.
+    #[error("database error")]
+    Db { retryable: bool },
     #[error("invalid {field}: {detail} ({code})")]
     InvalidInput {
         field: &'static str,
@@ -104,7 +106,7 @@ impl RuntimeError {
     /// Stable machine-readable problem code.
     pub fn code(&self) -> &'static str {
         match self {
-            RuntimeError::Db(_) => "runtime.db_error",
+            RuntimeError::Db { .. } => "runtime.db_error",
             RuntimeError::InvalidInput { code, .. } => code,
             RuntimeError::StaleLease { .. } => "runtime.stale_lease",
             RuntimeError::Conflict { .. } => "runtime.conflict",
@@ -115,10 +117,18 @@ impl RuntimeError {
     /// leases and unresolved conflicts are never silently retried.
     pub fn retryable(&self) -> bool {
         match self {
-            RuntimeError::Db(error) => is_retryable_db_error(error),
+            RuntimeError::Db { retryable } => *retryable,
             RuntimeError::InvalidInput { .. }
             | RuntimeError::StaleLease { .. }
             | RuntimeError::Conflict { .. } => false,
+        }
+    }
+}
+
+impl From<sqlx::Error> for RuntimeError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Db {
+            retryable: is_retryable_db_error(&error),
         }
     }
 }
@@ -328,7 +338,7 @@ impl TaskQueue {
         task: NewTask,
     ) -> Result<EnqueueOutcome, RuntimeError> {
         validate_name("kind", "runtime.invalid_kind", &task.kind)?;
-        validate_payload(&self.config, &task.payload)?;
+        validate_payload(&self.config, &mut *conn, &task.payload).await?;
         validate_dedupe_key(task.dedupe_key.as_deref())?;
         let max_attempts = task
             .max_attempts
@@ -430,7 +440,7 @@ impl TaskQueue {
         outcome: Completion,
     ) -> Result<(), RuntimeError> {
         for message in &outcome.outbox {
-            validate_outbox_message(&self.config, message)?;
+            validate_outbox_message(&self.config, &mut *conn, message).await?;
         }
         let res = sqlx::query(
             "UPDATE ops.tasks \
@@ -448,11 +458,8 @@ impl TaskQueue {
                 task_id: lease.task_id,
             });
         }
-        let outbox = Outbox {
-            config: self.config,
-        };
         for message in outcome.outbox {
-            outbox.enqueue(&mut *conn, message).await?;
+            insert_outbox(&mut *conn, message).await?;
         }
         Ok(())
     }
@@ -600,39 +607,8 @@ impl Outbox {
         conn: &mut PgConnection,
         message: NewOutbox,
     ) -> Result<EnqueueOutcome, RuntimeError> {
-        validate_outbox_message(&self.config, &message)?;
-        let inserted: Option<i64> = sqlx::query_scalar(
-            "INSERT INTO ops.outbox (topic, payload, dedupe_key, available_at) \
-             VALUES ($1, $2, $3, COALESCE($4, now())) \
-             ON CONFLICT (topic, dedupe_key) DO NOTHING \
-             RETURNING id",
-        )
-        .bind(message.topic.as_str())
-        .bind(&message.payload)
-        .bind(message.dedupe_key.as_deref())
-        .bind(message.available_at)
-        .fetch_optional(&mut *conn)
-        .await?;
-        match inserted {
-            Some(id) => Ok(EnqueueOutcome::Enqueued(id)),
-            None => {
-                let key = message
-                    .dedupe_key
-                    .as_deref()
-                    .ok_or(RuntimeError::Conflict { field: "outbox" })?;
-                let existing: Option<i64> = sqlx::query_scalar(
-                    "SELECT id FROM ops.outbox WHERE topic = $1 AND dedupe_key = $2",
-                )
-                .bind(message.topic.as_str())
-                .bind(key)
-                .fetch_optional(&mut *conn)
-                .await?;
-                match existing {
-                    Some(id) => Ok(EnqueueOutcome::Deduplicated(id)),
-                    None => Err(RuntimeError::Conflict { field: "outbox" }),
-                }
-            }
-        }
+        validate_outbox_message(&self.config, &mut *conn, &message).await?;
+        insert_outbox(&mut *conn, message).await
     }
 
     /// Claim due outbox rows for `topic` with `FOR UPDATE SKIP LOCKED`,
@@ -827,6 +803,44 @@ impl Outbox {
     }
 }
 
+async fn insert_outbox(
+    conn: &mut PgConnection,
+    message: NewOutbox,
+) -> Result<EnqueueOutcome, RuntimeError> {
+    let inserted: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO ops.outbox (topic, payload, dedupe_key, available_at) \
+         VALUES ($1, $2, $3, COALESCE($4, now())) \
+         ON CONFLICT (topic, dedupe_key) DO NOTHING \
+         RETURNING id",
+    )
+    .bind(message.topic.as_str())
+    .bind(&message.payload)
+    .bind(message.dedupe_key.as_deref())
+    .bind(message.available_at)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match inserted {
+        Some(id) => Ok(EnqueueOutcome::Enqueued(id)),
+        None => {
+            let key = message
+                .dedupe_key
+                .as_deref()
+                .ok_or(RuntimeError::Conflict { field: "outbox" })?;
+            let existing: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM ops.outbox WHERE topic = $1 AND dedupe_key = $2",
+            )
+            .bind(message.topic.as_str())
+            .bind(key)
+            .fetch_optional(&mut *conn)
+            .await?;
+            match existing {
+                Some(id) => Ok(EnqueueOutcome::Deduplicated(id)),
+                None => Err(RuntimeError::Conflict { field: "outbox" }),
+            }
+        }
+    }
+}
+
 fn claimed_task_from_row(row: &PgRow) -> Result<ClaimedTask, RuntimeError> {
     Ok(ClaimedTask {
         lease: Lease {
@@ -917,16 +931,29 @@ fn validate_name(field: &'static str, code: &'static str, value: &str) -> Result
     Ok(())
 }
 
-fn validate_payload(config: &RuntimeConfig, payload: &Value) -> Result<(), RuntimeError> {
-    let bytes = payload.to_string().len();
-    if bytes > config.max_payload_bytes {
+/// Measure payloads with PostgreSQL's canonical `jsonb::text` form so the
+/// preflight check agrees with the schema's `octet_length(payload::text)`.
+async fn validate_payload(
+    config: &RuntimeConfig,
+    conn: &mut PgConnection,
+    payload: &Value,
+) -> Result<(), RuntimeError> {
+    let bytes: i64 = sqlx::query_scalar("SELECT octet_length($1::jsonb::text)::bigint")
+        .bind(payload)
+        .fetch_one(&mut *conn)
+        .await?;
+    let limit = i64::try_from(config.max_payload_bytes).map_err(|_| {
+        RuntimeError::invalid(
+            "max_payload_bytes",
+            "runtime.invalid_config",
+            "payload limit overflow",
+        )
+    })?;
+    if bytes > limit {
         return Err(RuntimeError::invalid(
             "payload",
             "runtime.invalid_payload_size",
-            format!(
-                "payload is {bytes} bytes; limit is {}",
-                config.max_payload_bytes
-            ),
+            format!("payload is {bytes} bytes as jsonb text; limit is {limit}"),
         ));
     }
     Ok(())
@@ -989,15 +1016,19 @@ fn duration_millis(field: &'static str, duration: Duration) -> Result<i64, Runti
         .map_err(|_| RuntimeError::invalid(field, "runtime.invalid_config", "duration overflow"))
 }
 
-fn validate_outbox_message(
+async fn validate_outbox_message(
     config: &RuntimeConfig,
+    conn: &mut PgConnection,
     message: &NewOutbox,
 ) -> Result<(), RuntimeError> {
     validate_name("topic", "runtime.invalid_topic", &message.topic)?;
-    validate_payload(config, &message.payload)?;
+    validate_payload(config, &mut *conn, &message.payload).await?;
     validate_dedupe_key(message.dedupe_key.as_deref())
 }
 
+/// Validate non-empty failure text and truncate it to [`MAX_ERROR_BYTES`] on a
+/// UTF-8 boundary. This is not a redaction or PII/secret scrubber; callers
+/// must keep sensitive data out of `Failure::error`.
 fn sanitize_failure(error: &str) -> Result<&str, RuntimeError> {
     if error.trim().is_empty() {
         return Err(RuntimeError::invalid(
@@ -1090,16 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn payload_and_error_bounds_are_enforced_without_panics() {
-        let config = RuntimeConfig {
-            max_payload_bytes: 16,
-            ..RuntimeConfig::default()
-        };
-        assert!(validate_payload(&config, &serde_json::json!({ "a": 1 })).is_ok());
-        assert!(matches!(
-            validate_payload(&config, &serde_json::json!({ "blob": "abcdefghij" })),
-            Err(ref error) if error.code() == "runtime.invalid_payload_size"
-        ));
+    fn failure_bounds_are_enforced_without_panics() {
         assert_eq!(
             sanitize_failure("").err().map(|e| e.code()),
             Some("runtime.invalid_error")
@@ -1124,8 +1146,27 @@ mod tests {
         let conflict = RuntimeError::Conflict { field: "task" };
         assert_eq!(conflict.code(), "runtime.conflict");
         assert!(!conflict.retryable());
-        let db = RuntimeError::Db(sqlx::Error::PoolClosed);
+        let db = RuntimeError::from(sqlx::Error::PoolClosed);
         assert_eq!(db.code(), "runtime.db_error");
         assert!(db.retryable());
+    }
+
+    #[test]
+    fn db_errors_do_not_expose_raw_details() {
+        let protocol = RuntimeError::from(sqlx::Error::Protocol("secret-detail-123".into()));
+        assert_eq!(protocol.code(), "runtime.db_error");
+        assert!(!protocol.retryable());
+        assert_eq!(protocol.to_string(), "database error");
+        assert!(
+            !format!("{protocol:?}").contains("secret-detail-123"),
+            "debug output must not expose raw driver detail"
+        );
+        let invalid_arg =
+            RuntimeError::from(sqlx::Error::InvalidArgument("constraint-secret".into()));
+        assert!(!invalid_arg.to_string().contains("constraint-secret"));
+        assert!(!format!("{invalid_arg:?}").contains("constraint-secret"));
+        let retryable = RuntimeError::from(sqlx::Error::PoolClosed);
+        assert!(retryable.retryable());
+        assert!(!format!("{retryable:?}").contains("PoolClosed"));
     }
 }

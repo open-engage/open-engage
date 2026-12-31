@@ -361,7 +361,7 @@ async fn fail_backoff_reschedules_and_max_attempts_goes_dead() -> TestResult {
         let task = queue
             .enqueue(
                 &mut *tx,
-                NewTask::new("retry.job", json!({})).max_attempts(3),
+                NewTask::new("retry.job", json!({})).max_attempts(4),
             )
             .await?;
         let task_id = task.id();
@@ -443,8 +443,45 @@ async fn fail_backoff_reschedules_and_max_attempts_goes_dead() -> TestResult {
             .ok_or("missing third claim")?
             .lease;
         assert_eq!(lease3.fencing_token, lease2.fencing_token + 1);
+        let before3: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *conn)
+            .await?;
         let outcome = queue
             .fail(&mut *conn, &lease3, Failure::transient("transient-3"))
+            .await?;
+        let after3: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *conn)
+            .await?;
+        let expected3 = backoff_delay(3, config.backoff);
+        // 150ms * 2^(3-1) = 600ms is above the 300ms cap.
+        assert_eq!(expected3, Duration::from_millis(300));
+        let due3 = match outcome {
+            FailOutcome::Retried { due_at } => due_at,
+            FailOutcome::Dead => return Err("attempt 3 must retry".into()),
+        };
+        assert!(
+            due3 > before3,
+            "capped retry must be scheduled in the future"
+        );
+        assert!(
+            due3 <= after3 + chrono::Duration::milliseconds(300),
+            "attempt-3 backoff must not exceed the 300ms cap: {due3:?} vs {after3:?}"
+        );
+        assert!(
+            due3 < before3 + chrono::Duration::milliseconds(600),
+            "attempt-3 backoff must be capped below the uncapped 600ms delay"
+        );
+
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let lease4 = queue
+            .claim(&mut *conn, "retry.job", Duration::from_secs(30), 1)
+            .await?
+            .first()
+            .ok_or("missing fourth claim")?
+            .lease;
+        assert_eq!(lease4.fencing_token, lease3.fencing_token + 1);
+        let outcome = queue
+            .fail(&mut *conn, &lease4, Failure::transient("transient-4"))
             .await?;
         assert!(matches!(outcome, FailOutcome::Dead));
         let (status, last_error, attempts, max_attempts): (String, Option<String>, i32, i32) =
@@ -455,8 +492,8 @@ async fn fail_backoff_reschedules_and_max_attempts_goes_dead() -> TestResult {
             .fetch_one(&mut *conn)
             .await?;
         assert_eq!(status, "dead");
-        assert_eq!(last_error.as_deref(), Some("transient-3"));
-        assert_eq!((attempts, max_attempts), (3, 3));
+        assert_eq!(last_error.as_deref(), Some("transient-4"));
+        assert_eq!((attempts, max_attempts), (4, 4));
         let exhausted = queue
             .claim(&mut *conn, "retry.job", Duration::from_secs(30), 1)
             .await?;
@@ -1158,9 +1195,353 @@ async fn validation_bounds_stable_codes_and_enqueue_dedupe() -> TestResult {
         let stale = RuntimeError::StaleLease { task_id: 1 };
         assert_eq!(stale.code(), "runtime.stale_lease");
         assert!(!stale.retryable());
-        let db_error = RuntimeError::Db(sqlx::Error::PoolClosed);
+        let db_error = RuntimeError::from(sqlx::Error::PoolClosed);
         assert_eq!(db_error.code(), "runtime.db_error");
         assert!(db_error.retryable());
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+#[tokio::test]
+async fn near_boundary_payload_matches_schema_measure_and_complete_preflights() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let queue = TaskQueue::default();
+        let outbox = Outbox::default();
+        let mut conn = db.pool.acquire().await?;
+
+        // Compact serde_json is under the cap, but PostgreSQL jsonb::text
+        // inserts spaces after separators and exceeds the 65,536 byte cap.
+        let payload = json!((0..12_000_i64).collect::<Vec<_>>());
+        let compact_bytes = payload.to_string().len();
+        let jsonb_bytes: i64 = sqlx::query_scalar("SELECT octet_length($1::jsonb::text)::bigint")
+            .bind(&payload)
+            .fetch_one(&mut *conn)
+            .await?;
+        assert!(
+            compact_bytes <= 65_536,
+            "fixture must pass the old compact-length check: {compact_bytes}"
+        );
+        assert!(
+            jsonb_bytes > 65_536,
+            "fixture must exceed the schema jsonb::text cap: {jsonb_bytes}"
+        );
+
+        let err = queue
+            .enqueue(&mut *conn, NewTask::new("bounds.near", payload.clone()))
+            .await
+            .err()
+            .ok_or("near-boundary task payload must fail validation")?;
+        assert!(matches!(
+            err,
+            RuntimeError::InvalidInput {
+                code: "runtime.invalid_payload_size",
+                ..
+            }
+        ));
+        assert!(!err.retryable());
+        let tasks: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ops.tasks WHERE kind = 'bounds.near'")
+                .fetch_one(&mut *conn)
+                .await?;
+        assert_eq!(tasks, 0, "rejected task must not insert a row");
+
+        let err = outbox
+            .enqueue(&mut *conn, NewOutbox::new("bounds.near", payload.clone()))
+            .await
+            .err()
+            .ok_or("near-boundary outbox payload must fail validation")?;
+        assert!(matches!(
+            err,
+            RuntimeError::InvalidInput {
+                code: "runtime.invalid_payload_size",
+                ..
+            }
+        ));
+        let outbox_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ops.outbox WHERE topic = 'bounds.near'")
+                .fetch_one(&mut *conn)
+                .await?;
+        assert_eq!(outbox_rows, 0, "rejected outbox must not insert a row");
+
+        // Autocommit connection: invalid outbox payloads must be rejected
+        // before the task UPDATE so the task stays claimed.
+        let task = queue
+            .enqueue(&mut *conn, NewTask::new("bounds.complete", json!({})))
+            .await?;
+        let task_id = task.id();
+        let lease = queue
+            .claim(&mut *conn, "bounds.complete", Duration::from_secs(30), 1)
+            .await?
+            .first()
+            .ok_or("missing claim")?
+            .lease;
+        let err = queue
+            .complete(
+                &mut *conn,
+                &lease,
+                Completion::with_outbox(vec![NewOutbox::new("bounds.complete.effect", payload)]),
+            )
+            .await
+            .err()
+            .ok_or("near-boundary outbox payload in complete must fail validation")?;
+        assert!(matches!(
+            err,
+            RuntimeError::InvalidInput {
+                code: "runtime.invalid_payload_size",
+                ..
+            }
+        ));
+        let (status, lease_id, fencing_token): (String, Option<Uuid>, i64) =
+            sqlx::query_as("SELECT status, lease_id, fencing_token FROM ops.tasks WHERE id = $1")
+                .bind(task_id)
+                .fetch_one(&mut *conn)
+                .await?;
+        assert_eq!(
+            status, "claimed",
+            "preflight failure must not complete task"
+        );
+        assert_eq!(lease_id, Some(lease.lease_id));
+        assert_eq!(fencing_token, lease.fencing_token);
+        let effects: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.outbox WHERE topic = 'bounds.complete.effect'",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert_eq!(effects, 0, "rejected outbox must not write a row");
+        queue
+            .complete(&mut *conn, &lease, Completion::done())
+            .await?;
+        let done: String = sqlx::query_scalar("SELECT status FROM ops.tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(&mut *conn)
+            .await?;
+        assert_eq!(done, "done");
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+#[tokio::test]
+async fn outbox_max_attempts_goes_dead_via_fail_and_expiry_reclaim() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let config = RuntimeConfig {
+            default_max_attempts: 2,
+            backoff: BackoffPolicy {
+                base: Duration::from_millis(10),
+                cap: Duration::from_millis(10),
+            },
+            ..RuntimeConfig::default()
+        };
+        let outbox = Outbox::new(config)?;
+        let mut conn = db.pool.acquire().await?;
+
+        // Transient failures exhaust default_max_attempts and go dead.
+        let failed_row = outbox
+            .enqueue(&mut *conn, NewOutbox::new("outbox.max.fail", json!({})))
+            .await?;
+        let first = outbox
+            .claim(&mut *conn, "outbox.max.fail", Duration::from_secs(30), 1)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("first fail claim missing")?;
+        assert_eq!(first.attempts, 1);
+        let outcome = outbox
+            .fail(&mut *conn, &first.lease, Failure::transient("one"))
+            .await?;
+        assert!(matches!(outcome, FailOutcome::Retried { .. }));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let second = outbox
+            .claim(&mut *conn, "outbox.max.fail", Duration::from_secs(30), 1)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("second fail claim missing")?;
+        assert_eq!(second.attempts, 2);
+        let outcome = outbox
+            .fail(&mut *conn, &second.lease, Failure::transient("two"))
+            .await?;
+        assert!(matches!(outcome, FailOutcome::Dead));
+        let (status, last_error, lease_id, attempts): (String, Option<String>, Option<Uuid>, i32) =
+            sqlx::query_as(
+                "SELECT status, last_error, lease_id, attempts FROM ops.outbox WHERE id = $1",
+            )
+            .bind(failed_row.id())
+            .fetch_one(&mut *conn)
+            .await?;
+        assert_eq!(status, "dead");
+        assert_eq!(last_error.as_deref(), Some("two"));
+        assert_eq!(lease_id, None);
+        assert_eq!(attempts, 2);
+        assert!(outbox
+            .claim(&mut *conn, "outbox.max.fail", Duration::from_secs(30), 1)
+            .await?
+            .is_empty());
+
+        // Expiry reclaim also honors default_max_attempts.
+        let reclaimed_row = outbox
+            .enqueue(&mut *conn, NewOutbox::new("outbox.max.reclaim", json!({})))
+            .await?;
+        let first = outbox
+            .claim(
+                &mut *conn,
+                "outbox.max.reclaim",
+                Duration::from_millis(80),
+                1,
+            )
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("first reclaim claim missing")?;
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        let reclaimed = outbox
+            .reclaim_expired(&mut *conn, "outbox.max.reclaim", 10)
+            .await?;
+        assert_eq!((reclaimed.requeued, reclaimed.dead), (1, 0));
+        let second = outbox
+            .claim(
+                &mut *conn,
+                "outbox.max.reclaim",
+                Duration::from_millis(80),
+                1,
+            )
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("second reclaim claim missing")?;
+        assert_eq!(second.attempts, 2);
+        assert!(second.lease.fencing_token > first.lease.fencing_token);
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        let reclaimed = outbox
+            .reclaim_expired(&mut *conn, "outbox.max.reclaim", 10)
+            .await?;
+        assert_eq!((reclaimed.requeued, reclaimed.dead), (0, 1));
+        let (status, last_error, attempts): (String, Option<String>, i32) =
+            sqlx::query_as("SELECT status, last_error, attempts FROM ops.outbox WHERE id = $1")
+                .bind(reclaimed_row.id())
+                .fetch_one(&mut *conn)
+                .await?;
+        let (lease_id, lease_until, token): (Option<Uuid>, Option<chrono::DateTime<Utc>>, i64) =
+            sqlx::query_as(
+                "SELECT lease_id, lease_until, fencing_token FROM ops.outbox WHERE id = $1",
+            )
+            .bind(reclaimed_row.id())
+            .fetch_one(&mut *conn)
+            .await?;
+        assert_eq!(status, "dead");
+        assert_eq!(last_error.as_deref(), Some("lease_expired"));
+        assert_eq!(lease_id, None);
+        assert_eq!(lease_until, None);
+        assert_eq!(attempts, 2);
+        assert!(token > second.lease.fencing_token);
+        assert!(outbox
+            .claim(&mut *conn, "outbox.max.reclaim", Duration::from_secs(30), 1)
+            .await?
+            .is_empty());
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+#[tokio::test]
+async fn concurrent_reclaim_fences_racing_complete_and_extend() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let queue = TaskQueue::default();
+        let mut conn = db.pool.acquire().await?;
+
+        // Reclaimer holds the row lock; a racing stale complete blocks until
+        // commit and then observes the incremented fencing token.
+        let task = queue
+            .enqueue(
+                &mut *conn,
+                NewTask::new("race.complete", json!({})).max_attempts(3),
+            )
+            .await?;
+        let task_id = task.id();
+        let stale = queue
+            .claim(&mut *conn, "race.complete", Duration::from_millis(80), 1)
+            .await?
+            .first()
+            .ok_or("missing race claim")?
+            .lease;
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        let mut reclaim_tx = db.pool.begin().await?;
+        let reclaimed = queue
+            .reclaim_expired(&mut *reclaim_tx, "race.complete", 10)
+            .await?;
+        assert_eq!((reclaimed.requeued, reclaimed.dead), (1, 0));
+
+        let pool = db.pool.clone();
+        let complete_handle = tokio::spawn(async move {
+            let queue = TaskQueue::default();
+            let mut conn = pool.acquire().await.map_err(|e| format!("acquire: {e}"))?;
+            match queue.complete(&mut *conn, &stale, Completion::done()).await {
+                Err(RuntimeError::StaleLease { .. }) => Ok::<bool, String>(true),
+                Ok(()) => Ok(false),
+                Err(other) => Err(other.to_string()),
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        reclaim_tx.commit().await?;
+        assert!(
+            complete_handle.await.map_err(|e| format!("join: {e}"))??,
+            "racing complete must be fenced after reclaim commits"
+        );
+        let (status, token): (String, i64) =
+            sqlx::query_as("SELECT status, fencing_token FROM ops.tasks WHERE id = $1")
+                .bind(task_id)
+                .fetch_one(&mut *conn)
+                .await?;
+        assert_eq!(status, "pending");
+        assert!(token > stale.fencing_token);
+
+        // A racing stale extend is likewise fenced once reclaim commits.
+        let live = queue
+            .claim(&mut *conn, "race.complete", Duration::from_millis(80), 1)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("missing fresh race claim")?
+            .lease;
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        let mut reclaim_tx = db.pool.begin().await?;
+        let reclaimed = queue
+            .reclaim_expired(&mut *reclaim_tx, "race.complete", 10)
+            .await?;
+        assert_eq!((reclaimed.requeued, reclaimed.dead), (1, 0));
+        let pool = db.pool.clone();
+        let extend_handle = tokio::spawn(async move {
+            let queue = TaskQueue::default();
+            let mut conn = pool.acquire().await.map_err(|e| format!("acquire: {e}"))?;
+            match queue
+                .extend(&mut *conn, &live, Duration::from_secs(30))
+                .await
+            {
+                Err(RuntimeError::StaleLease { .. }) => Ok::<bool, String>(true),
+                Ok(_) => Ok(false),
+                Err(other) => Err(other.to_string()),
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        reclaim_tx.commit().await?;
+        assert!(
+            extend_handle.await.map_err(|e| format!("join: {e}"))??,
+            "racing extend must be fenced after reclaim commits"
+        );
+        let (status, token): (String, i64) =
+            sqlx::query_as("SELECT status, fencing_token FROM ops.tasks WHERE id = $1")
+                .bind(task_id)
+                .fetch_one(&mut *conn)
+                .await?;
+        assert_eq!(status, "pending");
+        assert!(token > live.fencing_token);
         Ok(())
     }
     .await;
