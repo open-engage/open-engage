@@ -57,6 +57,7 @@ pub mod analytics;
 pub mod channels;
 pub mod dashboard;
 pub mod delivery;
+pub mod durable;
 pub mod event_log;
 pub mod idempotency;
 pub mod identity;

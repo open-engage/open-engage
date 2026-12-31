@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 16;
+const HEAD: i64 = 17;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1417,7 +1417,11 @@ async fn migration_0016_preserves_partitions_pk_data_and_adds_policy_metadata() 
             MigrationState::Ready { version: HEAD },
             "0016 applies on an existing 0015 installation"
         );
-        assert_eq!(status.applied_now, vec![16]);
+        assert_eq!(
+            status.applied_now,
+            (16..=HEAD).collect::<Vec<_>>(),
+            "0016 and the remaining chain apply on an existing 0015 installation"
+        );
 
         assert_eq!(event_partition_children(&pool).await?, partitions_before);
         assert_eq!(event_primary_key(&pool).await?, pk_before);
@@ -1446,6 +1450,127 @@ async fn migration_0016_preserves_partitions_pk_data_and_adds_policy_metadata() 
                 .fetch_one(&pool)
                 .await?;
         assert!(audit_table.is_some());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0017_adds_durable_runtime_primitives_and_preserves_legacy_queues() -> TestResult
+{
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0017 = chain
+            .iter()
+            .position(|migration| migration.version == 17)
+            .ok_or("migration 17 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0017]).await?;
+
+        let ops_before: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('ops.tasks')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(ops_before, None, "ops schema must not exist before 0017");
+
+        sqlx::query(
+            "INSERT INTO app.idempotency_keys \
+                (key, method, path, request_hash, status_code) \
+             VALUES ('legacy-key-0017', 'POST', '/v1/test', repeat('a', 64), 200)",
+        )
+        .execute(&pool)
+        .await?;
+        let job_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO delivery.jobs (job_id, kind, queue, payload) \
+             VALUES ($1, 'delivery.send', 'default', '{\"legacy\":true}'::jsonb)",
+        )
+        .bind(job_id)
+        .execute(&pool)
+        .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![17]);
+
+        for table in ["ops.outbox", "ops.tasks"] {
+            let present: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+                .bind(table)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(
+                present.as_deref(),
+                Some(table),
+                "{table} must exist after 0017"
+            );
+        }
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes \
+              WHERE schemaname = 'ops' AND indexname LIKE 'ops_%' ORDER BY indexname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            indexes,
+            vec![
+                "ops_outbox_claim",
+                "ops_outbox_cleanup",
+                "ops_outbox_lease_expiry",
+                "ops_outbox_topic_status",
+                "ops_tasks_claim",
+                "ops_tasks_due",
+                "ops_tasks_lease_expiry",
+            ]
+        );
+
+        // 0017 is additive: existing idempotency and legacy job rows survive.
+        let idempotency: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM app.idempotency_keys WHERE key = 'legacy-key-0017'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(idempotency, 1);
+        let legacy_job: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM delivery.jobs WHERE job_id = $1")
+                .bind(job_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(legacy_job, 1);
+
+        // Bounds and lease/status consistency are enforced by the schema.
+        let oversized = sqlx::query(
+            "INSERT INTO ops.tasks (kind, payload) \
+             VALUES ('bounds', jsonb_build_object('blob', repeat('x', 70000)))",
+        )
+        .execute(&pool)
+        .await
+        .is_err();
+        assert!(oversized, "oversized task payload must be rejected");
+        let inconsistent = sqlx::query(
+            "INSERT INTO ops.outbox (topic, payload, status) \
+             VALUES ('t', '{}'::jsonb, 'claimed')",
+        )
+        .execute(&pool)
+        .await
+        .is_err();
+        assert!(
+            inconsistent,
+            "claimed rows without lease fields must be rejected"
+        );
+        sqlx::query(
+            "INSERT INTO ops.outbox (topic, payload, dedupe_key) \
+             VALUES ('topic', '{}'::jsonb, 'dedupe')",
+        )
+        .execute(&pool)
+        .await?;
+        let duplicate = sqlx::query(
+            "INSERT INTO ops.outbox (topic, payload, dedupe_key) \
+             VALUES ('topic', '{}'::jsonb, 'dedupe')",
+        )
+        .execute(&pool)
+        .await
+        .is_err();
+        assert!(duplicate, "duplicate (topic, dedupe_key) must be rejected");
         Ok(())
     })
     .await

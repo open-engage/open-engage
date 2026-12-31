@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 16] = [
+static MIGRATIONS: [Migration; 17] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -142,6 +142,12 @@ static MIGRATIONS: [Migration; 16] = [
         version: 16,
         name: "row_log_partition_policy",
         sql: include_str!("../migrations/0016_row_log_partition_policy.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 17,
+        name: "durable_runtime_primitives",
+        sql: include_str!("../migrations/0017_durable_runtime_primitives.sql"),
         transactional: true,
     },
 ];
@@ -918,6 +924,7 @@ pub async fn down(pool: &PgPool) -> Result<()> {
         "journeys",
         "delivery",
         "analytics",
+        "ops",
     ] {
         sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
             .execute(&mut *tx)

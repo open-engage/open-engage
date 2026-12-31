@@ -184,8 +184,8 @@ async fn dedupe_fingerprint_upgrade_is_additive_and_keeps_legacy_rows() -> anyho
             .fetch_one(&db.pool)
             .await?;
         anyhow::ensure!(
-            ledger_rows == 16,
-            "expected sixteen ledger rows, got {ledger_rows}"
+            ledger_rows == 17,
+            "expected seventeen ledger rows, got {ledger_rows}"
         );
 
         let validated: bool = sqlx::query_scalar(
@@ -277,8 +277,8 @@ async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() ->
             .fetch_one(&db.pool)
             .await?;
         anyhow::ensure!(
-            recorded == 16,
-            "expected sixteen recorded migrations, got {recorded}"
+            recorded == 17,
+            "expected seventeen recorded migrations, got {recorded}"
         );
         let framework: Option<String> =
             sqlx::query_scalar("SELECT to_regclass('public.migrations')::text")
@@ -305,8 +305,8 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
             .fetch_one(&db.pool)
             .await?;
         anyhow::ensure!(
-            recorded == 16,
-            "expected sixteen recorded migrations, got {recorded}"
+            recorded == 17,
+            "expected seventeen recorded migrations, got {recorded}"
         );
 
         // Simulate an installation that already recorded migrations 1..10:
@@ -314,7 +314,7 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
         let deleted = sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 11")
             .execute(&db.pool)
             .await?;
-        anyhow::ensure!(deleted.rows_affected() == 6);
+        anyhow::ensure!(deleted.rows_affected() == 7);
 
         // Legacy untouched Growth seed plus existing owner-set restrictions on
         // Admin and Member that the current migration must preserve.
@@ -345,7 +345,7 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM app.schema_migrations")
                 .fetch_one(&db.pool)
                 .await?
-                == 16
+                == 17
         );
         let growth: (bool, bool, i32) = sqlx::query_as(
             "SELECT can_admin, can_author, version FROM app.role_permissions WHERE role='growth'",
@@ -382,7 +382,7 @@ async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_ov
         let deleted = sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 11")
             .execute(&db.pool)
             .await?;
-        anyhow::ensure!(deleted.rows_affected() == 6);
+        anyhow::ensure!(deleted.rows_affected() == 7);
         sqlx::query(
             "UPDATE app.role_permissions SET can_read=true, can_author=true, \
              can_import=true, can_dlq_retry=true, can_privacy_erase=false, \
@@ -514,7 +514,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             );
             anyhow::ensure!(
                 combined_output(&output)
-                    .contains("state: SchemaMismatch { expected: 16, applied: 0 }"),
+                    .contains("state: SchemaMismatch { expected: 17, applied: 0 }"),
                 "{args:?} must print behind state: {}",
                 combined_output(&output)
             );
@@ -529,7 +529,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
         );
         anyhow::ensure!(
             combined_output(&output)
-                .contains("not ready: SchemaMismatch { expected: 16, applied: 0 }"),
+                .contains("not ready: SchemaMismatch { expected: 17, applied: 0 }"),
             "unexpected --check output: {}",
             combined_output(&output)
         );
@@ -548,7 +548,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             );
         }
 
-        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 16")
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 17")
             .execute(&db.pool)
             .await?;
         for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
@@ -569,7 +569,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             .await?;
         anyhow::ensure!(!output.status.success());
 
-        sqlx::query("UPDATE app.schema_migrations SET version = 17 WHERE version = 16")
+        sqlx::query("UPDATE app.schema_migrations SET version = 18 WHERE version = 17")
             .execute(&db.pool)
             .await?;
         for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
@@ -587,14 +587,14 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
 
         let Some(migration) = open_engage_migrators::migrations()
             .iter()
-            .find(|migration| migration.version == 16)
+            .find(|migration| migration.version == 17)
         else {
-            anyhow::bail!("migration 16 exists");
+            anyhow::bail!("migration 17 exists");
         };
         let expected_checksum = migration.checksum();
         sqlx::query(
-            "UPDATE app.schema_migrations SET version = 16, name = 'wrong', checksum = $1 \
-             WHERE version = 17",
+            "UPDATE app.schema_migrations SET version = 17, name = 'wrong', checksum = $1 \
+             WHERE version = 18",
         )
         .bind(expected_checksum)
         .execute(&db.pool)
