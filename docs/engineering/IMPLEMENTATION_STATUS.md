@@ -9,9 +9,9 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 12 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository), `DUR-001` (durable runtime outbox/tasks/leases/fencing, migration 0017) |
-| In review | 0 | None in graph; `BASE-002` revised v2 re-review pending; `EXP-004` implementing; `FMT-002` implementing |
-| Pending | 68 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 13 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-001` (DataFusion vs DuckDB bake-off, Python harness, Rust gate open), `EXP-002` (block-format benchmark, Parquet+Zstd default evidence), `EXP-007` (checkpoint protocol experiment, hybrid protocol measured), `STO-001` (transactional event log append repository), `DUR-001` (durable runtime outbox/tasks/leases/fencing, migration 0017), `FMT-002` (Parquet block writer/reader with Zstd, stats, projection/streaming) |
+| In review | 0 | None in graph; `BASE-002` revised v2 re-review pending; `EXP-004` implementing |
+| Pending | 67 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | Gated tasks have unmet `depends_on` only |
 
@@ -23,7 +23,8 @@ integrated at `69fa70c`, unblocking `FMT-002`; `EXP-001` completed and integrate
 `EXP-007` completed and integrated at `8342023`, unblocking `DUR-002`; `STO-001` completed and
 integrated at `c3c4a1c`, unblocking `ING-001`; `DUR-001` completed and integrated at `88c4dd8`
 with review fixes at `d15b664` (migration 0017), unblocking `DUR-002`, `DUR-004`, `DUR-005`
-and `RES-001`. In-flight work: `BASE-002` revised v2 in re-review, `FMT-002` and `EXP-004`
+and `RES-001`; `FMT-002` completed and integrated at `f1e9db2`, unblocking `FMT-003`,
+`FMT-004` and `STO-002`. In-flight work: `BASE-002` revised v2 in re-review and `EXP-004`
 implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experiments
 (`SRCH-002`, `SEG-003`, `LIFE-004` gated accordingly).
 
@@ -86,6 +87,18 @@ implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experime
   required/0 required failures after exclusion). Integrated at `69fa70c`; independent re-review
   approved `c189b9b` with two Low documentation/regeneration notes recorded in evidence.
   `FMT-002` is now unblocked; no Parquet Rust implementation exists yet.
+- **FMT-002** — Parquet block writer/reader with checksums and statistics. Evidence:
+  [`evidence/FMT-002.md`](evidence/FMT-002.md). `BlockCodec`/`BlockCodecV1` writes deterministic
+  `(occurred_at, event_id)`-sorted Parquet v1 blocks with Zstd, dictionary encoding, page/chunk
+  statistics, `open_engage.*` metadata and external whole-block SHA-256; streaming reader has
+  projection, inclusive min/max row-group pruning, read bounds, cancellation and `verify`;
+  `customer_id` encoded as nullable `Utf8` (domain `CustomerId` is a lossless UTF-8 string);
+  `parquet` 60.3.0 writer cannot emit page CRCs (external SHA-256 authoritative; callers must
+  `verify` before decode); `zstd-sys` bundled C build accepted as a dependency-policy exception.
+  Verified 11 block + 10 event tests, PyArrow 24.0.0 readability and release benchmark
+  (100k ×5: 512 B class 94.2 B/ev, 5.11 µs encode / 0.78 µs decode). Integrated at `f1e9db2`;
+  independent review approved with non-blocking notes recorded in evidence. `FMT-003`, `FMT-004`
+  and `STO-002` are now unblocked.
 - **EXP-001** — Analytics engine bake-off. Evidence:
   [`evidence/EXP-001.md`](evidence/EXP-001.md); artifacts
   [`benchmarks/results/EXP-001/20261231T162427Z/`](../../benchmarks/results/EXP-001/20261231T162427Z/README.md).
@@ -132,7 +145,7 @@ implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experime
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007`, `STO-001` and `DUR-001` complete; `BASE-002` re-review; `FMT-002` and `EXP-004` implementing |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004`, `EXP-001`, `EXP-002`, `EXP-007`, `STO-001`, `DUR-001` and `FMT-002` complete; `BASE-002` re-review; `EXP-004` implementing |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
 | Experiments EXP-001…008 | **PARTIAL** | EXP-001 (Python harness, Rust gate open), EXP-002 and EXP-007 measured; EXP-003…EXP-006 and EXP-008 pending; gated defaults stay provisional |
@@ -156,11 +169,11 @@ implementing. `EXP-003`, `EXP-005`, `EXP-006` and `EXP-008` remain open experime
 
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
-   `ING-001`, `DUR-002`, `DUR-004`, `DUR-005`, `RES-001`, `FMT-002` and `SRCH-001` are now
-   unblocked.
-3. Integrate reviewed `BASE-002` work, finish `FMT-002` and `EXP-004`, dispatch `ING-001`,
-   `DUR-002`, `SRCH-001` and remaining experiments, and update evidence files and this status
-   after each completed task.
+   `ING-001`, `DUR-002`, `DUR-004`, `DUR-005`, `RES-001`, `FMT-003`, `FMT-004`, `STO-002`
+   and `SRCH-001` are now unblocked.
+3. Integrate reviewed `BASE-002` work, finish `EXP-004`, dispatch `ING-001`, `DUR-002`,
+   `SRCH-001`, `FMT-003`, `FMT-004` and remaining experiments, and update evidence files and
+   this status after each completed task.
 
 ## Stop condition
 

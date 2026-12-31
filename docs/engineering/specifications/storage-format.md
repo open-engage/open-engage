@@ -31,8 +31,10 @@ Current state: no columnar/Parquet format exists; events are heap rows with JSON
   durable format; custom binary format rejected — ADR-004).
 - Codec: **Zstandard** default (level calibrated by `EXP-002`; dictionary encoding for
   repeated strings/types); Parquet encodings (dictionary, RLE, delta where sensible).
-- libs: `arrow-rs` (`parquet`, `arrow-schema`, `arrow-array`) with checksum feature; pure
-  Rust, no C FFI. License Apache-2.0.
+- libs: `arrow-rs` (`parquet`, `arrow-schema`, `arrow-array`) with checksum feature; the
+  Arrow/Parquet stack is Rust, while Zstd pulls `zstd`/`zstd-safe`/`zstd-sys` (bundled C
+  library built through `cc`; native C toolchain required, accepted FMT-002 dependency-policy
+  exception). License Apache-2.0/MIT/BSD.
 
 ### 2.1 Block envelope columns
 
@@ -44,7 +46,7 @@ Current state: no columnar/Parquet format exists; events are heap rows with JSON
 | `event_type` | `Dictionary(UInt16, Utf8)` | envelope | dictionary-encoded |
 | `schema_version` | `UInt16` | envelope | |
 | `format_version` | `UInt16` | envelope | writer format version |
-| `customer_id` | `FixedSizeBinary(16)` nullable | subject | canonical internal id |
+| `customer_id` | `Utf8` nullable | subject | canonical internal id (domain `CustomerId` UTF-8 string, 1–128 chars; lossless) |
 | `external_id` | `Utf8` nullable | subject | optional, non-indexed by default |
 | `anonymous_id` | `Utf8` nullable | subject | optional |
 | `message_id` | `Utf8` nullable | envelope | dedupe provenance |
@@ -102,8 +104,11 @@ Stored alongside bytes in `events.event_blocks` ([storage-engine.md](storage-eng
   stats summary), `generation`, `superseded_by`, `created_at`.
 - **Checksum verification mandatory on read before decode/use**; mismatch is a loud
   `BlockCorrupt` error, block quarantined, never partially used (INV-D2/R4).
-- Parquet footer metadata contains the Arrow schema and writer version; checksum field in
-  Parquet page headers optional (whole-block SHA-256 is authoritative).
+- Parquet footer metadata contains the Arrow schema and writer version; `parquet` 60.3.0's
+  writer cannot emit per-page CRC checksums (the reader `crc` feature verifies CRCs when
+  present), so whole-block SHA-256 is authoritative. `BlockCodec::verify(bytes, expected)`
+  checks the external SHA-256; callers (manifest/storage layer) MUST invoke `verify` before
+  `read`/decode and treat `ChecksumMismatch` as `BlockCorrupt`.
 
 ## 5. Reader schema evolution
 
