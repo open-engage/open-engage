@@ -1,0 +1,4 @@
+cd "$(git rev-parse --show-toplevel)" && python3 experiments/EXP-003/run.py --out-dir benchmarks/results/EXP-003/20261231T192823Z --runs 5 --samples 11 --block-rows 100000 --blocks-per-dataset 2 --row-group-size 65536 --payload-classes reference,typical --pg-container oe-pg18-exp003 --pg-port 55455
+EXP003_PG_CONTAINER=oe-pg18-exp003 EXP003_PG_PORT=55455 python3 -W error::ResourceWarning -m unittest discover -s experiments/EXP-003/tests -v
+psql cross-check via bench/postgres18/psql.sh (run 1, schema-qualified sha256 queries)
+/Users/muratgun/.local/share/opencode/worktree/d80394/exp-003-block-vs-columns/bench/postgres18/psql.sh postgres://openengage:oe_test_pass@127.0.0.1:55455/postgres -X -t -A -c <sql>

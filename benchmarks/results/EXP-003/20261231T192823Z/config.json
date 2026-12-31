@@ -1,0 +1,208 @@
+{
+  "args": {
+    "block_rows": 100000,
+    "blocks_per_dataset": 2,
+    "out_dir": null,
+    "payload_classes": "reference,typical",
+    "pg_container": "oe-pg18-exp003",
+    "pg_database": "postgres",
+    "pg_host": "127.0.0.1",
+    "pg_password": "oe_test_pass",
+    "pg_port": 55455,
+    "pg_user": "openengage",
+    "row_group_size": 65536,
+    "runs": 5,
+    "samples": 11
+  },
+  "evidence_label": "Measured (this goal)",
+  "experiment": "EXP-003",
+  "fixture": {
+    "block_rows": 100000,
+    "blocks_per_dataset": 2,
+    "fixture_build_seconds": 7.047733624931425,
+    "fixture_cache_note": "Fixture encoded once deterministically to a temp dir; each run verifies file sizes/SHA-256 and reloads both layouts into a fresh PG schema.",
+    "parquet_config": {
+      "compression": "zstd",
+      "dictionary_pagesize_limit": 1048576,
+      "row_group_size": 65536,
+      "use_dictionary": true,
+      "write_page_checksum": true,
+      "write_statistics": true,
+      "zstd_level": 3
+    },
+    "payload_classes": [
+      "reference",
+      "typical"
+    ],
+    "row_group_size": 65536,
+    "seed": 20261231
+  },
+  "harness_combined_sha256": "6a38c000ae0b43d380c56c37929bda62573db20b2dca0259a4e466d081e66d91",
+  "harness_source_sha256": {
+    "experiments/EXP-003/exp003/__init__.py": "63e3f5e46788007c5356d0cf75034c99c0f08d02341356e3402cbd5848396844",
+    "experiments/EXP-003/exp003/build.py": "bf72a45cb93dee9c729ecf70f77283a6f404124ed96777129ebfb66d61e78d69",
+    "experiments/EXP-003/exp003/codec.py": "0fe5c5e78030ef565e38e678740025956047fd90a33f31d8ad9cb21367eccdb9",
+    "experiments/EXP-003/exp003/errors.py": "04ad7f5566ac158d43ca8a6388b55eb56e4a82cfe94ae09d4141418771d687ea",
+    "experiments/EXP-003/exp003/fixture.py": "92b1d82235eba1f5e0b0b38ca240da81009c1eea3b7877d91079950f30c0aac9",
+    "experiments/EXP-003/exp003/measure.py": "0ebbbb693f2ecb36d1f15701a9248f00c131eea09727531dcc9152d4d9d478df",
+    "experiments/EXP-003/exp003/memprobe.py": "9b0275a4bb409724dee988b7bfe5aaa4f94cf5753f4727f4171eb9c5d00d69ec",
+    "experiments/EXP-003/exp003/pgwire.py": "c1162ba9864a34283439135ad7e025ec44c4e22dec99fff1d46263bed228631e",
+    "experiments/EXP-003/exp003/queries.py": "5f4eed9ceec2333238922510c21fbc4a42e97c0f00eb82fd201af06c2659cfb2",
+    "experiments/EXP-003/exp003/report.py": "9a6b1f8518a4df46231dff88c48ef8b63889f18fecc91f40d1fe60f82e2af71f",
+    "experiments/EXP-003/exp003/stats.py": "9725edcfc670f3c062f3596aab55a5a446085629d421cd25a5296b3169b153a9",
+    "experiments/EXP-003/exp003/store.py": "fc5429ae7fc16898e39247f30914032f565eef5c98f88af59efc9f51d5d508a5",
+    "experiments/EXP-003/exp003/verify.py": "d10d638e85d6d3384b65e969e11a8b1d5e366d0050b36e50c7855e30ad0d8ef8",
+    "experiments/EXP-003/run.py": "aac7f903f42941f2b009dd24bc312c72961e9b8008285c7bcf0d239e0aacdff7",
+    "experiments/EXP-003/tests/test_exp003_pg.py": "9e9615ef90aa28b040a72ade72c66b2e20cb5a551ed7082c5c0e4dccdbdfa889",
+    "experiments/EXP-003/tests/test_exp003_unit.py": "81a0b3b0f9ef2786f19973b9bd26abb6974a6c506a262a3d2bc7f706376a7c53"
+  },
+  "measurement": {
+    "cache_state": "warm after one untimed warmup call per variant; shared_buffers=128MB; fresh connection per run, no pool",
+    "decision_rule": {
+      "material_latency_reduction_factor": 1.25,
+      "narrow_latency_slowdown_factor": 2.0,
+      "narrow_transfer_ratio": 4.0
+    },
+    "decision_rule_text": "keep whole-block BYTEA unless for ALL datasets and BOTH narrow query classes (narrow_projection, narrow_filtered_aggregate) chunked narrow p50 is >=20% lower (whole/chunked >=1.25) AND (narrow p50 latency whole/chunked >2x OR narrow transfer ratio >4x), while format/compaction complexity is acceptable",
+    "layout_order": "alternated per run (run 1 whole then chunks; run 2 chunks then whole)",
+    "noise_mitigations": [
+      "one untimed warmup per variant before timed samples",
+      "fresh schema and reloaded fixture per run",
+      "layout order alternated across runs",
+      "11 timed samples per run to stabilize per-run medians against transient host/co-tenant noise",
+      "query-plan and peak-RSS diagnostics run only after all timed runs in a separate schema, not before run 1 timing"
+    ],
+    "percentiles": "nearest-rank; diagnostic p95/p99 coarse at n=samples*runs",
+    "phases_ms": [
+      "transport_ms (PG wire COPY OUT receive)",
+      "parse_ms (binary COPY stream parse)",
+      "checksum_ms (external manifest SHA-256 verification)",
+      "decode_ms (Parquet decode/projection plus aggregate for aggregate query)"
+    ],
+    "runs": 5,
+    "samples_per_run": 11,
+    "warmup_per_variant": 1
+  },
+  "pg_settings": [
+    {
+      "name": "autovacuum",
+      "setting": "on",
+      "unit": ""
+    },
+    {
+      "name": "default_transaction_isolation",
+      "setting": "read committed",
+      "unit": ""
+    },
+    {
+      "name": "fsync",
+      "setting": "on",
+      "unit": ""
+    },
+    {
+      "name": "full_page_writes",
+      "setting": "on",
+      "unit": ""
+    },
+    {
+      "name": "max_connections",
+      "setting": "100",
+      "unit": ""
+    },
+    {
+      "name": "max_wal_size",
+      "setting": "1024",
+      "unit": "MB"
+    },
+    {
+      "name": "min_wal_size",
+      "setting": "80",
+      "unit": "MB"
+    },
+    {
+      "name": "password_encryption",
+      "setting": "scram-sha-256",
+      "unit": ""
+    },
+    {
+      "name": "server_version",
+      "setting": "18.7 (Debian 18.7-1.pgdg13+5)",
+      "unit": ""
+    },
+    {
+      "name": "shared_buffers",
+      "setting": "16384",
+      "unit": "8kB"
+    },
+    {
+      "name": "synchronous_commit",
+      "setting": "on",
+      "unit": ""
+    },
+    {
+      "name": "transaction_isolation",
+      "setting": "read committed",
+      "unit": ""
+    },
+    {
+      "name": "wal_level",
+      "setting": "replica",
+      "unit": ""
+    },
+    {
+      "name": "work_mem",
+      "setting": "4096",
+      "unit": "kB"
+    }
+  ],
+  "pg_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+  "query_classes": {
+    "narrow_filtered_aggregate": {
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ]
+    },
+    "narrow_projection": {
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ]
+    },
+    "wide_projection": {
+      "columns": [
+        "event_id",
+        "occurred_at",
+        "received_at",
+        "event_type",
+        "schema_version",
+        "format_version",
+        "customer_id",
+        "external_id",
+        "anonymous_id",
+        "message_id",
+        "source",
+        "ingest_seq",
+        "promoted_revenue_usd",
+        "promoted_plan",
+        "promoted_quantity",
+        "properties"
+      ]
+    }
+  },
+  "reproduce_command": "cd \"$(git rev-parse --show-toplevel)\" && python3 experiments/EXP-003/run.py --out-dir benchmarks/results/EXP-003/20261231T192823Z --runs 5 --samples 11 --block-rows 100000 --blocks-per-dataset 2 --row-group-size 65536 --payload-classes reference,typical --pg-container oe-pg18-exp003 --pg-port 55455",
+  "run_id": "20261231T192823Z",
+  "storage": {
+    "chunk_tables": "chunked_blocks + block_chunks(block_id, column_name, column_ordinal, row_count, data BYTEA, sha256)",
+    "data_storage": "EXTERNAL (ALTER TABLE ... ALTER COLUMN data SET STORAGE EXTERNAL)",
+    "manifest_table": "block_manifest(... metadata JSONB)",
+    "whole_block_table": "event_blocks(block_id, dataset, block_index, row_count, data BYTEA, sha256)"
+  },
+  "unit_test_command": "EXP003_PG_CONTAINER=oe-pg18-exp003 EXP003_PG_PORT=55455 python3 -W error::ResourceWarning -m unittest discover -s experiments/EXP-003/tests -v",
+  "wire_client": {
+    "implementation": "experiments/EXP-003/exp003/pgwire.py minimal PostgreSQL v3 protocol (stdlib only)",
+    "rationale": "Host has no psql/libpq Python packages; docker exec psql startup (~60-80 ms) would dominate narrow query timings. Loopback TCP binary COPY (FORMAT binary) is used; run 1 also cross-checks loaded data server-side with psql.sh sha256."
+  }
+}
