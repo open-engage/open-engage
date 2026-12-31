@@ -57,6 +57,7 @@ pub mod analytics;
 pub mod channels;
 pub mod dashboard;
 pub mod delivery;
+pub mod event_log;
 pub mod idempotency;
 pub mod identity;
 pub mod imports;
@@ -77,6 +78,11 @@ pub async fn set_transaction_repeatable_read(conn: &mut sqlx::PgConnection) -> R
     Ok(())
 }
 
+pub use event_log::{
+    AppendDisposition, AppendError, AppendEventResult, AppendLimits, AppendOutcome,
+    AppendRejectCode, EventLogRepo, PgEventLogRepo, PreparedEvent, DEFAULT_MAX_CHUNK_BYTES,
+    DEFAULT_MAX_CHUNK_ROWS,
+};
 pub use stores::{
     BoxFuture, EventReader, EventStore, EventVolumeProjectionStore, NewEvent, ProfileEventQuery,
     ProjectionStore, RowLogEventReader, RowLogEventStore,
