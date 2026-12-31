@@ -349,13 +349,14 @@ storage or DataFusion/DuckDB integration (EXP-003/EXP-004/EXP-001). Full list in
   and no internal checksum; it remains in-memory/streaming only, not the durable format.
 - **Gate:** EXP-002 supplies measured format/codec/size evidence and proposed defaults for
   ADR-004/FMT-002; EXP-004 measured WAL, PostgreSQL block storage, compaction and promoted
-  duplication at fixed 65,536-row blocks. EXP-003 (whole-block vs column chunks) and final
-  block/row-group sizing (OQ-05 owner decision) remain pending before ADR-004 defaults are final.
+  duplication at fixed 65,536-row blocks. EXP-003 measured whole-block vs column chunks
+  (recommends per-column chunks; owner OQ-06 decision pending); final block/row-group sizing
+  and OQ-05 owner decision remain pending before ADR-004 defaults are final.
 
 ## 4. EXP-003 — Whole-block BYTEA retrieval vs separate column chunks
 
 - **Status:** **Completed — Measured (this goal)** — 2026-12-31, authoritative quiet-host run `20261231T192823Z`; §4 variance satisfied on all 12 `total_ms` variants (2.23–14.03%); 147/147 checks, 26/26 tests. Evidence: [EXP-003.md](../evidence/EXP-003.md); artifact: [README](../../../benchmarks/results/EXP-003/20261231T192823Z/README.md). Prior runs `20261231T183205Z` (pre-fix, two >20% variants) and `20261231T185750Z` (post-fix noisy host, 11/12 >20%) are kept unchanged and marked superseded.
-- **Gate:** ADR-004 (column-chunk split measured; owner/ADR-004 decision pending; EXP-004 WAL/compaction calibration measured — 2× headroom sufficient, 1.3× insufficient, row-log WAL variance waiver disclosed); task `EXP-003`; downstream `FMT-002`/`FMT-003`/`STO-002`/`STO-003`/`STO-004` block-layout decision (no production layout change in this experiment).
+- **Gate:** ADR-004 (column-chunk split measured; owner/ADR-004 decision pending; EXP-004 WAL/compaction measured separately — 2× headroom sufficient, 1.3× insufficient, row-log WAL variance waiver disclosed); task `EXP-003`; downstream `FMT-002`/`FMT-003`/`STO-002`/`STO-003`/`STO-004` block-layout decision (no production layout change in this experiment).
 - **Hypothesis outcome:** whole-block retrieval is **not** fast enough for narrow projections: per-column chunks reduce narrow transfer 15.76×/25.90× and narrow p50 latency 2.35–5.65× across both datasets and both narrow query classes, meeting the pre-registered decision rule (`adopt per-column chunks`). The trade-off is real: chunked wide projection is ~17–18% slower (32 single-column Parquet files vs 2 whole-block files, +0.29–0.47% bytes), wide memory is higher, and storage/bookkeeping is ~+0.55% PostgreSQL bytes with 64 chunk rows vs 4 block rows.
 - **Dataset/variants/controls:** deterministic FMT-002-v1-shaped fixture seed `20261231` (16 columns, `properties` `Utf8` last; reference 512 B and typical 1024 B payloads × 2 blocks × 100,000 rows = 400,000 events; 65,536-row row groups; Zstd level 3; dictionary; statistics + PyArrow page checksums); fresh PostgreSQL 18.7 schema/reload per run; 5 independent runs × 11 timed samples per variant after one untimed warmup, alternated layout order; whole-block `BYTEA` (`STORAGE EXTERNAL`) vs 64 single-column valid Parquet chunk files (`chunk_rows` 64 + `chunked_blocks` 4) with shared manifest; loopback binary COPY wire; query classes `narrow_projection`, `narrow_filtered_aggregate` (client-side window filter/sum), and `wide_projection`; no outlier exclusion; host load/co-tenant and post-run environment append disclosed in evidence.
 - **Measured headline (median of run medians; p50/p95 nearest-rank over 55 pooled samples):**
@@ -394,7 +395,7 @@ storage or DataFusion/DuckDB integration (EXP-003/EXP-004/EXP-001). Full list in
   storage-cost models; risk R-01/R-03. **Outcome:** block-direct and hybrid steady-state
   storage/WAL materially beat measured direct row-log; compaction peak requires 2× headroom
   (1.3× insufficient); measured coefficients are published in `capacity-model.md` and
-  `storage-cost-model.md`. Final FMT-002 defaults remain pending `OQ-05`/`EXP-003`.
+  `storage-cost-model.md`. Final FMT-002 defaults remain pending the `OQ-05` owner decision and the `OQ-06` owner decision on EXP-003's per-column-chunk recommendation.
 - **Dataset and controls:** deterministic EXP-002 canonical-JSON fixture (seed `20261231`,
   clock anchor `2026-12-31T00:00:00+00:00`): sparse 256 B, reference 512 B, typical 1,024 B,
   verbose 4,096 B; synthetic, no PII/secrets. Fresh disposable database per run, `CHECKPOINT`

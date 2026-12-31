@@ -13,8 +13,8 @@ artifacts. Numbers are separated by label:
 - **Measured (historical)** — archived 2026-12-30 numbers; not re-run (`baseline.md`).
 - **Calculated** — derived from an explicit formula and stated inputs.
 - **Modelled** — derived from assumptions with sensitivity; **not a guarantee**.
-- **Assumption** — unvalidated input requiring experiment/owner decision (`EXP-003`,
-  `EXP-008`, `OQ-03`, `OQ-11`, `OQ-12`).
+- **Assumption** — unvalidated input requiring experiment/owner decision (`OQ-03`,
+  `OQ-05`, `OQ-06`, `EXP-008`, `OQ-11`, `OQ-12`).
 - **Aspirational** — target to validate, not a promise.
 
 No single PostgreSQL instance is claimed to support 1M events/s sustained or multi-petabyte
@@ -282,8 +282,8 @@ until then the threshold is **Unresolved** (`OQ-12`).
   ack p95/p99, loss==0, disk peak, drain time.
 - `EXP-002`/`EXP-004`: measured reference `r`/block size, WAL and block-only storage
   (see §1.1); remaining full-schema all-in `a`, `W_event`, `f_wal`, archived WAL and
-  consumer/dedupe/signal growth still require workload validation. `EXP-003` covers
-  whole-block vs column-chunk retrieval.
+  consumer/dedupe/signal growth still require workload validation. `EXP-003` measured
+  whole-block vs column-chunk retrieval (narrow p50 2.35–5.65× lower, wide ~17–18% slower, storage +0.55%; owner decision pending) and does not change these model defaults.
 - `EXP-008`/`LIFE-004`: restore RTO/RPO at each tier; backup/restore may set the real limit.
 - `SCALE-001`: sharding threshold and multi-shard behavior.
 - `OQ-03`: which tiers are guaranteed and the accepted durable-ack latency; `OQ-02`:

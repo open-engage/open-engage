@@ -138,9 +138,11 @@ not the HTTP-serving process, with bounded CPU/IO and rate limits.
   leaves old rows visible and no visible corrupt block (INV-D2/D3).
 - **Pause/abort**: operator command pauses new windows, lets in-flight finish or rolls back
   its staging manifest; hiding/deletion is disabled while paused.
-- **Capacity**: compaction/backfill temporary disk peak (1.3–2× steady primary, Assumption
-  pending `EXP-004`) is provisioned as headroom; backfill runs in the background and must
-  not starve ingest (role separation, bounded pools, IO limits).
+- **Capacity**: compaction/backfill temporary disk peak is provisioned as headroom;
+  `EXP-004` measured on the reference fixture that **2× headroom is sufficient and 1.3× is
+  insufficient** (level-merge peak 1.60× pre-job; hybrid row-log+block co-residency 11.26×
+  steady), with chunk-layout WAL and concurrent-workload peaks still unmeasured. Backfill runs
+  in the background and must not starve ingest (role separation, bounded pools, IO limits).
 
 ## 4. Verification
 

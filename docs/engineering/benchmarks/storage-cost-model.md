@@ -260,8 +260,10 @@ collected in [`../research/storage-economics.md`](../research/storage-economics.
 - EXP-002/EXP-004 measured reference coefficients (91.0 compressed / 94.6 block-only DB;
   live WAL row 1853.3 / block 97.3 / hybrid job 3198.5; merge peak 1.60×; promoted +1.92%)
   are available for reference calculations, but full-schema all-in `a`, `W_event`, `f_wal`,
-  dedupe/signals/consumer/trigger growth and `EXP-003` whole-block layout still can move
-  the modelled default bytes/event from 256 B (range 77–683 B at 1M/s 30 d = 199–1,769 TB).
+  dedupe/signals/consumer/trigger growth still can move
+  the modelled default bytes/event from 256 B (range 77–683 B at 1M/s 30 d = 199–1,769 TB);
+  EXP-003 measured the whole-block vs per-column-chunk trade-off (narrow p50 2.35–5.65× lower,
+  wide ~17–18% slower, storage +0.55%, 64 vs 4 rows; owner OQ-06 decision pending).
 - `EXP-008`/`LIFE-004` measure backup size/time and restore RTO, which can dominate cost at
   long retention (backup plus WAL archive).
 - `OQ-02`/`OQ-10` set retention defaults and whether cold/object tiering is in scope.

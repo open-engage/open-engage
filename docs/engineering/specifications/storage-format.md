@@ -93,8 +93,9 @@ Whole-block vs column-chunk retrieval is **provisional** (OQ-06, `EXP-003`): EXP
 quiet-host run (2026-12-31, `20261231T192823Z`, §4 satisfied) met the pre-registered rule for
 per-column chunks (narrow p50 2.35–5.65× lower, transfer 15.76–25.90× less; wide ~17–18%
 slower, storage +0.55%, 64 vs 4 rows), but this remains a recommendation pending owner OQ-06
-approval and EXP-004 WAL/compaction calibration; no production layout/version change is made
-here. Default stores one Parquet file per block in `BYTEA` and relies on column pruning during
+approval; EXP-004 measured whole-block WAL/compaction headroom (2× sufficient, 1.3×
+insufficient) while chunk-layout WAL remains unmeasured, and no production layout/version
+change is made here. Default stores one Parquet file per block in `BYTEA` and relies on column pruning during
 decode; the `BlockPayload` abstraction allows future column-chunk rows without changing
 readers.
 
