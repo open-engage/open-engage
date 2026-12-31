@@ -1,0 +1,478 @@
+{
+  "aggregates": {
+    "achieved_rpo_acked_commits_lost": {
+      "max": 0.0,
+      "median": 0.0,
+      "min": 0.0,
+      "n": 3,
+      "values": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "dataset_size_bytes_base": {
+      "max": 152278719.0,
+      "median": 152278719.0,
+      "min": 152278719.0,
+      "n": 3,
+      "values": [
+        152278719.0,
+        152278719.0,
+        152278719.0
+      ]
+    },
+    "dataset_size_bytes_good": {
+      "max": 156686015.0,
+      "median": 156686015.0,
+      "min": 156686015.0,
+      "n": 3,
+      "values": [
+        156686015.0,
+        156686015.0,
+        156686015.0
+      ]
+    },
+    "latest_config_time_s": {
+      "max": 0.0611,
+      "median": 0.0536,
+      "min": 0.0487,
+      "n": 3,
+      "values": [
+        0.0487,
+        0.0611,
+        0.0536
+      ]
+    },
+    "latest_copy_time_s": {
+      "max": 0.0592,
+      "median": 0.0502,
+      "min": 0.0484,
+      "n": 3,
+      "values": [
+        0.0484,
+        0.0592,
+        0.0502
+      ]
+    },
+    "latest_recovery_time_s": {
+      "max": 3.4594,
+      "median": 1.408,
+      "min": 1.2248,
+      "n": 3,
+      "values": [
+        1.2248,
+        3.4594,
+        1.408
+      ]
+    },
+    "latest_restore_rto_s": {
+      "max": 3.5797,
+      "median": 1.5118,
+      "min": 1.3219,
+      "n": 3,
+      "values": [
+        1.3219,
+        3.5797,
+        1.5118
+      ]
+    },
+    "latest_verify_time_s": {
+      "max": 1.3673,
+      "median": 1.3479,
+      "min": 1.3385,
+      "n": 3,
+      "values": [
+        1.3673,
+        1.3385,
+        1.3479
+      ]
+    },
+    "logical_backup_size_bytes": {
+      "max": 15566221.0,
+      "median": 15566163.0,
+      "min": 15566112.0,
+      "n": 3,
+      "values": [
+        15566112.0,
+        15566163.0,
+        15566221.0
+      ]
+    },
+    "logical_backup_time_s": {
+      "max": 1.4648,
+      "median": 1.3716,
+      "min": 1.2246,
+      "n": 3,
+      "values": [
+        1.2246,
+        1.3716,
+        1.4648
+      ]
+    },
+    "logical_restore_time_s": {
+      "max": 3.8043,
+      "median": 3.2687,
+      "min": 3.1094,
+      "n": 3,
+      "values": [
+        3.8043,
+        3.1094,
+        3.2687
+      ]
+    },
+    "logical_verify_time_s": {
+      "max": 1.1579,
+      "median": 1.1293,
+      "min": 1.0504,
+      "n": 3,
+      "values": [
+        1.1293,
+        1.1579,
+        1.0504
+      ]
+    },
+    "pg_verifybackup_time_s": {
+      "max": 0.1551,
+      "median": 0.1543,
+      "min": 0.1329,
+      "n": 3,
+      "values": [
+        0.1543,
+        0.1329,
+        0.1551
+      ]
+    },
+    "physical_backup_size_bytes": {
+      "max": 185334785.0,
+      "median": 185334785.0,
+      "min": 185334785.0,
+      "n": 3,
+      "values": [
+        185334785.0,
+        185334785.0,
+        185334785.0
+      ]
+    },
+    "physical_backup_time_s": {
+      "max": 4.3379,
+      "median": 4.0936,
+      "min": 3.8021,
+      "n": 3,
+      "values": [
+        4.0936,
+        3.8021,
+        4.3379
+      ]
+    },
+    "pitr_config_time_s": {
+      "max": 0.1065,
+      "median": 0.0521,
+      "min": 0.0503,
+      "n": 3,
+      "values": [
+        0.0503,
+        0.0521,
+        0.1065
+      ]
+    },
+    "pitr_copy_time_s": {
+      "max": 0.0737,
+      "median": 0.0529,
+      "min": 0.0489,
+      "n": 3,
+      "values": [
+        0.0529,
+        0.0489,
+        0.0737
+      ]
+    },
+    "pitr_recovery_time_s": {
+      "max": 2.4052,
+      "median": 2.2536,
+      "min": 1.6286,
+      "n": 3,
+      "values": [
+        1.6286,
+        2.2536,
+        2.4052
+      ]
+    },
+    "pitr_restore_rto_s": {
+      "max": 2.5853,
+      "median": 2.3546,
+      "min": 1.7317,
+      "n": 3,
+      "values": [
+        1.7317,
+        2.3546,
+        2.5853
+      ]
+    },
+    "pitr_restore_throughput_gb_s": {
+      "max": 0.107,
+      "median": 0.0787,
+      "min": 0.0717,
+      "n": 3,
+      "values": [
+        0.107,
+        0.0787,
+        0.0717
+      ]
+    },
+    "pitr_verify_time_s": {
+      "max": 2.5047,
+      "median": 1.8666,
+      "min": 1.3843,
+      "n": 3,
+      "values": [
+        2.5047,
+        1.8666,
+        1.3843
+      ]
+    },
+    "wal_archive_bytes": {
+      "max": 285212672.0,
+      "median": 285212672.0,
+      "min": 285212672.0,
+      "n": 3,
+      "values": [
+        285212672.0,
+        285212672.0,
+        285212672.0
+      ]
+    },
+    "wal_archive_segment_count": {
+      "max": 17.0,
+      "median": 17.0,
+      "min": 17.0,
+      "n": 3,
+      "values": [
+        17.0,
+        17.0,
+        17.0
+      ]
+    }
+  },
+  "evidence_label": "Measured (this goal)",
+  "experiment": "EXP-008",
+  "runs": [
+    {
+      "details": {
+        "backup_start_lsn": "0/D000028",
+        "backup_start_segment": "00000001000000000000000D",
+        "bad_archived_segment": "000000010000000000000011",
+        "bad_transaction_lsn": "0/11082C40",
+        "expected_segments_to_latest": [
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010",
+          "000000010000000000000011"
+        ],
+        "expected_segments_to_target": [
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010"
+        ],
+        "good_archived_segment": "000000010000000000000010",
+        "pitr_target_lsn": "0/102E4BF8",
+        "postgres_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "timeline": 1,
+        "wal_archive_segments": [
+          "000000010000000000000001",
+          "000000010000000000000002",
+          "000000010000000000000003",
+          "000000010000000000000004",
+          "000000010000000000000005",
+          "000000010000000000000006",
+          "000000010000000000000007",
+          "000000010000000000000008",
+          "000000010000000000000009",
+          "00000001000000000000000A",
+          "00000001000000000000000B",
+          "00000001000000000000000C",
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010",
+          "000000010000000000000011"
+        ],
+        "wal_segment_size": 16777216
+      },
+      "measurements": {
+        "achieved_rpo_acked_commits_lost": 0,
+        "dataset_size_bytes_base": 152278719,
+        "dataset_size_bytes_good": 156686015,
+        "latest_config_time_s": 0.0487,
+        "latest_copy_time_s": 0.0484,
+        "latest_recovery_time_s": 1.2248,
+        "latest_restore_rto_s": 1.3219,
+        "latest_verify_time_s": 1.3673,
+        "logical_backup_size_bytes": 15566112,
+        "logical_backup_time_s": 1.2246,
+        "logical_restore_time_s": 3.8043,
+        "logical_verify_time_s": 1.1293,
+        "pg_verifybackup_time_s": 0.1543,
+        "physical_backup_size_bytes": 185334785,
+        "physical_backup_time_s": 4.0936,
+        "pitr_config_time_s": 0.0503,
+        "pitr_copy_time_s": 0.0529,
+        "pitr_recovery_time_s": 1.6286,
+        "pitr_restore_rto_s": 1.7317,
+        "pitr_restore_throughput_gb_s": 0.107,
+        "pitr_verify_time_s": 2.5047,
+        "wal_archive_bytes": 285212672,
+        "wal_archive_segment_count": 17
+      },
+      "run": 1,
+      "seed": 20261231
+    },
+    {
+      "details": {
+        "backup_start_lsn": "0/D000028",
+        "backup_start_segment": "00000001000000000000000D",
+        "bad_archived_segment": "000000010000000000000011",
+        "bad_transaction_lsn": "0/11082C08",
+        "expected_segments_to_latest": [
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010",
+          "000000010000000000000011"
+        ],
+        "expected_segments_to_target": [
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010"
+        ],
+        "good_archived_segment": "000000010000000000000010",
+        "pitr_target_lsn": "0/102E4BF8",
+        "postgres_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "timeline": 1,
+        "wal_archive_segments": [
+          "000000010000000000000001",
+          "000000010000000000000002",
+          "000000010000000000000003",
+          "000000010000000000000004",
+          "000000010000000000000005",
+          "000000010000000000000006",
+          "000000010000000000000007",
+          "000000010000000000000008",
+          "000000010000000000000009",
+          "00000001000000000000000A",
+          "00000001000000000000000B",
+          "00000001000000000000000C",
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010",
+          "000000010000000000000011"
+        ],
+        "wal_segment_size": 16777216
+      },
+      "measurements": {
+        "achieved_rpo_acked_commits_lost": 0,
+        "dataset_size_bytes_base": 152278719,
+        "dataset_size_bytes_good": 156686015,
+        "latest_config_time_s": 0.0611,
+        "latest_copy_time_s": 0.0592,
+        "latest_recovery_time_s": 3.4594,
+        "latest_restore_rto_s": 3.5797,
+        "latest_verify_time_s": 1.3385,
+        "logical_backup_size_bytes": 15566163,
+        "logical_backup_time_s": 1.3716,
+        "logical_restore_time_s": 3.1094,
+        "logical_verify_time_s": 1.1579,
+        "pg_verifybackup_time_s": 0.1329,
+        "physical_backup_size_bytes": 185334785,
+        "physical_backup_time_s": 3.8021,
+        "pitr_config_time_s": 0.0521,
+        "pitr_copy_time_s": 0.0489,
+        "pitr_recovery_time_s": 2.2536,
+        "pitr_restore_rto_s": 2.3546,
+        "pitr_restore_throughput_gb_s": 0.0787,
+        "pitr_verify_time_s": 1.8666,
+        "wal_archive_bytes": 285212672,
+        "wal_archive_segment_count": 17
+      },
+      "run": 2,
+      "seed": 20261231
+    },
+    {
+      "details": {
+        "backup_start_lsn": "0/D000028",
+        "backup_start_segment": "00000001000000000000000D",
+        "bad_archived_segment": "000000010000000000000011",
+        "bad_transaction_lsn": "0/11082C08",
+        "expected_segments_to_latest": [
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010",
+          "000000010000000000000011"
+        ],
+        "expected_segments_to_target": [
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010"
+        ],
+        "good_archived_segment": "000000010000000000000010",
+        "pitr_target_lsn": "0/102E4BF8",
+        "postgres_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+        "timeline": 1,
+        "wal_archive_segments": [
+          "000000010000000000000001",
+          "000000010000000000000002",
+          "000000010000000000000003",
+          "000000010000000000000004",
+          "000000010000000000000005",
+          "000000010000000000000006",
+          "000000010000000000000007",
+          "000000010000000000000008",
+          "000000010000000000000009",
+          "00000001000000000000000A",
+          "00000001000000000000000B",
+          "00000001000000000000000C",
+          "00000001000000000000000D",
+          "00000001000000000000000E",
+          "00000001000000000000000F",
+          "000000010000000000000010",
+          "000000010000000000000011"
+        ],
+        "wal_segment_size": 16777216
+      },
+      "measurements": {
+        "achieved_rpo_acked_commits_lost": 0,
+        "dataset_size_bytes_base": 152278719,
+        "dataset_size_bytes_good": 156686015,
+        "latest_config_time_s": 0.0536,
+        "latest_copy_time_s": 0.0502,
+        "latest_recovery_time_s": 1.408,
+        "latest_restore_rto_s": 1.5118,
+        "latest_verify_time_s": 1.3479,
+        "logical_backup_size_bytes": 15566221,
+        "logical_backup_time_s": 1.4648,
+        "logical_restore_time_s": 3.2687,
+        "logical_verify_time_s": 1.0504,
+        "pg_verifybackup_time_s": 0.1551,
+        "physical_backup_size_bytes": 185334785,
+        "physical_backup_time_s": 4.3379,
+        "pitr_config_time_s": 0.1065,
+        "pitr_copy_time_s": 0.0737,
+        "pitr_recovery_time_s": 2.4052,
+        "pitr_restore_rto_s": 2.5853,
+        "pitr_restore_throughput_gb_s": 0.0717,
+        "pitr_verify_time_s": 1.3843,
+        "wal_archive_bytes": 285212672,
+        "wal_archive_segment_count": 17
+      },
+      "run": 3,
+      "seed": 20261231
+    }
+  ],
+  "seed": 20261231
+}

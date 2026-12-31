@@ -1,0 +1,274 @@
+# EXP-008 commands (generated 2026-12-31T18:29:11.412532Z)
+python3 experiments/EXP-008/run.py --out-dir benchmarks/results/EXP-008/20261231T182911Z --runs 3 --seed 20261231 --pg-container oe-pg18-exp008 --pg-port 55470
+docker inspect -f '{{index .Config.Labels "open-engage.benchmark"}}' oe-pg18-exp008
+docker ps --format '{{.Names}} | {{.Image}} | {{.Status}}'
+python3 -m unittest discover -s experiments/EXP-008/tests -v
+# --- run 1 container oe-pg18-exp008 ---
+docker run -d --name oe-pg18-exp008 --label open-engage.benchmark=disposable-pg18 -p 127.0.0.1:55470:5432 -e POSTGRES_USER=openengage -e POSTGRES_PASSWORD=oe_test_pass -e POSTGRES_DB=postgres postgres:18 -c wal_level=replica -c archive_mode=on -c archive_command=test ! -f /var/lib/postgresql/exp008/archive/%f && mkdir -p /var/lib/postgresql/exp008/archive && cp %p /var/lib/postgresql/exp008/archive/%f -c fsync=on -c synchronous_commit=on -c archive_timeout=0
+docker exec -i -u postgres oe-pg18-exp008 mkdir -p /var/lib/postgresql/exp008/backup /var/lib/postgresql/exp008/logical /var/lib/postgresql/exp008/archive
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 110262 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 693 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 198 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 148 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 910 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 1009 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 8896 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 5260 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 12517 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 462 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 356 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 666 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 12053 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 7431 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 3496 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 2634 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 3758 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 415 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 11558 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 44 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 17 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_basebackup -D /var/lib/postgresql/exp008/backup/base -h 127.0.0.1 -p 5432 -U openengage -w -X stream -c fast --manifest-checksums=SHA256
+docker exec -i -u root oe-pg18-exp008 du -sb /var/lib/postgresql/exp008/backup/base
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/backup/base/backup_label
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/backup/base/backup_manifest
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_verifybackup /var/lib/postgresql/exp008/backup/base
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 170 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 7280 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 44 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_dump -Fc --no-owner -f /var/lib/postgresql/exp008/logical/exp008.dump -h 127.0.0.1 -p 5432 -U openengage -d postgres
+docker exec -i -u root oe-pg18-exp008 du -sb /var/lib/postgresql/exp008/logical/exp008.dump
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 626 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/pitr && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/pitr
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/pitr/postgresql.auto.conf  <stdin: 263 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/pitr/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/pitr -l /var/lib/postgresql/exp008/restore/pitr.log -o -p 5440 -c listen_addresses=127.0.0.1 -w -t 120 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/pitr.log
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 382 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 855 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 81 bytes>
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/pitr -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/pitr
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/latest && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/latest
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/latest/postgresql.auto.conf  <stdin: 194 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/latest/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/latest -l /var/lib/postgresql/exp008/restore/latest.log -o -p 5441 -c listen_addresses=127.0.0.1 -w -t 120 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/latest.log
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5441 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/latest -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/latest
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 41 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_restore --no-owner --exit-on-error -h 127.0.0.1 -p 5432 -U openengage -d exp008_logical_restore /var/lib/postgresql/exp008/logical/exp008.dump
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d exp008_logical_restore -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/archive-gap && cp -a /var/lib/postgresql/exp008/archive /var/lib/postgresql/exp008/archive-gap
+docker exec -i -u postgres oe-pg18-exp008 rm -f /var/lib/postgresql/exp008/archive-gap/000000010000000000000010
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive-gap -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/gap && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/gap
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/gap/postgresql.auto.conf  <stdin: 267 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/gap/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/gap -l /var/lib/postgresql/exp008/restore/gap.log -o -p 5442 -c listen_addresses=127.0.0.1 -w -t 60 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/gap.log
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/gap -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/gap
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/archive-gap
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 17 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 415 bytes>
+docker rm -f oe-pg18-exp008
+# --- run 2 container oe-pg18-exp008 ---
+docker run -d --name oe-pg18-exp008 --label open-engage.benchmark=disposable-pg18 -p 127.0.0.1:55470:5432 -e POSTGRES_USER=openengage -e POSTGRES_PASSWORD=oe_test_pass -e POSTGRES_DB=postgres postgres:18 -c wal_level=replica -c archive_mode=on -c archive_command=test ! -f /var/lib/postgresql/exp008/archive/%f && mkdir -p /var/lib/postgresql/exp008/archive && cp %p /var/lib/postgresql/exp008/archive/%f -c fsync=on -c synchronous_commit=on -c archive_timeout=0
+docker exec -i -u postgres oe-pg18-exp008 mkdir -p /var/lib/postgresql/exp008/backup /var/lib/postgresql/exp008/logical /var/lib/postgresql/exp008/archive
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 110262 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 693 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 198 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 148 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 910 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 1009 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 8896 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 5260 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 12517 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 462 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 356 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 666 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 12053 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 7431 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 3496 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 2634 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 3758 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 415 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 11558 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 44 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 17 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_basebackup -D /var/lib/postgresql/exp008/backup/base -h 127.0.0.1 -p 5432 -U openengage -w -X stream -c fast --manifest-checksums=SHA256
+docker exec -i -u root oe-pg18-exp008 du -sb /var/lib/postgresql/exp008/backup/base
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/backup/base/backup_label
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/backup/base/backup_manifest
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_verifybackup /var/lib/postgresql/exp008/backup/base
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 170 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 7280 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 44 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_dump -Fc --no-owner -f /var/lib/postgresql/exp008/logical/exp008.dump -h 127.0.0.1 -p 5432 -U openengage -d postgres
+docker exec -i -u root oe-pg18-exp008 du -sb /var/lib/postgresql/exp008/logical/exp008.dump
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 626 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/pitr && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/pitr
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/pitr/postgresql.auto.conf  <stdin: 263 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/pitr/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/pitr -l /var/lib/postgresql/exp008/restore/pitr.log -o -p 5440 -c listen_addresses=127.0.0.1 -w -t 120 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/pitr.log
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 382 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 855 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 81 bytes>
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/pitr -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/pitr
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/latest && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/latest
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/latest/postgresql.auto.conf  <stdin: 194 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/latest/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/latest -l /var/lib/postgresql/exp008/restore/latest.log -o -p 5441 -c listen_addresses=127.0.0.1 -w -t 120 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/latest.log
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5441 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/latest -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/latest
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 41 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_restore --no-owner --exit-on-error -h 127.0.0.1 -p 5432 -U openengage -d exp008_logical_restore /var/lib/postgresql/exp008/logical/exp008.dump
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d exp008_logical_restore -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/archive-gap && cp -a /var/lib/postgresql/exp008/archive /var/lib/postgresql/exp008/archive-gap
+docker exec -i -u postgres oe-pg18-exp008 rm -f /var/lib/postgresql/exp008/archive-gap/000000010000000000000010
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive-gap -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/gap && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/gap
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/gap/postgresql.auto.conf  <stdin: 267 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/gap/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/gap -l /var/lib/postgresql/exp008/restore/gap.log -o -p 5442 -c listen_addresses=127.0.0.1 -w -t 60 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/gap.log
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/gap -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/gap
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/archive-gap
+docker rm -f oe-pg18-exp008
+# --- run 3 container oe-pg18-exp008 ---
+docker run -d --name oe-pg18-exp008 --label open-engage.benchmark=disposable-pg18 -p 127.0.0.1:55470:5432 -e POSTGRES_USER=openengage -e POSTGRES_PASSWORD=oe_test_pass -e POSTGRES_DB=postgres postgres:18 -c wal_level=replica -c archive_mode=on -c archive_command=test ! -f /var/lib/postgresql/exp008/archive/%f && mkdir -p /var/lib/postgresql/exp008/archive && cp %p /var/lib/postgresql/exp008/archive/%f -c fsync=on -c synchronous_commit=on -c archive_timeout=0
+docker exec -i -u postgres oe-pg18-exp008 mkdir -p /var/lib/postgresql/exp008/backup /var/lib/postgresql/exp008/logical /var/lib/postgresql/exp008/archive
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 110262 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 693 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 198 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 148 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 910 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 1009 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 8896 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 5260 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 12517 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 462 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 356 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 666 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 12053 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 7431 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 3496 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 2634 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 3758 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 415 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 11558 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 44 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 17 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_basebackup -D /var/lib/postgresql/exp008/backup/base -h 127.0.0.1 -p 5432 -U openengage -w -X stream -c fast --manifest-checksums=SHA256
+docker exec -i -u root oe-pg18-exp008 du -sb /var/lib/postgresql/exp008/backup/base
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/backup/base/backup_label
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/backup/base/backup_manifest
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_verifybackup /var/lib/postgresql/exp008/backup/base
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 170 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 7280 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 44 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_dump -Fc --no-owner -f /var/lib/postgresql/exp008/logical/exp008.dump -h 127.0.0.1 -p 5432 -U openengage -d postgres
+docker exec -i -u root oe-pg18-exp008 du -sb /var/lib/postgresql/exp008/logical/exp008.dump
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 626 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 28 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 45 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 23 bytes>
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/pitr && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/pitr
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/pitr/postgresql.auto.conf  <stdin: 263 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/pitr/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/pitr -l /var/lib/postgresql/exp008/restore/pitr.log -o -p 5440 -c listen_addresses=127.0.0.1 -w -t 120 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/pitr.log
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 382 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5440 -U openengage -d postgres -A -t -F | -f -  <stdin: 855 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 81 bytes>
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/pitr -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/pitr
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/latest && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/latest
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/latest/postgresql.auto.conf  <stdin: 194 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/latest/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/latest -l /var/lib/postgresql/exp008/restore/latest.log -o -p 5441 -c listen_addresses=127.0.0.1 -w -t 120 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/latest.log
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5441 -U openengage -d postgres -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/latest -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/latest
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d postgres -A -t -F | -f -  <stdin: 41 bytes>
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 pg_restore --no-owner --exit-on-error -h 127.0.0.1 -p 5432 -U openengage -d exp008_logical_restore /var/lib/postgresql/exp008/logical/exp008.dump
+docker exec -i -u postgres -e PGPASSWORD=oe_test_pass oe-pg18-exp008 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U openengage -d exp008_logical_restore -A -t -F | -f -  <stdin: 6007 bytes>
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/archive-gap && cp -a /var/lib/postgresql/exp008/archive /var/lib/postgresql/exp008/archive-gap
+docker exec -i -u postgres oe-pg18-exp008 rm -f /var/lib/postgresql/exp008/archive-gap/000000010000000000000010
+docker exec -i -u root oe-pg18-exp008 find /var/lib/postgresql/exp008/archive-gap -maxdepth 1 -type f -printf %f %s\n
+docker exec -i -u postgres oe-pg18-exp008 sh -c rm -rf /var/lib/postgresql/exp008/restore/gap && mkdir -p /var/lib/postgresql/exp008/restore && cp -a /var/lib/postgresql/exp008/backup/base /var/lib/postgresql/exp008/restore/gap
+docker exec -i -u postgres oe-pg18-exp008 sh -c cat >> /var/lib/postgresql/exp008/restore/gap/postgresql.auto.conf  <stdin: 267 bytes>
+docker exec -i -u postgres oe-pg18-exp008 touch /var/lib/postgresql/exp008/restore/gap/recovery.signal
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/gap -l /var/lib/postgresql/exp008/restore/gap.log -o -p 5442 -c listen_addresses=127.0.0.1 -w -t 60 start
+docker exec -i -u root oe-pg18-exp008 cat /var/lib/postgresql/exp008/restore/gap.log
+docker exec -i -u postgres oe-pg18-exp008 /usr/lib/postgresql/18/bin/pg_ctl -D /var/lib/postgresql/exp008/restore/gap -m fast stop -w -t 60
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/restore/gap
+docker exec -i -u postgres oe-pg18-exp008 rm -rf /var/lib/postgresql/exp008/archive-gap
+docker rm -f oe-pg18-exp008

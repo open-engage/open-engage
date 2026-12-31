@@ -1,0 +1,49 @@
+EXP-008 backup, PITR and restore drill environment
+generated_at: 2026-12-31T18:30:58.078747Z
+run_id: 20261231T182911Z
+artifact_path: benchmarks/results/EXP-008/20261231T182911Z
+git_commit_at_run: db6a90a210db1b2289c08ed16273ee1ad6fc6344
+git_branch: desxz/exp-008-backup-restore-drill
+git_dirty_tree: True
+git_status_porcelain: ['?? benchmarks/results/EXP-008/', '?? experiments/EXP-008/']
+harness_source_sha256: cc35c6993d5f4a3a0f332eb42688ae5a7408ce637d4b2ae75ecaea0cbdda4737
+python: 3.12.13
+platform: macOS-26.6.2-arm64-arm-64bit
+uname: uname_result(system='Darwin', node='Murats-MacBook-Pro.local', release='25.6.0', version='Darwin Kernel Version 25.6.0: Fri Jul 31 19:17:12 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8103', machine='arm64')
+machine: arm64
+docker_version: 29.10.2 / 29.10.2
+docker_containers_before:
+oe-pg18-goal | postgres:18 | Up 6 minutes
+oe-pg18-exp003 | postgres:18 | Up 10 minutes
+oe-pg18-exp004 | postgres:18 | Up 2 hours
+docker_containers_after:
+oe-pg18-goal | postgres:18 | Up 8 minutes
+oe-pg18-exp003 | postgres:18 | Up 12 minutes
+oe-pg18-exp004 | postgres:18 | Up 2 hours
+pg_container: oe-pg18-exp008 (host port 55470; fresh postgres:18 container per run; removed after each run)
+pg_connection: openengage@127.0.0.1:55470/postgres (disposable test credentials)
+PostgreSQL version: PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+PostgreSQL settings (name|setting|unit):
+  archive_command|test ! -f /var/lib/postgresql/exp008/archive/%f && mkdir -p /var/lib/postgresql/exp008/archive && cp %p /var/lib/postgresql/exp008/archive/%f|
+  archive_mode|on|
+  archive_timeout|0|s
+  autovacuum|on|
+  checkpoint_timeout|300|s
+  fsync|on|
+  full_page_writes|on|
+  maintenance_work_mem|65536|kB
+  max_connections|100|
+  max_wal_size|1024|MB
+  min_wal_size|80|MB
+  server_version|18.7 (Debian 18.7-1.pgdg13+5)|
+  shared_buffers|16384|8kB
+  synchronous_commit|on|
+  wal_compression|off|
+  wal_level|replica|
+  wal_segment_size|16777216|B
+  work_mem|4096|kB
+disk_free_before_bytes: 7150469120
+disk_free_after_bytes: 3407446016
+unit_tests_exit_code: 0
+Deviation: 55450 and 55460 were occupied by co-tenant containers; default host port is 55470; drill.* tables are SYNTHETIC DRILL TABLES (not production manifest schema).
+Limitations: single host/container local WAL archive and restore; synthetic data; no offsite/encryption/retention expiry/storage bit-rot/disk-full/failover drill; archive_timeout=0 with explicit pg_switch_wal(); 3 independent runs (no p99/tail claims); co-tenant containers may share host resources.

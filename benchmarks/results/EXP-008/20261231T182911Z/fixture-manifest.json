@@ -1,0 +1,40 @@
+{
+  "anchor_date": "2026-12-01",
+  "anchor_timestamp": "2026-12-01 00:00:00+00",
+  "counts": {
+    "audit_base": 500,
+    "audit_good_insert": 20,
+    "consumer_checkpoint_base": 5000,
+    "consumer_checkpoint_good": 6000,
+    "dedupe_base": 100001,
+    "events_base": 100001,
+    "events_good_delete": 200,
+    "events_good_insert": 3000,
+    "events_good_update": 500,
+    "send_ledger": 2000,
+    "stream_events": 10000,
+    "users": 5000,
+    "windows": 12
+  },
+  "deterministic": true,
+  "experiment": "EXP-008",
+  "generator": "experiments/EXP-008/exp008/dataset.py",
+  "notes": "Synthetic event-like data only; no production data, PII or secrets. drill.* tables are synthetic drill tables, not production manifest schema.",
+  "real_migrated_tables_seeded": [
+    "events.events",
+    "events.ingest_dedupe",
+    "identity.profiles",
+    "delivery.send_ledger",
+    "app.audit_log"
+  ],
+  "seed": 20261231,
+  "synthetic_drill_tables": [
+    "drill.event_blocks",
+    "drill.manifests",
+    "drill.manifest_blocks",
+    "drill.stream_events",
+    "drill.consumer_checkpoints",
+    "drill.consumer_applied",
+    "drill.drill_markers"
+  ]
+}
