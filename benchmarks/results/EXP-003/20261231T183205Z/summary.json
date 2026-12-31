@@ -1,0 +1,2427 @@
+{
+  "artifact_path": "benchmarks/results/EXP-003/20261231T183205Z",
+  "checks": {
+    "by_category": {
+      "correctness": {
+        "passed": 130,
+        "total": 130
+      },
+      "crosscheck": {
+        "passed": 2,
+        "total": 2
+      },
+      "failure_injection": {
+        "passed": 15,
+        "total": 15
+      }
+    },
+    "failed": 0,
+    "passed": 147,
+    "required_failures": 0,
+    "required_total": 147,
+    "total": 147
+  },
+  "decision": {
+    "chunked_latency_materially_lower": true,
+    "chunking_condition_met": true,
+    "narrow_latency_gt_2x": true,
+    "narrow_transfer_gt_4x": true,
+    "ratios": {
+      "reference": {
+        "narrow_filtered_aggregate": {
+          "bytes_whole_over_chunked": 15.760998956334841,
+          "latency_whole_over_chunked_p50": 2.4222467834596966,
+          "latency_whole_over_chunked_p95": 2.6307513502427016
+        },
+        "narrow_projection": {
+          "bytes_whole_over_chunked": 15.760998956334841,
+          "latency_whole_over_chunked_p50": 3.29959076247767,
+          "latency_whole_over_chunked_p95": 3.1460871254896987
+        },
+        "wide_projection": {
+          "bytes_whole_over_chunked": 0.9953155822160374,
+          "latency_whole_over_chunked_p50": 0.8245665721055669,
+          "latency_whole_over_chunked_p95": 0.8754113946930697
+        }
+      },
+      "typical": {
+        "narrow_filtered_aggregate": {
+          "bytes_whole_over_chunked": 25.903107500387684,
+          "latency_whole_over_chunked_p50": 3.8922920281347726,
+          "latency_whole_over_chunked_p95": 4.9447853138466495
+        },
+        "narrow_projection": {
+          "bytes_whole_over_chunked": 25.903107500387684,
+          "latency_whole_over_chunked_p50": 5.865786607909772,
+          "latency_whole_over_chunked_p95": 6.7711218128564825
+        },
+        "wide_projection": {
+          "bytes_whole_over_chunked": 0.9971507016936833,
+          "latency_whole_over_chunked_p50": 0.9321995991880693,
+          "latency_whole_over_chunked_p95": 0.8266851916359333
+        }
+      }
+    },
+    "recommendation": "adopt per-column chunks (chunking condition met): narrow queries exceed the measured slowdown/transfer threshold and chunked latency is materially lower",
+    "thresholds": {
+      "material_latency_reduction_factor": 1.25,
+      "narrow_latency_slowdown_factor": 2.0,
+      "narrow_transfer_ratio": 4.0
+    }
+  },
+  "evidence_label": "Measured (this goal)",
+  "experiment": "EXP-003",
+  "fixture_summary": {
+    "block_rows": 100000,
+    "blocks_per_dataset": 2,
+    "datasets": [
+      "reference",
+      "typical"
+    ],
+    "fixture_build_seconds": 7.651431666919962,
+    "payload_classes": {
+      "reference": 512,
+      "typical": 1024
+    },
+    "pyarrow_version": "24.0.0",
+    "row_group_size": 65536,
+    "schema_fingerprint_sha256": "f45e294ec492c93d5d4ff70147800eae3b76807fd271af495cb668656d97a87e",
+    "seed": 20261231,
+    "total_events": 400000
+  },
+  "generated_utc": "2026-12-31T18:32:53.679416Z",
+  "limitations": [
+    "Synthetic deterministic fixture (seed 20261231); JSON payload templates compress well and absolute bytes/timings are not a production capacity guarantee (R-19).",
+    "Single host and loopback TCP against a disposable PostgreSQL 18.7 container (shared_buffers=128MB); warm-cache only after one warmup per variant; connection setup excluded; no network/storage latency, cold cache or concurrency measurements; EXPLAIN BUFFERS plans record shared hit/read.",
+    "Chunked layout stores each column as a valid single-column Parquet file (own footer/schema metadata/row groups), not raw Parquet column-chunk byte ranges; per-file overhead is included and may disadvantage chunking versus a single-file chunk-splitting format.",
+    "PyArrow 24.0.0 Parquet writer/reader used, not the Rust parquet 60.3.0 FMT-002 codec; PyArrow schema fingerprint is SHA-256 of PyArrow schema serialization (not byte-equal to the Rust Arrow fingerprint); page checksum writer/reader support differs from the Rust 60.3.0 page-CRC writer limitation.",
+    "No FMT-003 manifest or STO-003/STO-004 store implementation; tables/SQL are experiment-only; custom minimal Python PostgreSQL v3 wire client over loopback is used because the host has no psql/libpq packages and docker exec psql startup (~60-80 ms) would dominate narrow queries; run 1 cross-checked server-side sha256 via psql.sh.",
+    "STORAGE EXTERNAL avoids double TOAST compression; table/TOAST/index/manifest bytes are reported; WAL, compaction and rewrite amplification of chunked rows are not measured here (EXP-004 scope).",
+    "5 independent runs x 5 samples per variant (one warmup each); nearest-rank percentiles; p95 is coarse at n=25 samples; memory probe runs in fresh subprocesses on run 1 only and measures peak RSS including Python/PyArrow baseline.",
+    "Fixture is encoded once deterministically to a temp cache (hashes verified on every fresh-schema binary COPY load); each run reloads both layouts and drops its schema; temp directory and disposable container are removed after the run; no production data/secrets.",
+    "The filtered aggregate is a client-side window filter/sum after fetching the required columns/blocks; no server-side aggregate or row-group pruning is applied beyond selecting needed chunk rows."
+  ],
+  "loads_summary": {
+    "load_ms_max": 977.1203750278801,
+    "load_ms_median": 754.9898340366781,
+    "load_ms_min": 675.3066661767662,
+    "runs": 5
+  },
+  "memory": {
+    "baseline_rss_bytes": 61816832,
+    "probes": {
+      "column_chunks/reference/narrow_filtered_aggregate": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "reference",
+        "delta_rss_bytes": 63651840,
+        "kind": "variant",
+        "layout": "column_chunks",
+        "outcome": {
+          "bytes_fetched": 1161292,
+          "checksum_count": 6,
+          "dataset": "reference",
+          "kind": "variant",
+          "layout": "column_chunks",
+          "query_class": "narrow_filtered_aggregate",
+          "rss_bytes": 125468672,
+          "total_ms": 176.371333
+        },
+        "query_class": "narrow_filtered_aggregate",
+        "rss_bytes": 125468672,
+        "run": 1
+      },
+      "column_chunks/reference/narrow_projection": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "reference",
+        "delta_rss_bytes": 55574528,
+        "kind": "variant",
+        "layout": "column_chunks",
+        "outcome": {
+          "bytes_fetched": 1161292,
+          "checksum_count": 6,
+          "dataset": "reference",
+          "kind": "variant",
+          "layout": "column_chunks",
+          "query_class": "narrow_projection",
+          "rss_bytes": 117391360,
+          "total_ms": 216.694875
+        },
+        "query_class": "narrow_projection",
+        "rss_bytes": 117391360,
+        "run": 1
+      },
+      "column_chunks/reference/wide_projection": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "reference",
+        "delta_rss_bytes": 353402880,
+        "kind": "variant",
+        "layout": "column_chunks",
+        "outcome": {
+          "bytes_fetched": 18389265,
+          "checksum_count": 32,
+          "dataset": "reference",
+          "kind": "variant",
+          "layout": "column_chunks",
+          "query_class": "wide_projection",
+          "rss_bytes": 415219712,
+          "total_ms": 309.7825
+        },
+        "query_class": "wide_projection",
+        "rss_bytes": 415219712,
+        "run": 1
+      },
+      "column_chunks/typical/narrow_filtered_aggregate": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "typical",
+        "delta_rss_bytes": 64241664,
+        "kind": "variant",
+        "layout": "column_chunks",
+        "outcome": {
+          "bytes_fetched": 1160740,
+          "checksum_count": 6,
+          "dataset": "typical",
+          "kind": "variant",
+          "layout": "column_chunks",
+          "query_class": "narrow_filtered_aggregate",
+          "rss_bytes": 126058496,
+          "total_ms": 187.57575
+        },
+        "query_class": "narrow_filtered_aggregate",
+        "rss_bytes": 126058496,
+        "run": 1
+      },
+      "column_chunks/typical/narrow_projection": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "typical",
+        "delta_rss_bytes": 55918592,
+        "kind": "variant",
+        "layout": "column_chunks",
+        "outcome": {
+          "bytes_fetched": 1160740,
+          "checksum_count": 6,
+          "dataset": "typical",
+          "kind": "variant",
+          "layout": "column_chunks",
+          "query_class": "narrow_projection",
+          "rss_bytes": 117735424,
+          "total_ms": 255.761625
+        },
+        "query_class": "narrow_projection",
+        "rss_bytes": 117735424,
+        "run": 1
+      },
+      "column_chunks/typical/wide_projection": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "typical",
+        "delta_rss_bytes": 638025728,
+        "kind": "variant",
+        "layout": "column_chunks",
+        "outcome": {
+          "bytes_fetched": 30152687,
+          "checksum_count": 32,
+          "dataset": "typical",
+          "kind": "variant",
+          "layout": "column_chunks",
+          "query_class": "wide_projection",
+          "rss_bytes": 699842560,
+          "total_ms": 419.348959
+        },
+        "query_class": "wide_projection",
+        "rss_bytes": 699842560,
+        "run": 1
+      },
+      "whole_block/reference/narrow_filtered_aggregate": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "reference",
+        "delta_rss_bytes": 106971136,
+        "kind": "variant",
+        "layout": "whole_block",
+        "outcome": {
+          "bytes_fetched": 18303122,
+          "checksum_count": 2,
+          "dataset": "reference",
+          "kind": "variant",
+          "layout": "whole_block",
+          "query_class": "narrow_filtered_aggregate",
+          "rss_bytes": 168787968,
+          "total_ms": 229.049292
+        },
+        "query_class": "narrow_filtered_aggregate",
+        "rss_bytes": 168787968,
+        "run": 1
+      },
+      "whole_block/reference/narrow_projection": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "reference",
+        "delta_rss_bytes": 98582528,
+        "kind": "variant",
+        "layout": "whole_block",
+        "outcome": {
+          "bytes_fetched": 18303122,
+          "checksum_count": 2,
+          "dataset": "reference",
+          "kind": "variant",
+          "layout": "whole_block",
+          "query_class": "narrow_projection",
+          "rss_bytes": 160399360,
+          "total_ms": 515.616958
+        },
+        "query_class": "narrow_projection",
+        "rss_bytes": 160399360,
+        "run": 1
+      },
+      "whole_block/reference/wide_projection": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "reference",
+        "delta_rss_bytes": 315244544,
+        "kind": "variant",
+        "layout": "whole_block",
+        "outcome": {
+          "bytes_fetched": 18303122,
+          "checksum_count": 2,
+          "dataset": "reference",
+          "kind": "variant",
+          "layout": "whole_block",
+          "query_class": "wide_projection",
+          "rss_bytes": 377061376,
+          "total_ms": 290.514
+        },
+        "query_class": "wide_projection",
+        "rss_bytes": 377061376,
+        "run": 1
+      },
+      "whole_block/typical/narrow_filtered_aggregate": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "typical",
+        "delta_rss_bytes": 138821632,
+        "kind": "variant",
+        "layout": "whole_block",
+        "outcome": {
+          "bytes_fetched": 30066773,
+          "checksum_count": 2,
+          "dataset": "typical",
+          "kind": "variant",
+          "layout": "whole_block",
+          "query_class": "narrow_filtered_aggregate",
+          "rss_bytes": 200638464,
+          "total_ms": 215.189333
+        },
+        "query_class": "narrow_filtered_aggregate",
+        "rss_bytes": 200638464,
+        "run": 1
+      },
+      "whole_block/typical/narrow_projection": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "typical",
+        "delta_rss_bytes": 130826240,
+        "kind": "variant",
+        "layout": "whole_block",
+        "outcome": {
+          "bytes_fetched": 30066773,
+          "checksum_count": 2,
+          "dataset": "typical",
+          "kind": "variant",
+          "layout": "whole_block",
+          "query_class": "narrow_projection",
+          "rss_bytes": 192643072,
+          "total_ms": 226.220875
+        },
+        "query_class": "narrow_projection",
+        "rss_bytes": 192643072,
+        "run": 1
+      },
+      "whole_block/typical/wide_projection": {
+        "baseline_rss_bytes": 61816832,
+        "dataset": "typical",
+        "delta_rss_bytes": 602423296,
+        "kind": "variant",
+        "layout": "whole_block",
+        "outcome": {
+          "bytes_fetched": 30066773,
+          "checksum_count": 2,
+          "dataset": "typical",
+          "kind": "variant",
+          "layout": "whole_block",
+          "query_class": "wide_projection",
+          "rss_bytes": 664240128,
+          "total_ms": 379.251
+        },
+        "query_class": "wide_projection",
+        "rss_bytes": 664240128,
+        "run": 1
+      }
+    }
+  },
+  "memory_raw": [
+    {
+      "detail": {
+        "kind": "baseline",
+        "python": "3.12.13",
+        "rss_bytes": 61816832
+      },
+      "kind": "baseline",
+      "rss_bytes": 61816832,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "reference",
+      "delta_rss_bytes": 98582528,
+      "kind": "variant",
+      "layout": "whole_block",
+      "outcome": {
+        "bytes_fetched": 18303122,
+        "checksum_count": 2,
+        "dataset": "reference",
+        "kind": "variant",
+        "layout": "whole_block",
+        "query_class": "narrow_projection",
+        "rss_bytes": 160399360,
+        "total_ms": 515.616958
+      },
+      "query_class": "narrow_projection",
+      "rss_bytes": 160399360,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "reference",
+      "delta_rss_bytes": 315244544,
+      "kind": "variant",
+      "layout": "whole_block",
+      "outcome": {
+        "bytes_fetched": 18303122,
+        "checksum_count": 2,
+        "dataset": "reference",
+        "kind": "variant",
+        "layout": "whole_block",
+        "query_class": "wide_projection",
+        "rss_bytes": 377061376,
+        "total_ms": 290.514
+      },
+      "query_class": "wide_projection",
+      "rss_bytes": 377061376,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "reference",
+      "delta_rss_bytes": 106971136,
+      "kind": "variant",
+      "layout": "whole_block",
+      "outcome": {
+        "bytes_fetched": 18303122,
+        "checksum_count": 2,
+        "dataset": "reference",
+        "kind": "variant",
+        "layout": "whole_block",
+        "query_class": "narrow_filtered_aggregate",
+        "rss_bytes": 168787968,
+        "total_ms": 229.049292
+      },
+      "query_class": "narrow_filtered_aggregate",
+      "rss_bytes": 168787968,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "typical",
+      "delta_rss_bytes": 130826240,
+      "kind": "variant",
+      "layout": "whole_block",
+      "outcome": {
+        "bytes_fetched": 30066773,
+        "checksum_count": 2,
+        "dataset": "typical",
+        "kind": "variant",
+        "layout": "whole_block",
+        "query_class": "narrow_projection",
+        "rss_bytes": 192643072,
+        "total_ms": 226.220875
+      },
+      "query_class": "narrow_projection",
+      "rss_bytes": 192643072,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "typical",
+      "delta_rss_bytes": 602423296,
+      "kind": "variant",
+      "layout": "whole_block",
+      "outcome": {
+        "bytes_fetched": 30066773,
+        "checksum_count": 2,
+        "dataset": "typical",
+        "kind": "variant",
+        "layout": "whole_block",
+        "query_class": "wide_projection",
+        "rss_bytes": 664240128,
+        "total_ms": 379.251
+      },
+      "query_class": "wide_projection",
+      "rss_bytes": 664240128,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "typical",
+      "delta_rss_bytes": 138821632,
+      "kind": "variant",
+      "layout": "whole_block",
+      "outcome": {
+        "bytes_fetched": 30066773,
+        "checksum_count": 2,
+        "dataset": "typical",
+        "kind": "variant",
+        "layout": "whole_block",
+        "query_class": "narrow_filtered_aggregate",
+        "rss_bytes": 200638464,
+        "total_ms": 215.189333
+      },
+      "query_class": "narrow_filtered_aggregate",
+      "rss_bytes": 200638464,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "reference",
+      "delta_rss_bytes": 55574528,
+      "kind": "variant",
+      "layout": "column_chunks",
+      "outcome": {
+        "bytes_fetched": 1161292,
+        "checksum_count": 6,
+        "dataset": "reference",
+        "kind": "variant",
+        "layout": "column_chunks",
+        "query_class": "narrow_projection",
+        "rss_bytes": 117391360,
+        "total_ms": 216.694875
+      },
+      "query_class": "narrow_projection",
+      "rss_bytes": 117391360,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "reference",
+      "delta_rss_bytes": 353402880,
+      "kind": "variant",
+      "layout": "column_chunks",
+      "outcome": {
+        "bytes_fetched": 18389265,
+        "checksum_count": 32,
+        "dataset": "reference",
+        "kind": "variant",
+        "layout": "column_chunks",
+        "query_class": "wide_projection",
+        "rss_bytes": 415219712,
+        "total_ms": 309.7825
+      },
+      "query_class": "wide_projection",
+      "rss_bytes": 415219712,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "reference",
+      "delta_rss_bytes": 63651840,
+      "kind": "variant",
+      "layout": "column_chunks",
+      "outcome": {
+        "bytes_fetched": 1161292,
+        "checksum_count": 6,
+        "dataset": "reference",
+        "kind": "variant",
+        "layout": "column_chunks",
+        "query_class": "narrow_filtered_aggregate",
+        "rss_bytes": 125468672,
+        "total_ms": 176.371333
+      },
+      "query_class": "narrow_filtered_aggregate",
+      "rss_bytes": 125468672,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "typical",
+      "delta_rss_bytes": 55918592,
+      "kind": "variant",
+      "layout": "column_chunks",
+      "outcome": {
+        "bytes_fetched": 1160740,
+        "checksum_count": 6,
+        "dataset": "typical",
+        "kind": "variant",
+        "layout": "column_chunks",
+        "query_class": "narrow_projection",
+        "rss_bytes": 117735424,
+        "total_ms": 255.761625
+      },
+      "query_class": "narrow_projection",
+      "rss_bytes": 117735424,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "typical",
+      "delta_rss_bytes": 638025728,
+      "kind": "variant",
+      "layout": "column_chunks",
+      "outcome": {
+        "bytes_fetched": 30152687,
+        "checksum_count": 32,
+        "dataset": "typical",
+        "kind": "variant",
+        "layout": "column_chunks",
+        "query_class": "wide_projection",
+        "rss_bytes": 699842560,
+        "total_ms": 419.348959
+      },
+      "query_class": "wide_projection",
+      "rss_bytes": 699842560,
+      "run": 1
+    },
+    {
+      "baseline_rss_bytes": 61816832,
+      "dataset": "typical",
+      "delta_rss_bytes": 64241664,
+      "kind": "variant",
+      "layout": "column_chunks",
+      "outcome": {
+        "bytes_fetched": 1160740,
+        "checksum_count": 6,
+        "dataset": "typical",
+        "kind": "variant",
+        "layout": "column_chunks",
+        "query_class": "narrow_filtered_aggregate",
+        "rss_bytes": 126058496,
+        "total_ms": 187.57575
+      },
+      "query_class": "narrow_filtered_aggregate",
+      "rss_bytes": 126058496,
+      "run": 1
+    }
+  ],
+  "reproduce_command": "cd \"$(git rev-parse --show-toplevel)\" && python3 experiments/EXP-003/run.py --out-dir benchmarks/results/EXP-003/20261231T183205Z --runs 5 --samples 5 --block-rows 100000 --blocks-per-dataset 2 --row-group-size 65536 --payload-classes reference,typical --pg-container oe-pg18-exp003 --pg-port 55455",
+  "run_id": "20261231T183205Z",
+  "status": "complete",
+  "storage": {
+    "column_chunks": {
+      "attstorage": "e",
+      "block_chunks": {
+        "heap_bytes": 16384,
+        "index_bytes": 16384,
+        "relation": "block_chunks",
+        "rows": 64,
+        "table_bytes": 50487296,
+        "toast_bytes": 49848320,
+        "total_bytes": 50503680
+      },
+      "chunked_blocks": {
+        "heap_bytes": 8192,
+        "index_bytes": 16384,
+        "relation": "chunked_blocks",
+        "rows": 4,
+        "table_bytes": 16384,
+        "toast_bytes": 0,
+        "total_bytes": 32768
+      },
+      "chunked_blocks_rows": 4,
+      "heap_bytes": 24576.0,
+      "index_bytes": 32768.0,
+      "row_width_bytes": 789120.0,
+      "rows": 64.0,
+      "table_bytes": 50503680.0,
+      "toast_bytes": 49848320.0,
+      "total_bytes": 50536448.0
+    },
+    "encoded": {
+      "checksum_count_chunks": 64,
+      "checksum_count_whole": 4,
+      "chunk_bytes_over_whole_block_encoded_ratio": 1.0035571092308553,
+      "chunk_count_per_block": 16,
+      "chunks": 64,
+      "column_chunks_bytes": 48541952,
+      "whole_block_bytes": 48369895,
+      "whole_blocks": 4
+    },
+    "manifest": {
+      "heap_bytes": 8192.0,
+      "index_bytes": 16384.0,
+      "rows": 4.0,
+      "table_bytes": 16384.0,
+      "toast_bytes": 0.0,
+      "total_bytes": 32768.0
+    },
+    "whole_block": {
+      "attstorage": "e",
+      "heap_bytes": 8192.0,
+      "index_bytes": 16384.0,
+      "row_width_bytes": 12564480.0,
+      "rows": 4.0,
+      "table_bytes": 50241536.0,
+      "toast_bytes": 49635328.0,
+      "total_bytes": 50257920.0
+    }
+  },
+  "variants": [
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 1161292,
+      "bytes_fetched_max": 1161292,
+      "bytes_fetched_min": 1161292,
+      "checksum_count": [
+        6
+      ],
+      "checksum_ms": {
+        "max": 0.735084,
+        "max_run_median": 0.563291,
+        "median_of_run_medians": 0.538875,
+        "min": 0.515208,
+        "min_run_median": 0.524292,
+        "p50": 0.539875,
+        "p95": 0.603542,
+        "p99": 0.735084,
+        "per_run_median": [
+          0.547917,
+          0.563291,
+          0.536958,
+          0.538875,
+          0.524292
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 7.237114358617491
+      },
+      "chunks_read": [
+        6
+      ],
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ],
+      "dataset": "reference",
+      "decode_ms": {
+        "max": 13.8975,
+        "max_run_median": 11.586542,
+        "median_of_run_medians": 10.680333,
+        "min": 10.033,
+        "min_run_median": 10.191291,
+        "p50": 10.680333,
+        "p95": 12.555709,
+        "p99": 13.8975,
+        "per_run_median": [
+          11.243833,
+          11.586542,
+          10.191291,
+          10.680333,
+          10.230167
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 13.063740615578187
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "column_chunks",
+      "parse_ms": {
+        "max": 0.127667,
+        "max_run_median": 0.058625,
+        "median_of_run_medians": 0.054458,
+        "min": 0.0495,
+        "min_run_median": 0.052458,
+        "p50": 0.054459,
+        "p95": 0.073708,
+        "p99": 0.127667,
+        "per_run_median": [
+          0.054458,
+          0.058625,
+          0.054459,
+          0.052458,
+          0.052666
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 11.32432333174189
+      },
+      "query_class": "narrow_filtered_aggregate",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 15.820125,
+        "max_run_median": 13.492625,
+        "median_of_run_medians": 12.384,
+        "min": 11.898625,
+        "min_run_median": 12.070792,
+        "p50": 12.426084,
+        "p95": 14.627,
+        "p99": 15.820125,
+        "per_run_median": [
+          13.151625,
+          13.492625,
+          12.1255,
+          12.384,
+          12.070792
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 11.481209625322993
+      },
+      "transport_ms": {
+        "max": 2.013416,
+        "max_run_median": 1.349041,
+        "median_of_run_medians": 1.2575,
+        "min": 1.115083,
+        "min_run_median": 1.149417,
+        "p50": 1.266875,
+        "p95": 1.51975,
+        "p99": 2.013416,
+        "per_run_median": [
+          1.294458,
+          1.2575,
+          1.349041,
+          1.149417,
+          1.253083
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 15.874671968190857
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 11.481209625322993,
+      "wire_bytes": 1161717,
+      "wire_bytes_max": 1161717,
+      "wire_bytes_min": 1161717
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 1161292,
+      "bytes_fetched_max": 1161292,
+      "bytes_fetched_min": 1161292,
+      "checksum_count": [
+        6
+      ],
+      "checksum_ms": {
+        "max": 0.669792,
+        "max_run_median": 0.591208,
+        "median_of_run_medians": 0.541,
+        "min": 0.523833,
+        "min_run_median": 0.532833,
+        "p50": 0.541,
+        "p95": 0.620708,
+        "p99": 0.669792,
+        "per_run_median": [
+          0.591208,
+          0.541,
+          0.536958,
+          0.532833,
+          0.543209
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 10.790203327171895
+      },
+      "chunks_read": [
+        6
+      ],
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ],
+      "dataset": "reference",
+      "decode_ms": {
+        "max": 10.975416,
+        "max_run_median": 8.090375,
+        "median_of_run_medians": 4.990625,
+        "min": 4.668792,
+        "min_run_median": 4.783709,
+        "p50": 4.994583,
+        "p95": 10.860667,
+        "p99": 10.975416,
+        "per_run_median": [
+          8.090375,
+          4.939875,
+          5.20575,
+          4.783709,
+          4.990625
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 66.25755291170947
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "column_chunks",
+      "parse_ms": {
+        "max": 0.06525,
+        "max_run_median": 0.062542,
+        "median_of_run_medians": 0.055792,
+        "min": 0.047333,
+        "min_run_median": 0.05275,
+        "p50": 0.056167,
+        "p95": 0.064041,
+        "p99": 0.06525,
+        "per_run_median": [
+          0.062542,
+          0.05275,
+          0.055792,
+          0.05425,
+          0.058042
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 17.550903355319765
+      },
+      "query_class": "narrow_projection",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 14.324541,
+        "max_run_median": 10.2635,
+        "median_of_run_medians": 6.926834,
+        "min": 6.257042,
+        "min_run_median": 6.475666,
+        "p50": 6.969791,
+        "p95": 12.896708,
+        "p99": 14.324541,
+        "per_run_median": [
+          10.2635,
+          6.842333,
+          7.026209,
+          6.475666,
+          6.926834
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 54.6834816598752
+      },
+      "transport_ms": {
+        "max": 2.622291,
+        "max_run_median": 1.631333,
+        "median_of_run_medians": 1.258375,
+        "min": 1.001167,
+        "min_run_median": 1.078333,
+        "p50": 1.308708,
+        "p95": 1.785667,
+        "p99": 2.622291,
+        "per_run_median": [
+          1.631333,
+          1.258375,
+          1.243666,
+          1.078333,
+          1.4045
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 43.94556471640011
+      },
+      "variance_gt_20_pct": true,
+      "variance_range_pct": 54.6834816598752,
+      "wire_bytes": 1161717,
+      "wire_bytes_max": 1161717,
+      "wire_bytes_min": 1161717
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 18389265,
+      "bytes_fetched_max": 18389265,
+      "bytes_fetched_min": 18389265,
+      "checksum_count": [
+        32
+      ],
+      "checksum_ms": {
+        "max": 9.350958,
+        "max_run_median": 8.506,
+        "median_of_run_medians": 8.076125,
+        "min": 7.808625,
+        "min_run_median": 7.833542,
+        "p50": 8.082209,
+        "p95": 9.150125,
+        "p99": 9.350958,
+        "per_run_median": [
+          8.506,
+          8.335083,
+          8.076125,
+          8.07475,
+          7.833542
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 8.326493213019868
+      },
+      "chunks_read": [
+        32
+      ],
+      "columns": [
+        "event_id",
+        "occurred_at",
+        "received_at",
+        "event_type",
+        "schema_version",
+        "format_version",
+        "customer_id",
+        "external_id",
+        "anonymous_id",
+        "message_id",
+        "source",
+        "ingest_seq",
+        "promoted_revenue_usd",
+        "promoted_plan",
+        "promoted_quantity",
+        "properties"
+      ],
+      "dataset": "reference",
+      "decode_ms": {
+        "max": 110.816583,
+        "max_run_median": 92.519792,
+        "median_of_run_medians": 86.001375,
+        "min": 79.352417,
+        "min_run_median": 81.30225,
+        "p50": 86.034875,
+        "p95": 107.249417,
+        "p99": 110.816583,
+        "per_run_median": [
+          90.67425,
+          92.519792,
+          84.612792,
+          86.001375,
+          81.30225
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 13.043444944920935
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "column_chunks",
+      "parse_ms": {
+        "max": 1.61,
+        "max_run_median": 1.2485,
+        "median_of_run_medians": 0.854625,
+        "min": 0.750708,
+        "min_run_median": 0.758459,
+        "p50": 0.854375,
+        "p95": 1.385875,
+        "p99": 1.61,
+        "per_run_median": [
+          0.921708,
+          1.2485,
+          0.758459,
+          0.84175,
+          0.854625
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 57.33988591487494
+      },
+      "query_class": "wide_projection",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 131.0705,
+        "max_run_median": 113.666792,
+        "median_of_run_medians": 106.388,
+        "min": 97.158167,
+        "min_run_median": 101.411375,
+        "p50": 106.472958,
+        "p95": 129.956708,
+        "p99": 131.0705,
+        "per_run_median": [
+          111.445583,
+          113.666792,
+          104.618917,
+          106.388,
+          101.411375
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 11.51954825732225
+      },
+      "transport_ms": {
+        "max": 15.266166,
+        "max_run_median": 11.330125,
+        "median_of_run_medians": 10.932041,
+        "min": 9.04625,
+        "min_run_median": 10.134416,
+        "p50": 10.887625,
+        "p95": 13.594333,
+        "p99": 15.266166,
+        "per_run_median": [
+          10.932041,
+          11.330125,
+          10.876458,
+          11.269917,
+          10.134416
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 10.937655649114387
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 11.51954825732225,
+      "wire_bytes": 18391181,
+      "wire_bytes_max": 18391181,
+      "wire_bytes_min": 18391181
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 1160740,
+      "bytes_fetched_max": 1160740,
+      "bytes_fetched_min": 1160740,
+      "checksum_count": [
+        6
+      ],
+      "checksum_ms": {
+        "max": 0.577375,
+        "max_run_median": 0.567625,
+        "median_of_run_medians": 0.537125,
+        "min": 0.513625,
+        "min_run_median": 0.518334,
+        "p50": 0.536,
+        "p95": 0.577333,
+        "p99": 0.577375,
+        "per_run_median": [
+          0.567625,
+          0.544334,
+          0.537125,
+          0.535458,
+          0.518334
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 9.176821037933458
+      },
+      "chunks_read": [
+        6
+      ],
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ],
+      "dataset": "typical",
+      "decode_ms": {
+        "max": 11.070625,
+        "max_run_median": 10.849208,
+        "median_of_run_medians": 10.15375,
+        "min": 9.672792,
+        "min_run_median": 9.813292,
+        "p50": 10.216834,
+        "p95": 10.946291,
+        "p99": 11.070625,
+        "per_run_median": [
+          10.015333,
+          10.849208,
+          10.328333,
+          10.15375,
+          9.813292
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 10.202299642989047
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "column_chunks",
+      "parse_ms": {
+        "max": 0.106416,
+        "max_run_median": 0.060375,
+        "median_of_run_medians": 0.055166,
+        "min": 0.047125,
+        "min_run_median": 0.0505,
+        "p50": 0.0545,
+        "p95": 0.061583,
+        "p99": 0.106416,
+        "per_run_median": [
+          0.060375,
+          0.055875,
+          0.055166,
+          0.052167,
+          0.0505
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 17.90051843526809
+      },
+      "query_class": "narrow_filtered_aggregate",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 12.992,
+        "max_run_median": 12.687875,
+        "median_of_run_medians": 12.011792,
+        "min": 11.4175,
+        "min_run_median": 11.549875,
+        "p50": 12.031375,
+        "p95": 12.830916,
+        "p99": 12.992,
+        "per_run_median": [
+          11.788792,
+          12.687875,
+          12.275125,
+          12.011792,
+          11.549875
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 9.474023526214905
+      },
+      "transport_ms": {
+        "max": 1.447875,
+        "max_run_median": 1.352625,
+        "median_of_run_medians": 1.228959,
+        "min": 1.088792,
+        "min_run_median": 1.204667,
+        "p50": 1.2345,
+        "p95": 1.430416,
+        "p99": 1.447875,
+        "per_run_median": [
+          1.204667,
+          1.296917,
+          1.352625,
+          1.228959,
+          1.209
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 12.039295045644325
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 9.474023526214905,
+      "wire_bytes": 1161153,
+      "wire_bytes_max": 1161153,
+      "wire_bytes_min": 1161153
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 1160740,
+      "bytes_fetched_max": 1160740,
+      "bytes_fetched_min": 1160740,
+      "checksum_count": [
+        6
+      ],
+      "checksum_ms": {
+        "max": 0.669542,
+        "max_run_median": 0.546375,
+        "median_of_run_medians": 0.538584,
+        "min": 0.520583,
+        "min_run_median": 0.521375,
+        "p50": 0.540125,
+        "p95": 0.624917,
+        "p99": 0.669542,
+        "per_run_median": [
+          0.546375,
+          0.541708,
+          0.537625,
+          0.538584,
+          0.521375
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 4.641801464581203
+      },
+      "chunks_read": [
+        6
+      ],
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ],
+      "dataset": "typical",
+      "decode_ms": {
+        "max": 6.497667,
+        "max_run_median": 5.353416,
+        "median_of_run_medians": 4.832958,
+        "min": 4.510666,
+        "min_run_median": 4.605541,
+        "p50": 4.8265,
+        "p95": 6.174209,
+        "p99": 6.497667,
+        "per_run_median": [
+          4.817833,
+          5.353416,
+          4.832958,
+          4.915667,
+          4.605541
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 15.474477535289994
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "column_chunks",
+      "parse_ms": {
+        "max": 0.069125,
+        "max_run_median": 0.057375,
+        "median_of_run_medians": 0.056333,
+        "min": 0.0485,
+        "min_run_median": 0.049958,
+        "p50": 0.056125,
+        "p95": 0.061583,
+        "p99": 0.069125,
+        "per_run_median": [
+          0.057375,
+          0.056667,
+          0.049958,
+          0.056333,
+          0.053375
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 13.166350096746134
+      },
+      "query_class": "narrow_projection",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 8.259,
+        "max_run_median": 7.073416,
+        "median_of_run_medians": 6.710625,
+        "min": 6.270791,
+        "min_run_median": 6.441291,
+        "p50": 6.69425,
+        "p95": 8.10875,
+        "p99": 8.259,
+        "per_run_median": [
+          6.710625,
+          7.073416,
+          6.662833,
+          6.762209,
+          6.441291
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 9.419763434851452
+      },
+      "transport_ms": {
+        "max": 1.585709,
+        "max_run_median": 1.254209,
+        "median_of_run_medians": 1.204125,
+        "min": 1.115167,
+        "min_run_median": 1.159792,
+        "p50": 1.204125,
+        "p95": 1.363542,
+        "p99": 1.585709,
+        "per_run_median": [
+          1.204125,
+          1.159792,
+          1.24375,
+          1.254209,
+          1.188792
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 7.841129450846049
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 9.419763434851452,
+      "wire_bytes": 1161153,
+      "wire_bytes_max": 1161153,
+      "wire_bytes_min": 1161153
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 30152687,
+      "bytes_fetched_max": 30152687,
+      "bytes_fetched_min": 30152687,
+      "checksum_count": [
+        32
+      ],
+      "checksum_ms": {
+        "max": 18.720833,
+        "max_run_median": 13.792,
+        "median_of_run_medians": 13.23825,
+        "min": 12.792167,
+        "min_run_median": 12.97775,
+        "p50": 13.278291,
+        "p95": 14.41275,
+        "p99": 18.720833,
+        "per_run_median": [
+          13.792,
+          13.46375,
+          13.23825,
+          13.065042,
+          12.97775
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 6.150737446414741
+      },
+      "chunks_read": [
+        32
+      ],
+      "columns": [
+        "event_id",
+        "occurred_at",
+        "received_at",
+        "event_type",
+        "schema_version",
+        "format_version",
+        "customer_id",
+        "external_id",
+        "anonymous_id",
+        "message_id",
+        "source",
+        "ingest_seq",
+        "promoted_revenue_usd",
+        "promoted_plan",
+        "promoted_quantity",
+        "properties"
+      ],
+      "dataset": "typical",
+      "decode_ms": {
+        "max": 174.431292,
+        "max_run_median": 130.480834,
+        "median_of_run_medians": 123.952417,
+        "min": 118.444375,
+        "min_run_median": 121.597125,
+        "p50": 123.952417,
+        "p95": 165.852667,
+        "p99": 174.431292,
+        "per_run_median": [
+          129.909791,
+          130.480834,
+          123.952417,
+          121.597125,
+          122.222792
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 7.167031684424502
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "column_chunks",
+      "parse_ms": {
+        "max": 2.058667,
+        "max_run_median": 1.558709,
+        "median_of_run_medians": 1.369917,
+        "min": 1.109833,
+        "min_run_median": 1.198209,
+        "p50": 1.353708,
+        "p95": 1.903833,
+        "p99": 2.058667,
+        "per_run_median": [
+          1.558709,
+          1.369958,
+          1.198209,
+          1.369917,
+          1.362834
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 26.315462907606797
+      },
+      "query_class": "wide_projection",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 221.58475,
+        "max_run_median": 176.757959,
+        "median_of_run_medians": 162.371084,
+        "min": 153.46575,
+        "min_run_median": 157.991375,
+        "p50": 160.748209,
+        "p95": 208.577584,
+        "p99": 221.58475,
+        "per_run_median": [
+          169.441166,
+          176.757959,
+          158.629208,
+          162.371084,
+          157.991375
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 11.557836246261676
+      },
+      "transport_ms": {
+        "max": 34.952583,
+        "max_run_median": 26.011334,
+        "median_of_run_medians": 21.503958,
+        "min": 18.482709,
+        "min_run_median": 20.583792,
+        "p50": 21.662959,
+        "p95": 29.992584,
+        "p99": 34.952583,
+        "per_run_median": [
+          21.80825,
+          21.503958,
+          20.583792,
+          26.011334,
+          20.779333
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 25.23973493623826
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 11.557836246261676,
+      "wire_bytes": 30154539,
+      "wire_bytes_max": 30154539,
+      "wire_bytes_min": 30154539
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 18303122,
+      "bytes_fetched_max": 18303122,
+      "bytes_fetched_min": 18303122,
+      "checksum_count": [
+        2
+      ],
+      "checksum_ms": {
+        "max": 9.71475,
+        "max_run_median": 8.28225,
+        "median_of_run_medians": 8.034709,
+        "min": 7.752375,
+        "min_run_median": 8.016958,
+        "p50": 8.049167,
+        "p95": 9.15475,
+        "p99": 9.71475,
+        "per_run_median": [
+          8.016958,
+          8.266542,
+          8.034709,
+          8.019583,
+          8.28225
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 3.301824621153034
+      },
+      "chunks_read": [
+        0
+      ],
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ],
+      "dataset": "reference",
+      "decode_ms": {
+        "max": 14.873042,
+        "max_run_median": 10.238083,
+        "median_of_run_medians": 9.552583,
+        "min": 9.059333,
+        "min_run_median": 9.220584,
+        "p50": 9.55275,
+        "p95": 11.333917,
+        "p99": 14.873042,
+        "per_run_median": [
+          9.220584,
+          10.238083,
+          9.552583,
+          9.529541,
+          9.977833
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 10.651558850627092
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "whole_block",
+      "parse_ms": {
+        "max": 1.206584,
+        "max_run_median": 0.837084,
+        "median_of_run_medians": 0.753666,
+        "min": 0.643459,
+        "min_run_median": 0.700541,
+        "p50": 0.769583,
+        "p95": 1.070875,
+        "p99": 1.206584,
+        "per_run_median": [
+          0.700541,
+          0.837084,
+          0.712084,
+          0.753666,
+          0.791083
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 18.117176574238467
+      },
+      "query_class": "narrow_filtered_aggregate",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 44.036583,
+        "max_run_median": 32.326917,
+        "median_of_run_medians": 30.051166,
+        "min": 27.000917,
+        "min_run_median": 27.344833,
+        "p50": 30.099042,
+        "p95": 38.48,
+        "p99": 44.036583,
+        "per_run_median": [
+          27.344833,
+          32.326917,
+          28.93475,
+          30.051166,
+          31.977
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 16.57867119032919
+      },
+      "transport_ms": {
+        "max": 21.958083,
+        "max_run_median": 13.755958,
+        "median_of_run_medians": 11.223458,
+        "min": 9.1525,
+        "min_run_median": 9.742458,
+        "p50": 11.289875,
+        "p95": 17.569333,
+        "p99": 21.958083,
+        "per_run_median": [
+          9.742458,
+          13.755958,
+          10.955833,
+          11.223458,
+          11.775541
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 35.759923545844785
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 16.57867119032919,
+      "wire_bytes": 18303235,
+      "wire_bytes_max": 18303235,
+      "wire_bytes_min": 18303235
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 18303122,
+      "bytes_fetched_max": 18303122,
+      "bytes_fetched_min": 18303122,
+      "checksum_count": [
+        2
+      ],
+      "checksum_ms": {
+        "max": 13.791833,
+        "max_run_median": 8.075375,
+        "median_of_run_medians": 8.026417,
+        "min": 7.719,
+        "min_run_median": 7.786208,
+        "p50": 7.93775,
+        "p95": 8.273542,
+        "p99": 13.791833,
+        "per_run_median": [
+          7.787125,
+          8.03325,
+          8.075375,
+          7.786208,
+          8.026417
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 3.6026909641001588
+      },
+      "chunks_read": [
+        0
+      ],
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ],
+      "dataset": "reference",
+      "decode_ms": {
+        "max": 9.460792,
+        "max_run_median": 7.630417,
+        "median_of_run_medians": 4.009708,
+        "min": 3.830541,
+        "min_run_median": 3.952083,
+        "p50": 4.000583,
+        "p95": 7.712166,
+        "p99": 9.460792,
+        "per_run_median": [
+          4.022375,
+          7.630417,
+          4.009708,
+          3.952083,
+          3.967333
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 91.73570743804785
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "whole_block",
+      "parse_ms": {
+        "max": 1.822,
+        "max_run_median": 0.77475,
+        "median_of_run_medians": 0.729708,
+        "min": 0.6455,
+        "min_run_median": 0.717792,
+        "p50": 0.729708,
+        "p95": 0.983166,
+        "p99": 1.822,
+        "per_run_median": [
+          0.730291,
+          0.77475,
+          0.729708,
+          0.718083,
+          0.717792
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 7.805587988620114
+      },
+      "query_class": "narrow_projection",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 55.160042,
+        "max_run_median": 26.185,
+        "median_of_run_medians": 23.357791,
+        "min": 22.036084,
+        "min_run_median": 22.526458,
+        "p50": 22.997458,
+        "p95": 40.574167,
+        "p99": 55.160042,
+        "per_run_median": [
+          22.910625,
+          26.185,
+          23.384542,
+          22.526458,
+          23.357791
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 15.663047931202046
+      },
+      "transport_ms": {
+        "max": 31.915792,
+        "max_run_median": 10.658833,
+        "median_of_run_medians": 10.371584,
+        "min": 9.336,
+        "min_run_median": 9.950583,
+        "p50": 10.225292,
+        "p95": 21.977709,
+        "p99": 31.915792,
+        "per_run_median": [
+          10.526209,
+          10.658833,
+          10.371584,
+          9.950583,
+          10.225292
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 6.828754412055088
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 15.663047931202046,
+      "wire_bytes": 18303235,
+      "wire_bytes_max": 18303235,
+      "wire_bytes_min": 18303235
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 18303122,
+      "bytes_fetched_max": 18303122,
+      "bytes_fetched_min": 18303122,
+      "checksum_count": [
+        2
+      ],
+      "checksum_ms": {
+        "max": 10.88675,
+        "max_run_median": 8.640791,
+        "median_of_run_medians": 8.108416,
+        "min": 7.722708,
+        "min_run_median": 7.741542,
+        "p50": 8.0985,
+        "p95": 9.796292,
+        "p99": 10.88675,
+        "per_run_median": [
+          7.935083,
+          8.367334,
+          8.108416,
+          7.741542,
+          8.640791
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 11.090316530380289
+      },
+      "chunks_read": [
+        0
+      ],
+      "columns": [
+        "event_id",
+        "occurred_at",
+        "received_at",
+        "event_type",
+        "schema_version",
+        "format_version",
+        "customer_id",
+        "external_id",
+        "anonymous_id",
+        "message_id",
+        "source",
+        "ingest_seq",
+        "promoted_revenue_usd",
+        "promoted_plan",
+        "promoted_quantity",
+        "properties"
+      ],
+      "dataset": "reference",
+      "decode_ms": {
+        "max": 97.533667,
+        "max_run_median": 77.800625,
+        "median_of_run_medians": 68.337791,
+        "min": 66.263541,
+        "min_run_median": 66.760209,
+        "p50": 68.337791,
+        "p95": 86.727875,
+        "p99": 97.533667,
+        "per_run_median": [
+          66.760209,
+          68.337791,
+          70.733,
+          67.347792,
+          77.800625
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 16.155652441267808
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "whole_block",
+      "parse_ms": {
+        "max": 1.422416,
+        "max_run_median": 0.827083,
+        "median_of_run_medians": 0.71075,
+        "min": 0.631417,
+        "min_run_median": 0.663666,
+        "p50": 0.768,
+        "p95": 1.015209,
+        "p99": 1.422416,
+        "per_run_median": [
+          0.681709,
+          0.775916,
+          0.71075,
+          0.663666,
+          0.827083
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 22.99219134716849
+      },
+      "query_class": "wide_projection",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 126.811042,
+        "max_run_median": 100.70425,
+        "median_of_run_medians": 90.406958,
+        "min": 84.467084,
+        "min_run_median": 85.011708,
+        "p50": 87.794042,
+        "p95": 113.765583,
+        "p99": 126.811042,
+        "per_run_median": [
+          85.011708,
+          91.978375,
+          90.406958,
+          86.633459,
+          100.70425
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 17.357670634156282
+      },
+      "transport_ms": {
+        "max": 18.770333,
+        "max_run_median": 13.220875,
+        "median_of_run_medians": 10.857083,
+        "min": 9.017875,
+        "min_run_median": 9.551833,
+        "p50": 10.857083,
+        "p95": 17.716041,
+        "p99": 18.770333,
+        "per_run_median": [
+          9.551833,
+          13.220875,
+          10.857083,
+          10.107584,
+          12.5405
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 33.79399420636279
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 17.357670634156282,
+      "wire_bytes": 18303235,
+      "wire_bytes_max": 18303235,
+      "wire_bytes_min": 18303235
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 30066773,
+      "bytes_fetched_max": 30066773,
+      "bytes_fetched_min": 30066773,
+      "checksum_count": [
+        2
+      ],
+      "checksum_ms": {
+        "max": 15.633417,
+        "max_run_median": 13.769792,
+        "median_of_run_medians": 13.407416,
+        "min": 12.781791,
+        "min_run_median": 12.842125,
+        "p50": 13.352833,
+        "p95": 14.614042,
+        "p99": 15.633417,
+        "per_run_median": [
+          13.769792,
+          12.842125,
+          13.407416,
+          13.146292,
+          13.698458
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 6.9190588253545755
+      },
+      "chunks_read": [
+        0
+      ],
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ],
+      "dataset": "typical",
+      "decode_ms": {
+        "max": 24.5335,
+        "max_run_median": 10.545709,
+        "median_of_run_medians": 9.918792,
+        "min": 9.089958,
+        "min_run_median": 9.402542,
+        "p50": 9.919625,
+        "p95": 16.575458,
+        "p99": 24.5335,
+        "per_run_median": [
+          9.918792,
+          9.402542,
+          10.011584,
+          9.710292,
+          10.545709
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 11.525264366870482
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "whole_block",
+      "parse_ms": {
+        "max": 2.466208,
+        "max_run_median": 1.72875,
+        "median_of_run_medians": 1.435208,
+        "min": 1.040958,
+        "min_run_median": 1.198709,
+        "p50": 1.298333,
+        "p95": 2.394916,
+        "p99": 2.466208,
+        "per_run_median": [
+          1.435208,
+          1.198709,
+          1.72875,
+          1.200292,
+          1.4505
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 36.93130194369039
+      },
+      "query_class": "narrow_filtered_aggregate",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 63.59825,
+        "max_run_median": 50.558542,
+        "median_of_run_medians": 47.370208,
+        "min": 41.403375,
+        "min_run_median": 42.106375,
+        "p50": 46.829625,
+        "p95": 63.446125,
+        "p99": 63.59825,
+        "per_run_median": [
+          47.370208,
+          42.106375,
+          50.558542,
+          46.866541,
+          49.012875
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 17.84279055730556
+      },
+      "transport_ms": {
+        "max": 30.013834,
+        "max_run_median": 23.628,
+        "median_of_run_medians": 22.910042,
+        "min": 17.560333,
+        "min_run_median": 18.723333,
+        "p50": 22.3025,
+        "p95": 28.336,
+        "p99": 30.013834,
+        "per_run_median": [
+          22.910042,
+          18.723333,
+          23.628,
+          23.351375,
+          22.3025
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 21.408371927035315
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 17.84279055730556,
+      "wire_bytes": 30066882,
+      "wire_bytes_max": 30066882,
+      "wire_bytes_min": 30066882
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 30066773,
+      "bytes_fetched_max": 30066773,
+      "bytes_fetched_min": 30066773,
+      "checksum_count": [
+        2
+      ],
+      "checksum_ms": {
+        "max": 14.621084,
+        "max_run_median": 14.073958,
+        "median_of_run_medians": 13.173875,
+        "min": 12.648792,
+        "min_run_median": 12.844875,
+        "p50": 13.19725,
+        "p95": 14.2265,
+        "p99": 14.621084,
+        "per_run_median": [
+          12.8555,
+          14.073958,
+          13.173875,
+          13.191333,
+          12.844875
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 9.329699879496346
+      },
+      "chunks_read": [
+        0
+      ],
+      "columns": [
+        "occurred_at",
+        "event_type",
+        "promoted_revenue_usd"
+      ],
+      "dataset": "typical",
+      "decode_ms": {
+        "max": 7.098417,
+        "max_run_median": 5.520833,
+        "median_of_run_medians": 4.020542,
+        "min": 3.857291,
+        "min_run_median": 3.975125,
+        "p50": 4.121875,
+        "p95": 5.549584,
+        "p99": 7.098417,
+        "per_run_median": [
+          3.983333,
+          5.520833,
+          3.975125,
+          4.020542,
+          4.157083
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 38.44526434495648
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "whole_block",
+      "parse_ms": {
+        "max": 3.543084,
+        "max_run_median": 1.268875,
+        "median_of_run_medians": 1.192583,
+        "min": 1.033458,
+        "min_run_median": 1.159167,
+        "p50": 1.192583,
+        "p95": 2.146375,
+        "p99": 3.543084,
+        "per_run_median": [
+          1.192583,
+          1.268875,
+          1.188875,
+          1.159167,
+          1.21075
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 9.19919200592327
+      },
+      "query_class": "narrow_projection",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 55.992,
+        "max_run_median": 47.409667,
+        "median_of_run_medians": 39.110042,
+        "min": 35.620709,
+        "min_run_median": 37.948208,
+        "p50": 39.267042,
+        "p95": 54.905334,
+        "p99": 55.992,
+        "per_run_median": [
+          38.060417,
+          47.409667,
+          39.267042,
+          39.110042,
+          37.948208
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 24.191891688584732
+      },
+      "transport_ms": {
+        "max": 34.505167,
+        "max_run_median": 26.312042,
+        "median_of_run_medians": 19.930583,
+        "min": 17.350667,
+        "min_run_median": 19.416541,
+        "p50": 20.754792,
+        "p95": 33.036792,
+        "p99": 34.505167,
+        "per_run_median": [
+          19.416541,
+          26.312042,
+          19.546875,
+          20.774542,
+          19.930583
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 34.59758803844325
+      },
+      "variance_gt_20_pct": true,
+      "variance_range_pct": 24.191891688584732,
+      "wire_bytes": 30066882,
+      "wire_bytes_max": 30066882,
+      "wire_bytes_min": 30066882
+    },
+    {
+      "blocks_read": [
+        2
+      ],
+      "bytes_fetched": 30066773,
+      "bytes_fetched_max": 30066773,
+      "bytes_fetched_min": 30066773,
+      "checksum_count": [
+        2
+      ],
+      "checksum_ms": {
+        "max": 18.315333,
+        "max_run_median": 14.180166,
+        "median_of_run_medians": 13.555583,
+        "min": 12.692125,
+        "min_run_median": 13.03,
+        "p50": 13.522292,
+        "p95": 17.313875,
+        "p99": 18.315333,
+        "per_run_median": [
+          13.03,
+          13.449125,
+          13.555583,
+          13.581208,
+          14.180166
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 8.484813969270082
+      },
+      "chunks_read": [
+        0
+      ],
+      "columns": [
+        "event_id",
+        "occurred_at",
+        "received_at",
+        "event_type",
+        "schema_version",
+        "format_version",
+        "customer_id",
+        "external_id",
+        "anonymous_id",
+        "message_id",
+        "source",
+        "ingest_seq",
+        "promoted_revenue_usd",
+        "promoted_plan",
+        "promoted_quantity",
+        "properties"
+      ],
+      "dataset": "typical",
+      "decode_ms": {
+        "max": 163.588542,
+        "max_run_median": 115.679542,
+        "median_of_run_medians": 107.990416,
+        "min": 95.888417,
+        "min_run_median": 100.616542,
+        "p50": 107.990416,
+        "p95": 122.978917,
+        "p99": 163.588542,
+        "per_run_median": [
+          107.990416,
+          100.616542,
+          115.679542,
+          103.851625,
+          111.379167
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 13.948460018896494
+      },
+      "decoded_rows": [
+        200000
+      ],
+      "layout": "whole_block",
+      "parse_ms": {
+        "max": 4.050209,
+        "max_run_median": 1.711166,
+        "median_of_run_medians": 1.299042,
+        "min": 1.041542,
+        "min_run_median": 1.205375,
+        "p50": 1.354125,
+        "p95": 3.834834,
+        "p99": 4.050209,
+        "per_run_median": [
+          1.205375,
+          1.299042,
+          1.387334,
+          1.230042,
+          1.711166
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 38.93569261040058
+      },
+      "query_class": "wide_projection",
+      "runs": 5,
+      "samples_per_run": 5,
+      "total_ms": {
+        "max": 215.807875,
+        "max_run_median": 152.394167,
+        "median_of_run_medians": 142.945708,
+        "min": 130.149792,
+        "min_run_median": 136.3605,
+        "p50": 149.849416,
+        "p95": 172.428,
+        "p99": 215.807875,
+        "per_run_median": [
+          142.945708,
+          136.3605,
+          152.394167,
+          137.147708,
+          150.799791
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": false,
+        "variance_range_pct": 11.216613093413066
+      },
+      "transport_ms": {
+        "max": 44.431208,
+        "max_run_median": 23.82875,
+        "median_of_run_medians": 21.063916,
+        "min": 17.833875,
+        "min_run_median": 18.864417,
+        "p50": 21.063916,
+        "p95": 39.460167,
+        "p99": 44.431208,
+        "per_run_median": [
+          19.918708,
+          21.063916,
+          23.82875,
+          18.864417,
+          21.255459
+        ],
+        "runs": 5,
+        "samples_per_run": 5,
+        "samples_total": 25,
+        "variance_gt_20_pct": true,
+        "variance_range_pct": 23.567949093606337
+      },
+      "variance_gt_20_pct": false,
+      "variance_range_pct": 11.216613093413066,
+      "wire_bytes": 30066882,
+      "wire_bytes_max": 30066882,
+      "wire_bytes_min": 30066882
+    }
+  ]
+}

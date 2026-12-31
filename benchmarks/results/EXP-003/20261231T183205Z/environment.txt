@@ -1,0 +1,30 @@
+time_utc: 2026-12-31T18:32:06.766832Z
+hostname: Murats-MacBook-Pro.local
+platform: macOS-26.6.2-arm64-arm-64bit
+machine: arm64
+python: 3.12.13 (main, May 10 2026, 19:20:41) [Clang 22.1.3 ]
+python_executable: /Users/muratgun/.local/share/mise/installs/python/3.12.13/bin/python3
+pyarrow: 24.0.0
+numpy: 2.4.4
+git: {"branch": "desxz/exp-003-block-vs-columns", "commit": "db6a90a210db1b2289c08ed16273ee1ad6fc6344", "dirty": true, "status": ["?? experiments/EXP-003/"]}
+docker_containers: ["oe-pg18-goal | postgres:18 | Up 9 minutes", "oe-pg18-exp003 | postgres:18 | Up 13 minutes", "oe-pg18-exp004 | postgres:18 | Up 2 hours"]
+pg_version: PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+pg_settings: [{"name": "autovacuum", "setting": "on", "unit": ""}, {"name": "default_transaction_isolation", "setting": "read committed", "unit": ""}, {"name": "fsync", "setting": "on", "unit": ""}, {"name": "full_page_writes", "setting": "on", "unit": ""}, {"name": "max_connections", "setting": "100", "unit": ""}, {"name": "max_wal_size", "setting": "1024", "unit": "MB"}, {"name": "min_wal_size", "setting": "80", "unit": "MB"}, {"name": "password_encryption", "setting": "scram-sha-256", "unit": ""}, {"name": "server_version", "setting": "18.7 (Debian 18.7-1.pgdg13+5)", "unit": ""}, {"name": "shared_buffers", "setting": "16384", "unit": "8kB"}, {"name": "synchronous_commit", "setting": "on", "unit": ""}, {"name": "transaction_isolation", "setting": "read committed", "unit": ""}, {"name": "wal_level", "setting": "replica", "unit": ""}, {"name": "work_mem", "setting": "4096", "unit": "kB"}]
+harness_combined_sha256: 392b153aa86263c1a9ad4991efde295517c4c0c23cdd847592e0916927ce0deb
+harness_source_sha256:
+  experiments/EXP-003/exp003/__init__.py: 63e3f5e46788007c5356d0cf75034c99c0f08d02341356e3402cbd5848396844
+  experiments/EXP-003/exp003/build.py: bf72a45cb93dee9c729ecf70f77283a6f404124ed96777129ebfb66d61e78d69
+  experiments/EXP-003/exp003/codec.py: 0fe5c5e78030ef565e38e678740025956047fd90a33f31d8ad9cb21367eccdb9
+  experiments/EXP-003/exp003/errors.py: 04ad7f5566ac158d43ca8a6388b55eb56e4a82cfe94ae09d4141418771d687ea
+  experiments/EXP-003/exp003/fixture.py: 92b1d82235eba1f5e0b0b38ca240da81009c1eea3b7877d91079950f30c0aac9
+  experiments/EXP-003/exp003/measure.py: 0ebbbb693f2ecb36d1f15701a9248f00c131eea09727531dcc9152d4d9d478df
+  experiments/EXP-003/exp003/memprobe.py: 9b0275a4bb409724dee988b7bfe5aaa4f94cf5753f4727f4171eb9c5d00d69ec
+  experiments/EXP-003/exp003/pgwire.py: c1162ba9864a34283439135ad7e025ec44c4e22dec99fff1d46263bed228631e
+  experiments/EXP-003/exp003/queries.py: 5f4eed9ceec2333238922510c21fbc4a42e97c0f00eb82fd201af06c2659cfb2
+  experiments/EXP-003/exp003/report.py: 2eeb614fa8ec12694ac527cbc5242ec7dc0802b5779e026369a4f39d57fa2427
+  experiments/EXP-003/exp003/stats.py: 7ffb285fce8dc8160d2b31998bc55d12268ade99ae65e05fd0ae9d572d79629b
+  experiments/EXP-003/exp003/store.py: fc5429ae7fc16898e39247f30914032f565eef5c98f88af59efc9f51d5d508a5
+  experiments/EXP-003/exp003/verify.py: d10d638e85d6d3384b65e969e11a8b1d5e366d0050b36e50c7855e30ad0d8ef8
+  experiments/EXP-003/run.py: 1533b0c6c249632fee14b133ddf13f62821e5f2b084bfaf6faedcb008212e148
+  experiments/EXP-003/tests/test_exp003_pg.py: 9e9615ef90aa28b040a72ade72c66b2e20cb5a551ed7082c5c0e4dccdbdfa889
+  experiments/EXP-003/tests/test_exp003_unit.py: b0727e1e4577cc57d90c613e721b0bee8517d327e1d0b8c30531220273ea7c5d
