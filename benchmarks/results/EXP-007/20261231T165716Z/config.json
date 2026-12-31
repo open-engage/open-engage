@@ -1,0 +1,134 @@
+{
+  "artifact_path": "benchmarks/results/EXP-007/20261231T165716Z",
+  "evidence_label": "Measured (this goal)",
+  "experiment": "EXP-007",
+  "harness_files": {
+    "experiments/EXP-007/exp007/__init__.py": "3b12017fb1b38940c2bcc28b5d6425c3ac5bd8d93077e6518c4dd966d147ab3e",
+    "experiments/EXP-007/exp007/base.py": "990589575d9292abce25690e9f33b44dc5ef97b1437a5eebe04b66bdfadc6dc9",
+    "experiments/EXP-007/exp007/harness.py": "c514ae72d704fc50a7486f7e401da5bfd5dac5ce29dfe0d550ac7d26ffe7486e",
+    "experiments/EXP-007/exp007/naive.py": "92e969256cb2cb9f90f210513d7fb8e194b0c7ba8a658eda8e36dffb51c3218e",
+    "experiments/EXP-007/exp007/pgwire.py": "974f407225e63fbf8e942c7fdc81c386ea23a5cda9b33d6c8a3ac74ffc23a40a",
+    "experiments/EXP-007/exp007/protocol_a.py": "80c6251b806e8704902dea8dbe955fffeabda1ee4ff649b4d4ea367f61255df0",
+    "experiments/EXP-007/exp007/protocol_b.py": "5a1a82057d943da193d618a36e391eec22f4961d788645e609fc080d8e5a108f",
+    "experiments/EXP-007/exp007/report.py": "63f9f6c8db2cdb7b5636f04e511d806f411cd2a0eb72ce540e5fa525a1a01c0b",
+    "experiments/EXP-007/exp007/scenarios.py": "56accc64f312dc3c52c4b32a880ee5a5a049ff0a68dce41021dd80a19daddfc3",
+    "experiments/EXP-007/run.py": "d0bc045db3d3acc837037c71cadeaed80e74ce30a87dcfc5cebba796afb3a212",
+    "experiments/EXP-007/tests/test_exp007.py": "67a742b0f2383abbd700a016880d157793c505ff9b7911de004151ebe9b57180"
+  },
+  "harness_source_sha256": "13d92a06c211eb09fbdd54350dcb6221a8c332de5d66805ee4de58a648265cbc",
+  "limitations": "Deterministic correctness/fault prototype on one disposable PostgreSQL 18 container; single host with possible co-tenant activity; simulated abrupt socket-close crashes and lease expiry only (no failover, server restart, network partition, production PII/secrets, or xid wraparound stress).",
+  "pg": {
+    "container": "oe-pg18-exp007",
+    "database": "postgres",
+    "disposable_label_verified": true,
+    "host": "127.0.0.1",
+    "port": 55443,
+    "user": "openengage"
+  },
+  "raw_files": [
+    "raw/scenarios.jsonl",
+    "raw/checks.jsonl",
+    "raw/progress.log",
+    "raw/commands.log",
+    "raw/unit-tests.log"
+  ],
+  "reproduce_command": "cd \"$(git rev-parse --show-toplevel)\" && python3 experiments/EXP-007/run.py --out-dir benchmarks/results/EXP-007/20261231T165716Z --runs 5 --seed 20261231 --pg-container oe-pg18-exp007 --pg-port 55443",
+  "run_id": "20261231T165716Z",
+  "runs": 5,
+  "scenarios": [
+    {
+      "protocol": "bare_sequence_cursor",
+      "scenario": "naive_seq_cursor_late_commit"
+    },
+    {
+      "protocol": "bare_xid_cursor",
+      "scenario": "naive_xid_cursor_late_commit"
+    },
+    {
+      "protocol": "bare_sequence_cursor",
+      "scenario": "naive_seq_cursor_three_tx"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_late_commit_producer"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_three_tx_late_commit"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_stale_worker_and_lease_expiry"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_crash_before_complete_commit"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_crash_after_claim"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_crash_after_complete_commit"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_concurrent_claim_skip_locked"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_concurrent_consumers_seeded"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_unaffected_by_long_tx"
+    },
+    {
+      "protocol": "row_state_claims",
+      "scenario": "proto_a_seeded_interleavings"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_late_commit_producer"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_abort_late_tx"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_three_tx_late_commit"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_long_tx_pins_horizon"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_stale_worker_checkpoint_fencing"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_stale_checkpoint_predicate"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_crash_before_commit_atomic"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_effect_committed_crash_replay_idempotent"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_concurrent_projection_refresh"
+    },
+    {
+      "protocol": "snapshot_horizon",
+      "scenario": "proto_b_seeded_interleavings"
+    }
+  ],
+  "seed": 20261231,
+  "unit_test_command": "EXP007_PG_CONTAINER=oe-pg18-exp007 EXP007_PG_PORT=55443 python3 -W error::ResourceWarning -m unittest discover -s experiments/EXP-007/tests -v"
+}

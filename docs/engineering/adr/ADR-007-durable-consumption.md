@@ -1,7 +1,7 @@
 # ADR-007: Durable consumption with outbox, leases and commit-order-safe checkpoints
 
 - **Decision ID / Title:** ADR-007 — Transactional outbox, lease/fencing tasks and commit-order-safe checkpoints
-- **Status:** Owner-approved 2026-12-31 (implementation contract)
+- **Status:** Owner-approved 2026-12-31 (implementation contract); EXP-007 concurrency/fault evidence measured 2026-12-31
 - **Date:** 2026-12-31
 - **Deciders:** Architecture research organization; project owner approval recorded 2026-12-31
 - **Register entry:** [TECHNOLOGY_DECISIONS.md](../TECHNOLOGY_DECISIONS.md)
@@ -45,15 +45,53 @@ Define one PostgreSQL-backed durable consumption contract that delivers work at 
 
 ## Experimental evidence
 
-None executed in this research goal. `EXP-007` (concurrency/fencing validation) is required per the experiment plan: run the Tx A/Tx B out-of-order commit race, lease expiry/stale worker race, crash after local effect before commit, and notification-loss recovery against a live PostgreSQL 18 instance. No latency/throughput figures are claimed.
+**Measured (this goal) — EXP-007 run `20261231T165716Z`** (completed 2026-12-31 on base commit
+`30a248e`, disposable PostgreSQL 18.7 `oe-pg18-exp007`; 23 scenarios × 5 runs = 115 scenario
+runs, **585/585 required checks passed, 0 required failures**, verdict **PASS**). Evidence:
+[EXP-007.md](../evidence/EXP-007.md); artifact:
+[README.md](../../../benchmarks/results/EXP-007/20261231T165716Z/README.md); harness:
+[`experiments/EXP-007/`](../../../experiments/EXP-007/run.py).
+
+- **Naive cursors demonstrate the anomaly:** the bare sequence cursor skipped committed work in
+  every run (10 skipped committed across 2 scenarios × 5 runs) and the bare xid cursor skipped
+  committed work in every run (5 skipped across 5 runs) when a lower-sequence/lower-xid
+  producer committed after a higher one. The three-tx sequence control (commit order
+  `e2,e3,e1`) processed only `e2,e3` and skipped committed `e1`.
+- **Row-state claims (Protocol A) pass:** 10 scenarios × 5 runs, 0 skipped committed, 0
+  duplicate effects, 0 failed runs, 20 stale-worker rejections (lease expiry, crash after
+  claim, crash before completion commit). `FOR UPDATE SKIP LOCKED` claimed task 2 while task 1
+  was row-locked and claimed task 1 after release; 4 concurrent workers processed 8 seeded
+  tasks exactly once; crash before completion commit rolled back, crash after claim was
+  reclaimed after expiry, crash after commit persisted one effect; an unrelated long
+  transaction did not block claims.
+- **Snapshot-horizon watermark (Protocol B) pass:** 10 scenarios × 5 runs, 0 skipped
+  committed, 0 duplicate effects, 0 failed runs, 20 stale/conflict rejections (concurrent
+  PostgreSQL `40001` checkpoint fencing, zero-row CAS predicate, multi-worker projection
+  refresh). Late-commit, three-tx and seeded commit permutations processed all committed
+  events in sequence order; an aborted late transaction never became visible; a long-running
+  transaction pinned the horizon and stalled progress with zero skipped work until release;
+  crash before commit rolled back effects and checkpoint atomically; replay of an effect
+  committed before a crash logged `inserted=false` and left one projection row.
+- **Not measured:** latency/throughput, checkpoint lag (ms), recovery time and lock-wait/
+  deadlock counters (correctness-only prototype; no timing claims). Crashes are simulated by
+  abrupt TCP socket close; PostgreSQL server restart, primary failover, network partitions
+  and xid wraparound/freeze are untested. Fresh single-node cluster; `producer_xid` uses
+  `txid_current()` (epoch-extended bigint; production must monitor horizon/oldest xmin and
+  xid wrap); external side effects are local idempotent projections (ADR-013 out of scope);
+  single host with co-tenant containers; deterministic schedules are not exhaustive.
+- **Decision:** confirm the hybrid below — row-state claims for queues/outbox/tasks (no
+  cross-producer ordering promised) and snapshot-horizon watermark plus idempotent effects
+  for ordered streams (long-running transactions stall progress, never skip; checkpoint CAS
+  conflicts must be retried); reject bare sequence/xid cursors.
 
 ## Selected approach
 
-Adopt a shared durable runtime built on PostgreSQL tables (`ops.*` design; legacy tables remain behind adapters):
+Adopt a shared durable runtime built on PostgreSQL tables (`ops.*` design; legacy tables remain behind adapters), using the hybrid protocol measured by EXP-007 (row-state claims for queues/outbox/tasks; snapshot-horizon watermark for ordered streams):
 
 - **Outbox:** any transaction that changes domain state also inserts outbox rows (topic/kind, aggregate key, payload/reference, availability time, tenant scope, dedupe/idempotency key). Consumers are notified by polling and optionally `NOTIFY`; outbox rows are the durable evidence.
 - **Work queues (row-state claims):** rows carry state (`pending/claimed/succeeded/failed/dead`), `due_at`, attempts, `lease_id`, `lease_until`, `lease_owner` and a monotonic `fencing_token`. Claim uses `FOR UPDATE SKIP LOCKED` plus `due_at <= now()` and lease-expiry reclaim; completing/retrying/deleting work validates the fencing token and lease in the same `UPDATE`/transaction as the local effect. There is no global queue cursor.
-- **Ordered streams (commit-order-safe checkpoints):** store producer transaction visibility (or derive it from row `xmin`) and only move a checkpoint over rows whose transactions are below the oldest active snapshot (`pg_snapshot_xmin(pg_current_snapshot())`), never over inferred sequence gaps. Newly committed rows below an already-advanced safe horizon are impossible by construction; any row not safe remains pending until visibility advances. The implementation is proven by the INV-C2 concurrency test. Where per-stream ordering is strict, a single-writer ordered allocator may be used instead.
+- **Ordered streams (commit-order-safe checkpoints):** store producer transaction visibility (the EXP-007 prototype stores `producer_xid = txid_current()` as an epoch-extended bigint; row `xmin` is an alternative) and only move a checkpoint over rows whose transactions are below the oldest active snapshot (`pg_snapshot_xmin(pg_current_snapshot())`), never over inferred sequence gaps. The measured pass runs in a `REPEATABLE READ` snapshot, reads events with `producer_xid >= checkpoint_xid AND producer_xid < horizon ORDER BY seq`, applies idempotent effects (`ON CONFLICT DO NOTHING` / idempotency keys with attempt logging), and advances the checkpoint with a compare-and-swap predicate (`WHERE stream = ... AND checkpoint_xid = expected AND checkpoint_xid <= horizon`) in the same transaction; zero updated rows or `40001` serialization failure means a stale/conflicting pass must roll back and retry. Newly committed rows below an already-advanced safe horizon are impossible by construction; any row not safe remains pending until visibility advances. This is proven by the INV-C2 concurrency/fault test. Where per-stream ordering is strict, a single-writer ordered allocator may be used instead.
+- **Trade-offs of the measured hybrid:** row-state claims promise at-least-once processing and fencing, not cross-producer ordering, and clients still need idempotent external effects/retry handling. The snapshot-horizon protocol preserves sequence order and never skips, but a long-running transaction stalls ordered-consumer progress until it finishes; checkpoint updates need conflict detection/retry; and production operation must monitor oldest-xmin/horizon, xid wraparound/freeze epochs and failover/replica snapshot behavior.
 - **Timers:** stored as tasks with `due_at` and indexed claim; ticks or wake-ups surface due rows. Wake-up is an optimization; periodic polling guarantee recovers lost notifications.
 - **Checkpoints and effects:** for queues, marking work done/checkpoint and committing the local derived-state change is one transaction. For ordered streams, checkpoint update commits causally with processed state; crash between effect and commit causes safe replay with idempotent application.
 - **Retries and dead letters:** bounded attempts with backoff; terminal failures and ambiguous external outcomes go to explicit dead-letter/manual-disposition states (ADR-013), never endless silent retry.
@@ -105,7 +143,7 @@ Every subsystem accesses runtime primitives through adapters/traits; legacy queu
 
 - Exact schema/indexing/partitioning for outbox and task tables and archive/retention horizons (OQ-02, OQ-19).
 - Which consumer streams need strict global order versus per-key order versus unordered queues.
-- Snapshot-horizon implementation details under xid wraparound and failover; primary-source/spec proof and stress test required.
+- Snapshot-horizon implementation details under xid wraparound/freeze epochs and failover; EXP-007 validates the basic protocol (fresh single-node cluster, abrupt socket-close crashes only); wraparound/failover stress and horizon-monitoring thresholds remain required.
 - Notification wake-up deployment compatibility (poolers, replicas) and poll defaults.
 - Retention of idempotency keys and dead-letter rows.
 
@@ -117,4 +155,5 @@ Every subsystem accesses runtime primitives through adapters/traits; legacy queu
 - [RISK_REGISTER.md](../RISK_REGISTER.md) R-07, R-08, R-09, R-10, R-14, R-18
 - Related ADRs: [ADR-001](ADR-001-postgresql-sole-durable-substrate.md), [ADR-012](ADR-012-durable-workflow-execution.md), [ADR-013](ADR-013-unified-side-effect-ledger.md), [ADR-014](ADR-014-resource-management-roles.md)
 - Specifications: `docs/engineering/specifications/streaming-engine.md`, `specifications/workflow-engine.md`, `specifications/consistency-model.md`
-- Experiment record: `docs/engineering/benchmarks/experimental-results.md` (EXP-007 and concurrency tests pending)
+- Evidence: [EXP-007.md](../evidence/EXP-007.md); artifact: [EXP-007 run 20261231T165716Z](../../../benchmarks/results/EXP-007/20261231T165716Z/README.md)
+- Experiment record: [`docs/engineering/benchmarks/experimental-results.md`](../benchmarks/experimental-results.md) §8 EXP-007 (Measured (this goal)); harness: [`experiments/EXP-007/`](../../../experiments/EXP-007/README.md)

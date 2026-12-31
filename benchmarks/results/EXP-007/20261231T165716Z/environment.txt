@@ -1,0 +1,40 @@
+EXP-007 checkpoint protocol environment
+generated_at: 2026-12-31T16:57:31.506433Z
+run_id: 20261231T165716Z
+artifact_path: benchmarks/results/EXP-007/20261231T165716Z
+git_commit_at_run: 30a248e04dbf86cd79398bd58d44d44d6b4cfb8c
+git_branch: desxz/exp-007-checkpoint-protocol
+git_dirty_tree: True
+git_status_porcelain: ['?? benchmarks/results/EXP-007/', '?? experiments/EXP-007/']
+harness_source_sha256: 13d92a06c211eb09fbdd54350dcb6221a8c332de5d66805ee4de58a648265cbc
+python: 3.12.13
+platform: macOS-26.6.2-arm64-arm-64bit
+uname: uname_result(system='Darwin', node='Murats-MacBook-Pro.local', release='25.6.0', version='Darwin Kernel Version 25.6.0: Fri Jul 31 19:17:12 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8103', machine='arm64')
+machine: arm64
+docker_version: 29.10.2 / 29.10.2
+docker_containers:
+oe-pg18-exp007 | postgres:18 | Up 12 minutes
+oe-pg18-exp004 | postgres:18 | Up 15 minutes
+oe-pg18-base002 | postgres:18 | Up About an hour
+pg_container: oe-pg18-exp007 (port 55443, disposable helper bench/postgres18)
+pg_connection: openengage@127.0.0.1:55443/postgres (disposable test credentials)
+PostgreSQL version: PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+PostgreSQL settings (name|setting|unit):
+  autovacuum|on|
+  default_transaction_isolation|read committed|
+  fsync|on|
+  full_page_writes|on|
+  max_connections|100|
+  max_wal_size|1024|MB
+  min_wal_size|80|MB
+  password_encryption|scram-sha-256|
+  server_version|18.7 (Debian 18.7-1.pgdg13+5)|
+  shared_buffers|16384|8kB
+  synchronous_commit|on|
+  transaction_isolation|read committed|
+  wal_level|replica|
+  work_mem|4096|kB
+disk_free_before_bytes: 10269417472
+disk_free_after_bytes: 10220990464
+unit_tests_exit_code: 0
+Limitations: single host/process; real PG18 concurrency with deterministic Python interleaving; crashes simulated with abrupt TCP close; no latency/throughput claims; co-tenant containers may share host resources; fresh cluster so xid wraparound/failover untested.

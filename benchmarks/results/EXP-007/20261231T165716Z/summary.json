@@ -1,0 +1,1308 @@
+{
+  "acceptance": {
+    "all_required_checks_passed": true,
+    "naive_anomaly_demonstrated": true,
+    "row_state_claims_pass": true,
+    "snapshot_horizon_pass": true,
+    "verdict": "PASS: naive sequence and xid cursors demonstrate the commit-order anomaly (committed work skipped); row_state_claims and snapshot_horizon pass all interleaving and fault scenarios with zero skipped committed work."
+  },
+  "artifact_path": "benchmarks/results/EXP-007/20261231T165716Z",
+  "by_protocol": {
+    "bare_sequence_cursor": {
+      "anomaly_demonstrated": true,
+      "checks_total": 30,
+      "duplicate_effects_total": 0,
+      "failed_runs": 0,
+      "passed": true,
+      "required_failed": 0,
+      "runs": 10,
+      "scenario_count": 2,
+      "scenarios": [
+        "naive_seq_cursor_late_commit",
+        "naive_seq_cursor_three_tx"
+      ],
+      "skipped_committed_total": 10,
+      "stale_worker_rejected_total": 0
+    },
+    "bare_xid_cursor": {
+      "anomaly_demonstrated": true,
+      "checks_total": 15,
+      "duplicate_effects_total": 0,
+      "failed_runs": 0,
+      "passed": true,
+      "required_failed": 0,
+      "runs": 5,
+      "scenario_count": 1,
+      "scenarios": [
+        "naive_xid_cursor_late_commit"
+      ],
+      "skipped_committed_total": 5,
+      "stale_worker_rejected_total": 0
+    },
+    "row_state_claims": {
+      "anomaly_demonstrated": null,
+      "checks_total": 270,
+      "duplicate_effects_total": 0,
+      "failed_runs": 0,
+      "passed": true,
+      "required_failed": 0,
+      "runs": 50,
+      "scenario_count": 10,
+      "scenarios": [
+        "proto_a_concurrent_claim_skip_locked",
+        "proto_a_concurrent_consumers_seeded",
+        "proto_a_crash_after_claim",
+        "proto_a_crash_after_complete_commit",
+        "proto_a_crash_before_complete_commit",
+        "proto_a_late_commit_producer",
+        "proto_a_seeded_interleavings",
+        "proto_a_stale_worker_and_lease_expiry",
+        "proto_a_three_tx_late_commit",
+        "proto_a_unaffected_by_long_tx"
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 20
+    },
+    "snapshot_horizon": {
+      "anomaly_demonstrated": null,
+      "checks_total": 270,
+      "duplicate_effects_total": 0,
+      "failed_runs": 0,
+      "passed": true,
+      "required_failed": 0,
+      "runs": 50,
+      "scenario_count": 10,
+      "scenarios": [
+        "proto_b_abort_late_tx",
+        "proto_b_concurrent_projection_refresh",
+        "proto_b_crash_before_commit_atomic",
+        "proto_b_effect_committed_crash_replay_idempotent",
+        "proto_b_late_commit_producer",
+        "proto_b_long_tx_pins_horizon",
+        "proto_b_seeded_interleavings",
+        "proto_b_stale_checkpoint_predicate",
+        "proto_b_stale_worker_checkpoint_fencing",
+        "proto_b_three_tx_late_commit"
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 20
+    }
+  },
+  "by_scenario": {
+    "naive_seq_cursor_late_commit": {
+      "anomaly_demonstrated": true,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "bare_sequence_cursor",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 5,
+      "stale_worker_rejected_total": 0
+    },
+    "naive_seq_cursor_three_tx": {
+      "anomaly_demonstrated": true,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "bare_sequence_cursor",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 5,
+      "stale_worker_rejected_total": 0
+    },
+    "naive_xid_cursor_late_commit": {
+      "anomaly_demonstrated": true,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "bare_xid_cursor",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 5,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_a_concurrent_claim_skip_locked": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_a_concurrent_consumers_seeded": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_a_crash_after_claim": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 5
+    },
+    "proto_a_crash_after_complete_commit": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_a_crash_before_complete_commit": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 5
+    },
+    "proto_a_late_commit_producer": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_a_seeded_interleavings": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_a_stale_worker_and_lease_expiry": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 10
+    },
+    "proto_a_three_tx_late_commit": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_a_unaffected_by_long_tx": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "row_state_claims",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_b_abort_late_tx": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_b_concurrent_projection_refresh": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 10
+    },
+    "proto_b_crash_before_commit_atomic": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_b_effect_committed_crash_replay_idempotent": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_b_late_commit_producer": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_b_long_tx_pins_horizon": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_b_seeded_interleavings": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    },
+    "proto_b_stale_checkpoint_predicate": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 5
+    },
+    "proto_b_stale_worker_checkpoint_fencing": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 5
+    },
+    "proto_b_three_tx_late_commit": {
+      "anomaly_demonstrated": null,
+      "duplicate_effects_total": 0,
+      "passed_runs": 5,
+      "protocol": "snapshot_horizon",
+      "runs": 5,
+      "seeds": [
+        20261231,
+        20261232,
+        20261233,
+        20261234,
+        20261235
+      ],
+      "skipped_committed_total": 0,
+      "stale_worker_rejected_total": 0
+    }
+  },
+  "checks": {
+    "failed_count": 0,
+    "passed_count": 585,
+    "required_failed": 0,
+    "required_total": 585,
+    "total": 585
+  },
+  "evidence_label": "Measured (this goal)",
+  "experiment": "EXP-007",
+  "harness_source_sha256": "13d92a06c211eb09fbdd54350dcb6221a8c332de5d66805ee4de58a648265cbc",
+  "pg": {
+    "container": "oe-pg18-exp007",
+    "database": "postgres",
+    "disposable_label_verified": true,
+    "host": "127.0.0.1",
+    "port": 55443,
+    "user": "openengage"
+  },
+  "recommendation": {
+    "note": "Hybrid per ADR-007: no global queue cursor; ordered consumers use snapshot-horizon watermark plus idempotent effects.",
+    "ordered_streams": "snapshot_horizon",
+    "queues_outbox_tasks": "row_state_claims"
+  },
+  "run_id": "20261231T165716Z",
+  "runs_per_scenario": 5,
+  "scenario_samples": [
+    {
+      "facts": {
+        "anomaly_demonstrated": true,
+        "committed": [
+          "e1",
+          "e2"
+        ],
+        "last_seq": 2,
+        "processed": [
+          "e2"
+        ],
+        "rows_seen_after_late_commit": [],
+        "skipped_committed": 1,
+        "skipped_event_keys": [
+          "e1"
+        ],
+        "skipped_labels": [
+          "seq:1"
+        ],
+        "visible_before_late_commit": [
+          "e2"
+        ]
+      },
+      "protocol": "bare_sequence_cursor",
+      "run": 1,
+      "scenario": "naive_seq_cursor_late_commit",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "anomaly_demonstrated": true,
+        "committed": [
+          "e1",
+          "e2"
+        ],
+        "cursor_xid": 2409,
+        "processed": [
+          "e2"
+        ],
+        "rows_seen_after_late_commit": [],
+        "skipped_committed": 1,
+        "skipped_event_keys": [
+          "e1"
+        ],
+        "skipped_labels": [
+          "seq:1"
+        ],
+        "visible_before_late_commit": [
+          "e2"
+        ]
+      },
+      "protocol": "bare_xid_cursor",
+      "run": 1,
+      "scenario": "naive_xid_cursor_late_commit",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "anomaly_demonstrated": true,
+        "commit_order": [
+          "e2",
+          "e3",
+          "e1"
+        ],
+        "committed": [
+          "e1",
+          "e2",
+          "e3"
+        ],
+        "last_seq": 3,
+        "observed_batches": [
+          [
+            "e2"
+          ],
+          [
+            "e3"
+          ],
+          []
+        ],
+        "processed": [
+          "e2",
+          "e3"
+        ],
+        "skipped_committed": 1,
+        "skipped_event_keys": [
+          "e1"
+        ],
+        "skipped_labels": [
+          "seq:1"
+        ]
+      },
+      "protocol": "bare_sequence_cursor",
+      "run": 1,
+      "scenario": "naive_seq_cursor_three_tx",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "claim_while_producer_open": null,
+        "committed_tasks": [
+          1,
+          2
+        ],
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "first_claimed": 2,
+        "out_of_id_order": true,
+        "processed_order": [
+          2,
+          1
+        ],
+        "processed_tasks": [
+          1,
+          2
+        ],
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_late_commit_producer",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "commit_order": [
+          3,
+          2,
+          1
+        ],
+        "committed_tasks": [
+          1,
+          2,
+          3
+        ],
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "insert_order": [
+          1,
+          2,
+          3
+        ],
+        "processed_order": [
+          3,
+          2,
+          1
+        ],
+        "processed_tasks": [
+          1,
+          2,
+          3
+        ],
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_three_tx_late_commit",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_tasks": [
+          1
+        ],
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "processed_order": [
+          1
+        ],
+        "processed_tasks": [
+          1
+        ],
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 2
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_stale_worker_and_lease_expiry",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_tasks": [
+          1
+        ],
+        "crash_rolled_back": true,
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "processed_order": [
+          1
+        ],
+        "processed_tasks": [
+          1
+        ],
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 1
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_crash_before_complete_commit",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "attempts": 2,
+        "committed_tasks": [
+          1
+        ],
+        "crash_after_claim": true,
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "processed_order": [
+          1
+        ],
+        "processed_tasks": [
+          1
+        ],
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 1
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_crash_after_claim",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_tasks": [
+          1
+        ],
+        "crash_after_commit_persisted": true,
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "processed_order": [
+          1
+        ],
+        "processed_tasks": [
+          1
+        ],
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_crash_after_complete_commit",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_tasks": [
+          1,
+          2
+        ],
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "first_claimed": 2,
+        "locked_task_id": 1,
+        "processed_order": [
+          2,
+          1
+        ],
+        "processed_tasks": [
+          1,
+          2
+        ],
+        "second_claimed": 1,
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_concurrent_claim_skip_locked",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "claims_per_worker": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "committed_tasks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "duplicate_claims": 0,
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "processed_tasks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "seeded_tasks": 8,
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 0,
+        "worker_count": 4
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_concurrent_consumers_seeded",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_tasks": [
+          1,
+          2,
+          3
+        ],
+        "duplicate_effects": 0,
+        "failed_or_unfinished_tasks": 0,
+        "long_tx_open_during_processing": true,
+        "long_tx_xid": 2936,
+        "processed_during_long_tx": [
+          1,
+          2,
+          3
+        ],
+        "processed_order": [
+          1,
+          2,
+          3
+        ],
+        "processed_tasks": [
+          1,
+          2,
+          3
+        ],
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_unaffected_by_long_tx",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_tasks": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "concern": "row-state queue claim order follows commit visibility, not id order",
+        "duplicate_effects": 0,
+        "expected_processed_order": [
+          2,
+          1,
+          4,
+          5,
+          3
+        ],
+        "failed_or_unfinished_tasks": 0,
+        "permutation": [
+          1,
+          0,
+          3,
+          4,
+          2
+        ],
+        "processed_order": [
+          2,
+          1,
+          4,
+          5,
+          3
+        ],
+        "processed_tasks": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "schedule_seed": 20261231,
+        "skipped_committed": 0,
+        "skipped_task_ids": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "row_state_claims",
+      "run": 1,
+      "scenario": "proto_a_seeded_interleavings",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_events": [
+          "e1",
+          "e2"
+        ],
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "final_checkpoint_xid": 3105,
+        "final_last_seq": 2,
+        "inserted_attempts": 2,
+        "pass1_horizon": 3102,
+        "pass1_selected_seq": [],
+        "pass1_xip": [
+          "3102"
+        ],
+        "pass2_horizon": 3105,
+        "pass2_processed_seq": [
+          1,
+          2
+        ],
+        "pass2_selected_seq": [
+          1,
+          2
+        ],
+        "processed_events": [
+          "e1",
+          "e2"
+        ],
+        "processed_seq_order": [
+          1,
+          2
+        ],
+        "projection_rows": 2,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_late_commit_producer",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "aborted_event_visible": false,
+        "committed_events": [
+          "e2"
+        ],
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "final_checkpoint_xid": 3160,
+        "final_last_seq": 2,
+        "inserted_attempts": 1,
+        "pass1_horizon": 3157,
+        "pass1_processed_seq": [],
+        "pass2_horizon": 3160,
+        "pass2_processed_seq": [
+          2
+        ],
+        "processed_events": [
+          "e2"
+        ],
+        "processed_seq_order": [
+          2
+        ],
+        "projection_rows": 1,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_abort_late_tx",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "commit_order": [
+          3,
+          2,
+          1
+        ],
+        "committed_events": [
+          "e1",
+          "e2",
+          "e3"
+        ],
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "final_checkpoint_xid": 3218,
+        "final_last_seq": 3,
+        "insert_order": [
+          1,
+          2,
+          3
+        ],
+        "inserted_attempts": 3,
+        "pass_processed_batches": [
+          [],
+          [],
+          [
+            1,
+            2,
+            3
+          ],
+          []
+        ],
+        "processed_events": [
+          "e1",
+          "e2",
+          "e3"
+        ],
+        "processed_seq_order": [
+          1,
+          2,
+          3
+        ],
+        "projection_rows": 3,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_three_tx_late_commit",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_during_stall": 1,
+        "committed_events": [
+          "e1"
+        ],
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "event_producer_xid": 3283,
+        "final_checkpoint_xid": 3285,
+        "final_last_seq": 1,
+        "inserted_attempts": 1,
+        "long_tx_xid": 3282,
+        "pass_stale_flags": [
+          false,
+          false
+        ],
+        "pinned_horizon": 3282,
+        "processed_after_release": 1,
+        "processed_during_stall": 0,
+        "processed_events": [
+          "e1"
+        ],
+        "processed_seq_order": [
+          1
+        ],
+        "projection_rows": 1,
+        "released_horizon": 3285,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_long_tx_pins_horizon",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_events": [
+          "e1",
+          "e2"
+        ],
+        "concurrent_workers": 2,
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "final_checkpoint_xid": 3339,
+        "final_last_seq": 2,
+        "inserted_attempts": 2,
+        "processed_events": [
+          "e1",
+          "e2"
+        ],
+        "processed_seq_order": [
+          1,
+          2
+        ],
+        "projection_rows": 2,
+        "result_processed": [
+          [
+            1,
+            2
+          ],
+          []
+        ],
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_reasons": [
+          "pg_error_40001"
+        ],
+        "stale_worker_rejected": 1,
+        "winners": [
+          "w1"
+        ]
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_stale_worker_checkpoint_fencing",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "checkpoint_after": 3390,
+        "checkpoint_before": 3390,
+        "committed_events": [
+          "e1"
+        ],
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "final_checkpoint_xid": 3390,
+        "final_last_seq": 1,
+        "inserted_attempts": 1,
+        "processed_events": [
+          "e1"
+        ],
+        "processed_seq_order": [
+          1
+        ],
+        "projection_rows": 1,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_cas_rows": 0,
+        "stale_worker_rejected": 1
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_stale_checkpoint_predicate",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_events": [
+          "e1"
+        ],
+        "crash_rolled_back_all": true,
+        "crash_staged_seq": [
+          1
+        ],
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "final_checkpoint_xid": 3436,
+        "final_last_seq": 1,
+        "inserted_attempts": 1,
+        "processed_events": [
+          "e1"
+        ],
+        "processed_seq_order": [
+          1
+        ],
+        "projection_rows": 1,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_crash_before_commit_atomic",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_events": [
+          "e1"
+        ],
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 1,
+        "final_checkpoint_xid": 3487,
+        "final_last_seq": 1,
+        "inserted_attempts": 1,
+        "pre_crash_checkpoint": 0,
+        "processed_events": [
+          "e1"
+        ],
+        "processed_seq_order": [
+          1
+        ],
+        "projection_rows": 1,
+        "replay_inserted_count": 0,
+        "replay_processed_seq": [
+          1
+        ],
+        "replay_replayed_count": 1,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_effect_committed_crash_replay_idempotent",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_events": [
+          "e1",
+          "e2",
+          "e3"
+        ],
+        "concurrent_workers": 3,
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "final_checkpoint_xid": 3542,
+        "final_last_seq": 3,
+        "inserted_attempts": 3,
+        "processed_events": [
+          "e1",
+          "e2",
+          "e3"
+        ],
+        "processed_seq_order": [
+          1,
+          2,
+          3
+        ],
+        "projection_rows": 3,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_reasons": [
+          "pg_error_40001",
+          "pg_error_40001"
+        ],
+        "stale_worker_rejected": 2,
+        "winner_count": 1
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_concurrent_projection_refresh",
+      "seed": 20261231
+    },
+    {
+      "facts": {
+        "committed_events": [
+          "e1",
+          "e2",
+          "e3",
+          "e4",
+          "e5"
+        ],
+        "duplicate_effects": 0,
+        "duplicate_processing_attempts": 0,
+        "expected_processed_order": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "final_checkpoint_xid": 3608,
+        "final_last_seq": 5,
+        "inserted_attempts": 5,
+        "pass_processed_batches": [
+          [],
+          [
+            1,
+            2
+          ],
+          [],
+          [],
+          [
+            3,
+            4,
+            5
+          ],
+          []
+        ],
+        "permutation": [
+          1,
+          0,
+          3,
+          4,
+          2
+        ],
+        "processed_events": [
+          "e1",
+          "e2",
+          "e3",
+          "e4",
+          "e5"
+        ],
+        "processed_seq_order": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "projection_rows": 5,
+        "schedule_seed": 20261231,
+        "skipped_committed": 0,
+        "skipped_event_keys": [],
+        "stale_worker_rejected": 0
+      },
+      "protocol": "snapshot_horizon",
+      "run": 1,
+      "scenario": "proto_b_seeded_interleavings",
+      "seed": 20261231
+    }
+  ],
+  "seed": 20261231,
+  "unit_tests": {
+    "command": "EXP007_PG_CONTAINER=oe-pg18-exp007 EXP007_PG_PORT=55443 python3 -W error::ResourceWarning -m unittest discover -s experiments/EXP-007/tests -v",
+    "exit_code": 0,
+    "log": "raw/unit-tests.log"
+  }
+}

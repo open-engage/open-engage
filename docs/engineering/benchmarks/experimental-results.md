@@ -1,10 +1,10 @@
 # Experimental results and protocols (EXP-001..EXP-008)
 
-Status: **EXP-001 and EXP-002 are completed and reported (Measured (this goal)); EXP-001 measures Python bindings only and its latency is provisional per methodology §4 run-to-run variance; its Rust integration gate remains open; EXP-003..EXP-008 are "Not run in this research goal (experiment required)".**
-Date: 2026-12-31. Repository state at blueprint: HEAD `4606307`; EXP-001 run base `073eec6` on branch `desxz/exp-001-analytics-bakeoff`; EXP-002 was measured on base commit `1bb213e` with the isolated harness/artifact (see [EXP-001 evidence](../evidence/EXP-001.md) and [EXP-002 evidence](../evidence/EXP-002.md)).
+Status: **EXP-001, EXP-002 and EXP-007 are completed and reported (Measured (this goal)); EXP-001 measures Python bindings only and its latency is provisional per methodology §4 run-to-run variance; its Rust integration gate remains open; EXP-003..EXP-006 and EXP-008 are "Not run in this research goal (experiment required)".**
+Date: 2026-12-31. Repository state at blueprint: HEAD `4606307`; EXP-001 run base `073eec6` on branch `desxz/exp-001-analytics-bakeoff`; EXP-002 was measured on base commit `1bb213e`; EXP-007 was measured on base commit `30a248e` with the isolated harness/artifacts (see [EXP-001 evidence](../evidence/EXP-001.md), [EXP-002 evidence](../evidence/EXP-002.md), [EXP-007 evidence](../evidence/EXP-007.md)).
 
-Only EXP-001 and EXP-002 were executed on 2026-12-31; no numbers in the remaining result
-templates are real. EXP-001's published run under
+Only EXP-001, EXP-002 and EXP-007 were executed on 2026-12-31; no numbers in the remaining
+result templates are real. EXP-001's published run under
 `benchmarks/results/EXP-001/20261231T162427Z/` is **Measured (this goal)** and it measures
 Python bindings, not Rust binaries/FFI (see its limitations). Historical measurements
 quoted as context are labelled **Measured (historical)** and come from the archived
@@ -25,7 +25,7 @@ artifacts under `benchmarks/results/<EXP-ID>/`). Task IDs are in
 | EXP-004 | Row log vs block WAL/physical storage bytes per event | **Not run in this research goal (experiment required)** | EXP-004 | ADR-003, ADR-018 | Capacity/storage models; compaction headroom; WAL budgets |
 | EXP-005 | Tantivy segments stored in PostgreSQL (size/freshness/merge) | **Not run in this research goal (experiment required)** | EXP-005 | ADR-010 | Whether Tantivy search is built or descoped (SRCH-002/003) |
 | EXP-006 | Roaring bitmap segmentation memory/update/query | **Not run in this research goal (experiment required)** | EXP-006 | ADR-011 | Whether/when planner uses bitmaps (SEG-003 experiment-gated) |
-| EXP-007 | Durable checkpoint commit-order concurrency/fault prototype | **Not run in this research goal (experiment required)** | EXP-007 | ADR-007 | Checkpoint protocol choice for DUR-001/002 (INV-C2) |
+| EXP-007 | Durable checkpoint commit-order concurrency/fault prototype | **Completed — Measured (this goal)** ([evidence](../evidence/EXP-007.md); [artifact](../../../benchmarks/results/EXP-007/20261231T165716Z/README.md)) | EXP-007 | ADR-007 (hybrid protocol measured) | Checkpoint protocol choice for DUR-001/002 (INV-C2) |
 | EXP-008 | Backup, PITR and restore drill baseline | **Not run in this research goal (experiment required)** | EXP-008 | ADR-018, INV-R3, R-24 | RPO/RTO evidence, LIFE-004 drill harness, OPS-001 runbook |
 
 **Gate rule:** the dependent ADR remains provisional/recommended-with-experiment until the
@@ -496,40 +496,83 @@ Raw results template (empty — pending execution):
 
 ## 8. EXP-007 — Durable checkpoint commit-order concurrency and fault prototype
 
-- **Status:** Not run in this research goal (experiment required).
+- **Status:** **Completed — Measured (this goal)**. Evidence: [EXP-007.md](../evidence/EXP-007.md);
+  artifact: [README.md](../../../benchmarks/results/EXP-007/20261231T165716Z/README.md).
+  **585/585 checks passed** (all required), **0 required failures**; 23 scenarios × 5 runs
+  (base seed `20261231`, effective seeds `20261231`–`20261235`) on PostgreSQL 18.7
+  (`oe-pg18-exp007`, `synchronous_commit=on`, fresh schema per scenario). Verdict: **PASS**.
 - **Gate:** ADR-007; task `EXP-007`; downstream `DUR-001`, `DUR-002`; invariant INV-C2.
-- **Hypothesis:** a bare sequence cursor can skip committed work when transactions commit
-  out of allocation order; row-state claims (outbox state transitions, `FOR UPDATE SKIP
+- **Hypothesis (confirmed):** a bare sequence cursor can skip committed work when transactions
+  commit out of allocation order; row-state claims (outbox state transitions, `FOR UPDATE SKIP
   LOCKED` with leases/fencing) and a snapshot-horizon watermark
   (`pg_snapshot_xmin(pg_current_snapshot())` below oldest active transaction) avoid skips.
-- **Variants:** (a) naive sequence cursor (negative control); (b) row-state claim protocol;
-  (c) snapshot-horizon watermark protocol; (d) combined per ADR-007 (row-state for queues,
-  horizon-safe watermark for ordered streams).
-- **Workload:** concurrent producer transactions allocate `ingest_seq`/insert outbox rows
-  in deliberately interleaved commit orders (Tx A allocates lower, commits after Tx B);
-  consumer claims/processes and checkpoints; crash/fault injection before/after commit,
-  lease expiry, stale worker attempt, restart; multiple consumers.
-- **Controls:** disposable PG 18 with `synchronous_commit=on`, deterministic scheduling
-  seeds, per-run fresh DB, min 5 runs per fault scenario, iterations/samples recorded.
-- **Metrics:** skipped committed events (must be 0), duplicate processing count (idempotent
-  effect verified), checkpoint lag, claim latency/throughput, lock waits/deadlocks, stale
-  worker rejected count, recovery time after crash, test determinism.
-- **Correctness checks:** INV-C2 (no skip/past-uncommitted), INV-R2 (fencing token check in
-  same statement/tx), exactly-once *effect* where idempotent keys exist; naive variant
-  actually demonstrates the anomaly (otherwise test is too weak).
-- **Acceptance / decision rule:** chosen protocol(s) pass all interleavings/faults with zero
-  skipped work and zero double-effect beyond documented at-least-once; protocol and test
-  design recorded in ADR-007; DUR-001/002 implement it.
-- **Expected decision impact:** durable execution primitives and checkpoint API; moves
-  ADR-007 from "proven by concurrency test" to proven.
-- **Threats:** test harness may not reproduce real PostgreSQL snapshot timing; fault
-  injection implementation must be reviewed.
+- **Variants (measured):** (a) naive sequence cursor and naive xid cursor (negative controls);
+  (b) row-state claim protocol (`exp007.tasks`, `FOR UPDATE SKIP LOCKED`, 150 ms leases,
+  fencing token validated in the completion statement); (c) snapshot-horizon watermark
+  protocol (`REPEATABLE READ` snapshot, `pg_snapshot_xmin(pg_current_snapshot())` horizon,
+  `producer_xid = txid_current()`, idempotent projections with `ON CONFLICT DO NOTHING` and
+  apply-attempt logging, checkpoint compare-and-swap); (d) combined per ADR-007 (row-state
+  for queues, horizon-safe watermark for ordered streams).
+- **Workload (measured):** real concurrent PostgreSQL connections (stdlib PG v3 wire client)
+  with producer transactions held open and committed in deterministic interleaved orders;
+  consumer claims/processing and checkpoint passes; short DB-clock sleeps only to expire
+  150 ms leases; abrupt TCP socket close for worker crash simulation; stale-worker attempts;
+  multi-threaded concurrent consumers/workers; real transaction abort and long-transaction
+  horizon pinning. No PostgreSQL mocks.
+- **Controls (measured):** disposable PG 18 container label verified as `disposable-pg18`,
+  deterministic scheduling seeds, fresh `exp007` schema per scenario, 5 runs per scenario
+  (23 scenarios → 115 scenario runs; 585 checks), container removed after the run.
+- **Not measured (limitations):** correctness/interleaving prototype only; claim
+  latency/throughput, checkpoint lag (ms), lock-wait/deadlock counters and recovery time were
+  not measured; no timing claims are made. Crashes are simulated by abrupt socket close; PostgreSQL
+  server restart, primary failover, network partition and xid wraparound/freeze are untested.
+  Fresh single-node cluster; `txid_current()` epoch-extended bigint (production must monitor
+  horizon/oldest xmin and wrap); external side effects modelled with local idempotent
+  projections (ADR-013 out of scope); single host with co-tenant containers; deterministic
+  schedules are not exhaustive; no PII or production secrets.
 
-Raw results template (empty — pending execution):
+Measured results (this goal):
 
-| Protocol | Interleavings | Skipped committed | Duplicate effects | Stale-worker rejected | Checkpoint lag (ms) | Fault reruns pass |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| _pending_ | — | — | — | — | — | — |
+| Protocol | Scenarios | Runs | Skipped committed | Duplicate effects | Stale-worker rejections | Failed runs | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| bare_sequence_cursor | 2 | 10 | 10 | 0 | 0 | 0 | anomaly demonstrated (negative control) |
+| bare_xid_cursor | 1 | 5 | 5 | 0 | 0 | 0 | anomaly demonstrated (negative control) |
+| row_state_claims | 10 | 50 | 0 | 0 | 20 | 0 | pass |
+| snapshot_horizon | 10 | 50 | 0 | 0 | 20 | 0 | pass |
+
+- **Naive controls:** both bare sequence and bare xid cursors skipped committed `e1` in all 5
+  runs when a lower-sequence/lower-xid producer committed after the higher one; the three-tx
+  sequence control committed `e2`, `e3`, then `e1` and processed only `e2`, `e3`
+  (`anomaly_demonstrated=true`; skipped totals 10 sequence + 5 xid).
+- **Protocol A (row-state claims):** late/three-tx commit-drain orders followed commit
+  visibility (`[2,1]`, `[3,2,1]`, seeded permutation `[2,1,4,5,3]`) with zero skipped;
+  `SKIP LOCKED` claimed task 2 while task 1 was row-locked then claimed task 1 after release;
+  4 concurrent workers processed 8 seeded tasks exactly once (no duplicate claims/effects);
+  expired lease reclaim issued a new fencing token and rejected stale workers (10 rejections
+  across 5 runs); crash before completion commit rolled back (5 stale rejections), crash after
+  claim reclaimed after expiry (5 stale rejections), crash after commit persisted one effect;
+  a long-running unrelated transaction did not block task processing. Duplicate effects 0.
+- **Protocol B (snapshot-horizon watermark):** Concurrent pass 1 with an active producer
+  selected nothing and advanced the checkpoint only to the pinned horizon (observed xip
+  contained the horizon); after the late commit pass 2 processed `[1,2]` in sequence order.
+  Three-tx late commits processed batches `[[],[],[1,2,3],[]]`; aborted late transaction was
+  never projected; a long transaction (`xid 3282`) pinned the horizon while committed event
+  `xid 3283` waited (`processed_during_stall=0`) and was processed after release; concurrent
+  workers produced exactly one winner while the others were rejected by `40001`/zero-row CAS
+  (20 stale rejections total: 5 concurrent fencing + 5 CAS predicate + 10 multi-worker
+  refresh); crash before commit rolled back effects and checkpoint atomically; replayed
+  committed effect logged `inserted=false` with one projection and zero duplicate effects;
+  seeded 5-producer interleavings processed `[1..5]` in sequence order with zero skipped.
+- **Acceptance / decision rule:** met — both protocols passed all interleavings/faults with
+  zero skipped committed work and zero duplicate effects; naive sequence/xid cursors
+  demonstrated the anomaly; ADR-007 records the measured hybrid recommendation (row-state
+  claims for queues/outbox/tasks; snapshot-horizon watermark for ordered streams; bare
+  sequence/xid cursors rejected).
+- **Expected decision impact:** durable execution primitives and checkpoint API; ADR-007 moves
+  from "proven by concurrency test" to measured evidence; DUR-001/002 implement the hybrid.
+- **Threats:** deterministic Python-level interleaving covers scheduled races, not every
+  timing; fault injection is socket-level only. Raw detail: `raw/scenarios.jsonl`,
+  `raw/checks.jsonl`, `summary.json`, `summary.md`.
 
 ## 9. EXP-008 — Backup, PITR and restore drill baseline
 
@@ -577,12 +620,12 @@ Raw results template (empty — pending execution):
 | --- | --- | --- | --- |
 | ADR-003 hybrid log+blocks | Recommended | EXP-004 | Measured WAL/bytes-per-event and compaction amplification confirm benefit/limits |
 | ADR-004 Parquet+Zstd block format | Recommended (EXP-002 measured; EXP-003 pending) | EXP-002, EXP-003 | EXP-002 Zstd level/row group/block size measured/proposed; EXP-003 retrieval layout pending |
-| ADR-007 durable consumption | Recommended | EXP-007 | Protocol proven with concurrent commit-order + fault tests |
+| ADR-007 durable consumption | Recommended (EXP-007 measured: hybrid row-state claims + snapshot-horizon) | EXP-007 | Protocol measured with concurrent commit-order + fault tests; wraparound/failover follow-ups recorded in ADR-007 |
 | ADR-008 DataFusion | **Provisional DataFusion retained after EXP-001 (Python-binding harness; latency provisional per methodology §4 variance); Rust integration gate open** | EXP-001 (measured 2026-12-31) | Rust integration spike: single-binary build/compile, PG BYTEA `TableProvider`/pushdown, memory pools/spill limits, cancellation/timeout, hybrid joins, concurrency, license audit; final owner approval |
 | ADR-010 search architecture | Recommended (index size/freshness measured) | EXP-005 | Index bytes/event, merge/freshness; build or descope Tantivy |
 | ADR-011 segmentation planner | Recommended (bitmap experiment-gated) | EXP-006 | Bitmap memory/update/query vs SQL/columnar; planner defaults |
 | ADR-018 storage lifecycle | Recommended | EXP-004, EXP-008 | Headroom/amplification measured; restore drill + RPO/RTO evidence |
 
-Except the EXP-001 **Measured (this goal)** results above, all other numbers in this
-document are **Assumption** placeholders (thresholds proposed for the experiment task) and
-**not Measured**; they must not be quoted as results.
+Except the EXP-001, EXP-002 and EXP-007 **Measured (this goal)** results above, all other
+numbers in this document are **Assumption** placeholders (thresholds proposed for the
+experiment task) and **not Measured**; they must not be quoted as results.

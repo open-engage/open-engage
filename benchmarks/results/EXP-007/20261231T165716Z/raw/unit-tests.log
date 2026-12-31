@@ -1,0 +1,18 @@
+# command: EXP007_PG_CONTAINER=oe-pg18-exp007 EXP007_PG_PORT=55443 python3 -W error::ResourceWarning -m unittest discover -s experiments/EXP-007/tests -v
+# exit_code: 0
+
+test_failed_required_check_fails_acceptance_and_verdict (test_exp007.AggregatorTest.test_failed_required_check_fails_acceptance_and_verdict) ... ok
+test_missing_naive_anomaly_demonstration_fails_acceptance (test_exp007.AggregatorTest.test_missing_naive_anomaly_demonstration_fails_acceptance) ... ok
+test_report_is_repo_relative_and_labels_measured_facts (test_exp007.AggregatorTest.test_report_is_repo_relative_and_labels_measured_facts) ... ok
+test_skipped_committed_fact_fails_protocol_even_with_passing_checks (test_exp007.AggregatorTest.test_skipped_committed_fact_fails_protocol_even_with_passing_checks) ... ok
+test_summary_accepts_passing_protocols_and_naive_anomaly (test_exp007.AggregatorTest.test_summary_accepts_passing_protocols_and_naive_anomaly) ... ok
+test_interleaving_and_fault_suite_against_pg18 (test_exp007.PgIntegrationTest.test_interleaving_and_fault_suite_against_pg18) ... ok
+test_commit_permutation_is_deterministic_and_complete (test_exp007.PlanHelpersTest.test_commit_permutation_is_deterministic_and_complete) ... ok
+test_detect_skipped_reports_committed_unprocessed_sorted (test_exp007.PlanHelpersTest.test_detect_skipped_reports_committed_unprocessed_sorted) ... ok
+test_rfc7677_scram_sha256_client_proof_and_server_signature (test_exp007.ScramTest.test_rfc7677_scram_sha256_client_proof_and_server_signature) ... ok
+test_sql_literal_escapes_quotes_and_handles_null (test_exp007.ScramTest.test_sql_literal_escapes_quotes_and_handles_null) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 2.913s
+
+OK
