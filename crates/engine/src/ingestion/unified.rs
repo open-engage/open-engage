@@ -5,6 +5,7 @@
 //! until ING-004/LEG-002 cut over and remove it.
 
 use std::collections::{BTreeSet, HashSet};
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use open_engage_storage::event_log::{AppendLimits, PgEventLogRepo};
@@ -13,19 +14,21 @@ use open_engage_storage::BoxFuture;
 use serde_json::Value;
 use sqlx::postgres::PgConnection;
 use sqlx::PgPool;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::identity::IdentityKeys;
 
 use super::batch::{
-    fast_path_eligible, raw_message_id, try_fast_ingest_chunk_with_results, BatchItemResult,
-    BatchOutcome, BatchRecordError,
+    fast_path_ineligible_reason, raw_message_id, try_fast_ingest_chunk_with_results,
+    BatchItemResult, BatchOutcome, BatchRecordError, FastChunkAttempt,
 };
 use super::parsing::{event_retention_days, validate_parsed_record};
 use super::records::{
     process_record_via_repo, release_savepoint, rollback_savepoint, savepoint, set_tx_timeouts,
     stored_properties_for, RecordOutcome,
 };
+use super::types::record_encoded_size;
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,12 +105,26 @@ pub struct RecordResult {
 }
 
 #[derive(Debug, Clone)]
+pub struct ChunkTelemetry {
+    pub fast_path: bool,
+    pub fallback_reason: Option<&'static str>,
+    pub commit_seconds: f64,
+    pub outbox_rows: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct IngestTelemetry {
+    pub chunks: Vec<ChunkTelemetry>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ReceiptV2 {
     pub results: Vec<RecordResult>,
     pub committed: u32,
     pub duplicates: u32,
     pub rejected: u32,
     pub rate: RateInfo,
+    pub telemetry: IngestTelemetry,
 }
 
 impl ReceiptV2 {
@@ -119,6 +136,7 @@ impl ReceiptV2 {
             duplicates,
             rejected,
             rate,
+            telemetry: _,
         } = self;
         let received = raw_results.len();
         let mut errors = Vec::new();
@@ -162,16 +180,18 @@ pub struct ChunkPlan {
 
 impl ChunkPlan {
     pub fn plan(records: &[Value], limits: AppendLimits) -> Self {
+        let sizes: Vec<usize> = records.iter().map(record_encoded_size).collect();
+        Self::plan_with_sizes(&sizes, limits)
+    }
+
+    pub fn plan_with_sizes(sizes: &[usize], limits: AppendLimits) -> Self {
         let max_records = limits.max_rows();
         let max_bytes = limits.max_bytes();
         let mut chunks: Vec<Vec<usize>> = Vec::new();
         let mut current: Vec<usize> = Vec::new();
         let mut current_bytes = 0usize;
-        for (index, record) in records.iter().enumerate() {
-            let bytes = serde_json::to_vec(record)
-                .map(|encoded| encoded.len())
-                .unwrap_or(0)
-                .saturating_add(128);
+        for (index, size) in sizes.iter().enumerate() {
+            let bytes = size.saturating_add(128);
             if !current.is_empty()
                 && (current.len() >= max_records || current_bytes.saturating_add(bytes) > max_bytes)
             {
@@ -224,6 +244,10 @@ impl PgIngestor {
     }
 
     async fn ingest_batch_inner(&self, ctx: &RequestCtx, batch: IngestBatch) -> Result<ReceiptV2> {
+        let request_started = Instant::now();
+        let sizes: Vec<usize> = batch.records.iter().map(record_encoded_size).collect();
+        let total_bytes: usize = sizes.iter().sum();
+        validate_batch_request_caps(batch.records.len(), total_bytes)?;
         let rate = admit(&self.pool, batch.records.len() as i64, true).await?;
         let received = batch.records.len();
         let mut results: Vec<Option<RecordResult>> = (0..received).map(|_| None).collect();
@@ -231,8 +255,7 @@ impl PgIngestor {
 
         for (index, item) in batch.records.iter().enumerate() {
             let item_message_id = raw_message_id(item);
-            let size = serde_json::to_vec(item).map(|b| b.len()).unwrap_or(0);
-            if size > SINGLE_MAX_BYTES {
+            if sizes[index] > SINGLE_MAX_BYTES {
                 results[index] = Some(rejected_payload_too_large(
                     index,
                     item_message_id,
@@ -311,8 +334,11 @@ impl PgIngestor {
             }
         }
 
-        let plan = ChunkPlan::plan(&batch.records, self.limits);
-        for chunk in &plan.chunks {
+        let plan = ChunkPlan::plan_with_sizes(&sizes, self.limits);
+        let mut telemetry = IngestTelemetry::default();
+        let mut completed_chunks = 0usize;
+        let mut chunk_failure: Option<IngestError> = None;
+        for (chunk_index, chunk) in plan.chunks.iter().enumerate() {
             let chunk_indices: BTreeSet<usize> = chunk.iter().copied().collect();
             let chunk_items: Vec<&ReadyRecord> = prepared
                 .iter()
@@ -321,64 +347,64 @@ impl PgIngestor {
             if chunk_items.is_empty() {
                 continue;
             }
-            if chunk_items.len() == chunk.len()
-                && chunk_items
+            let fast_gate = match chunk_items.len() == chunk.len() {
+                true => chunk_items
                     .iter()
-                    .all(|record| fast_path_eligible(&record.parsed))
-            {
-                let parsed_refs: Vec<&ParsedCall> =
-                    chunk_items.iter().map(|record| &record.parsed).collect();
-                // Concurrent identity creation can deadlock on profile and
-                // identifier row locks; a fresh transaction is safe because
-                // dedupe makes replay idempotent and quota is already charged.
-                let mut attempt: u32 = 0;
-                let fast = loop {
-                    attempt += 1;
-                    match try_fast_ingest_chunk_with_results(&self.pool, &self.keys, &parsed_refs)
-                        .await
-                    {
-                        Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
-                            super::single::backoff(attempt).await;
-                        }
-                        other => break other?,
+                    .find_map(|record| fast_path_ineligible_reason(&record.parsed)),
+                false => Some("partial_chunk"),
+            };
+            let chunk_span = tracing::info_span!(
+                "ingest.chunk",
+                chunk_index = chunk_index,
+                records = chunk_items.len(),
+                fast_candidate = fast_gate.is_none(),
+            );
+            let outcome = self
+                .execute_chunk(ctx, batch.protocol, &chunk_items, fast_gate)
+                .instrument(chunk_span)
+                .await;
+            match outcome {
+                Ok((processed, chunk_telemetry)) => {
+                    telemetry.chunks.push(chunk_telemetry);
+                    for result in processed {
+                        let index = result.index;
+                        results[index] = Some(result);
                     }
-                };
-                if let Some(ids) = fast {
-                    if ids.len() != chunk_items.len() {
-                        return Err(IngestError::Internal {
-                            message: "fast ingest chunk count mismatch".to_string(),
-                            retryable: false,
-                        });
+                    completed_chunks += 1;
+                }
+                Err(error) => {
+                    if completed_chunks == 0 {
+                        return Err(error);
                     }
-                    for (record, event_id) in chunk_items.iter().zip(ids) {
-                        results[record.index] = Some(RecordResult {
-                            index: record.index,
-                            message_id: record.message_id.clone(),
-                            status: RecordStatus::Accepted,
-                            code: None,
-                            event_id: Some(event_id),
-                            errors: Vec::new(),
-                        });
-                    }
-                    continue;
+                    tracing::warn!(
+                        chunk_index = chunk_index,
+                        code = error.code(),
+                        "ingest chunk failed after committed prefix"
+                    );
+                    chunk_failure = Some(error);
+                    break;
                 }
             }
-            let mut attempt: u32 = 0;
-            let processed = loop {
-                attempt += 1;
-                match self
-                    .run_ordinary_chunk(ctx, batch.protocol, &chunk_items)
-                    .await
-                {
-                    Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
-                        super::single::backoff(attempt).await;
-                    }
-                    other => break other?,
+        }
+
+        if let Some(error) = chunk_failure {
+            let code = error.code().to_string();
+            for (index, slot) in results.iter_mut().enumerate() {
+                if slot.is_none() {
+                    let detail = RecordErrorDetail {
+                        field: String::new(),
+                        code: code.clone(),
+                        message: format!("record was not committed ({code})"),
+                    };
+                    *slot = Some(RecordResult {
+                        index,
+                        message_id: raw_message_id(&batch.records[index]),
+                        status: RecordStatus::Rejected,
+                        code: Some(code.clone()),
+                        event_id: None,
+                        errors: vec![detail],
+                    });
                 }
-            };
-            for result in processed {
-                let index = result.index;
-                results[index] = Some(result);
             }
         }
 
@@ -404,13 +430,139 @@ impl PgIngestor {
             .iter()
             .filter(|result| result.status == RecordStatus::Rejected)
             .count() as u32;
+        let fast_chunks = telemetry
+            .chunks
+            .iter()
+            .filter(|chunk| chunk.fast_path)
+            .count();
+        let outbox_rows: u64 = telemetry
+            .chunks
+            .iter()
+            .map(|chunk| u64::from(chunk.outbox_rows))
+            .sum();
+        tracing::info!(
+            records = received,
+            chunks = telemetry.chunks.len(),
+            fast_chunks = fast_chunks,
+            committed = committed,
+            duplicates = duplicates,
+            rejected = rejected,
+            outbox_rows = outbox_rows,
+            latency_ms = request_started.elapsed().as_secs_f64() * 1000.0,
+            "ingest request completed"
+        );
         Ok(ReceiptV2 {
             results: final_results,
             committed,
             duplicates,
             rejected,
             rate,
+            telemetry,
         })
+    }
+
+    async fn execute_chunk(
+        &self,
+        ctx: &RequestCtx,
+        protocol: ProtocolVersion,
+        chunk_items: &[&ReadyRecord],
+        fast_gate: Option<&'static str>,
+    ) -> Result<(Vec<RecordResult>, ChunkTelemetry)> {
+        let mut fallback_reason = fast_gate;
+        if fallback_reason.is_none() {
+            let parsed_refs: Vec<&ParsedCall> =
+                chunk_items.iter().map(|record| &record.parsed).collect();
+            let started = Instant::now();
+            // Concurrent identity creation can deadlock on profile and
+            // identifier row locks; a fresh transaction is safe because
+            // dedupe makes replay idempotent and quota is already charged.
+            let mut attempt: u32 = 0;
+            let fast = loop {
+                attempt += 1;
+                match try_fast_ingest_chunk_with_results(&self.pool, &self.keys, &parsed_refs, true)
+                    .await
+                {
+                    Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
+                        super::single::backoff(attempt).await;
+                    }
+                    other => break other?,
+                }
+            };
+            match fast {
+                FastChunkAttempt::Committed(ids) => {
+                    let commit_seconds = started.elapsed().as_secs_f64();
+                    if ids.len() != chunk_items.len() {
+                        return Err(IngestError::Internal {
+                            message: "fast ingest chunk count mismatch".to_string(),
+                            retryable: false,
+                        });
+                    }
+                    let outbox_rows = ids.len() as u32;
+                    let results = chunk_items
+                        .iter()
+                        .zip(ids)
+                        .map(|(record, event_id)| RecordResult {
+                            index: record.index,
+                            message_id: record.message_id.clone(),
+                            status: RecordStatus::Accepted,
+                            code: None,
+                            event_id: Some(event_id),
+                            errors: Vec::new(),
+                        })
+                        .collect();
+                    let chunk_telemetry = ChunkTelemetry {
+                        fast_path: true,
+                        fallback_reason: None,
+                        commit_seconds,
+                        outbox_rows,
+                    };
+                    tracing::debug!(
+                        fast_path = true,
+                        fallback_reason = "none",
+                        commit_seconds = commit_seconds,
+                        outbox_rows = outbox_rows,
+                        "ingest chunk committed"
+                    );
+                    return Ok((results, chunk_telemetry));
+                }
+                FastChunkAttempt::Fallback(reason) => {
+                    fallback_reason = Some(reason);
+                }
+            }
+        }
+        let started = Instant::now();
+        let mut attempt: u32 = 0;
+        let processed = loop {
+            attempt += 1;
+            match self.run_ordinary_chunk(ctx, protocol, chunk_items).await {
+                Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
+                    super::single::backoff(attempt).await;
+                }
+                other => break other?,
+            }
+        };
+        let commit_seconds = started.elapsed().as_secs_f64();
+        let outbox_rows = processed
+            .iter()
+            .zip(chunk_items.iter())
+            .filter(|(result, item)| {
+                result.status == RecordStatus::Accepted && item.parsed.call_type.writes_event()
+            })
+            .count() as u32;
+        let chunk_telemetry = ChunkTelemetry {
+            fast_path: false,
+            fallback_reason,
+            commit_seconds,
+            outbox_rows,
+        };
+        tracing::debug!(
+            fast_path = false,
+            fallback_reason = fallback_reason.unwrap_or("none"),
+            commit_seconds = commit_seconds,
+            outbox_rows = outbox_rows,
+            "ingest chunk committed"
+        );
+        Ok((processed, chunk_telemetry))
     }
 
     async fn run_ordinary_chunk(
@@ -431,7 +583,12 @@ impl PgIngestor {
                 return Err(error);
             }
         };
-        tx.commit().await.map_err(IngestError::from)?;
+        let commit_span =
+            tracing::info_span!("ingest.commit", path = "ordinary", rows = chunk.len());
+        async { tx.commit().await }
+            .instrument(commit_span)
+            .await
+            .map_err(IngestError::from)?;
         Ok(buffered)
     }
 
@@ -455,6 +612,15 @@ impl PgIngestor {
                     .await;
             let (outcome, event_id, _rec_message_id) = match result {
                 Ok(value) => value,
+                Err(IngestError::Validation(error)) => {
+                    let _ = rollback_savepoint(conn, &sp_name).await;
+                    chunk_results.push(rejected_record_error(
+                        item.index,
+                        item.message_id.clone(),
+                        error,
+                    ));
+                    continue;
+                }
                 Err(error) => {
                     let _ = rollback_savepoint(conn, &sp_name).await;
                     return Err(error);
@@ -483,7 +649,12 @@ impl Ingestor for PgIngestor {
         ctx: &'a RequestCtx,
         batch: IngestBatch,
     ) -> BoxFuture<'a, Result<ReceiptV2>> {
-        Box::pin(async move { self.ingest_batch_inner(ctx, batch).await })
+        Box::pin(async move {
+            let span = tracing::info_span!("ingest.request", records = batch.records.len());
+            async { self.ingest_batch_inner(ctx, batch).await }
+                .instrument(span)
+                .await
+        })
     }
 }
 

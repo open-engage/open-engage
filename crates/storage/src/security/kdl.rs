@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
-use sqlx::postgres::PgPool;
+use sqlx::postgres::{PgConnection, PgPool};
 
 use crate::Result;
 
@@ -58,6 +58,18 @@ pub async fn kdl_store_secret(
     user_id: &str,
     secret: &[u8],
 ) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    kdl_store_secret_conn(&mut conn, key_id, user_id, secret).await
+}
+
+/// Store a key secret on the caller's connection/transaction (same-database
+/// KDL deployment) so rollback removes it with the vault rows.
+pub async fn kdl_store_secret_conn(
+    conn: &mut PgConnection,
+    key_id: uuid::Uuid,
+    user_id: &str,
+    secret: &[u8],
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO identity.key_secrets (key_id, user_id, key_secret) VALUES ($1,$2,$3) \
          ON CONFLICT (key_id) DO NOTHING",
@@ -65,7 +77,7 @@ pub async fn kdl_store_secret(
     .bind(key_id)
     .bind(user_id)
     .bind(secret)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -73,16 +85,46 @@ pub async fn kdl_store_secret(
 type SecretRowTuple = (Option<Vec<u8>>, Option<DateTime<Utc>>);
 
 pub async fn kdl_load_secret(pool: &PgPool, key_id: uuid::Uuid) -> Result<Option<Vec<u8>>> {
+    let mut conn = pool.acquire().await?;
+    kdl_load_secret_conn(&mut conn, key_id).await
+}
+
+/// Load a key secret on the caller's connection/transaction so a secret
+/// written earlier in the same transaction is visible.
+pub async fn kdl_load_secret_conn(
+    conn: &mut PgConnection,
+    key_id: uuid::Uuid,
+) -> Result<Option<Vec<u8>>> {
     let row: Option<SecretRowTuple> = sqlx::query_as(
         "SELECT key_secret, destroyed_at FROM identity.key_secrets WHERE key_id = $1",
     )
     .bind(key_id)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await?;
     Ok(match row {
         Some((Some(secret), None)) => Some(secret),
         _ => None,
     })
+}
+
+type ServerIdentity = (String, String, i32);
+
+async fn server_identity_conn(conn: &mut PgConnection) -> Result<ServerIdentity> {
+    Ok(sqlx::query_as(
+        "SELECT current_database(), coalesce(inet_server_addr()::text, ''), \
+                coalesce(inet_server_port(), 0)::int",
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
+/// True when `conn` and `kdl` point at the same PostgreSQL database, so KDL
+/// writes can join the caller's transaction/savepoint instead of auto-committing.
+pub async fn kdl_same_database(conn: &mut PgConnection, kdl: &PgPool) -> Result<bool> {
+    let main = server_identity_conn(&mut *conn).await?;
+    let mut kconn = kdl.acquire().await?;
+    let other = server_identity_conn(&mut kconn).await?;
+    Ok(main == other)
 }
 
 /// Destroy the per-user key secret (compact). Returns hex SHA-256 of the

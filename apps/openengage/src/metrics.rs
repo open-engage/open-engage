@@ -17,6 +17,7 @@ use open_engage_storage::metrics as db;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const ACK_BUCKETS: &[f64] = &[0.05, 0.1, 0.15, 0.3, 0.5, 1.0, 2.0];
+const COMMIT_BUCKETS: &[f64] = &[0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5];
 const READ_BUCKETS: &[f64] = &[0.01, 0.025, 0.05, 0.1, 0.25, 0.5];
 const GENERIC_BUCKETS: &[f64] = &[0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0];
 
@@ -146,6 +147,26 @@ pub fn observe_ingest_ack(duration: Duration) {
         ACK_BUCKETS,
         duration.as_secs_f64(),
     );
+}
+
+pub fn record_ingest_chunk(fast_path: bool, fallback_reason: Option<&str>, commit: Duration) {
+    let path = if fast_path { "fast" } else { "ordinary" };
+    inc("openengage_ingest_chunks_total", &[("path", path)]);
+    if let Some(reason) = fallback_reason {
+        inc(
+            "openengage_ingest_fast_path_fallbacks_total",
+            &[("reason", reason)],
+        );
+    }
+    observe(
+        "openengage_ingest_commit_duration_seconds",
+        COMMIT_BUCKETS,
+        commit.as_secs_f64(),
+    );
+}
+
+pub fn record_ingest_outbox_rows(n: u64) {
+    inc_by("openengage_ingest_outbox_rows_total", &[], n);
 }
 
 pub fn observe_profile_read(duration: Duration) {
@@ -398,6 +419,31 @@ fn render_with(snapshot: &DbSnapshot) -> String {
         &counters,
         "openengage_ingest_events_total",
         "Ingest events by endpoint and result",
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_ingest_chunks_total",
+        "Ingest committed chunks by path",
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_ingest_fast_path_fallbacks_total",
+        "Fast-path fallback chunks by reason",
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_ingest_outbox_rows_total",
+        "Outbox rows emitted by unified ingestion chunks",
+    );
+    write_registered_histogram(
+        &mut out,
+        &histograms,
+        "openengage_ingest_commit_duration_seconds",
+        "Ingest chunk commit latency",
+        COMMIT_BUCKETS,
     );
     write_registered_histogram(
         &mut out,
@@ -878,6 +924,13 @@ mod tests {
         record_ingest_events("metrics-test-endpoint", "accepted", 2);
         observe_ingest_ack(Duration::from_millis(80));
         observe_profile_read(Duration::from_millis(5));
+        record_ingest_chunk(true, None, Duration::from_millis(12));
+        record_ingest_chunk(
+            false,
+            Some("metrics-test-fallback"),
+            Duration::from_millis(80),
+        );
+        record_ingest_outbox_rows(3);
         let text = render_with(&DbSnapshot::default());
         assert!(
             text.contains("openengage_ingest_requests_total{endpoint=\"metrics-test-endpoint\",status=\"200\"} 1"),
@@ -890,6 +943,13 @@ mod tests {
         assert!(text.contains("openengage_ingest_ack_duration_seconds_bucket{le=\"0.1\"} 1"));
         assert!(text.contains("openengage_ingest_ack_duration_seconds_count 1"));
         assert!(text.contains("openengage_profile_read_duration_seconds_count 1"));
+        assert!(text.contains("openengage_ingest_chunks_total{path=\"fast\"} 1"));
+        assert!(text.contains("openengage_ingest_chunks_total{path=\"ordinary\"} 1"));
+        assert!(text.contains(
+            "openengage_ingest_fast_path_fallbacks_total{reason=\"metrics-test-fallback\"} 1"
+        ));
+        assert!(text.contains("openengage_ingest_outbox_rows_total 3"));
+        assert!(text.contains("openengage_ingest_commit_duration_seconds_count 2"));
         assert!(text.contains("openengage_db_up 0"));
     }
 

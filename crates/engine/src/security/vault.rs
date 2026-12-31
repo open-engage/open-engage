@@ -34,12 +34,12 @@ pub async fn encrypt_pii_conn(
     fields: &Value,
 ) -> Result<uuid::Uuid> {
     ensure_kdl(kdl).await?;
-    open_engage_storage::advisory::xact_lock(
-        &mut *conn,
-        &format!("identity.pii_vault:{user_id}"),
-    )
-    .await
-    .map_err(SecurityError::from)?;
+    let same_db = store::kdl_same_database(&mut *conn, kdl)
+        .await
+        .map_err(SecurityError::from)?;
+    open_engage_storage::advisory::xact_lock(&mut *conn, &format!("identity.pii_vault:{user_id}"))
+        .await
+        .map_err(SecurityError::from)?;
     let existing = store::get_vault_conn(&mut *conn, user_id)
         .await
         .map_err(SecurityError::from)?;
@@ -48,10 +48,13 @@ pub async fn encrypt_pii_conn(
         if row.destroyed_at.is_some() {
             return Err(SecurityError::Destroyed);
         }
-        let secret = store::kdl_load_secret(kdl, row.key_id)
-            .await
-            .map_err(SecurityError::from)?
-            .ok_or(SecurityError::KdlUnavailable)?;
+        let secret = if same_db {
+            store::kdl_load_secret_conn(&mut *conn, row.key_id).await
+        } else {
+            store::kdl_load_secret(kdl, row.key_id).await
+        }
+        .map_err(SecurityError::from)?
+        .ok_or(SecurityError::KdlUnavailable)?;
         let kek = kek_for(master_key, &secret);
         let wrapped = row.wrapped_dek.clone().ok_or(SecurityError::Destroyed)?;
         let mut dek_arr = [0u8; 32];
@@ -82,9 +85,6 @@ pub async fn encrypt_pii_conn(
         dek.copy_from_slice(&rand_bytes(32));
         let secret = rand_bytes(32);
         let key_id = uuid::Uuid::now_v7();
-        store::kdl_store_secret(kdl, key_id, user_id, &secret)
-            .await
-            .map_err(SecurityError::from)?;
         let kek = kek_for(master_key, &secret);
         let wrapped = kw_wrap(&kek, &dek)?;
         let aad = pii_aad(user_id, key_id, &wrap);
@@ -97,6 +97,19 @@ pub async fn encrypt_pii_conn(
         store::set_pii_ref(&mut *conn, user_id, key_id)
             .await
             .map_err(SecurityError::from)?;
+        // Write the KDL secret only after the main-DB vault rows succeed.
+        // Same-database deployments keep it inside the caller transaction so
+        // rollback/savepoint aborts remove it with the vault row; a separate
+        // KDL database remains a best-effort write after main rows succeed.
+        if same_db {
+            store::kdl_store_secret_conn(&mut *conn, key_id, user_id, &secret)
+                .await
+                .map_err(SecurityError::from)?;
+        } else {
+            store::kdl_store_secret(kdl, key_id, user_id, &secret)
+                .await
+                .map_err(SecurityError::from)?;
+        }
         Ok(key_id)
     }
 }

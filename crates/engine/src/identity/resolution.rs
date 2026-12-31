@@ -327,7 +327,17 @@ pub async fn resolve(
             for (k, v) in updates {
                 attrs.insert(k.clone(), v.clone());
             }
-            idb::update_attributes(conn, &canonical, &Value::Object(attrs)).await?;
+            match idb::update_attributes(conn, &canonical, &Value::Object(attrs)).await {
+                Ok(()) => {}
+                Err(open_engage_storage::StorageError::Db(sqlx::Error::Database(db)))
+                    if db.code().as_deref() == Some("23514") =>
+                {
+                    return Err(IdentityError::Invalid(
+                        "profile attributes exceed 32768 bytes".into(),
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     apply_vault_fields(conn, keys, &canonical, &vault).await?;

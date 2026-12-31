@@ -386,17 +386,6 @@ pub(super) async fn process_record(
             &payload,
         )
         .await?;
-        gdb::insert_event_outbox_batch(
-            conn,
-            &[gdb::EventOutboxIntent {
-                event_id,
-                user_id: &resolution.user_id,
-                event_type: &et,
-                occurred_at,
-                source,
-            }],
-        )
-        .await?;
         open_engage_storage::segments::upsert_dirty(&mut *conn, &resolution.user_id, &[], "event")
             .await?;
     } else {

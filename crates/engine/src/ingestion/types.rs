@@ -1,3 +1,5 @@
+use serde_json::Value;
+
 use crate::identity::IdentityError;
 
 pub const SINGLE_MAX_BYTES: usize = 32768;
@@ -143,15 +145,25 @@ impl std::fmt::Display for IngestError {
     }
 }
 
-/// PostgreSQL SQLSTATEs worth retrying in a fresh transaction:
-/// serialization_failure, deadlock_detected, lock_not_available,
-/// query_canceled (lock/statement timeout).
+/// Transient SQLSTATEs worth retrying in a fresh transaction, aligned with
+/// STO-001 (`event_log::is_retryable_sqlstate`): serialization failure,
+/// deadlock, lock/statement timeout, admin/operator shutdown, and class 08
+/// (connection exception) / class 53 (insufficient resources).
+pub(super) fn is_retryable_sqlstate(sqlstate: &str) -> bool {
+    matches!(
+        sqlstate,
+        "40001" | "40P01" | "55P03" | "57014" | "57P01" | "57P02" | "57P03"
+    ) || sqlstate.starts_with("08")
+        || sqlstate.starts_with("53")
+}
+
 fn is_retryable_db_error(e: &sqlx::Error) -> bool {
     match e {
-        sqlx::Error::Database(db) => matches!(
-            db.code().as_deref(),
-            Some("40001" | "40P01" | "55P03" | "57014")
-        ),
+        sqlx::Error::Database(db) => db.code().as_deref().is_some_and(is_retryable_sqlstate),
+        sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::Io(_)
+        | sqlx::Error::WorkerCrashed => true,
         _ => false,
     }
 }
@@ -159,12 +171,28 @@ fn is_retryable_db_error(e: &sqlx::Error) -> bool {
 /// Fallback for error strings flattened upstream (identity engine maps
 /// sqlx errors to `Storage(String)` before they reach ingestion).
 pub(super) fn is_retryable_message(m: &str) -> bool {
+    let lower = m.to_ascii_lowercase();
     m.contains("deadlock detected")
         || m.contains("could not serialize access")
         || m.contains("canceling statement due to")
+        || lower.contains("pool timed out")
+        || lower.contains("closed pool")
+        || lower.contains("pool closed")
+        || lower.contains("error communicating with database")
+        || lower.contains("worker crashed")
 }
 
 impl IngestError {
+    /// Stable, PII-safe code for partial receipts and structured logs.
+    pub fn code(&self) -> &str {
+        match self {
+            IngestError::Validation(rec) => rec.code.as_str(),
+            IngestError::Duplicate { .. } => "duplicate_event",
+            IngestError::RateLimited { code, .. } => code.as_str(),
+            IngestError::Internal { message, .. } => message.as_str(),
+        }
+    }
+
     /// Transient transaction conflicts that a fresh-transaction retry can
     /// resolve (03 §4 concurrency: concurrent identify/merge races).
     pub fn is_retryable(&self) -> bool {
@@ -250,6 +278,36 @@ impl From<IdentityError> for IngestError {
             },
         }
     }
+}
+
+/// Request-level batch caps shared by the public `Ingestor` API and the HTTP
+/// handler (ING-001 §8/§13): event count and total encoded batch bytes.
+pub fn validate_batch_request_caps(count: usize, bytes: usize) -> Result<()> {
+    if count > BATCH_MAX_EVENTS {
+        return Err(IngestError::Validation(RecordError::new(
+            422,
+            "invalid_payload",
+            "batch",
+            &format!("batch exceeds {BATCH_MAX_EVENTS} items"),
+        )));
+    }
+    if bytes > BATCH_MAX_BYTES {
+        return Err(IngestError::Validation(RecordError::new(
+            413,
+            "payload_too_large",
+            "batch",
+            &format!("batch exceeds {BATCH_MAX_BYTES} bytes"),
+        )));
+    }
+    Ok(())
+}
+
+/// Encoded size of one record, computed once and reused by caps/prevalidation
+/// and chunk planning.
+pub(super) fn record_encoded_size(record: &Value) -> usize {
+    serde_json::to_vec(record)
+        .map(|encoded| encoded.len())
+        .unwrap_or(0)
 }
 
 /// Limits currently enforced live by ingestion admission and mutable from the

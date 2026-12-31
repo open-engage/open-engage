@@ -9,7 +9,8 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use open_engage_engine::identity::IdentityKeys;
 use open_engage_engine::ingestion::{
-    ChunkPlan, IngestBatch, Ingestor, PgIngestor, ProtocolVersion, RecordStatus, RequestCtx,
+    ChunkPlan, IngestBatch, IngestError, Ingestor, PgIngestor, ProtocolVersion, RecordStatus,
+    RequestCtx, BATCH_MAX_EVENTS,
 };
 use open_engage_storage::event_log::AppendLimits;
 use open_engage_testkit::TestDb;
@@ -279,6 +280,12 @@ async fn fast_and_ordinary_paths_produce_equivalent_rows() -> TestResult {
             .ingest(&ctx(), IngestBatch::new(items.clone(), ProtocolVersion::V2))
             .await?;
         assert_eq!(receipt.committed, 3);
+        assert_eq!(receipt.telemetry.chunks.len(), 1);
+        let chunk = &receipt.telemetry.chunks[0];
+        assert!(chunk.fast_path);
+        assert_eq!(chunk.fallback_reason, None);
+        assert_eq!(chunk.outbox_rows, 3);
+        assert!(chunk.commit_seconds >= 0.0);
         Ok(())
     }
     .await;
@@ -303,6 +310,11 @@ async fn fast_and_ordinary_paths_produce_equivalent_rows() -> TestResult {
             .ingest(&ctx(), IngestBatch::new(items, ProtocolVersion::V2))
             .await?;
         assert_eq!(receipt.committed, 3);
+        assert_eq!(receipt.telemetry.chunks.len(), 1);
+        let chunk = &receipt.telemetry.chunks[0];
+        assert!(!chunk.fast_path);
+        assert_eq!(chunk.fallback_reason, Some("schema_or_connector"));
+        assert_eq!(chunk.outbox_rows, 3);
         Ok(())
     }
     .await;
@@ -749,13 +761,25 @@ async fn multi_chunk_failure_rolls_back_failing_chunk_and_retry_completes() -> T
         .execute(&db.pool)
         .await?;
 
-        let error = ingestor
+        let partial = ingestor
             .ingest(&ctx(), IngestBatch::new(items.clone(), ProtocolVersion::V2))
-            .await
-            .expect_err("failing second chunk must fail the request");
-        assert!(!error.to_string().contains("injected"));
+            .await?;
         // Chunk 1 (mcx-0, mcx-1) committed; chunk 2 (mcx-2, mcx-3) rolled
-        // back completely, including mcx-2 whose own insert succeeded.
+        // back completely, including mcx-2 whose own insert succeeded. The
+        // receipt still reports the committed prefix and rejects every
+        // record that was not acknowledged.
+        assert_eq!(partial.results.len(), 5);
+        assert_eq!(partial.committed, 2);
+        assert_eq!(partial.duplicates, 0);
+        assert_eq!(partial.rejected, 3);
+        assert_eq!(partial.results[0].status, RecordStatus::Accepted);
+        assert_eq!(partial.results[1].status, RecordStatus::Accepted);
+        for result in &partial.results[2..] {
+            assert_eq!(result.status, RecordStatus::Rejected);
+            assert_eq!(result.code.as_deref(), Some("append_database_error"));
+            assert_eq!(result.errors[0].code, "append_database_error");
+            assert!(!result.errors[0].message.contains("injected"));
+        }
         assert_eq!(
             count(&db.pool, "SELECT count(*) FROM events.events").await?,
             2
@@ -906,6 +930,12 @@ async fn fast_path_falls_back_for_unsupported_chunk_items_and_preserves_semantic
             .ingest(&ctx(), IngestBatch::new(items.clone(), ProtocolVersion::V2))
             .await?;
         assert_eq!(first.committed, 3);
+        assert_eq!(first.telemetry.chunks.len(), 1);
+        assert_eq!(
+            first.telemetry.chunks[0].fallback_reason,
+            Some("anonymous_id")
+        );
+        assert_eq!(first.telemetry.chunks[0].outbox_rows, 3);
         let winner_ids: Vec<Uuid> = first
             .results
             .iter()
@@ -944,6 +974,354 @@ async fn fast_path_falls_back_for_unsupported_chunk_items_and_preserves_semantic
         // ChunkPlan remains a bounded public helper.
         let plan = ChunkPlan::plan(&items, AppendLimits::default());
         assert_eq!(plan.chunks, vec![vec![0, 1, 2]]);
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn identity_validation_failures_reject_only_their_records() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let ingestor = PgIngestor::new(db.pool.clone(), test_keys(&db.pool));
+        let huge_traits = json!({"blob": vec![1i64; 9000]});
+        assert!(serde_json::to_vec(&huge_traits).unwrap().len() < 32_768);
+        let items = vec![
+            json!({
+                "type": "identify",
+                "userId": "u_id_ok",
+                "messageId": "iv-valid",
+                "traits": {"email": "Valid@Example.com", "country": "TR"},
+            }),
+            json!({
+                "type": "identify",
+                "userId": "unknown",
+                "messageId": "iv-blocked",
+                "traits": {"country": "TR"},
+            }),
+            json!({
+                "type": "identify",
+                "userId": "u_id_blocked_email",
+                "messageId": "iv-blocked-email",
+                "traits": {"email": "test@example.com"},
+            }),
+            json!({
+                "type": "identify",
+                "userId": "u_id_bad_email",
+                "messageId": "iv-bad-email",
+                "traits": {"email": "not-an-email"},
+            }),
+            json!({
+                "type": "identify",
+                "userId": "u_id_bad_phone",
+                "messageId": "iv-bad-phone",
+                "traits": {"phone": "12345"},
+            }),
+            json!({
+                "type": "identify",
+                "userId": "u_id_huge",
+                "messageId": "iv-huge",
+                "traits": huge_traits,
+            }),
+            track(
+                "u_id_ok",
+                "cart_item_added",
+                "iv-valid-track",
+                json!({"sku": "S"}),
+            ),
+        ];
+        let receipt = ingestor
+            .ingest(&ctx(), IngestBatch::new(items, ProtocolVersion::V2))
+            .await?;
+        assert_eq!(receipt.results.len(), 7);
+        assert_eq!(receipt.committed, 2);
+        assert_eq!(receipt.duplicates, 0);
+        assert_eq!(receipt.rejected, 5);
+        assert_eq!(receipt.results[0].status, RecordStatus::Accepted);
+        assert_eq!(receipt.results[6].status, RecordStatus::Accepted);
+        for result in &receipt.results[1..6] {
+            assert_eq!(result.status, RecordStatus::Rejected);
+            assert!(!result.errors.is_empty());
+            assert!(result.errors[0].message.len() < 512);
+        }
+        assert_eq!(
+            receipt.results[1].code.as_deref(),
+            Some("identifier_blocked")
+        );
+        assert_eq!(receipt.results[1].errors[0].code, "identifier_blocked");
+        assert_eq!(
+            receipt.results[2].code.as_deref(),
+            Some("identifier_blocked")
+        );
+        assert_eq!(receipt.results[3].code.as_deref(), Some("invalid_payload"));
+        assert!(receipt.results[3].errors[0].message.contains("email"));
+        assert_eq!(receipt.results[4].code.as_deref(), Some("invalid_payload"));
+        assert!(receipt.results[4].errors[0].message.contains("phone"));
+        assert_eq!(receipt.results[5].code.as_deref(), Some("invalid_payload"));
+        assert!(
+            receipt.results[5].errors[0].message.contains("attributes")
+                || receipt.results[5].errors[0].message.contains("32768")
+        );
+
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM events.events").await?,
+            1
+        );
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM events.ingest_dedupe").await?,
+            2
+        );
+        assert_eq!(count(&db.pool, "SELECT count(*) FROM ops.outbox").await?, 1);
+        let profiles: Vec<String> =
+            sqlx::query_scalar("SELECT user_id FROM identity.profiles ORDER BY user_id")
+                .fetch_all(&db.pool)
+                .await?;
+        assert_eq!(profiles.len(), 1);
+        let attrs: Value =
+            sqlx::query_scalar("SELECT attributes FROM identity.profiles WHERE user_id = $1")
+                .bind(&profiles[0])
+                .fetch_one(&db.pool)
+                .await?;
+        assert_eq!(attrs["country"], json!("TR"));
+        let identifiers: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT identifier_type, value, user_id FROM identity.identifiers")
+                .fetch_all(&db.pool)
+                .await?;
+        assert_eq!(identifiers.len(), 2);
+        assert!(identifiers.iter().any(|(kind, value, owner)| {
+            kind == "external_id" && value == "u_id_ok" && owner == &profiles[0]
+        }));
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM identity.pii_vault").await?,
+            1
+        );
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM identity.key_secrets").await?,
+            1
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn fresh_identity_vault_secret_rolls_back_with_failed_append_and_retry() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let ingestor = PgIngestor::new(db.pool.clone(), test_keys(&db.pool));
+        let item = json!({
+            "type": "track",
+            "userId": "u_kdl_fresh",
+            "event": "order_completed",
+            "messageId": "kdl-1",
+            "properties": {"email": "kdl@example.org", "sku": "S"},
+        });
+        sqlx::query(
+            "CREATE FUNCTION public.oe_ing_kdl_append_fail() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'injected append failure'; END $$",
+        )
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "CREATE TRIGGER oe_ing_kdl_append_fail BEFORE INSERT ON events.events \
+             FOR EACH ROW EXECUTE FUNCTION public.oe_ing_kdl_append_fail()",
+        )
+        .execute(&db.pool)
+        .await?;
+
+        for _ in 0..2 {
+            let error = ingestor
+                .ingest(
+                    &ctx(),
+                    IngestBatch::new(vec![item.clone()], ProtocolVersion::V2),
+                )
+                .await
+                .expect_err("append failure must not ack");
+            assert!(!error.to_string().contains("injected"));
+            assert_eq!(
+                count(&db.pool, "SELECT count(*) FROM identity.key_secrets").await?,
+                0,
+                "rolled-back vault secret must not linger in identity.key_secrets"
+            );
+            assert_eq!(
+                count(&db.pool, "SELECT count(*) FROM identity.pii_vault").await?,
+                0
+            );
+            assert_eq!(
+                count(&db.pool, "SELECT count(*) FROM identity.profiles").await?,
+                0
+            );
+            assert_eq!(
+                count(&db.pool, "SELECT count(*) FROM identity.identifiers").await?,
+                0
+            );
+            assert_eq!(
+                count(&db.pool, "SELECT count(*) FROM events.events").await?,
+                0
+            );
+            assert_eq!(count(&db.pool, "SELECT count(*) FROM ops.outbox").await?, 0);
+        }
+
+        sqlx::query("DROP TRIGGER oe_ing_kdl_append_fail ON events.events")
+            .execute(&db.pool)
+            .await?;
+        sqlx::query("DROP FUNCTION public.oe_ing_kdl_append_fail()")
+            .execute(&db.pool)
+            .await?;
+
+        let receipt = ingestor
+            .ingest(&ctx(), IngestBatch::new(vec![item], ProtocolVersion::V2))
+            .await?;
+        assert_eq!(receipt.committed, 1);
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM identity.key_secrets").await?,
+            1
+        );
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM identity.pii_vault").await?,
+            1
+        );
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM events.events").await?,
+            1
+        );
+        assert_eq!(count(&db.pool, "SELECT count(*) FROM ops.outbox").await?, 1);
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retryable_chunk_error_retries_in_fresh_transaction_and_commits_once() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let ingestor = PgIngestor::new(db.pool.clone(), test_keys(&db.pool));
+        sqlx::query("CREATE SEQUENCE public.oe_ing_transient_seq")
+            .execute(&db.pool)
+            .await?;
+        sqlx::query(
+            "CREATE FUNCTION public.oe_ing_transient_once() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN IF nextval('public.oe_ing_transient_seq') = 1 THEN \
+                  RAISE EXCEPTION 'injected transient failure' USING ERRCODE = '40001'; \
+                END IF; RETURN NEW; END $$",
+        )
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "CREATE TRIGGER oe_ing_transient_once BEFORE INSERT ON events.events \
+             FOR EACH ROW EXECUTE FUNCTION public.oe_ing_transient_once()",
+        )
+        .execute(&db.pool)
+        .await?;
+
+        let item = json!({
+            "type": "track",
+            "userId": "u_retry",
+            "anonymousId": "anon_retry",
+            "event": "cart_item_added",
+            "messageId": "retry-1",
+            "properties": {"sku": "S"},
+        });
+        let receipt = ingestor
+            .ingest(&ctx(), IngestBatch::new(vec![item], ProtocolVersion::V2))
+            .await?;
+        assert_eq!(receipt.committed, 1);
+        assert_eq!(receipt.results[0].status, RecordStatus::Accepted);
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM events.events").await?,
+            1
+        );
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM events.ingest_dedupe").await?,
+            1
+        );
+        assert_eq!(count(&db.pool, "SELECT count(*) FROM ops.outbox").await?, 1);
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM journeys.journey_signals").await?,
+            1
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn public_ingestor_enforces_request_caps_before_admission() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let ingestor = PgIngestor::new(db.pool.clone(), test_keys(&db.pool));
+        let too_many: Vec<Value> = (0..=BATCH_MAX_EVENTS)
+            .map(|i| {
+                track(
+                    "u_cap",
+                    "cart_item_added",
+                    &format!("cap-{i}"),
+                    json!({"sku": "S"}),
+                )
+            })
+            .collect();
+        let error = ingestor
+            .ingest(&ctx(), IngestBatch::new(too_many, ProtocolVersion::V2))
+            .await
+            .expect_err("event count cap must reject before admission");
+        match error {
+            IngestError::Validation(rec) => {
+                assert_eq!(rec.status, 422);
+                assert_eq!(rec.code, "invalid_payload");
+                assert_eq!(rec.field, "batch");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+
+        let padded = json!({"sku": "S", "pad": "x".repeat(30_000)});
+        let too_big: Vec<Value> = (0..20)
+            .map(|i| {
+                track(
+                    "u_cap",
+                    "cart_item_added",
+                    &format!("big-{i}"),
+                    padded.clone(),
+                )
+            })
+            .collect();
+        let error = ingestor
+            .ingest(&ctx(), IngestBatch::new(too_big, ProtocolVersion::V2))
+            .await
+            .expect_err("byte cap must reject before admission");
+        match error {
+            IngestError::Validation(rec) => {
+                assert_eq!(rec.status, 413);
+                assert_eq!(rec.code, "payload_too_large");
+                assert_eq!(rec.field, "batch");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM events.events").await?,
+            0
+        );
+        assert_eq!(count(&db.pool, "SELECT count(*) FROM ops.outbox").await?, 0);
+        assert_eq!(
+            count(&db.pool, "SELECT count(*) FROM identity.profiles").await?,
+            0
+        );
         Ok(())
     }
     .await;

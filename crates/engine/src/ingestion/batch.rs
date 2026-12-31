@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::postgres::PgConnection;
 use sqlx::PgPool;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use open_engage_storage::ingestion::{self as gdb, TrackEventInsert};
@@ -77,27 +78,39 @@ pub(super) fn raw_message_id(item: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Why a record cannot use the set-based Track fast path, if it cannot.
+pub fn fast_path_ineligible_reason(parsed: &ParsedCall) -> Option<&'static str> {
+    if parsed.call_type != CallType::Track {
+        return Some("not_track");
+    }
+    let Some(user_id) = parsed.user_id.as_deref() else {
+        return Some("missing_user_id");
+    };
+    if user_id.trim().is_empty() {
+        return Some("blank_user_id");
+    }
+    if parsed.anonymous_id.is_some() {
+        return Some("anonymous_id");
+    }
+    let Some(event_type) = parsed.event.as_deref() else {
+        return Some("missing_event");
+    };
+    if !snake_ok(event_type) {
+        return Some("invalid_event");
+    }
+    if contains_classified_key(&parsed.traits)
+        || contains_classified_key(&parsed.properties)
+        || contains_classified_key(&parsed.context)
+    {
+        return Some("classified_pii");
+    }
+    None
+}
+
 /// Explicit predicate for the set-based Track fast path. Any record outside
 /// this shape is handled by the per-record repository path.
 pub fn fast_path_eligible(parsed: &ParsedCall) -> bool {
-    if parsed.call_type != CallType::Track {
-        return false;
-    }
-    let Some(user_id) = parsed.user_id.as_deref() else {
-        return false;
-    };
-    if user_id.trim().is_empty() || parsed.anonymous_id.is_some() {
-        return false;
-    }
-    let Some(event_type) = parsed.event.as_deref() else {
-        return false;
-    };
-    if !snake_ok(event_type) {
-        return false;
-    }
-    !(contains_classified_key(&parsed.traits)
-        || contains_classified_key(&parsed.properties)
-        || contains_classified_key(&parsed.context))
+    fast_path_ineligible_reason(parsed).is_none()
 }
 
 fn fast_track_input(parsed: &ParsedCall, keys: &IdentityKeys) -> Option<FastTrackInput> {
@@ -127,12 +140,13 @@ fn fast_track_input(parsed: &ParsedCall, keys: &IdentityKeys) -> Option<FastTrac
 
 enum FastChunkOutcome {
     Committed(Vec<Uuid>),
-    Fallback,
+    Fallback(&'static str),
 }
 
 async fn fast_chunk_body(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     inputs: &[FastTrackInput],
+    emit_outbox: bool,
 ) -> Result<FastChunkOutcome> {
     let event_types: Vec<String> = inputs
         .iter()
@@ -189,7 +203,7 @@ async fn fast_chunk_body(
     )
     .await?;
     if inserted != inputs.len() as u64 {
-        return Ok(FastChunkOutcome::Fallback);
+        return Ok(FastChunkOutcome::Fallback("dedupe_conflict"));
     }
 
     let external_ids: Vec<String> = inputs
@@ -197,18 +211,18 @@ async fn fast_chunk_body(
         .map(|input| input.external_id.clone())
         .collect();
     let Some(owners) = gdb::lock_active_external_owners(tx, &external_ids).await? else {
-        return Ok(FastChunkOutcome::Fallback);
+        return Ok(FastChunkOutcome::Fallback("identifier_missing"));
     };
     // Check after any identifier/profile lock wait so a schema or flow
     // enabled while this chunk waited is observed before commit.
     if gdb::fast_track_blocked(tx, &event_types).await? {
-        return Ok(FastChunkOutcome::Fallback);
+        return Ok(FastChunkOutcome::Fallback("schema_or_connector"));
     }
     if inputs
         .iter()
         .any(|input| !owners.contains_key(&input.external_id))
     {
-        return Ok(FastChunkOutcome::Fallback);
+        return Ok(FastChunkOutcome::Fallback("identifier_missing"));
     }
     let values_users: BTreeMap<String, String> = owners
         .iter()
@@ -225,11 +239,11 @@ async fn fast_chunk_body(
     let value_users: Vec<String> = values_users.values().cloned().collect();
     let refreshed = gdb::refresh_external_identifiers_batch(tx, &values, &value_users).await?;
     if refreshed != values.len() as u64 {
-        return Ok(FastChunkOutcome::Fallback);
+        return Ok(FastChunkOutcome::Fallback("identifier_refresh_mismatch"));
     }
     let touched = gdb::touch_profiles_batch(tx, &profile_ids).await?;
     if touched != profile_ids.len() as u64 {
-        return Ok(FastChunkOutcome::Fallback);
+        return Ok(FastChunkOutcome::Fallback("profile_touch_mismatch"));
     }
 
     let stamped_at = gdb::now(tx).await?;
@@ -237,7 +251,7 @@ async fn fast_chunk_body(
     let mut ids = Vec::with_capacity(inputs.len());
     for input in inputs {
         let Some(user_id) = owners.get(&input.external_id).cloned() else {
-            return Ok(FastChunkOutcome::Fallback);
+            return Ok(FastChunkOutcome::Fallback("identifier_missing"));
         };
         ids.push(input.event_id);
         rows.push(TrackEventInsert {
@@ -252,53 +266,65 @@ async fn fast_chunk_body(
 
     let (events, signals) = gdb::insert_track_events_and_signals(tx, &rows).await?;
     if events != rows.len() as u64 || signals != rows.len() as u64 {
-        return Ok(FastChunkOutcome::Fallback);
+        return Ok(FastChunkOutcome::Fallback("event_insert_mismatch"));
     }
-    let outbox: Vec<gdb::EventOutboxIntent<'_>> = rows
-        .iter()
-        .map(|row| gdb::EventOutboxIntent {
-            event_id: row.event_id,
-            user_id: &row.user_id,
-            event_type: &row.event_type,
-            occurred_at: row.occurred_at.unwrap_or(stamped_at),
-            source: "batch",
-        })
-        .collect();
-    gdb::insert_event_outbox_batch(tx, &outbox).await?;
+    if emit_outbox {
+        let outbox: Vec<gdb::EventOutboxIntent<'_>> = rows
+            .iter()
+            .map(|row| gdb::EventOutboxIntent {
+                event_id: row.event_id,
+                user_id: &row.user_id,
+                event_type: &row.event_type,
+                occurred_at: row.occurred_at.unwrap_or(stamped_at),
+                source: "batch",
+            })
+            .collect();
+        gdb::insert_event_outbox_batch(tx, &outbox).await?;
+    }
     let dirty_users: Vec<&str> = profile_ids.iter().map(String::as_str).collect();
     open_engage_storage::segments::upsert_dirty_batch(&mut **tx, &dirty_users, &[], "event")
         .await?;
     Ok(FastChunkOutcome::Committed(ids))
 }
 
+pub(super) enum FastChunkAttempt {
+    Committed(Vec<Uuid>),
+    Fallback(&'static str),
+}
+
 /// Set-based path returning committed event ids in input order. Any condition
-/// the fast path cannot reproduce returns None after rolling back speculative
-/// writes, so the caller can replay the same chunk through the full path.
+/// the fast path cannot reproduce rolls back speculative writes and reports a
+/// fallback reason, so the caller can replay through the full path.
 pub(super) async fn try_fast_ingest_chunk_with_results(
     pool: &PgPool,
     keys: &IdentityKeys,
     parsed: &[&ParsedCall],
-) -> Result<Option<Vec<Uuid>>> {
+    emit_outbox: bool,
+) -> Result<FastChunkAttempt> {
     if parsed.is_empty() {
-        return Ok(Some(Vec::new()));
+        return Ok(FastChunkAttempt::Committed(Vec::new()));
     }
     let mut inputs = Vec::with_capacity(parsed.len());
     for record in parsed {
         let Some(input) = fast_track_input(record, keys) else {
-            return Ok(None);
+            return Ok(FastChunkAttempt::Fallback("ineligible"));
         };
         inputs.push(input);
     }
     let mut tx = pool.begin().await?;
     set_tx_timeouts(&mut tx).await;
-    match fast_chunk_body(&mut tx, &inputs).await {
+    match fast_chunk_body(&mut tx, &inputs, emit_outbox).await {
         Ok(FastChunkOutcome::Committed(ids)) => {
-            tx.commit().await.map_err(IngestError::from)?;
-            Ok(Some(ids))
+            let commit_span = tracing::info_span!("ingest.commit", path = "fast", rows = ids.len());
+            async { tx.commit().await }
+                .instrument(commit_span)
+                .await
+                .map_err(IngestError::from)?;
+            Ok(FastChunkAttempt::Committed(ids))
         }
-        Ok(FastChunkOutcome::Fallback) => {
+        Ok(FastChunkOutcome::Fallback(reason)) => {
             tx.rollback().await?;
-            Ok(None)
+            Ok(FastChunkAttempt::Fallback(reason))
         }
         Err(error) => {
             let _ = tx.rollback().await;
@@ -307,15 +333,17 @@ pub(super) async fn try_fast_ingest_chunk_with_results(
     }
 }
 
-/// Compatibility wrapper returning the committed count.
+/// Compatibility wrapper returning the committed count without outbox
+/// emission (legacy/default path).
 pub(super) async fn try_fast_ingest_chunk(
     pool: &PgPool,
     keys: &IdentityKeys,
     parsed: &[&ParsedCall],
 ) -> Result<Option<usize>> {
-    Ok(try_fast_ingest_chunk_with_results(pool, keys, parsed)
-        .await?
-        .map(|ids| ids.len()))
+    match try_fast_ingest_chunk_with_results(pool, keys, parsed, false).await? {
+        FastChunkAttempt::Committed(ids) => Ok(Some(ids.len())),
+        FastChunkAttempt::Fallback(_) => Ok(None),
+    }
 }
 
 #[derive(Default)]
@@ -354,6 +382,24 @@ async fn process_original_chunk(
         let result = process_record(conn, keys, &item.parsed, "batch").await;
         let (outcome, _event_id, rec_message_id) = match result {
             Ok(v) => v,
+            Err(IngestError::Validation(error)) => {
+                let _ = rollback_savepoint(conn, &sp_name).await;
+                chunk_acc.rejected += 1;
+                chunk_acc.results.push(BatchItemResult {
+                    index,
+                    message_id: item_message_id.clone(),
+                    status: "rejected".to_string(),
+                    code: Some(error.code.clone()),
+                });
+                chunk_acc.errors.push(BatchRecordError {
+                    index,
+                    message_id: item_message_id.clone(),
+                    field: error.field,
+                    code: error.code,
+                    message: error.message,
+                });
+                continue;
+            }
             Err(e) => {
                 let _ = rollback_savepoint(conn, &sp_name).await;
                 let _ = tx.rollback().await;

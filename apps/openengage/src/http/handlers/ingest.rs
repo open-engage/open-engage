@@ -12,8 +12,8 @@ use laravel::prelude::*;
 use open_engage_contracts::FieldError;
 use open_engage_domain::Scope;
 use open_engage_engine::ingestion::{
-    self, BATCH_MAX_BYTES, BATCH_MAX_EVENTS, CallType, IngestBatch, IngestError, Ingestor,
-    PgIngestor, ProtocolVersion, RateInfo, RequestCtx, SINGLE_MAX_BYTES,
+    self, BATCH_MAX_BYTES, CallType, IngestBatch, IngestError, Ingestor, PgIngestor,
+    ProtocolVersion, RateInfo, RequestCtx, SINGLE_MAX_BYTES,
 };
 use serde_json::Value;
 
@@ -61,7 +61,11 @@ fn map_ingest_error(e: &IngestError, req: &str) -> Response {
         IngestError::Validation(rec) => req_problem(
             rec.status,
             &rec.code,
-            "Unprocessable Entity",
+            if rec.status == 413 {
+                "Payload Too Large"
+            } else {
+                "Unprocessable Entity"
+            },
             &rec.message,
             req,
             vec![FieldError {
@@ -90,6 +94,17 @@ fn map_ingest_error(e: &IngestError, req: &str) -> Response {
             )
             .with_header("retry-after", retry_after.as_str())
         }
+        IngestError::Internal {
+            retryable: true, ..
+        } => req_problem(
+            503,
+            "service_unavailable",
+            "Service Unavailable",
+            "service temporarily unavailable; retry with backoff",
+            req,
+            Vec::new(),
+        )
+        .with_header("retry-after", "1"),
         IngestError::Internal { .. } => req_internal(req),
     }
 }
@@ -302,19 +317,8 @@ async fn handle_batch_inner(request: Request) -> Response {
             );
         }
     };
-    if items.len() > BATCH_MAX_EVENTS {
-        return req_problem(
-            422,
-            "invalid_payload",
-            "Unprocessable Entity",
-            &format!("batch exceeds {BATCH_MAX_EVENTS} items"),
-            &req_id,
-            vec![FieldError {
-                field: "batch".to_string(),
-                code: "invalid_payload".to_string(),
-                message: format!("maximum {BATCH_MAX_EVENTS} items"),
-            }],
-        );
+    if let Err(error) = ingestion::validate_batch_request_caps(items.len(), body.len()) {
+        return map_ingest_error(&error, &req_id);
     }
     // Envelope validation: every item must be an object with a known type.
     // Negotiated v2 clients instead get per-index rejections for such
@@ -346,7 +350,7 @@ async fn handle_batch_inner(request: Request) -> Response {
         return financial_source_forbidden(&req_id);
     }
     let keys = identity_keys(svc).await;
-    let outcome = if ingestion::unified_endpoint_enabled("batch") {
+    let outcome_with_telemetry = if ingestion::unified_endpoint_enabled("batch") {
         let protocol = if negotiated_v2 {
             ProtocolVersion::V2
         } else {
@@ -359,10 +363,31 @@ async fn handle_batch_inner(request: Request) -> Response {
                 IngestBatch::new(items.to_vec(), protocol),
             )
             .await
-            .map(|receipt| receipt.into_batch_outcome())
+            .map(|receipt| {
+                let telemetry = receipt.telemetry.clone();
+                (receipt.into_batch_outcome(), Some(telemetry))
+            })
     } else {
-        ingestion::ingest_batch_versioned(&svc.pool, &keys, items, negotiated_v2).await
+        ingestion::ingest_batch_versioned(&svc.pool, &keys, items, negotiated_v2)
+            .await
+            .map(|outcome| (outcome, None))
     };
+    if let Ok((_, Some(telemetry))) = &outcome_with_telemetry {
+        for chunk in &telemetry.chunks {
+            crate::metrics::record_ingest_chunk(
+                chunk.fast_path,
+                chunk.fallback_reason,
+                std::time::Duration::from_secs_f64(chunk.commit_seconds.max(0.0)),
+            );
+        }
+        let outbox_rows: u64 = telemetry
+            .chunks
+            .iter()
+            .map(|chunk| u64::from(chunk.outbox_rows))
+            .sum();
+        crate::metrics::record_ingest_outbox_rows(outbox_rows);
+    }
+    let outcome = outcome_with_telemetry.map(|(outcome, _)| outcome);
     match outcome {
         Ok(out) => {
             crate::metrics::record_ingest_events("batch", "accepted", out.accepted as u64);

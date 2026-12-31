@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
+use crate::identity::IdentityError;
 use open_engage_storage::event_log::{AppendError, AppendLimits};
 use serde_json::json;
 
@@ -358,6 +359,7 @@ fn receipt_v2_converts_to_legacy_batch_outcome_without_losing_details() {
             reset: 123,
             retry_after: 1,
         },
+        telemetry: IngestTelemetry::default(),
     };
     let outcome = receipt.into_batch_outcome();
     assert_eq!(outcome.received, 3);
@@ -380,4 +382,77 @@ fn receipt_v2_converts_to_legacy_batch_outcome_without_losing_details() {
     assert_eq!(outcome.errors[2].field, "properties.order_id");
     assert_eq!(outcome.errors[3].field, "properties.total");
     assert_eq!(outcome.rate.limit, 10);
+}
+
+#[test]
+fn retryability_covers_sqlstate_pool_io_worker_and_flattened_storage() {
+    for state in [
+        "40001", "40P01", "55P03", "57014", "57P01", "57P02", "57P03", "08006", "08001", "53300",
+        "53200",
+    ] {
+        assert!(
+            crate::ingestion::types::is_retryable_sqlstate(state),
+            "SQLSTATE {state} must be retryable"
+        );
+    }
+    assert!(!crate::ingestion::types::is_retryable_sqlstate("23514"));
+    assert!(!crate::ingestion::types::is_retryable_sqlstate("P0001"));
+
+    assert!(IngestError::from(sqlx::Error::PoolTimedOut).is_retryable());
+    assert!(IngestError::from(sqlx::Error::PoolClosed).is_retryable());
+    assert!(
+        IngestError::from(sqlx::Error::Io(std::io::Error::other("database io"))).is_retryable()
+    );
+    assert!(IngestError::from(sqlx::Error::WorkerCrashed).is_retryable());
+
+    assert!(IngestError::from(IdentityError::Storage(
+        "pool timed out while waiting for an open connection".into()
+    ))
+    .is_retryable());
+    assert!(IngestError::from(IdentityError::Storage(
+        "attempted to acquire a connection on a closed pool".into()
+    ))
+    .is_retryable());
+    assert!(IngestError::from(IdentityError::Storage(
+        "error communicating with database: connection reset".into()
+    ))
+    .is_retryable());
+    assert!(IngestError::from(IdentityError::Storage("worker crashed".into())).is_retryable());
+    assert!(!IngestError::from(IdentityError::Storage("constraint failed".into())).is_retryable());
+
+    let validation = IngestError::Validation(RecordError::new(422, "invalid_payload", "f", "m"));
+    assert_eq!(validation.code(), "invalid_payload");
+    assert_eq!(
+        IngestError::Internal {
+            message: "ingest_retryable".into(),
+            retryable: true,
+        }
+        .code(),
+        "ingest_retryable"
+    );
+}
+
+#[test]
+fn batch_request_caps_are_shared_and_enforced_before_admission() {
+    assert!(validate_batch_request_caps(BATCH_MAX_EVENTS, BATCH_MAX_BYTES).is_ok());
+    let error = validate_batch_request_caps(BATCH_MAX_EVENTS + 1, 1)
+        .expect_err("too many events must be rejected");
+    match error {
+        IngestError::Validation(rec) => {
+            assert_eq!(rec.status, 422);
+            assert_eq!(rec.code, "invalid_payload");
+            assert_eq!(rec.field, "batch");
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    let error = validate_batch_request_caps(1, BATCH_MAX_BYTES + 1)
+        .expect_err("oversized batch bytes must be rejected");
+    match error {
+        IngestError::Validation(rec) => {
+            assert_eq!(rec.status, 413);
+            assert_eq!(rec.code, "payload_too_large");
+            assert_eq!(rec.field, "batch");
+        }
+        other => panic!("unexpected error: {other}"),
+    }
 }

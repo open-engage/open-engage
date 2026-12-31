@@ -270,16 +270,41 @@ async fn unified_batch_flag_matches_legacy_wire_contract_and_side_effects() -> T
 
         let legacy_summary = side_effect_summary(&legacy_db).await?;
         let unified_summary = side_effect_summary(&unified_db).await?;
+        // Outbox emission belongs to the unified path only; every other side
+        // effect and the frozen wire response stay identical.
         anyhow::ensure!(
-            legacy_summary == unified_summary,
-            "side-effect summary must match: legacy={legacy_summary} unified={unified_summary}"
+            legacy_summary["outbox_keys"]
+                .as_array()
+                .is_some_and(|a| a.is_empty())
+                && unified_summary["outbox_keys"].as_array().map(Vec::len) == Some(2),
+            "outbox parity: legacy={legacy_summary} unified={unified_summary}"
+        );
+        let mut legacy_other = legacy_summary.clone();
+        legacy_other
+            .as_object_mut()
+            .map(|o| o.remove("outbox_keys"));
+        let mut unified_other = unified_summary.clone();
+        unified_other
+            .as_object_mut()
+            .map(|o| o.remove("outbox_keys"));
+        anyhow::ensure!(
+            legacy_other == unified_other,
+            "non-outbox side effects must match: legacy={legacy_summary} unified={unified_summary}"
+        );
+        anyhow::ensure!(
+            legacy_summary["events"] == 2
+                && legacy_summary["dedupe"] == 3
+                && legacy_summary["signals"] == 2
+                && legacy_summary["dirty"] == 2
+                && legacy_summary["pii_leaks"] == 0
+                && legacy_summary["outbox_pii"] == 0,
+            "legacy side effects: {legacy_summary}"
         );
         anyhow::ensure!(
             unified_summary["events"] == 2
                 && unified_summary["dedupe"] == 3
                 && unified_summary["signals"] == 2
                 && unified_summary["dirty"] == 2
-                && unified_summary["outbox_keys"].as_array().map(Vec::len) == Some(2)
                 && unified_summary["pii_leaks"] == 0
                 && unified_summary["outbox_pii"] == 0,
             "unified side effects: {unified_summary}"
@@ -292,5 +317,64 @@ async fn unified_batch_flag_matches_legacy_wire_contract_and_side_effects() -> T
     result?;
     legacy_cleanup?;
     unified_cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unified_retryable_internal_returns_503_with_retry_after() -> TestResult<()> {
+    let db = TestDb::empty().await?;
+    let result: anyhow::Result<()> = async {
+        let (mut server, origin, key) = start_server(&db, true).await?;
+        sqlx::query(
+            "CREATE FUNCTION public.oe_flag_retryable_fail() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'injected retryable failure' USING ERRCODE = '40001'; END $$",
+        )
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "CREATE TRIGGER oe_flag_retryable_fail BEFORE INSERT ON ops.outbox \
+             FOR EACH ROW EXECUTE FUNCTION public.oe_flag_retryable_fail()",
+        )
+        .execute(&db.pool)
+        .await?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let resp = client
+            .post(format!("{origin}/v1/batch"))
+            .bearer_auth(&key)
+            .header("x-openengage-receipt-version", "2")
+            .json(&json!({
+                "batch": [{
+                    "type": "track",
+                    "userId": "ext_flag_fast",
+                    "event": "cart_item_added",
+                    "messageId": "019b2000-0000-7000-8000-000000000099",
+                    "properties": {"sku": "FAST"},
+                }]
+            }))
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body: Value = resp.json().await?;
+        anyhow::ensure!(
+            status == 503
+                && retry_after.as_deref() == Some("1")
+                && body["code"] == "service_unavailable"
+                && !body.to_string().contains("injected"),
+            "retryable internal must map to 503 + Retry-After: status={status} retry_after={retry_after:?} body={body}"
+        );
+        server.kill().await?;
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
     Ok(())
 }
