@@ -144,7 +144,7 @@ impl JourneyRuntimeAdapter {
                    SELECT 1 FROM ops.tasks t \
                    WHERE t.kind = 'journey.signal' \
                      AND t.dedupe_key = 'journey.signal:' || s.signal_id::text \
-                     AND t.status IN ('pending', 'claimed')) \
+                     AND t.status IN ('pending', 'claimed', 'dead')) \
                ORDER BY s.received_at, s.signal_id LIMIT $1 FOR UPDATE SKIP LOCKED \
              ) \
              UPDATE journeys.journey_signals s \
@@ -178,7 +178,7 @@ impl JourneyRuntimeAdapter {
                    SELECT 1 FROM ops.tasks t \
                    WHERE t.kind IN ('journey.timer', 'journey.event_waiter') \
                      AND t.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id \
-                     AND t.status IN ('pending', 'claimed')) \
+                     AND t.status IN ('pending', 'claimed', 'dead')) \
                ORDER BY COALESCE(w.due_at, w.created_at), w.created_at, w.run_id, w.node_id \
                LIMIT $1 FOR UPDATE SKIP LOCKED \
              ) \
@@ -229,14 +229,14 @@ impl JourneyRuntimeAdapter {
                 .fetch_optional(&mut *conn)
                 .await?;
         if let Some((id, status)) = existing {
-            if status == "pending" || status == "claimed" {
+            if matches!(status.as_str(), "pending" | "claimed" | "dead") {
                 return Ok(false);
             }
             let res = sqlx::query(
                 "UPDATE ops.tasks SET status = 'pending', payload = $2, \
                  due_at = COALESCE($3, now()), attempts = 0, lease_id = NULL, \
                  lease_until = NULL, last_error = NULL, updated_at = now() \
-                 WHERE id = $1 AND status IN ('done', 'cancelled', 'dead')",
+                 WHERE id = $1 AND status IN ('done', 'cancelled')",
             )
             .bind(id)
             .bind(&payload)
@@ -254,18 +254,35 @@ impl JourneyRuntimeAdapter {
     }
 
     pub async fn claim_signals(&self, pool: &PgPool) -> RuntimeResult<Vec<ClaimedJourneySignal>> {
+        let limit = i64::try_from(self.config.claim_batch).map_err(|_| {
+            RuntimeError::invalid("claim_batch", "runtime.invalid_batch_size", "overflow")
+        })?;
         let mut tx = pool.begin().await?;
-        let tasks = self
-            .queue
-            .claim(
-                &mut tx,
-                KIND_SIGNAL,
-                self.config.lease_ttl,
-                self.config.claim_batch,
-            )
-            .await?;
-        let mut out = Vec::with_capacity(tasks.len());
-        for task in tasks {
+        let candidates = sqlx::query(
+            "SELECT t.id AS task_id \
+             FROM ops.tasks t \
+             JOIN journeys.journey_signals s \
+               ON t.dedupe_key = 'journey.signal:' || s.signal_id::text \
+             WHERE t.kind = 'journey.signal' \
+               AND t.status = 'pending' \
+               AND t.due_at <= now() \
+               AND (s.status = 'pending' \
+                    OR (s.status = 'processing' AND s.lease_until < clock_timestamp()) \
+                    OR s.status IN ('processed', 'failed')) \
+             ORDER BY t.priority DESC, t.due_at, t.id \
+             LIMIT $1 FOR UPDATE OF t, s SKIP LOCKED",
+        )
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+        let lease_id = Uuid::now_v7();
+        let mut out = Vec::with_capacity(candidates.len());
+        for candidate in &candidates {
+            let task_id: i64 = candidate.try_get("task_id")?;
+            let Some(task) = claim_task_row(&mut tx, task_id, lease_id, self.lease_ms).await?
+            else {
+                continue;
+            };
             let Some(signal_id) = payload_uuid(&task.payload, "signal_id") else {
                 self.queue
                     .fail(
@@ -280,7 +297,9 @@ impl JourneyRuntimeAdapter {
                 "UPDATE journeys.journey_signals s \
                  SET status = 'processing', lease_id = $2, lease_until = $3, \
                      attempts = s.attempts + 1 \
-                 WHERE s.signal_id = $1 AND s.status IN ('pending', 'processing') \
+                 WHERE s.signal_id = $1 \
+                   AND (s.status = 'pending' \
+                        OR (s.status = 'processing' AND s.lease_until < clock_timestamp())) \
                  RETURNING s.signal_id, s.signal_type, s.dedupe_key, s.event_id, \
                    s.event_type, s.user_id, s.occurred_at, s.payload",
             )
@@ -309,18 +328,36 @@ impl JourneyRuntimeAdapter {
         &self,
         pool: &PgPool,
     ) -> RuntimeResult<Vec<ClaimedJourneyWaiter>> {
+        let limit = i64::try_from(self.config.claim_batch).map_err(|_| {
+            RuntimeError::invalid("claim_batch", "runtime.invalid_batch_size", "overflow")
+        })?;
         let mut tx = pool.begin().await?;
-        let tasks = self
-            .queue
-            .claim(
-                &mut tx,
-                KIND_TIMER,
-                self.config.lease_ttl,
-                self.config.claim_batch,
-            )
-            .await?;
-        let mut out = Vec::with_capacity(tasks.len());
-        for task in tasks {
+        let candidates = sqlx::query(
+            "SELECT t.id AS task_id \
+             FROM ops.tasks t \
+             JOIN journeys.journey_waiters w \
+               ON t.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id \
+             WHERE t.kind = 'journey.timer' \
+               AND t.status = 'pending' \
+               AND t.due_at <= now() \
+               AND (w.status IN ('fired', 'cancelled', 'expired', 'failed') \
+                    OR (w.due_at IS NOT NULL AND w.due_at <= clock_timestamp() \
+                        AND (w.status = 'waiting' \
+                             OR (w.status = 'claimed' AND w.lease_until < clock_timestamp())))) \
+             ORDER BY t.priority DESC, t.due_at, t.id \
+             LIMIT $1 FOR UPDATE OF t, w SKIP LOCKED",
+        )
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+        let lease_id = Uuid::now_v7();
+        let mut out = Vec::with_capacity(candidates.len());
+        for candidate in &candidates {
+            let task_id: i64 = candidate.try_get("task_id")?;
+            let Some(task) = claim_task_row(&mut tx, task_id, lease_id, self.lease_ms).await?
+            else {
+                continue;
+            };
             let (Some(run_id), Some(node_id)) = (
                 payload_uuid(&task.payload, "run_id"),
                 payload_node(&task.payload),
@@ -339,12 +376,14 @@ impl JourneyRuntimeAdapter {
                  SET status = 'claimed', lease_id = $3, lease_until = $4, \
                      claimed_at = clock_timestamp(), attempts = w.attempts + 1 \
                  WHERE w.run_id = $1 AND w.node_id = $2 \
-                   AND w.status IN ('waiting', 'claimed') \
+                   AND w.due_at IS NOT NULL AND w.due_at <= clock_timestamp() \
+                   AND (w.status = 'waiting' \
+                        OR (w.status = 'claimed' AND w.lease_until < clock_timestamp())) \
                  RETURNING w.run_id, w.node_id, w.journey_id, w.user_id, \
                    w.wait_type, w.event_type, w.due_at",
             )
             .bind(run_id)
-            .bind(node_id)
+            .bind(&node_id)
             .bind(task.lease.lease_id)
             .bind(task.lease_until)
             .fetch_optional(&mut *tx)
@@ -404,24 +443,10 @@ impl JourneyRuntimeAdapter {
             let task_id: i64 = candidate.try_get("task_id")?;
             let run_id: Uuid = candidate.try_get("run_id")?;
             let node_id: String = candidate.try_get("node_id")?;
-            let task_row = sqlx::query(
-                "UPDATE ops.tasks \
-                 SET status = 'claimed', lease_id = $2, \
-                     lease_until = now() + make_interval(secs => ($3::bigint / 1000.0)::double precision), \
-                     fencing_token = fencing_token + 1, attempts = attempts + 1, updated_at = now() \
-                 WHERE id = $1 AND status = 'pending' \
-                 RETURNING id, lease_id, fencing_token, kind, payload, attempts, \
-                   max_attempts, due_at, priority, lease_until",
-            )
-            .bind(task_id)
-            .bind(lease_id)
-            .bind(self.lease_ms)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some(task_row) = task_row else {
+            let Some(task) = claim_task_row(&mut tx, task_id, lease_id, self.lease_ms).await?
+            else {
                 continue;
             };
-            let task = claimed_task_from_row(&task_row)?;
             let waiter_row = sqlx::query(
                 "UPDATE journeys.journey_waiters w \
                  SET status = 'claimed', lease_id = $3, lease_until = $4, \
@@ -546,8 +571,32 @@ impl JourneyRuntimeAdapter {
     ) -> RuntimeResult<FailOutcome> {
         let error_text = failure.error.clone();
         let mut tx = pool.begin().await?;
-        let outcome = self.queue.fail(&mut tx, lease, failure).await?;
-        match outcome {
+        let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT status, lease_id FROM journeys.journey_signals \
+             WHERE signal_id = $1 FOR UPDATE",
+        )
+        .bind(signal_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let owns_legacy = matches!(
+            &row,
+            Some((status, lease_id))
+                if status == "processing" && *lease_id == Some(lease.lease_id)
+        );
+        if !owns_legacy {
+            tx.rollback().await?;
+            return Err(RuntimeError::StaleLease {
+                task_id: lease.task_id,
+            });
+        }
+        let outcome = match self.queue.fail(&mut tx, lease, failure).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        let res = match outcome {
             FailOutcome::Retried { .. } => {
                 sqlx::query(
                     "UPDATE journeys.journey_signals \
@@ -559,7 +608,7 @@ impl JourneyRuntimeAdapter {
                 .bind(lease.lease_id)
                 .bind(&error_text)
                 .execute(&mut *tx)
-                .await?;
+                .await?
             }
             FailOutcome::Dead => {
                 sqlx::query(
@@ -572,8 +621,14 @@ impl JourneyRuntimeAdapter {
                 .bind(lease.lease_id)
                 .bind(&error_text)
                 .execute(&mut *tx)
-                .await?;
+                .await?
             }
+        };
+        if res.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Err(RuntimeError::StaleLease {
+                task_id: lease.task_id,
+            });
         }
         tx.commit().await?;
         Ok(outcome)
@@ -647,8 +702,38 @@ impl JourneyRuntimeAdapter {
         failure: Failure,
     ) -> RuntimeResult<FailOutcome> {
         let mut tx = pool.begin().await?;
-        let outcome = self.queue.fail(&mut tx, lease, failure).await?;
-        match outcome {
+        let row: Option<(String, Option<Uuid>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT status, lease_id, due_at FROM journeys.journey_waiters \
+             WHERE run_id = $1 AND node_id = $2 FOR UPDATE",
+        )
+        .bind(run_id)
+        .bind(node_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((status, lease_id, due_at)) = row else {
+            tx.rollback().await?;
+            return Err(RuntimeError::StaleLease {
+                task_id: lease.task_id,
+            });
+        };
+        if status != "claimed" || lease_id != Some(lease.lease_id) {
+            tx.rollback().await?;
+            return Err(RuntimeError::StaleLease {
+                task_id: lease.task_id,
+            });
+        }
+        let outcome = match self
+            .queue
+            .fail_not_before(&mut tx, lease, failure, due_at)
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        let res = match outcome {
             FailOutcome::Retried { .. } => {
                 sqlx::query(
                     "UPDATE journeys.journey_waiters \
@@ -660,7 +745,7 @@ impl JourneyRuntimeAdapter {
                 .bind(node_id)
                 .bind(lease.lease_id)
                 .execute(&mut *tx)
-                .await?;
+                .await?
             }
             FailOutcome::Dead => {
                 sqlx::query(
@@ -674,8 +759,14 @@ impl JourneyRuntimeAdapter {
                 .bind(node_id)
                 .bind(lease.lease_id)
                 .execute(&mut *tx)
-                .await?;
+                .await?
             }
+        };
+        if res.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Err(RuntimeError::StaleLease {
+                task_id: lease.task_id,
+            });
         }
         tx.commit().await?;
         Ok(outcome)
@@ -718,28 +809,31 @@ impl JourneyRuntimeAdapter {
         .bind(limit)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "WITH dead AS ( \
-               SELECT t.dedupe_key FROM ops.tasks t \
-               WHERE t.kind IN ('journey.timer', 'journey.event_waiter') \
-                 AND t.status = 'dead' \
-                 AND EXISTS ( \
-                   SELECT 1 FROM journeys.journey_waiters w \
-                   WHERE 'journey.waiter:' || w.run_id::text || ':' || w.node_id = t.dedupe_key \
-                     AND w.status IN ('waiting', 'claimed')) \
-               ORDER BY t.id LIMIT $1 \
-             ) \
-             UPDATE journeys.journey_waiters w \
-             SET status = 'failed', completed_at = clock_timestamp(), \
-                 lease_id = NULL, lease_until = NULL \
-             WHERE w.status IN ('waiting', 'claimed') \
-               AND EXISTS ( \
-                 SELECT 1 FROM dead d \
-                 WHERE d.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id)",
-        )
-        .bind(limit)
-        .execute(&mut *tx)
-        .await?;
+        for kind in [KIND_TIMER, KIND_EVENT_WAITER] {
+            sqlx::query(
+                "WITH dead AS ( \
+                   SELECT t.dedupe_key FROM ops.tasks t \
+                   WHERE t.kind = $2 \
+                     AND t.status = 'dead' \
+                     AND EXISTS ( \
+                       SELECT 1 FROM journeys.journey_waiters w \
+                       WHERE 'journey.waiter:' || w.run_id::text || ':' || w.node_id = t.dedupe_key \
+                         AND w.status IN ('waiting', 'claimed')) \
+                   ORDER BY t.id LIMIT $1 \
+                 ) \
+                 UPDATE journeys.journey_waiters w \
+                 SET status = 'failed', completed_at = clock_timestamp(), \
+                     lease_id = NULL, lease_until = NULL \
+                 WHERE w.status IN ('waiting', 'claimed') \
+                   AND EXISTS ( \
+                     SELECT 1 FROM dead d \
+                     WHERE d.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id)",
+            )
+            .bind(limit)
+            .bind(kind)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         Ok(outcome)
     }
@@ -857,6 +951,29 @@ fn waiter_from_row(row: &sqlx::postgres::PgRow) -> Waiter {
         event_type: row.get("event_type"),
         due_at: row.get("due_at"),
     }
+}
+
+async fn claim_task_row(
+    conn: &mut PgConnection,
+    task_id: i64,
+    lease_id: Uuid,
+    lease_ms: i64,
+) -> RuntimeResult<Option<ClaimedTask>> {
+    let row = sqlx::query(
+        "UPDATE ops.tasks \
+         SET status = 'claimed', lease_id = $2, \
+             lease_until = now() + make_interval(secs => ($3::bigint / 1000.0)::double precision), \
+             fencing_token = fencing_token + 1, attempts = attempts + 1, updated_at = now() \
+         WHERE id = $1 AND status = 'pending' \
+         RETURNING id, lease_id, fencing_token, kind, payload, attempts, \
+           max_attempts, due_at, priority, lease_until",
+    )
+    .bind(task_id)
+    .bind(lease_id)
+    .bind(lease_ms)
+    .fetch_optional(&mut *conn)
+    .await?;
+    row.as_ref().map(claimed_task_from_row).transpose()
 }
 
 fn claimed_task_from_row(row: &sqlx::postgres::PgRow) -> RuntimeResult<ClaimedTask> {

@@ -214,6 +214,12 @@ pub(super) async fn settle_waiter_task(
 }
 
 async fn advance_due_waiter(pool: &PgPool, w: &store::Waiter, lease: Uuid) -> Result<()> {
+    if let Some(due_at) = w.due_at {
+        if due_at > store::now(pool).await? {
+            let _ = store::release_waiter(pool, w.run_id, &w.node_id, lease).await;
+            return Ok(());
+        }
+    }
     let run = match store::claim_waiting_run(pool, w.run_id, lease).await {
         Ok(Some(r)) => r,
         _ => {

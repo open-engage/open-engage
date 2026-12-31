@@ -484,6 +484,19 @@ impl TaskQueue {
         lease: &Lease,
         failure: Failure,
     ) -> Result<FailOutcome, RuntimeError> {
+        self.fail_not_before(conn, lease, failure, None).await
+    }
+
+    /// Fenced fail with a retry floor: retries are never scheduled before
+    /// `not_before` (e.g. a waiter's original deadline) while still honoring
+    /// exponential backoff for early retries after transient failures.
+    pub async fn fail_not_before(
+        &self,
+        conn: &mut PgConnection,
+        lease: &Lease,
+        failure: Failure,
+        not_before: Option<DateTime<Utc>>,
+    ) -> Result<FailOutcome, RuntimeError> {
         let error = sanitize_failure(&failure.error)?;
         let base_ms = duration_millis("backoff.base", self.config.backoff.base)?;
         let cap_ms = duration_millis("backoff.cap", self.config.backoff.cap)?;
@@ -494,9 +507,11 @@ impl TaskQueue {
                  lease_until = NULL, \
                  last_error = $5, \
                  due_at = CASE WHEN $4 OR attempts >= max_attempts THEN due_at \
-                     ELSE now() + make_interval(secs => \
-                         (LEAST($6::bigint, $7::bigint * (1::bigint << LEAST(GREATEST(attempts - 1, 0), 30))) \
-                          / 1000.0)::double precision) \
+                     ELSE GREATEST( \
+                         now() + make_interval(secs => \
+                             (LEAST($6::bigint, $7::bigint * (1::bigint << LEAST(GREATEST(attempts - 1, 0), 30))) \
+                              / 1000.0)::double precision), \
+                         COALESCE($8::timestamptz, '-infinity'::timestamptz)) \
                  END, \
                  updated_at = now() \
              WHERE id = $1 AND lease_id = $2 AND fencing_token = $3 AND status = 'claimed' \
@@ -509,6 +524,7 @@ impl TaskQueue {
         .bind(error)
         .bind(cap_ms)
         .bind(base_ms)
+        .bind(not_before)
         .fetch_optional(&mut *conn)
         .await?;
         let (status, due_at) = row.ok_or(RuntimeError::StaleLease {

@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::segments::evaluate_profile;
 use crate::Result;
+use open_engage_storage::durable::{Failure, Lease, RuntimeError};
 use open_engage_storage::journeys as store;
 
 use super::decisions::*;
@@ -24,6 +25,36 @@ async fn process_claimed_event_waiter(
         execute_run(pool, &run, lease, Some("matched".to_string())).await?;
     }
     Ok(())
+}
+
+/// Settle a durable event-waiter task after its match failed: a fired waiter
+/// completed the match effect and must not retry the timeout, while a waiter
+/// that errored before firing retries as an event wait with its deadline kept.
+async fn settle_failed_event_waiter(
+    pool: &PgPool,
+    adapter: &store::JourneyRuntimeAdapter,
+    lease: &Lease,
+    w: &store::Waiter,
+) -> Result<()> {
+    let status = store::waiter_status(pool, w.run_id, &w.node_id).await?;
+    match status.as_deref() {
+        Some("fired" | "cancelled" | "expired" | "failed" | "waiting") => {
+            settle_waiter_task(pool, adapter, lease, w.run_id, &w.node_id).await
+        }
+        _ => match adapter
+            .fail_waiter(
+                pool,
+                lease,
+                w.run_id,
+                &w.node_id,
+                Failure::transient("journey.processing_failed"),
+            )
+            .await
+        {
+            Ok(_) | Err(RuntimeError::StaleLease { .. }) => Ok(()),
+            Err(error) => Err(error.into()),
+        },
+    }
 }
 
 pub(super) async fn process_event_signal(
@@ -54,14 +85,15 @@ pub(super) async fn process_event_signal(
                     matched_any = true;
                     let w = &claimed.waiter;
                     let waiter_lease = claimed.task.lease.lease_id;
-                    if process_claimed_event_waiter(pool, w, waiter_lease, signal.event_id)
-                        .await
-                        .is_err()
+                    if let Err(error) =
+                        process_claimed_event_waiter(pool, w, waiter_lease, signal.event_id).await
                     {
                         tracing::warn!(
                             task_id = claimed.task.lease.task_id,
                             "journey event waiter processing failed"
                         );
+                        settle_failed_event_waiter(pool, adapter, &claimed.task.lease, w).await?;
+                        return Err(error);
                     }
                     settle_waiter_task(pool, adapter, &claimed.task.lease, w.run_id, &w.node_id)
                         .await?;

@@ -108,6 +108,17 @@ pub async fn claim_waiters_for_event(
     Ok(rows.iter().map(waiter_from_row).collect())
 }
 
+pub async fn waiter_status(pool: &PgPool, run_id: Uuid, node_id: &str) -> Result<Option<String>> {
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM journeys.journey_waiters WHERE run_id = $1 AND node_id = $2",
+    )
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(status)
+}
+
 pub async fn fire_waiter(
     pool: &PgPool,
     run_id: Uuid,
