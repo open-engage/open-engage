@@ -4,11 +4,13 @@
 //! engine/storage flows on disposable PostgreSQL (`open_engage_testkit::TestDb`).
 //! Every actual is fed through `DifferentialOracle` against the frozen golden.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use open_engage_contracts::Config;
-use open_engage_engine::delivery::{apply_twilio_event, TwilioEventInput};
+use open_engage_engine::delivery::{
+    apply_ses_event, apply_twilio_event, SesEventInput, TwilioEventInput,
+};
 use open_engage_engine::identity::{
     self, merge_api, suppress_profile, unmerge_api, IdentKind, IdentifierInput, IdentityKeys,
 };
@@ -23,6 +25,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestErr = Box<dyn std::error::Error>;
 
 fn cfg(dir: &std::path::Path) -> Config {
     Config {
@@ -109,17 +112,17 @@ async fn seed_template(db: &TestDb, channel: &str) -> Result<Uuid, Box<dyn std::
     Ok(id)
 }
 
-async fn seed_send_ledger(
+async fn seed_ledger_with(
     db: &TestDb,
     channel: &str,
     provider: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let user = format!("usr_{}", Uuid::now_v7().simple());
-    seed_profile(db, &user, json!({"email": format!("{user}@example.com")})).await?;
+    user: &str,
+    recipient_hash: Option<Vec<u8>>,
+) -> Result<String, TestErr> {
     let template_id = seed_template(db, channel).await?;
     let cols = open_engage_storage::delivery::NewLedger {
         message_id: format!("{:064x}", Uuid::now_v7().as_u128()),
-        user_id: user,
+        user_id: user.to_string(),
         channel: channel.to_string(),
         origin: "api".into(),
         idempotency_key: format!("idem-{}", Uuid::now_v7()),
@@ -128,7 +131,7 @@ async fn seed_send_ledger(
         node_id: None,
         journey_version: None,
         template_id: Some(template_id),
-        recipient_hash: None,
+        recipient_hash,
         provider: provider.to_string(),
         metadata: json!({"purpose": "transactional"}),
     };
@@ -137,6 +140,228 @@ async fn seed_send_ledger(
     open_engage_storage::delivery::insert_ledger_with_routing(&mut tx, &cols, None, true).await?;
     tx.commit().await?;
     Ok(message_id)
+}
+
+async fn seed_send_ledger(db: &TestDb, channel: &str, provider: &str) -> Result<String, TestErr> {
+    let user = format!("usr_{}", Uuid::now_v7().simple());
+    seed_profile(db, &user, json!({"email": format!("{user}@example.com")})).await?;
+    seed_ledger_with(db, channel, provider, &user, None).await
+}
+
+async fn set_ledger_provider_id(db: &TestDb, message_id: &str, pid: &str) -> TestResult {
+    sqlx::query("UPDATE delivery.send_ledger SET provider_message_id=$2 WHERE message_id=$1")
+        .bind(message_id)
+        .bind(pid)
+        .execute(&db.pool)
+        .await?;
+    Ok(())
+}
+
+async fn ledger_status_reason(
+    db: &TestDb,
+    message_id: &str,
+) -> Result<(String, Option<String>), TestErr> {
+    let row: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, status_reason FROM delivery.send_ledger WHERE message_id=$1",
+    )
+    .bind(message_id)
+    .fetch_one(&db.pool)
+    .await?;
+    Ok(row)
+}
+
+async fn suppression_source(
+    db: &TestDb,
+    channel: &str,
+    hash: &[u8],
+    reason: &str,
+) -> Result<Option<String>, TestErr> {
+    let source: Option<String> = sqlx::query_scalar(
+        "SELECT source FROM delivery.suppressions \
+         WHERE channel=$1 AND recipient_hash=$2 AND reason=$3",
+    )
+    .bind(channel)
+    .bind(hash)
+    .bind(reason)
+    .fetch_optional(&db.pool)
+    .await?;
+    Ok(source)
+}
+
+fn ses_event(
+    provider_event_id: &str,
+    provider_message_id: &str,
+    event_type: &str,
+    bounce_type: Option<&str>,
+) -> SesEventInput {
+    SesEventInput {
+        provider_event_id: provider_event_id.to_string(),
+        provider_message_id: Some(provider_message_id.to_string()),
+        event_type_raw: event_type.to_string(),
+        bounce_type: bounce_type.map(str::to_string),
+        bounce_sub_type: None,
+        recipients: vec!["parity@example.invalid".to_string()],
+        occurred_at: None,
+        raw_sha256: [0x5a; 32],
+        payload: json!({"eventType": event_type, "messageId": provider_message_id}),
+    }
+}
+
+fn twilio_status_event(sid: &str, status: &str, error_code: Option<&str>) -> TwilioEventInput {
+    TwilioEventInput {
+        message_sid: sid.to_string(),
+        status_raw: status.to_string(),
+        error_code: error_code.map(str::to_string),
+        body: None,
+        to: None,
+        occurred_at: None,
+        raw_sha256: [0x6b; 32],
+        payload: json!({"MessageSid": sid, "MessageStatus": status}),
+    }
+}
+
+async fn claim_ledger_once(db: &TestDb, message_id: &str, lease: Uuid) -> Result<bool, TestErr> {
+    let mut tx = db.pool.begin().await?;
+    let ok = open_engage_storage::delivery::claim_ledger(
+        &mut tx,
+        message_id,
+        lease,
+        Utc::now() + Duration::minutes(5),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(ok)
+}
+
+async fn finish_ledger_once(
+    db: &TestDb,
+    message_id: &str,
+    lease: Uuid,
+    status: &str,
+    reason: Option<&str>,
+    provider_message_id: Option<&str>,
+) -> Result<bool, TestErr> {
+    let mut tx = db.pool.begin().await?;
+    let ok = open_engage_storage::delivery::finish_ledger(
+        &mut tx,
+        message_id,
+        lease,
+        status,
+        reason,
+        provider_message_id,
+        &json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(ok)
+}
+
+async fn claim_cleanup_job(
+    db: &TestDb,
+    job_id: Uuid,
+    lease: Uuid,
+) -> Result<Option<open_engage_storage::delivery::JobRecord>, TestErr> {
+    let mut tx = db.pool.begin().await?;
+    let jobs = open_engage_storage::delivery::claim_jobs(
+        &mut tx,
+        &["maintenance.cleanup"],
+        lease,
+        Utc::now() + Duration::minutes(5),
+        "parity-test",
+        100,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(jobs.into_iter().find(|j| j.job_id == job_id))
+}
+
+async fn journey_run_for(
+    db: &TestDb,
+    journey_id: Uuid,
+    user_id: &str,
+) -> Result<Option<open_engage_storage::journeys::JourneyRun>, TestErr> {
+    let run_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT run_id FROM journeys.journey_runs \
+         WHERE journey_id=$1 AND user_id=$2",
+    )
+    .bind(journey_id)
+    .bind(user_id)
+    .fetch_optional(&db.pool)
+    .await?;
+    match run_id {
+        Some(id) => Ok(open_engage_storage::journeys::get_run(&db.pool, id).await?),
+        None => Ok(None),
+    }
+}
+
+async fn insert_event_and_signal(
+    db: &TestDb,
+    user_id: &str,
+    event_type: &str,
+    occurred_at: DateTime<Utc>,
+) -> Result<Uuid, TestErr> {
+    let event_id = Uuid::now_v7();
+    let mut tx = db.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO events.events (occurred_at, event_id, user_id, type) \
+         VALUES ($1,$2,$3,$4)",
+    )
+    .bind(occurred_at)
+    .bind(event_id)
+    .bind(user_id)
+    .bind(event_type)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO journeys.journey_signals \
+           (signal_type, dedupe_key, event_id, event_type, user_id, occurred_at) \
+         VALUES ('event', $1, $2, $3, $4, $5) ON CONFLICT (dedupe_key) DO NOTHING",
+    )
+    .bind(format!("event:{event_id}"))
+    .bind(event_id)
+    .bind(event_type)
+    .bind(user_id)
+    .bind(occurred_at)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(event_id)
+}
+
+async fn insert_raw_event(
+    db: &TestDb,
+    event_id: Uuid,
+    user_id: &str,
+    event_type: &str,
+    occurred_at: DateTime<Utc>,
+) -> Result<u64, TestErr> {
+    let res = sqlx::query(
+        "INSERT INTO events.events (occurred_at, event_id, user_id, type) \
+         VALUES ($1,$2,$3,$4) ON CONFLICT (occurred_at, event_id) DO NOTHING",
+    )
+    .bind(occurred_at)
+    .bind(event_id)
+    .bind(user_id)
+    .bind(event_type)
+    .execute(&db.pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+async fn create_active_journey(
+    db: &TestDb,
+    name: &str,
+    reentry_policy: &str,
+    def: Value,
+) -> Result<(Uuid, open_engage_storage::journeys::Journey), TestErr> {
+    let journey =
+        open_engage_storage::journeys::create_journey(&db.pool, name, reentry_policy, def, None)
+            .await?;
+    open_engage_storage::journeys::activate_journey(&db.pool, journey.journey_id, 1).await?;
+    let active = open_engage_storage::journeys::get_active_journey(&db.pool, journey.journey_id)
+        .await?
+        .ok_or("journey not active")?;
+    Ok((journey.journey_id, active))
 }
 
 fn err_string(error: impl ToString) -> String {
@@ -1039,6 +1264,1451 @@ async fn collect_actuals(
         );
     }
 
+    // ---------------- analytics rollup (real trigger + report query)
+    {
+        let start: i64 = 1_704_067_200; // 2024-01-01T00:00:00Z
+        let rows = [
+            (3600 + 10, "http", "usr_an_1"),
+            (3600 + 20, "batch", "usr_an_2"),
+            (4 * 3600, "sdk", "usr_an_3"),
+            (5 * 3600, "import", "usr_an_4"),
+            (0, "sdk", "usr_an_5"),
+            (6 * 3600, "http", "usr_an_6"),
+            (-3600, "http", "usr_an_7"),
+        ];
+        for (offset, source, user) in rows {
+            sqlx::query(
+                "INSERT INTO events.events (occurred_at, event_id, user_id, type, source) \
+                 VALUES (to_timestamp($1), $2, $3, 'analytics_parity', $4)",
+            )
+            .bind((start + offset) as f64)
+            .bind(Uuid::now_v7())
+            .bind(user)
+            .bind(source)
+            .execute(&db.pool)
+            .await?;
+        }
+        let dup_id = Uuid::now_v7();
+        let dup_at = (start + 2 * 3600) as f64;
+        for _ in 0..2 {
+            sqlx::query(
+                "INSERT INTO events.events (occurred_at, event_id, user_id, type, source) \
+                 VALUES (to_timestamp($1), $2, 'usr_an_dup', 'analytics_parity', 'http') \
+                 ON CONFLICT (occurred_at, event_id) DO NOTHING",
+            )
+            .bind(dup_at)
+            .bind(dup_id)
+            .execute(&db.pool)
+            .await?;
+        }
+        let window = open_engage_storage::analytics::event_volume_hourly(
+            &db.pool,
+            start,
+            start + 6 * 3600,
+            2000,
+        )
+        .await?;
+        let wider = open_engage_storage::analytics::event_volume_hourly(
+            &db.pool,
+            start,
+            start + 7 * 3600,
+            2000,
+        )
+        .await?;
+        let project = |buckets: &[open_engage_storage::analytics::VolumeBucket]| {
+            buckets
+                .iter()
+                .map(|b| {
+                    json!({
+                        "offset_hours": (b.bucket - start) / 3600,
+                        "http": b.http,
+                        "batch": b.batch,
+                        "sdk": b.sdk,
+                        "imported": b.imported,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let dup_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id=$1")
+                .bind(dup_id)
+                .fetch_one(&db.pool)
+                .await?;
+        let dup_bucket_http = wider
+            .iter()
+            .find(|b| b.bucket == start + 2 * 3600)
+            .map(|b| b.http)
+            .unwrap_or(0);
+        out.insert(
+            "analytics.scenario.hourly_rollup_gaps_boundary".to_string(),
+            json!({
+                "window": project(&window),
+                "wider": project(&wider),
+                "duplicate_event_rows": dup_rows,
+                "duplicate_did_not_double_count": dup_bucket_http == 1,
+            }),
+        );
+    }
+
+    // ---------------- SES callbacks and suppressions
+    {
+        let mut messages = Vec::new();
+        let mut users = Vec::new();
+        for (name, byte) in [
+            ("usr_ses_delivery", 0x11u8),
+            ("usr_ses_bounce", 0x22),
+            ("usr_ses_transient", 0x33),
+            ("usr_ses_complaint", 0x44),
+            ("usr_ses_reject", 0x55),
+            ("usr_ses_render", 0x66),
+        ] {
+            seed_profile(
+                db,
+                name,
+                json!({"email": format!("{name}@example.invalid")}),
+            )
+            .await?;
+            let msg = seed_ledger_with(db, "email", "ses", name, Some(vec![byte; 32])).await?;
+            messages.push(msg);
+            users.push((name, byte));
+        }
+        for (i, msg) in messages.iter().enumerate() {
+            set_ledger_provider_id(db, msg, &format!("ses-parity-{}", i + 1)).await?;
+        }
+        let msg_delivery = &messages[0];
+        let msg_bounce = &messages[1];
+        let msg_transient = &messages[2];
+        let msg_complaint = &messages[3];
+        let msg_reject = &messages[4];
+        let msg_render = &messages[5];
+
+        let send = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event("ses-parity-1:send", "ses-parity-1", "Send", None),
+        )
+        .await?;
+        let subscription = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event(
+                "ses-parity-1:subscription",
+                "ses-parity-1",
+                "Subscription",
+                None,
+            ),
+        )
+        .await?;
+        let delivered = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event("ses-parity-1:delivery", "ses-parity-1", "Delivery", None),
+        )
+        .await?;
+        let dup = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event("ses-parity-1:delivery", "ses-parity-1", "Delivery", None),
+        )
+        .await?;
+        let opened = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event("ses-parity-1:open", "ses-parity-1", "Open", None),
+        )
+        .await?;
+        let clicked = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event("ses-parity-1:click", "ses-parity-1", "Click", None),
+        )
+        .await?;
+        let after_click = ledger_status_reason(db, msg_delivery).await?;
+
+        let bounce = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event(
+                "ses-parity-2:bounce",
+                "ses-parity-2",
+                "Bounce",
+                Some("Permanent"),
+            ),
+        )
+        .await?;
+        let bounce_state = ledger_status_reason(db, msg_bounce).await?;
+        let transient = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event(
+                "ses-parity-3:bounce",
+                "ses-parity-3",
+                "Bounce",
+                Some("Transient"),
+            ),
+        )
+        .await?;
+        let transient_state = ledger_status_reason(db, msg_transient).await?;
+        let complaint = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event("ses-parity-4:complaint", "ses-parity-4", "Complaint", None),
+        )
+        .await?;
+        let complaint_state = ledger_status_reason(db, msg_complaint).await?;
+        let reject = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event("ses-parity-5:reject", "ses-parity-5", "Reject", None),
+        )
+        .await?;
+        let reject_state = ledger_status_reason(db, msg_reject).await?;
+        let render = apply_ses_event(
+            &db.pool,
+            &cfg,
+            &ses_event(
+                "ses-parity-6:render",
+                "ses-parity-6",
+                "Rendering Failure",
+                None,
+            ),
+        )
+        .await?;
+        let render_state = ledger_status_reason(db, msg_render).await?;
+
+        let events: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT provider_event_id, event_type, status FROM delivery.provider_events \
+             WHERE provider='ses' AND provider_message_id LIKE 'ses-parity-%' \
+             ORDER BY provider_event_id",
+        )
+        .fetch_all(&db.pool)
+        .await?;
+        out.insert(
+            "delivery.provider.ses_callbacks_and_suppression".to_string(),
+            json!({
+                "outcomes": {
+                    "send": format!("{send:?}"),
+                    "subscription": format!("{subscription:?}"),
+                    "delivery": format!("{delivered:?}"),
+                    "duplicate": format!("{dup:?}"),
+                    "open": format!("{opened:?}"),
+                    "click": format!("{clicked:?}"),
+                    "bounce": format!("{bounce:?}"),
+                    "transient": format!("{transient:?}"),
+                    "complaint": format!("{complaint:?}"),
+                    "reject": format!("{reject:?}"),
+                    "render": format!("{render:?}"),
+                },
+                "ledger": {
+                    "delivery_clicked": [after_click.0, after_click.1],
+                    "bounce": [bounce_state.0, bounce_state.1],
+                    "transient": [transient_state.0, transient_state.1],
+                    "complaint": [complaint_state.0, complaint_state.1],
+                    "reject": [reject_state.0, reject_state.1],
+                    "render": [render_state.0, render_state.1],
+                },
+                "suppressions": {
+                    "bounce": suppression_source(db, "email", &[0x22; 32], "bounce").await?,
+                    "soft_bounce": suppression_source(db, "email", &[0x33; 32], "bounce").await?,
+                    "complaint": suppression_source(db, "email", &[0x44; 32], "complaint").await?,
+                },
+                "provider_events": events.iter().map(|(id, ty, status)| json!({
+                    "id": id, "event_type": ty, "status": status,
+                })).collect::<Vec<_>>(),
+                "user_count": users.len(),
+            }),
+        );
+    }
+
+    // ---------------- Twilio failed transitions
+    {
+        let mut ledgers = Vec::new();
+        for (name, byte, pid) in [
+            ("usr_tw_sent", 0x71u8, "SM_PARITY_SENT"),
+            ("usr_tw_undelivered", 0x72, "SM_PARITY_UNDELIVERED"),
+            ("usr_tw_failed", 0x73, "SM_PARITY_FAILED"),
+            ("usr_tw_canceled", 0x74, "SM_PARITY_CANCELED"),
+            ("usr_tw_partial", 0x75, "SM_PARITY_PARTIAL"),
+            ("usr_tw_delivered", 0x76, "SM_PARITY_DELIVERED"),
+        ] {
+            seed_profile(db, name, json!({})).await?;
+            let msg = seed_ledger_with(db, "sms", "twilio", name, Some(vec![byte; 32])).await?;
+            set_ledger_provider_id(db, &msg, pid).await?;
+            ledgers.push(msg);
+        }
+        let sid_sent = "SM_PARITY_SENT";
+        let mut ignored_outcomes = BTreeMap::new();
+        for status in ["accepted", "scheduled", "queued", "read"] {
+            let outcome =
+                apply_twilio_event(&db.pool, &cfg, &twilio_status_event(sid_sent, status, None))
+                    .await?;
+            ignored_outcomes.insert(status, format!("{outcome:?}"));
+        }
+        let sent = apply_twilio_event(&db.pool, &cfg, &twilio_status_event(sid_sent, "sent", None))
+            .await?;
+        let duplicate =
+            apply_twilio_event(&db.pool, &cfg, &twilio_status_event(sid_sent, "sent", None))
+                .await?;
+        let sent_state = ledger_status_reason(db, &ledgers[0]).await?;
+        let delivered = apply_twilio_event(
+            &db.pool,
+            &cfg,
+            &twilio_status_event(sid_sent, "delivered", None),
+        )
+        .await?;
+        let delivered_state = ledger_status_reason(db, &ledgers[0]).await?;
+        let undelivered = apply_twilio_event(
+            &db.pool,
+            &cfg,
+            &twilio_status_event("SM_PARITY_UNDELIVERED", "undelivered", Some("30003")),
+        )
+        .await?;
+        let undelivered_state = ledger_status_reason(db, &ledgers[1]).await?;
+        let undelivered_code: Option<String> = sqlx::query_scalar(
+            "SELECT metadata->>'twilio_error_code' FROM delivery.send_ledger WHERE message_id=$1",
+        )
+        .bind(&ledgers[1])
+        .fetch_one(&db.pool)
+        .await?;
+        let failed = apply_twilio_event(
+            &db.pool,
+            &cfg,
+            &twilio_status_event("SM_PARITY_FAILED", "failed", Some("30004")),
+        )
+        .await?;
+        let failed_state = ledger_status_reason(db, &ledgers[2]).await?;
+        let canceled = apply_twilio_event(
+            &db.pool,
+            &cfg,
+            &twilio_status_event("SM_PARITY_CANCELED", "canceled", None),
+        )
+        .await?;
+        let canceled_state = ledger_status_reason(db, &ledgers[3]).await?;
+        let partial = apply_twilio_event(
+            &db.pool,
+            &cfg,
+            &twilio_status_event("SM_PARITY_PARTIAL", "partially_delivered", None),
+        )
+        .await?;
+        let partial_state = ledger_status_reason(db, &ledgers[4]).await?;
+        let direct_delivered = apply_twilio_event(
+            &db.pool,
+            &cfg,
+            &twilio_status_event("SM_PARITY_DELIVERED", "delivered", None),
+        )
+        .await?;
+        let direct_state = ledger_status_reason(db, &ledgers[5]).await?;
+        let events: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT provider_event_id, event_type, status FROM delivery.provider_events \
+             WHERE provider='twilio' AND provider_message_id LIKE 'SM_PARITY_%' \
+             ORDER BY provider_event_id",
+        )
+        .fetch_all(&db.pool)
+        .await?;
+        out.insert(
+            "delivery.provider.twilio_failed_transitions".to_string(),
+            json!({
+                "ignored": ignored_outcomes,
+                "sent": {
+                    "outcome": format!("{sent:?}"),
+                    "duplicate": format!("{duplicate:?}"),
+                    "ledger": [sent_state.0, sent_state.1],
+                },
+                "delivered": {
+                    "outcome": format!("{delivered:?}"),
+                    "ledger": [delivered_state.0, delivered_state.1],
+                },
+                "direct_delivered": {
+                    "outcome": format!("{direct_delivered:?}"),
+                    "ledger": [direct_state.0, direct_state.1],
+                },
+                "undelivered": {
+                    "outcome": format!("{undelivered:?}"),
+                    "ledger": [undelivered_state.0, undelivered_state.1],
+                    "error_code": undelivered_code,
+                },
+                "failed": {
+                    "outcome": format!("{failed:?}"),
+                    "ledger": [failed_state.0, failed_state.1],
+                },
+                "canceled": {
+                    "outcome": format!("{canceled:?}"),
+                    "ledger": [canceled_state.0, canceled_state.1],
+                },
+                "partially_delivered": {
+                    "outcome": format!("{partial:?}"),
+                    "ledger": [partial_state.0, partial_state.1],
+                },
+                "provider_events": events.iter().map(|(id, ty, status)| json!({
+                    "id": id, "event_type": ty, "status": status,
+                })).collect::<Vec<_>>(),
+            }),
+        );
+    }
+
+    // ---------------- ambiguous send reconciliation
+    {
+        let mut messages = Vec::new();
+        for i in 0..4 {
+            let user = format!("usr_amb_{i}");
+            seed_profile(db, &user, json!({})).await?;
+            let msg =
+                seed_ledger_with(db, "sms", "twilio", &user, Some(vec![0x90u8 + i as u8; 32]))
+                    .await?;
+            messages.push(msg);
+        }
+        for (i, msg) in messages.iter().enumerate() {
+            if i != 1 {
+                set_ledger_provider_id(db, msg, &format!("SM_AMB_{i}")).await?;
+            }
+        }
+        for msg in &messages[..3] {
+            sqlx::query(
+                "UPDATE delivery.send_ledger SET status='sending', lease_id=uuidv7(), \
+                 lease_until=clock_timestamp() - interval '1 minute' WHERE message_id=$1",
+            )
+            .bind(msg)
+            .execute(&db.pool)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE delivery.send_ledger SET status='sending', lease_id=uuidv7(), \
+             lease_until=clock_timestamp() + interval '10 minutes' WHERE message_id=$1",
+        )
+        .bind(&messages[3])
+        .execute(&db.pool)
+        .await?;
+        let mut tx = db.pool.begin().await?;
+        open_engage_storage::delivery::insert_job(
+            &mut tx,
+            "delivery.send",
+            &json!({"message_id": messages[2]}),
+            Some(&format!("parity-amb-{}", messages[2])),
+            5,
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        let reconciled = open_engage_storage::delivery::reconcile_stale_sending(&db.pool).await?;
+        let mut states = Vec::new();
+        for msg in &messages {
+            let row: (String, Option<String>, Option<String>, bool) = sqlx::query_as(
+                "SELECT status, status_reason, metadata->>'manual_review_required', \
+                        (lease_id IS NOT NULL OR lease_until IS NOT NULL) \
+                 FROM delivery.send_ledger WHERE message_id=$1",
+            )
+            .bind(msg)
+            .fetch_one(&db.pool)
+            .await?;
+            states.push(json!({
+                "status": row.0,
+                "reason": row.1,
+                "manual_review_required": row.2 == Some("true".to_string()),
+                "still_leased": row.3,
+            }));
+        }
+        let job_status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM delivery.jobs \
+             WHERE kind='delivery.send' AND payload->>'message_id'=$1",
+        )
+        .bind(&messages[2])
+        .fetch_optional(&db.pool)
+        .await?;
+        out.insert(
+            "delivery.scenario.ambiguous_reconcile".to_string(),
+            json!({
+                "reconciled_rows": reconciled,
+                "ledgers": states,
+                "pending_job_status": job_status,
+            }),
+        );
+    }
+
+    // ---------------- ledger lifecycle + job DLQ
+    {
+        let msg1 =
+            seed_ledger_with(db, "sms", "twilio", "usr_life_1", Some(vec![0xa1; 32])).await?;
+        let msg2 =
+            seed_ledger_with(db, "sms", "twilio", "usr_life_2", Some(vec![0xa2; 32])).await?;
+        let msg3 =
+            seed_ledger_with(db, "sms", "twilio", "usr_life_3", Some(vec![0xa3; 32])).await?;
+        let msg4 =
+            seed_ledger_with(db, "sms", "twilio", "usr_life_4", Some(vec![0xa4; 32])).await?;
+        for user in ["usr_life_1", "usr_life_2", "usr_life_3", "usr_life_4"] {
+            seed_profile(db, user, json!({})).await?;
+        }
+
+        let mut tx = db.pool.begin().await?;
+        let held_future = open_engage_storage::delivery::hold_ledger(
+            &mut tx,
+            &msg1,
+            Utc::now() + Duration::hours(1),
+            "quiet_hours",
+        )
+        .await?;
+        tx.commit().await?;
+        let blocked_future = claim_ledger_once(db, &msg1, Uuid::now_v7()).await?;
+        let mut tx = db.pool.begin().await?;
+        let held_due = open_engage_storage::delivery::hold_ledger(
+            &mut tx,
+            &msg1,
+            Utc::now() - Duration::seconds(1),
+            "quiet_hours",
+        )
+        .await?;
+        tx.commit().await?;
+        let lease1 = Uuid::now_v7();
+        let claimed = claim_ledger_once(db, &msg1, lease1).await?;
+        let finished =
+            finish_ledger_once(db, &msg1, lease1, "accepted", None, Some("life-prov-1")).await?;
+        let second_finish =
+            finish_ledger_once(db, &msg1, lease1, "accepted", None, Some("life-prov-1")).await?;
+        let state1 = ledger_status_reason(db, &msg1).await?;
+
+        let lease2 = Uuid::now_v7();
+        let claimed2 = claim_ledger_once(db, &msg2, lease2).await?;
+        let failed2 =
+            finish_ledger_once(db, &msg2, lease2, "failed", Some("provider_rejected"), None)
+                .await?;
+        let state2 = ledger_status_reason(db, &msg2).await?;
+
+        let mut tx = db.pool.begin().await?;
+        let suppressed3 =
+            open_engage_storage::delivery::suppress_ledger(&mut tx, &msg3, "bounce").await?;
+        tx.commit().await?;
+        let claim_suppressed = claim_ledger_once(db, &msg3, Uuid::now_v7()).await?;
+        let mut tx = db.pool.begin().await?;
+        let requeue_suppressed =
+            open_engage_storage::delivery::requeue_ledger(&mut tx, &msg3, None, Some("nope"))
+                .await?;
+        tx.commit().await?;
+        let state3 = ledger_status_reason(db, &msg3).await?;
+
+        let lease4a = Uuid::now_v7();
+        let claimed4a = claim_ledger_once(db, &msg4, lease4a).await?;
+        let mut tx = db.pool.begin().await?;
+        let requeued4 = open_engage_storage::delivery::requeue_ledger(
+            &mut tx,
+            &msg4,
+            None,
+            Some("provider_rate_limited"),
+        )
+        .await?;
+        tx.commit().await?;
+        let lease4b = Uuid::now_v7();
+        let claimed4b = claim_ledger_once(db, &msg4, lease4b).await?;
+        let finished4 =
+            finish_ledger_once(db, &msg4, lease4b, "accepted", None, Some("life-prov-4")).await?;
+        let state4: (String, Option<String>, i32) = sqlx::query_as(
+            "SELECT status, status_reason, attempts FROM delivery.send_ledger WHERE message_id=$1",
+        )
+        .bind(&msg4)
+        .fetch_one(&db.pool)
+        .await?;
+
+        let mut tx = db.pool.begin().await?;
+        let job_id = open_engage_storage::delivery::insert_job(
+            &mut tx,
+            "maintenance.cleanup",
+            &json!({"scope": "parity"}),
+            None,
+            2,
+            None,
+        )
+        .await?
+        .ok_or("cleanup job insert")?;
+        tx.commit().await?;
+        let job_state = |job: &open_engage_storage::delivery::JobRecord| {
+            json!({
+                "status": job.status,
+                "attempt": job.attempt,
+                "last_error": job.last_error,
+            })
+        };
+        let lj1 = Uuid::now_v7();
+        let job1 = claim_cleanup_job(db, job_id, lj1)
+            .await?
+            .ok_or("job claim 1")?;
+        let after_claim = job_state(&job1);
+        let mut tx = db.pool.begin().await?;
+        let fail_non_dead = open_engage_storage::delivery::fail_job(
+            &mut tx,
+            job_id,
+            lj1,
+            "transient",
+            Utc::now() - Duration::seconds(1),
+            false,
+        )
+        .await?;
+        tx.commit().await?;
+        let after_fail = job_state(
+            &open_engage_storage::delivery::get_job(&db.pool, job_id)
+                .await?
+                .ok_or("job missing")?,
+        );
+        let lj2 = Uuid::now_v7();
+        let job2 = claim_cleanup_job(db, job_id, lj2)
+            .await?
+            .ok_or("job claim 2")?;
+        let after_reclaim = job_state(&job2);
+        let mut tx = db.pool.begin().await?;
+        let rescheduled = open_engage_storage::delivery::reschedule_job(
+            &mut tx,
+            job_id,
+            lj2,
+            Utc::now() - Duration::seconds(1),
+            "deferred",
+        )
+        .await?;
+        tx.commit().await?;
+        let after_reschedule = job_state(
+            &open_engage_storage::delivery::get_job(&db.pool, job_id)
+                .await?
+                .ok_or("job missing")?,
+        );
+        let lj3 = Uuid::now_v7();
+        let job3 = claim_cleanup_job(db, job_id, lj3)
+            .await?
+            .ok_or("job claim 3")?;
+        let after_third_claim = job_state(&job3);
+        let mut tx = db.pool.begin().await?;
+        let dead = open_engage_storage::delivery::fail_job(
+            &mut tx,
+            job_id,
+            lj3,
+            "permanent",
+            Utc::now() - Duration::seconds(1),
+            true,
+        )
+        .await?;
+        tx.commit().await?;
+        let after_dead = job_state(
+            &open_engage_storage::delivery::get_job(&db.pool, job_id)
+                .await?
+                .ok_or("job missing")?,
+        );
+        let dead_lettered: bool = sqlx::query_scalar(
+            "SELECT dead_lettered_at IS NOT NULL FROM delivery.jobs WHERE job_id=$1",
+        )
+        .bind(job_id)
+        .fetch_one(&db.pool)
+        .await?;
+        out.insert(
+            "delivery.scenario.ledger_lifecycle_and_dlq".to_string(),
+            json!({
+                "hold_and_claim": {
+                    "held_future": held_future,
+                    "blocked_future": blocked_future,
+                    "held_due": held_due,
+                    "claimed": claimed,
+                    "finished": finished,
+                    "second_finish": second_finish,
+                    "state": [state1.0, state1.1],
+                    "provider_message_id": sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT provider_message_id FROM delivery.send_ledger WHERE message_id=$1",
+                    ).bind(&msg1).fetch_one(&db.pool).await?,
+                },
+                "failed": {
+                    "claimed": claimed2,
+                    "finished": failed2,
+                    "state": [state2.0, state2.1],
+                },
+                "suppressed": {
+                    "suppressed": suppressed3,
+                    "claim_after_suppress": claim_suppressed,
+                    "requeue_after_suppress": requeue_suppressed,
+                    "state": [state3.0, state3.1],
+                },
+                "requeue": {
+                    "claimed_first": claimed4a,
+                    "requeued": requeued4,
+                    "claimed_second": claimed4b,
+                    "finished": finished4,
+                    "status": state4.0,
+                    "reason": state4.1,
+                    "attempts": state4.2,
+                },
+                "dlq": {
+                    "after_claim": after_claim,
+                    "fail_non_dead": fail_non_dead,
+                    "after_fail": after_fail,
+                    "after_reclaim": after_reclaim,
+                    "rescheduled": rescheduled,
+                    "after_reschedule": after_reschedule,
+                    "after_third_claim": after_third_claim,
+                    "dead": dead,
+                    "after_dead": after_dead,
+                    "dead_lettered": dead_lettered,
+                },
+            }),
+        );
+    }
+
+    // ---------------- journeys: event trigger + condition + goal
+    {
+        seed_profile(db, "usr_j_evt_gold", json!({"plan": "gold"})).await?;
+        seed_profile(db, "usr_j_evt_bronze", json!({"plan": "bronze"})).await?;
+        let def = json!({
+            "name": "parity event trigger goal",
+            "trigger": {"type": "event", "event": "journey_evt_signup"},
+            "entry_conditions": {
+                "type": "attribute",
+                "attribute": "plan",
+                "op": "eq",
+                "value": "gold"
+            },
+            "exit_conditions": [],
+            "goals": [{"name": "purchase", "event": "journey_paid", "window": "P7D"}],
+            "entry_node_id": "wait_paid",
+            "nodes": [
+                {"id": "wait_paid", "type": "wait_until_event", "event": "journey_paid", "timeout": "P7D"},
+                {"id": "goal_purchase", "type": "goal", "goal": "purchase"},
+                {"id": "end_done", "type": "end", "outcome": "completed"},
+                {"id": "end_timeout", "type": "end", "outcome": "completed"}
+            ],
+            "edges": [
+                {"from": "wait_paid", "to": "goal_purchase", "label": "matched"},
+                {"from": "goal_purchase", "to": "end_done", "label": "next"},
+                {"from": "wait_paid", "to": "end_timeout", "label": "timeout"}
+            ]
+        });
+        let (jid, _) =
+            create_active_journey(db, "parity event trigger goal", "always", def).await?;
+        let at = Utc::now();
+        insert_event_and_signal(db, "usr_j_evt_gold", "journey_evt_signup", at).await?;
+        insert_event_and_signal(db, "usr_j_evt_bronze", "journey_evt_signup", at).await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let gold_run: Option<Uuid> = sqlx::query_scalar(
+            "SELECT run_id FROM journeys.journey_runs \
+             WHERE journey_id=$1 AND user_id='usr_j_evt_gold'",
+        )
+        .bind(jid)
+        .fetch_optional(&db.pool)
+        .await?;
+        let bronze_runs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM journeys.journey_runs \
+             WHERE journey_id=$1 AND user_id='usr_j_evt_bronze'",
+        )
+        .bind(jid)
+        .fetch_one(&db.pool)
+        .await?;
+        let waiting_status = match gold_run {
+            Some(run_id) => open_engage_storage::journeys::get_run(&db.pool, run_id)
+                .await?
+                .map(|r| r.status),
+            None => None,
+        };
+        insert_event_and_signal(
+            db,
+            "usr_j_evt_gold",
+            "journey_paid",
+            at + Duration::seconds(1),
+        )
+        .await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let finished = match gold_run {
+            Some(run_id) => open_engage_storage::journeys::get_run(&db.pool, run_id).await?,
+            None => None,
+        };
+        let goal_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM journeys.journey_goals \
+             WHERE journey_id=$1 AND user_id='usr_j_evt_gold' AND goal_key='purchase'",
+        )
+        .bind(jid)
+        .fetch_one(&db.pool)
+        .await?;
+        out.insert(
+            "journeys.scenario.event_trigger_condition_goal".to_string(),
+            json!({
+                "gold_entered": gold_run.is_some(),
+                "waiting_status": waiting_status,
+                "bronze_runs": bronze_runs,
+                "final_status": finished.as_ref().map(|r| r.status.clone()),
+                "end_reason": finished.as_ref().and_then(|r| r.end_reason.clone()),
+                "goal_name": finished.as_ref().and_then(|r| r.goal_name.clone()),
+                "goal_rows": goal_rows,
+            }),
+        );
+    }
+
+    // ---------------- journeys: dynamic segment trigger
+    {
+        seed_profile(db, "usr_j_seg_in", json!({"journey_cohort": "alpha"})).await?;
+        seed_profile(db, "usr_j_seg_out", json!({"journey_cohort": "beta"})).await?;
+        let rule = json!({
+            "type": "attribute",
+            "attribute": "journey_cohort",
+            "op": "eq",
+            "value": "alpha"
+        });
+        let seg = seg_store::create_segment(
+            &db.pool,
+            "parity journey dynamic",
+            None,
+            "dynamic",
+            Some(rule),
+            None,
+        )
+        .await?;
+        segments::tick(&db.pool, &cfg).await?;
+        let initial_members: BTreeSet<String> = seg_store::member_ids(&db.pool, seg.segment_id)
+            .await?
+            .into_iter()
+            .collect();
+        let def = json!({
+            "name": "parity segment trigger",
+            "trigger": {"type": "segment_enter", "segment_id": seg.segment_id},
+            "entry_conditions": null,
+            "exit_conditions": [],
+            "goals": [],
+            "entry_node_id": "wait_seg",
+            "nodes": [
+                {"id": "wait_seg", "type": "wait_duration", "duration": "P1D"},
+                {"id": "end_seg", "type": "end", "outcome": "completed"}
+            ],
+            "edges": [{"from": "wait_seg", "to": "end_seg", "label": "next"}]
+        });
+        let (jid, _) = create_active_journey(db, "parity segment trigger", "always", def).await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let in_initial = journey_run_for(db, jid, "usr_j_seg_in").await?;
+        let out_initial = journey_run_for(db, jid, "usr_j_seg_out").await?;
+        sqlx::query(
+            "UPDATE identity.profiles SET attributes = attributes || '{\"journey_cohort\":\"alpha\"}'::jsonb \
+             WHERE user_id='usr_j_seg_out'",
+        )
+        .execute(&db.pool)
+        .await?;
+        seg_store::upsert_dirty(&db.pool, "usr_j_seg_out", &[seg.segment_id], "profile").await?;
+        segments::tick(&db.pool, &cfg).await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let members_after: BTreeSet<String> = seg_store::member_ids(&db.pool, seg.segment_id)
+            .await?
+            .into_iter()
+            .collect();
+        let out_after = journey_run_for(db, jid, "usr_j_seg_out").await?;
+        sqlx::query(
+            "UPDATE journeys.journey_waiters SET due_at = clock_timestamp() - interval '1 second' \
+             WHERE user_id='usr_j_seg_in'",
+        )
+        .execute(&db.pool)
+        .await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let in_final = journey_run_for(db, jid, "usr_j_seg_in").await?;
+        let out_final = journey_run_for(db, jid, "usr_j_seg_out").await?;
+        out.insert(
+            "journeys.scenario.segment_trigger_dynamic_membership".to_string(),
+            json!({
+                "initial_in_member": initial_members.contains("usr_j_seg_in"),
+                "initial_out_member": initial_members.contains("usr_j_seg_out"),
+                "initial_in_run_status": in_initial.as_ref().map(|r| r.status.clone()),
+                "initial_out_has_run": out_initial.is_some(),
+                "after_update_out_member": members_after.contains("usr_j_seg_out"),
+                "after_update_out_run_status": out_after.as_ref().map(|r| r.status.clone()),
+                "final_in_status": in_final.as_ref().map(|r| r.status.clone()),
+                "final_out_status": out_final.as_ref().map(|r| r.status.clone()),
+            }),
+        );
+    }
+
+    // ---------------- journeys: scheduled trigger on static segment
+    {
+        seed_profile(db, "usr_j_sched_member", json!({})).await?;
+        seed_profile(db, "usr_j_sched_other", json!({})).await?;
+        let seg = seg_store::create_segment(
+            &db.pool,
+            "parity journey scheduled",
+            None,
+            "static",
+            None,
+            None,
+        )
+        .await?;
+        seg_store::import_static_members(
+            &db.pool,
+            seg.segment_id,
+            1,
+            &["usr_j_sched_member".to_string()],
+        )
+        .await?;
+        let def = json!({
+            "name": "parity scheduled trigger",
+            "trigger": {
+                "type": "scheduled",
+                "cron": "* * * * *",
+                "timezone": "UTC",
+                "segment_id": seg.segment_id
+            },
+            "entry_conditions": null,
+            "exit_conditions": [],
+            "goals": [],
+            "entry_node_id": "wait_sched",
+            "nodes": [
+                {"id": "wait_sched", "type": "wait_duration", "duration": "P1D"},
+                {"id": "end_sched", "type": "end", "outcome": "completed"}
+            ],
+            "edges": [{"from": "wait_sched", "to": "end_sched", "label": "next"}]
+        });
+        let (jid, _) = create_active_journey(db, "parity scheduled trigger", "always", def).await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let member_run: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT status, context->>'trigger_type' FROM journeys.journey_runs \
+             WHERE journey_id=$1 AND user_id='usr_j_sched_member'",
+        )
+        .bind(jid)
+        .fetch_optional(&db.pool)
+        .await?;
+        let other_runs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM journeys.journey_runs \
+             WHERE journey_id=$1 AND user_id='usr_j_sched_other'",
+        )
+        .bind(jid)
+        .fetch_one(&db.pool)
+        .await?;
+        let signal_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM journeys.journey_signals \
+             WHERE signal_type='scheduled' AND payload->>'journey_id'=$1",
+        )
+        .bind(jid.to_string())
+        .fetch_one(&db.pool)
+        .await?;
+        open_engage_storage::journeys::pause_journey(&db.pool, jid, false).await?;
+        out.insert(
+            "journeys.scenario.scheduled_trigger_static_segment".to_string(),
+            json!({
+                "member_run_status": member_run.as_ref().map(|r| r.0.clone()),
+                "member_trigger_type": member_run.as_ref().and_then(|r| r.1.clone()),
+                "other_runs": other_runs,
+                "scheduled_signal_count": signal_count,
+            }),
+        );
+    }
+
+    // ---------------- journeys: A/B split routing and goal
+    {
+        let def = json!({
+            "name": "parity ab split goal",
+            "trigger": {"type": "api"},
+            "entry_conditions": null,
+            "exit_conditions": [],
+            "goals": [{"name": "ab_goal", "event": "journey_ab_paid", "window": "P7D"}],
+            "entry_node_id": "split",
+            "nodes": [
+                {
+                    "id": "split",
+                    "type": "ab_split",
+                    "variants": [
+                        {"key": "control", "weight": 50},
+                        {"key": "variant_b", "weight": 50}
+                    ]
+                },
+                {"id": "end_control", "type": "end", "outcome": "completed"},
+                {"id": "goal_ab", "type": "goal", "goal": "ab_goal"},
+                {"id": "end_variant", "type": "end", "outcome": "completed"}
+            ],
+            "edges": [
+                {"from": "split", "to": "end_control", "label": "control"},
+                {"from": "split", "to": "goal_ab", "label": "variant_b"},
+                {"from": "goal_ab", "to": "end_variant", "label": "next"}
+            ]
+        });
+        let (jid, active) =
+            create_active_journey(db, "parity ab split goal", "always", def).await?;
+        let variants = vec![
+            ("control".to_string(), 50i64),
+            ("variant_b".to_string(), 50i64),
+        ];
+        let mut seen_control = false;
+        let mut seen_variant_b = false;
+        let mut all_completed = true;
+        let mut context_matches_formula = true;
+        let mut goal_only_variant_b = true;
+        let mut control_runs = 0usize;
+        let mut variant_b_runs = 0usize;
+        let mut created_runs = 0usize;
+        for i in 0..64 {
+            if seen_control && seen_variant_b {
+                break;
+            }
+            let user = format!("usr_j_ab_{i}");
+            seed_profile(db, &user, json!({})).await?;
+            let Some(run) =
+                journeys::try_create_run(&db.pool, &active, &user, "api", json!({})).await?
+            else {
+                continue;
+            };
+            created_runs += 1;
+            journeys::tick(&db.pool, &cfg).await?;
+            let finished = open_engage_storage::journeys::get_run(&db.pool, run.run_id)
+                .await?
+                .ok_or("ab run disappeared")?;
+            let chosen = finished
+                .context
+                .get("split")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let expected = journeys::ab_variant(jid, run.run_id, "split", &variants);
+            if chosen != expected {
+                context_matches_formula = false;
+            }
+            match chosen.as_str() {
+                "control" => {
+                    seen_control = true;
+                    control_runs += 1;
+                    if finished.goal_name.is_some() {
+                        goal_only_variant_b = false;
+                    }
+                }
+                "variant_b" => {
+                    seen_variant_b = true;
+                    variant_b_runs += 1;
+                    if finished.goal_name.as_deref() != Some("ab_goal") {
+                        goal_only_variant_b = false;
+                    }
+                }
+                _ => context_matches_formula = false,
+            }
+            if finished.status != "completed" {
+                all_completed = false;
+            }
+        }
+        let goal_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM journeys.journey_goals WHERE journey_id=$1")
+                .bind(jid)
+                .fetch_one(&db.pool)
+                .await?;
+        out.insert(
+            "journeys.scenario.ab_split_routing_and_goal".to_string(),
+            json!({
+                "both_variants_observed": seen_control && seen_variant_b,
+                "multiple_runs_created": created_runs >= 2,
+                "all_completed": all_completed,
+                "context_matches_formula": context_matches_formula,
+                "goal_only_variant_b": goal_only_variant_b,
+                "goal_rows_match_variant_b": goal_rows == variant_b_runs as i64,
+                "control_has_no_goal": control_runs > 0 && goal_only_variant_b,
+            }),
+        );
+    }
+
+    // ---------------- journeys: exit while waiting
+    {
+        seed_profile(db, "usr_j_exit_wait", json!({"plan": "active"})).await?;
+        let def = json!({
+            "name": "parity exit waiting",
+            "trigger": {"type": "api"},
+            "entry_conditions": null,
+            "exit_conditions": [
+                {"type": "attribute", "attribute": "plan", "op": "eq", "value": "cancelled"}
+            ],
+            "goals": [],
+            "entry_node_id": "wait_exit",
+            "nodes": [
+                {"id": "wait_exit", "type": "wait_duration", "duration": "P1D"},
+                {"id": "end_exit", "type": "end", "outcome": "completed"}
+            ],
+            "edges": [{"from": "wait_exit", "to": "end_exit", "label": "next"}]
+        });
+        let (jid, active) = create_active_journey(db, "parity exit waiting", "always", def).await?;
+        let run = journeys::try_create_run(&db.pool, &active, "usr_j_exit_wait", "api", json!({}))
+            .await?
+            .ok_or("exit run")?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let waiting_status = open_engage_storage::journeys::get_run(&db.pool, run.run_id)
+            .await?
+            .map(|r| r.status);
+        sqlx::query(
+            "UPDATE identity.profiles SET attributes = attributes || '{\"plan\":\"cancelled\"}'::jsonb \
+             WHERE user_id='usr_j_exit_wait'",
+        )
+        .execute(&db.pool)
+        .await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let final_run = open_engage_storage::journeys::get_run(&db.pool, run.run_id)
+            .await?
+            .ok_or("exit run disappeared")?;
+        let waiter: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT status, fired_reason FROM journeys.journey_waiters WHERE run_id=$1",
+        )
+        .bind(run.run_id)
+        .fetch_optional(&db.pool)
+        .await?;
+        let ledger_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM delivery.send_ledger WHERE run_id=$1")
+                .bind(run.run_id)
+                .fetch_one(&db.pool)
+                .await?;
+        out.insert(
+            "journeys.scenario.exit_while_waiting".to_string(),
+            json!({
+                "waiting_status": waiting_status,
+                "final_status": final_run.status,
+                "end_reason": final_run.end_reason,
+                "waiter_status": waiter.as_ref().map(|w| w.0.clone()),
+                "waiter_reason": waiter.as_ref().and_then(|w| w.1.clone()),
+                "ledger_rows": ledger_rows,
+                "journey_id_has_run": final_run.journey_id == jid,
+            }),
+        );
+    }
+
+    // ---------------- journeys: re-entry policy + frequency cap
+    {
+        seed_profile(db, "usr_j_reentry", json!({})).await?;
+        let def = json!({
+            "name": "parity reentry cap",
+            "trigger": {
+                "type": "api",
+                "frequency_cap": {"window": "24h", "max": 1}
+            },
+            "entry_conditions": null,
+            "exit_conditions": [],
+            "goals": [],
+            "entry_node_id": "end_reentry",
+            "nodes": [{"id": "end_reentry", "type": "end", "outcome": "completed"}],
+            "edges": []
+        });
+        let (jid, active) = create_active_journey(db, "parity reentry cap", "always", def).await?;
+        let first =
+            journeys::try_create_run(&db.pool, &active, "usr_j_reentry", "api", json!({})).await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let first_status = match &first {
+            Some(run) => open_engage_storage::journeys::get_run(&db.pool, run.run_id)
+                .await?
+                .map(|r| r.status),
+            None => None,
+        };
+        let second =
+            journeys::try_create_run(&db.pool, &active, "usr_j_reentry", "api", json!({})).await?;
+        if let Some(run) = &first {
+            sqlx::query(
+                "UPDATE journeys.journey_runs SET started_at = started_at - interval '25 hours' \
+                 WHERE run_id=$1",
+            )
+            .bind(run.run_id)
+            .execute(&db.pool)
+            .await?;
+        }
+        let after_window =
+            journeys::try_create_run(&db.pool, &active, "usr_j_reentry", "api", json!({})).await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let statuses: Vec<String> = sqlx::query_scalar(
+            "SELECT status FROM journeys.journey_runs WHERE journey_id=$1 ORDER BY started_at, run_id",
+        )
+        .bind(jid)
+        .fetch_all(&db.pool)
+        .await?;
+
+        seed_profile(db, "usr_j_reentry_never", json!({})).await?;
+        let never_def = json!({
+            "name": "parity reentry never",
+            "trigger": {"type": "api"},
+            "entry_conditions": null,
+            "exit_conditions": [],
+            "goals": [],
+            "entry_node_id": "end_never",
+            "nodes": [{"id": "end_never", "type": "end", "outcome": "completed"}],
+            "edges": []
+        });
+        let (never_jid, never_active) =
+            create_active_journey(db, "parity reentry never", "never", never_def).await?;
+        let never_first = journeys::try_create_run(
+            &db.pool,
+            &never_active,
+            "usr_j_reentry_never",
+            "api",
+            json!({}),
+        )
+        .await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let never_second = journeys::try_create_run(
+            &db.pool,
+            &never_active,
+            "usr_j_reentry_never",
+            "api",
+            json!({}),
+        )
+        .await?;
+        let never_runs: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM journeys.journey_runs WHERE journey_id=$1")
+                .bind(never_jid)
+                .fetch_one(&db.pool)
+                .await?;
+        out.insert(
+            "journeys.scenario.reentry_and_frequency_cap".to_string(),
+            json!({
+                "first_created": first.is_some(),
+                "first_status": first_status,
+                "second_blocked_by_cap": second.is_none(),
+                "after_window_created": after_window.is_some(),
+                "capped_run_count": statuses.len(),
+                "capped_statuses": statuses,
+                "never_first_created": never_first.is_some(),
+                "never_second_blocked": never_second.is_none(),
+                "never_runs": never_runs,
+            }),
+        );
+    }
+
+    // ---------------- journeys: quiet hours defer
+    {
+        seed_profile(db, "usr_j_quiet", json!({})).await?;
+        let now = Utc::now();
+        let start = (now - Duration::hours(1)).format("%H:%M").to_string();
+        let end = (now + Duration::hours(1)).format("%H:%M").to_string();
+        let def = json!({
+            "name": "parity quiet hours",
+            "trigger": {
+                "type": "api",
+                "quiet_hours": {"start": start, "end": end, "timezone": "UTC"}
+            },
+            "entry_conditions": null,
+            "exit_conditions": [],
+            "goals": [],
+            "entry_node_id": "wait_q",
+            "nodes": [
+                {"id": "wait_q", "type": "wait_duration", "duration": "PT1S"},
+                {"id": "end_q", "type": "end", "outcome": "completed"}
+            ],
+            "edges": [{"from": "wait_q", "to": "end_q", "label": "next"}]
+        });
+        let (_, active) = create_active_journey(db, "parity quiet hours", "always", def).await?;
+        let run = journeys::try_create_run(&db.pool, &active, "usr_j_quiet", "api", json!({}))
+            .await?
+            .ok_or("quiet run")?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let initial: Option<(DateTime<Utc>, i32, String)> = sqlx::query_as(
+            "SELECT due_at, attempts, status FROM journeys.journey_waiters \
+             WHERE run_id=$1 AND node_id='wait_q'",
+        )
+        .bind(run.run_id)
+        .fetch_optional(&db.pool)
+        .await?;
+        let initial_extended = initial
+            .as_ref()
+            .is_some_and(|(due, _, _)| *due > Utc::now() + Duration::seconds(30));
+        sqlx::query(
+            "UPDATE journeys.journey_waiters SET due_at = clock_timestamp() - interval '1 second' \
+             WHERE run_id=$1 AND node_id='wait_q'",
+        )
+        .bind(run.run_id)
+        .execute(&db.pool)
+        .await?;
+        journeys::tick(&db.pool, &cfg).await?;
+        let after: Option<(DateTime<Utc>, i32, String)> = sqlx::query_as(
+            "SELECT due_at, attempts, status FROM journeys.journey_waiters \
+             WHERE run_id=$1 AND node_id='wait_q'",
+        )
+        .bind(run.run_id)
+        .fetch_optional(&db.pool)
+        .await?;
+        let after_extended = after
+            .as_ref()
+            .is_some_and(|(due, _, _)| *due > Utc::now() + Duration::seconds(30));
+        let final_run = open_engage_storage::journeys::get_run(&db.pool, run.run_id)
+            .await?
+            .ok_or("quiet run disappeared")?;
+        out.insert(
+            "journeys.scenario.quiet_hours_defer".to_string(),
+            json!({
+                "initial_due_extended": initial_extended,
+                "initial_waiter_status": initial.as_ref().map(|x| x.2.clone()),
+                "rescheduled_due_extended": after_extended,
+                "rescheduled_waiter_status": after.as_ref().map(|x| x.2.clone()),
+                "reschedule_attempts": after.as_ref().map(|x| x.1),
+                "still_waiting": final_run.status == "waiting",
+                "final_status": final_run.status,
+            }),
+        );
+    }
+
+    // ---------------- late events, reordering, duplicate replays
+    {
+        let late_users = [
+            "usr_late_inside",
+            "usr_late_outside",
+            "usr_late_future",
+            "usr_late_reorder",
+            "usr_late_duplicate",
+        ];
+        for user in late_users {
+            seed_profile(db, user, json!({})).await?;
+        }
+        let rule = json!({
+            "type": "event",
+            "event": "late_order",
+            "window": "P1D",
+            "op": "gte",
+            "count": 2
+        });
+        let seg = seg_store::create_segment(
+            &db.pool,
+            "parity late events",
+            None,
+            "dynamic",
+            Some(rule.clone()),
+            None,
+        )
+        .await?;
+        segments::tick(&db.pool, &cfg).await?;
+        let base = Utc::now();
+        let inside_first = Uuid::now_v7();
+        insert_raw_event(
+            db,
+            inside_first,
+            "usr_late_inside",
+            "late_order",
+            base - Duration::hours(2),
+        )
+        .await?;
+        insert_raw_event(
+            db,
+            Uuid::now_v7(),
+            "usr_late_inside",
+            "late_order",
+            base - Duration::minutes(30),
+        )
+        .await?;
+        for ago_min in [30 * 60, 25 * 60, 60] {
+            insert_raw_event(
+                db,
+                Uuid::now_v7(),
+                "usr_late_outside",
+                "late_order",
+                base - Duration::minutes(ago_min),
+            )
+            .await?;
+        }
+        insert_raw_event(
+            db,
+            Uuid::now_v7(),
+            "usr_late_future",
+            "late_order",
+            base - Duration::hours(1),
+        )
+        .await?;
+        insert_raw_event(
+            db,
+            Uuid::now_v7(),
+            "usr_late_future",
+            "late_order",
+            base + Duration::minutes(10),
+        )
+        .await?;
+        insert_raw_event(
+            db,
+            Uuid::now_v7(),
+            "usr_late_reorder",
+            "late_order",
+            base - Duration::minutes(30),
+        )
+        .await?;
+        insert_raw_event(
+            db,
+            Uuid::now_v7(),
+            "usr_late_reorder",
+            "late_order",
+            base - Duration::minutes(23 * 60),
+        )
+        .await?;
+
+        let dup_id = Uuid::now_v7();
+        let dup_at = base - Duration::minutes(10);
+        let mut dup_attempts = Vec::new();
+        for _ in 0..3 {
+            let inserted =
+                insert_raw_event(db, dup_id, "usr_late_duplicate", "late_order", dup_at).await?;
+            dup_attempts.push(inserted);
+        }
+        let dup_first_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id=$1")
+                .bind(dup_id)
+                .fetch_one(&db.pool)
+                .await?;
+        let dup_after_one =
+            segments::evaluate_profile(&db.pool, "usr_late_duplicate", &rule).await?;
+        insert_raw_event(
+            db,
+            Uuid::now_v7(),
+            "usr_late_duplicate",
+            "late_order",
+            base - Duration::minutes(5),
+        )
+        .await?;
+        let dup_after_second =
+            segments::evaluate_profile(&db.pool, "usr_late_duplicate", &rule).await?;
+        insert_raw_event(db, dup_id, "usr_late_duplicate", "late_order", dup_at).await?;
+        let dup_replay_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM events.events WHERE event_id=$1")
+                .bind(dup_id)
+                .fetch_one(&db.pool)
+                .await?;
+        let dup_total_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM events.events WHERE user_id='usr_late_duplicate'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        let dup_after_replay =
+            segments::evaluate_profile(&db.pool, "usr_late_duplicate", &rule).await?;
+
+        let eval_inside = segments::evaluate_profile(&db.pool, "usr_late_inside", &rule).await?;
+        let eval_outside = segments::evaluate_profile(&db.pool, "usr_late_outside", &rule).await?;
+        let eval_future = segments::evaluate_profile(&db.pool, "usr_late_future", &rule).await?;
+        let eval_reorder = segments::evaluate_profile(&db.pool, "usr_late_reorder", &rule).await?;
+
+        for user in late_users {
+            seg_store::upsert_dirty(&db.pool, user, &[], "event").await?;
+        }
+        let mut iterations = 0usize;
+        loop {
+            iterations += 1;
+            segments::tick(&db.pool, &cfg).await?;
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM segments.segment_dirty_users WHERE user_id = ANY($1)",
+            )
+            .bind(late_users.as_slice())
+            .fetch_one(&db.pool)
+            .await?;
+            if pending == 0 || iterations >= 10 {
+                break;
+            }
+        }
+        let members: BTreeSet<String> = seg_store::member_ids(&db.pool, seg.segment_id)
+            .await?
+            .into_iter()
+            .collect();
+        let pending_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM segments.segment_dirty_users WHERE user_id = ANY($1)",
+        )
+        .bind(late_users.as_slice())
+        .fetch_one(&db.pool)
+        .await?;
+        let member = |user: &str| members.contains(user);
+        out.insert(
+            "late.scenario.window_reorder_duplicates".to_string(),
+            json!({
+                "eval_inside_two_recent": eval_inside,
+                "eval_outside_only_one_recent": eval_outside,
+                "eval_future_excluded": eval_future,
+                "eval_reordered_newer_then_older": eval_reorder,
+                "duplicate_attempts": dup_attempts,
+                "duplicate_first_rows": dup_first_rows,
+                "duplicate_eval_after_single": dup_after_one,
+                "duplicate_eval_after_second_distinct": dup_after_second,
+                "duplicate_replay_rows": dup_replay_rows,
+                "duplicate_total_rows": dup_total_rows,
+                "duplicate_eval_after_replay": dup_after_replay,
+                "dirty_iterations_bounded": iterations <= 10,
+                "pending_dirty_after": pending_after,
+                "member_inside": member("usr_late_inside"),
+                "member_outside": member("usr_late_outside"),
+                "member_future": member("usr_late_future"),
+                "member_reorder": member("usr_late_reorder"),
+                "member_duplicate": member("usr_late_duplicate"),
+            }),
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(out)
 }
@@ -1047,7 +2717,7 @@ fn legacy_golden(case: &ParityCase) -> Result<Value, String> {
     Ok(case.expected.clone())
 }
 
-const DB_KINDS: [&str; 9] = [
+const DB_KINDS: [&str; 13] = [
     "identity.scenario",
     "consent.scenario",
     "static.import",
@@ -1055,15 +2725,25 @@ const DB_KINDS: [&str; 9] = [
     "suppression.scenario",
     "erasure.scenario",
     "delivery.provider",
+    "delivery.scenario",
+    "analytics.scenario",
+    "late.scenario",
+    "journeys.scenario",
     "journeys.validate",
     "journeys.runtime",
 ];
 
 #[tokio::test]
 async fn db_backed_corpus_cases_execute_against_real_flows() -> TestResult {
-    let corpus = frozen_corpus();
-    let cases: Vec<ParityCase> = corpus
-        .cases
+    let dump_dir = std::env::var_os("OPENENGAGE_PARITY_DUMP_DIR");
+    let all_cases: Vec<ParityCase> = if dump_dir.is_some() {
+        let raw: open_engage_testkit::parity::ParityCorpus =
+            serde_json::from_str(open_engage_testkit::parity::FROZEN_CORPUS_JSON)?;
+        raw.cases
+    } else {
+        frozen_corpus().cases
+    };
+    let cases: Vec<ParityCase> = all_cases
         .iter()
         .filter(|case| {
             let kind = case.input.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -1080,6 +2760,14 @@ async fn db_backed_corpus_cases_execute_against_real_flows() -> TestResult {
     let db = TestDb::fresh().await?;
     let result: TestResult = async {
         let actuals = collect_actuals(&db).await?;
+        if let Some(dir) = std::env::var_os("OPENENGAGE_PARITY_DUMP_DIR") {
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(
+                std::path::Path::new(&dir).join("db.json"),
+                serde_json::to_vec_pretty(&actuals)?,
+            )?;
+            return Ok(());
+        }
         let report = DifferentialOracle::new(&cases).compare(legacy_golden, |case: &ParityCase| {
             actuals
                 .get(&case.id)

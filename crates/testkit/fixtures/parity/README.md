@@ -6,42 +6,66 @@
 
 ## Freeze convention
 
-- **Immutable once frozen.** Do not edit, reorder, reformat, or regenerate
-  existing cases or goldens in place. The SHA-256 pin in
-  `crates/testkit/tests/parity.rs` (`FROZEN_CORPUS_SHA256`) must match the
+- **Treat frozen cases as append-only by default.** Do not reorder, reformat,
+  or regenerate existing cases or goldens as incidental churn. The SHA-256 pin
+  in `crates/testkit/tests/parity.rs` (`FROZEN_CORPUS_SHA256`) must match the
   exact bytes of `corpus.json`.
-- **Additions require review.** New behaviour coverage is added as new cases
-  (new unique `id`), mapped in `coverage`, and recorded in the same reviewed
-  change as an intentional `FROZEN_CORPUS_SHA256` update. Reviewers inspect
-  the golden diff before accepting the new pin.
+- **In-place revisions are exceptional and reviewed.** An existing golden may
+  be corrected in place only when the reviewed change explains why (a fixed
+  fixture/projection or an intentional contract change). Record the edit in
+  the revision history below and update `FROZEN_CORPUS_SHA256` in the same
+  reviewed change; reviewers inspect the golden diff before accepting the new
+  pin. New behaviour coverage is normally added as new cases with new unique
+  `id`s and mapped in `coverage`.
 - **No production behaviour may be changed to satisfy a golden.** If the
   expected behaviour changed intentionally, that is a contract change and
   needs its own reviewed corpus update; divergences from the frozen corpus
   fail the parity gate.
-- **Provenance.** Every input and expected value is derived from the current
-  source behaviour (domain/engine pure functions, storage/engine tests, and
-  `/v1` wire handlers/`crates/contracts/fixtures/wire.json`). No fabricated
+- **Provenance.** Pure/engine cases come from real domain/engine functions.
+  DB-backed scenarios come from real engine/storage flows on a disposable
+  PostgreSQL 18 `TestDb`. `api.http` goldens are captured from a real spawned
+  `openengage` server against a disposable PostgreSQL 18 `TestDb` and frozen
+  through the deterministic projections in
+  `apps/openengage/tests/parity_api.rs` (timestamps/IDs/cursors replaced by
+  shape markers, dynamic analytics/usage fields projected). No fabricated
   values or timestamps are permitted; synthetic identifiers only. No PII or
   secrets.
-- **Structure.** Envelope keys are `corpus_version` (`2`), `frozen_at`
+- **Structure.** Envelope keys are `corpus_version` (`3`), `frozen_at`
   (`YYYY-MM-DD`), `cases`, and `coverage`. Each case is `{id, input,
   expected}`; every `input` declares a dispatch `kind`. Every case id must be
-  unique, non-empty, and referenced by at least one coverage category.
+  unique, non-empty, and referenced by at least one coverage category and at
+  least one `feature.F*` category.
 
 ## Revision history
 
 - **v1** (commit `f5996bb`): 475 cases, 268 pure/replayable plus 207 frozen
   contract goldens. Review found the frozen contract kinds were label-only
   (never executed) and DB-backed coverage was too broad to verify.
-- **v2** (this corpus, 2026-12-31): 426 cases. The 268 pure/replayable cases
-  are preserved byte-for-byte by id/input/expected. Label-only projections
-  were replaced by executable suites: DB-backed scenarios pruned to 21
-  representative real flows in `crates/engine/tests/parity_db.rs`, 4
-  `analytics.pure` cases executed in
-  `apps/openengage/tests/parity_analytics.rs`, 5 pure late-event parsing
-  cases, and 1 pure consent-field validation case added to
-  `crates/engine/tests/parity_corpus.rs`. The 127 `api.request` goldens were
-  regenerated from the corrected `crates/contracts/fixtures/wire.json`.
+- **v2** (commit `376f2b4`, 2026-12-31): 426 cases. The 268 non-API
+  pure/replayable cases were preserved byte-for-byte; 19 executable
+  DB/engine cases were added and 68 label-only/overbroad cases were removed.
+  In place, 4 existing late-event IDs and
+  `consent.scenario.validation_errors` were revised to executable fixtures
+  (not "5 late + 1 consent added"; 2 late cases were added and 4 late cases
+  removed), and the 4 `analytics.pure` helper cases and 3 identity scenarios
+  were revised; all 127 `api.request` goldens were regenerated from the
+  corrected `wire.json` fixture.
+- **v3** (this corpus, 2026-12-31): 362 cases. The 127 synthetic
+  `api.request` cases and the `wire.json`-projection evaluator were removed
+  and replaced by 15 executable `api.http` cases run against a real spawned
+  server (`apps/openengage/tests/parity_api.rs`), with goldens frozen from
+  the actual deterministic HTTP projections. Added 35 pure cases executed
+  against real code: 2 `analytics.pure` (multi-hour zero-fill gaps and
+  exact-end boundary/duplicate overwrite), 23 `connector.pure` (real
+  `crates/connectors`: registry/catalog manifests, validation, credential
+  redaction, webhook signature/backoff), and 10 `import.pure` (real import
+  presets/mapping/preview). Added 13 DB-backed executable scenarios: hourly
+  analytics rollup gaps/boundary/duplicates, SES callbacks and suppression,
+  Twilio failed transitions, delivery ambiguous reconcile, delivery ledger
+  lifecycle and DLQ, 7 journey runtime scenarios (event/segment/scheduled
+  triggers, split+goal, exit-while-waiting, re-entry+frequency cap, quiet
+  hours defer), and late-event window/reorder/duplicate membership. All 299
+  non-`api.request` v2 cases were retained unchanged.
 
 ## Dispatch and execution suites
 
@@ -49,28 +73,43 @@ Every corpus case is executed through `DifferentialOracle` with the frozen
 golden as the legacy baseline (`case.expected.clone()`) and the live current
 implementation as the candidate:
 
-- **Engine replay — 401 cases** in `crates/engine/tests/parity_corpus.rs`:
-  `rule.ast`, `rule.validation`, `rule.events` (`eval`, `collect`,
-  `duration`, 5 `late_reorder_duplicates`), `identity.pure`, `static.csv`,
-  `delivery.template`, `delivery.pure`, `journeys.pure`, `erasure.pure`,
-  `consent.scenario` (`consent_validation`), and `api.request` (126 endpoint
-  goldens + group summary projected from `wire.json`).
-- **App analytics — 4 cases** in
+- **Engine replay — 307 cases** in `crates/engine/tests/parity_corpus.rs`:
+  `rule.ast` (57), `rule.validation` (40), `rule.events` (48:
+  `eval`/`collect`/`duration`/late parsing, excluding DB `dedupe_ingest`),
+  `identity.pure` (42), `static.csv` (11), `delivery.template` (29),
+  `delivery.pure` (24), `journeys.pure` (16), `erasure.pure` (6),
+  `consent.scenario.validation_errors` (1), `connector.pure` (23, real
+  `crates/connectors` code), and `import.pure` (10, real import engine code).
+- **App analytics — 6 cases** in
   `apps/openengage/tests/parity_analytics.rs`: `analytics.pure`
-  (`parse_hour_range`, `dense_buckets`).
-- **Database-backed — 21 cases** in `crates/engine/tests/parity_db.rs`:
+  (`parse_hour_range` and `dense_buckets`, including multi-hour gaps and
+  exact-end boundary/duplicate overwrite).
+- **Database-backed — 34 cases** in `crates/engine/tests/parity_db.rs`:
   `identity.scenario` (7), `consent.scenario` (2), `suppression.scenario`
   (2), `static.import` (2), `snapshots.capture` (2), `erasure.scenario` (2),
-  `delivery.provider` (1), `journeys.validate` (1), `journeys.runtime` (1),
+  `delivery.provider` (3: Twilio transitions, SES callbacks/suppression,
+  Twilio failed transitions), `delivery.scenario` (2: ambiguous reconcile,
+  ledger lifecycle/DLQ), `analytics.scenario` (1), `late.scenario` (1),
+  `journeys.scenario` (7), `journeys.validate` (1), `journeys.runtime` (1),
   and `rule.events` `dedupe_ingest` (1). These execute real engine/storage
   flows on a disposable PostgreSQL 18 `TestDb` database and compare the
   resulting projections through the oracle.
+- **Real HTTP API — 15 cases** in `apps/openengage/tests/parity_api.rs`:
+  `api.http` cases for usage, limits, analytics event-volume, segments,
+  journeys, templates, channel summary/providers, connector catalog, import
+  presets, auth 401/403 problem details, privacy erasure request, and batch
+  receipt v2/v1 fallback. The test boots the real app binary against a
+  disposable migrated `TestDb`, performs real authenticated HTTP requests,
+  asserts exact corpus/captured-ID equality, and compares deterministic
+  projections through the oracle.
 
 Route coverage of `crates/contracts/fixtures/wire.json` is derived from the
 real router in `apps/openengage/tests/parity_routes.rs`: it builds the
 all-in-one application, reads `Application::routes()`, filters the `/v1`
 routes (excluding the framework `/{fallback}` route), and asserts exact set
-equality with the 126 fixture endpoints.
+equality with the 126 fixture endpoints. `wire.json` remains the frozen
+contract fixture for endpoint groups/OpenAPI coverage; no corpus case is
+derived from it anymore.
 
 ## Updating the pin
 
@@ -84,10 +123,12 @@ Replace `FROZEN_CORPUS_SHA256` in `crates/testkit/tests/parity.rs` and run:
 
 ```sh
 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p open-engage-testkit --test parity
+CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p open-engage-contracts --test wire
 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p open-engage-engine --test parity_corpus
 OPENENGAGE_TEST_DATABASE_URL='<isolated-postgres18-admin-url>' \
   CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p open-engage-engine --test parity_db
 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p openengage --test parity_analytics
 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p openengage --test parity_routes
-CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p open-engage-contracts --test wire
+OPENENGAGE_TEST_DATABASE_URL='<isolated-postgres18-admin-url>' \
+  CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p openengage --test parity_api
 ```

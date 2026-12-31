@@ -4,8 +4,8 @@
 
 use app::analytics::{dense_buckets, parse_hour_range};
 use open_engage_storage::analytics::VolumeBucket;
-use open_engage_testkit::parity::{frozen_corpus, DifferentialOracle, ParityCase};
-use serde_json::{json, Value};
+use open_engage_testkit::parity::{DifferentialOracle, ParityCase, frozen_corpus};
+use serde_json::{Value, json};
 
 fn eval(case: &ParityCase) -> Result<Value, String> {
     match case.input.get("scenario").and_then(Value::as_str) {
@@ -75,6 +75,24 @@ fn analytics_corpus_cases_replay_against_app_helpers() {
         .cloned()
         .collect();
     assert!(!cases.is_empty());
+    if let Some(dir) = std::env::var_os("OPENENGAGE_PARITY_DUMP_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("create dump dir");
+        let mut map = serde_json::Map::new();
+        for case in &cases {
+            let value = match eval(case) {
+                Ok(value) => value,
+                Err(error) => json!({ "__error": error }),
+            };
+            map.insert(case.id.clone(), value);
+        }
+        std::fs::write(
+            dir.join("analytics.json"),
+            serde_json::to_string_pretty(&Value::Object(map)).expect("serialize"),
+        )
+        .expect("write dump");
+        return;
+    }
     let report =
         DifferentialOracle::new(&cases).compare(|c: &ParityCase| Ok(c.expected.clone()), eval);
     report.assert_ok();

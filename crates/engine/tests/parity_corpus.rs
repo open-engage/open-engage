@@ -10,6 +10,23 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use open_engage_connectors::channels::credentials::{
+    is_secret_field_name, merge_credential_rotation, next_secret_version, redact_secret_fields,
+    redact_text, secret_strings_in, strip_secret_fields, validate_rotation,
+};
+use open_engage_connectors::channels::manifest::{
+    field_specs_from_value, validate_fields_against_values, validate_manifest,
+    validate_provider_key,
+};
+use open_engage_connectors::channels::types::{
+    CredentialRotation, ProviderManifest, ProviderSource,
+};
+use open_engage_connectors::channels::ProviderRegistry;
+use open_engage_connectors::webhooks::{
+    hmac_sha1, hmac_sha256_hex, provider_backoff_secs, sign, verify, verify_with_window,
+    webhook_backoff_secs,
+};
+use open_engage_domain::ChannelKind;
 use open_engage_domain::RuleAst;
 use open_engage_engine::delivery::{
     api_message_id, decode_cursor, decrypt_secret, encode_cursor, encrypt_secret,
@@ -20,6 +37,7 @@ use open_engage_engine::identity::{
     is_blocked, mask_email, mask_phone, normalize_email, normalize_phone, validate_consent_fields,
     validate_purpose, IdentKind, BLOCKED_VALUES, SUPPRESSION_REASONS,
 };
+use open_engage_engine::import_engine::{parse_and_validate_mapping, presets, preview_mapping};
 use open_engage_engine::ingestion::parse_call_with_retention;
 use open_engage_engine::journeys::{ab_variant, journey_message_id as journeys_journey_message_id};
 use open_engage_engine::security::escape_csv_cell;
@@ -31,8 +49,6 @@ use open_engage_storage::segments::EventPredicate;
 use open_engage_testkit::parity::{frozen_corpus, DifferentialOracle, ParityCase};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
-
-const WIRE_FIXTURE: &str = include_str!("../../contracts/fixtures/wire.json");
 
 fn err_value(error: impl ToString) -> Value {
     json!({ "ok": false, "error": error.to_string() })
@@ -546,62 +562,398 @@ fn eval_consent_validation(input: &Value) -> Result<Value, String> {
     Ok(json!({ "results": results }))
 }
 
-fn eval_api_request(input: &Value) -> Result<Value, String> {
-    let fixture: Value = serde_json::from_str(WIRE_FIXTURE).map_err(|e| e.to_string())?;
-    let groups = fixture
-        .get("v1_endpoint_groups")
-        .and_then(Value::as_object)
-        .ok_or("wire fixture missing v1_endpoint_groups")?;
-    match input.get("scenario").and_then(Value::as_str).unwrap_or("") {
-        "endpoint_golden" => {
-            let group = input
-                .get("group")
-                .and_then(Value::as_str)
-                .ok_or("group missing")?;
-            let method = input
-                .get("method")
-                .and_then(Value::as_str)
-                .ok_or("method missing")?;
-            let path = input
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("path missing")?;
-            let endpoint = groups
-                .get(group)
-                .and_then(|g| g.get("endpoints"))
-                .and_then(Value::as_array)
-                .and_then(|list| {
-                    list.iter().find(|e| {
-                        e.get("method").and_then(Value::as_str) == Some(method)
-                            && e.get("path").and_then(Value::as_str) == Some(path)
-                    })
-                })
-                .ok_or_else(|| format!("wire fixture missing {group} {method} {path}"))?;
-            Ok(json!({
-                "method": method,
-                "path": path,
-                "status": endpoint.get("status").cloned().ok_or("status missing")?,
-                "response": endpoint.get("response").cloned().ok_or("response missing")?,
-            }))
+fn manifest_summary(m: &ProviderManifest) -> Value {
+    json!({
+        "provider_key": m.provider_key,
+        "channel": m.channel.as_str(),
+        "name": m.name,
+        "source": m.source.as_str(),
+        "auth_types": m.auth_types,
+        "oauth": m.oauth,
+        "direct_send": m.capabilities.direct_send,
+        "event_webhook": m.capabilities.event_webhook,
+        "inbound_callbacks": m.capabilities.inbound_callbacks,
+        "delivery_receipts": m.capabilities.delivery_receipts,
+        "opt_out_keywords": m.capabilities.opt_out_keywords,
+        "non_destructive_test": m.capabilities.non_destructive_test.as_str(),
+        "setup_required": m.setup_fields.iter().filter(|f| f.required)
+            .map(|f| f.key.clone()).collect::<Vec<_>>(),
+        "config_required": m.config_schema.iter().filter(|f| f.required)
+            .map(|f| f.key.clone()).collect::<Vec<_>>(),
+        "valid": validate_manifest(m).is_ok(),
+    })
+}
+
+fn merge_json(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(base_map), Value::Object(patch_map)) => {
+            for (key, value) in patch_map {
+                match base_map.get_mut(key) {
+                    Some(existing) if existing.is_object() && value.is_object() => {
+                        merge_json(existing, value);
+                    }
+                    _ => {
+                        base_map.insert(key.clone(), value.clone());
+                    }
+                }
+            }
         }
-        "endpoint_group_summary" => {
-            let mut summary = Map::new();
-            for (name, group) in groups {
-                summary.insert(
-                    name.clone(),
+        (base, patch) => *base = patch.clone(),
+    }
+}
+
+fn eval_connector_pure(input: &Value) -> Result<Value, String> {
+    let op = input
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or("op missing")?;
+    let registry = ProviderRegistry::with_builtins().map_err(|e| e.to_string())?;
+    match op {
+        "registry_manifests" => {
+            let all = registry.manifests();
+            let manifests: Vec<Value> = all.iter().map(manifest_summary).collect();
+            let mut channels = Map::new();
+            for channel in ChannelKind::ALL {
+                channels.insert(
+                    channel.as_str().to_string(),
                     json!({
-                        "prefix": group.get("prefix").cloned().ok_or("prefix missing")?,
-                        "endpoints": group
-                            .get("endpoints")
-                            .and_then(Value::as_array)
-                            .map(Vec::len)
-                            .ok_or("endpoints missing")?,
+                        "active": registry.manifests_for_channel(channel, false).len(),
+                        "all": registry.manifests_for_channel(channel, true).len(),
                     }),
                 );
             }
-            Ok(json!({ "groups": summary }))
+            Ok(json!({
+                "keys": registry.keys(),
+                "count": all.len(),
+                "channels": channels,
+                "manifests": manifests,
+            }))
         }
-        other => Err(format!("unknown api.request scenario '{other}'")),
+        "effective_key" => {
+            let provider_key = input
+                .get("provider_key")
+                .and_then(Value::as_str)
+                .ok_or("provider_key missing")?;
+            let public_config = input
+                .get("public_config")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let effective = registry
+                .effective_key(provider_key, &public_config)
+                .map(str::to_string);
+            let manifest_provider = effective
+                .as_deref()
+                .and_then(|key| registry.manifest(key))
+                .map(|m| m.provider_key);
+            Ok(json!({
+                "effective": effective,
+                "contains_requested": registry.contains(provider_key),
+                "manifest_provider": manifest_provider,
+            }))
+        }
+        "manifest_validate" => {
+            let manifest: ProviderManifest = if let Some(base) =
+                input.get("base").and_then(Value::as_str)
+            {
+                let Some(origin) = registry.manifest(base) else {
+                    return Ok(
+                        json!({ "ok": false, "error": format!("unknown manifest base '{base}'") }),
+                    );
+                };
+                let mut value = serde_json::to_value(origin).map_err(|e| e.to_string())?;
+                if let Some(patch) = input.get("mutate") {
+                    merge_json(&mut value, patch);
+                }
+                match serde_json::from_value(value) {
+                    Ok(m) => m,
+                    Err(error) => return Ok(json!({ "ok": false, "error": error.to_string() })),
+                }
+            } else {
+                let raw = input
+                    .get("manifest")
+                    .cloned()
+                    .ok_or("manifest or base missing")?;
+                match serde_json::from_value(raw) {
+                    Ok(m) => m,
+                    Err(error) => return Ok(json!({ "ok": false, "error": error.to_string() })),
+                }
+            };
+            match validate_manifest(&manifest) {
+                Ok(()) => Ok(json!({ "ok": true, "error": null })),
+                Err(error) => Ok(json!({ "ok": false, "error": error.to_string() })),
+            }
+        }
+        "fields" => {
+            let schema = input.get("schema").cloned().unwrap_or(Value::Null);
+            match field_specs_from_value(&schema) {
+                Ok(specs) => {
+                    let public = input.get("public").cloned().unwrap_or_else(|| json!({}));
+                    let credentials = input
+                        .get("credentials")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let validation = validate_fields_against_values(&specs, &public, &credentials);
+                    Ok(json!({
+                        "ok": true,
+                        "error": null,
+                        "specs": specs,
+                        "validation_ok": validation.is_ok(),
+                        "validation_error": validation.err().map(|e| e.to_string()),
+                    }))
+                }
+                Err(error) => Ok(json!({
+                    "ok": false,
+                    "error": error.to_string(),
+                    "specs": null,
+                    "validation_ok": false,
+                    "validation_error": null,
+                })),
+            }
+        }
+        "secret_detection" => {
+            let names = input
+                .get("names")
+                .and_then(Value::as_array)
+                .ok_or("names missing")?;
+            let flags: Vec<bool> = names
+                .iter()
+                .map(|name| is_secret_field_name(name.as_str().unwrap_or("")))
+                .collect();
+            Ok(json!({ "flags": flags }))
+        }
+        "strip_redact" => {
+            let value = input.get("value").cloned().ok_or("value missing")?;
+            Ok(json!({
+                "strip": strip_secret_fields(&value),
+                "redact": redact_secret_fields(&value),
+                "secrets": secret_strings_in(&value),
+            }))
+        }
+        "redact_text" => {
+            let value = input.get("value").cloned().unwrap_or(Value::Null);
+            let text = input
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or("text missing")?;
+            let secrets = secret_strings_in(&value);
+            Ok(json!({
+                "secrets": secrets,
+                "redacted": redact_text(text, &secrets),
+            }))
+        }
+        "rotation" => {
+            let existing = input.get("existing").cloned().unwrap_or_else(|| json!({}));
+            let credentials = input.get("credentials").cloned().unwrap_or(Value::Null);
+            let rotation = CredentialRotation {
+                credentials,
+                expires_at: None,
+                scopes: None,
+                reason: None,
+            };
+            let validate = validate_rotation(&rotation);
+            let merge = merge_credential_rotation(&existing, &rotation);
+            let current = input
+                .get("current_version")
+                .and_then(Value::as_i64)
+                .unwrap_or(0) as i32;
+            Ok(json!({
+                "validate_ok": validate.is_ok(),
+                "validate_error": validate.err().map(|e| e.to_string()),
+                "merge_ok": merge.is_ok(),
+                "merged": merge.as_ref().ok(),
+                "merge_error": merge.err().map(|e| e.to_string()),
+                "next_version": next_secret_version(current),
+            }))
+        }
+        "provider_keys" => {
+            let checks = input
+                .get("checks")
+                .and_then(Value::as_array)
+                .ok_or("checks missing")?;
+            let mut results = Vec::new();
+            for check in checks {
+                let key = check.get("key").and_then(Value::as_str).unwrap_or("");
+                let source = match check.get("source").and_then(Value::as_str) {
+                    Some("custom") => ProviderSource::Custom,
+                    Some("builtin") => ProviderSource::Builtin,
+                    _ => return Err("source must be builtin or custom".to_string()),
+                };
+                results.push(match validate_provider_key(key, source) {
+                    Ok(()) => json!({ "key": key, "ok": true, "error": null }),
+                    Err(error) => json!({ "key": key, "ok": false, "error": error.to_string() }),
+                });
+            }
+            Ok(json!({ "results": results }))
+        }
+        "webhook_sign_verify" => {
+            let secret = input
+                .get("secret")
+                .and_then(Value::as_str)
+                .ok_or("secret missing")?;
+            let timestamp = input
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .ok_or("timestamp missing")?;
+            let body = input
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or("body missing")?;
+            let body_bytes = body.as_bytes();
+            let signature = sign(secret, timestamp, body_bytes);
+            let now_unix = input.get("now_unix").and_then(Value::as_i64).unwrap_or(0);
+            let header = input.get("header").and_then(Value::as_str);
+            Ok(json!({
+                "hmac_sha256": hmac_sha256_hex(secret, body_bytes),
+                "signature": signature,
+                "hmac_sha1": hex::encode(hmac_sha1(secret.as_bytes(), body_bytes)),
+                "verify_ok": verify(secret, timestamp, body_bytes, &signature),
+                "verify_wrong_body": verify(secret, timestamp, b"{}", &signature),
+                "verify_wrong_secret": verify("wrong", timestamp, body_bytes, &signature),
+                "verify_header": header.map(|h| verify(secret, timestamp, body_bytes, h)),
+                "verify_window_ok": verify_with_window(secret, timestamp, body_bytes, &signature, now_unix),
+                "verify_window_stale": verify_with_window(secret, timestamp, body_bytes, &signature, now_unix + 301),
+                "verify_window_future": verify_with_window(secret, timestamp, body_bytes, &signature, now_unix - 301),
+            }))
+        }
+        "backoff" => {
+            let jitter = input
+                .get("jitter_frac")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let attempts = input
+                .get("attempts")
+                .and_then(Value::as_array)
+                .ok_or("attempts missing")?;
+            let mut webhook = Vec::new();
+            let mut provider = Vec::new();
+            for attempt in attempts {
+                let attempt = attempt.as_u64().ok_or("attempt must be unsigned")? as u32;
+                webhook.push(webhook_backoff_secs(attempt, jitter));
+                provider.push(provider_backoff_secs(attempt, jitter));
+            }
+            Ok(json!({ "webhook": webhook, "provider": provider }))
+        }
+        other => Err(format!("unknown connector.pure op '{other}'")),
+    }
+}
+
+fn eval_import_pure(input: &Value) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
+    let op = input
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or("op missing")?;
+    match op {
+        "presets_names" => {
+            let names = presets::names();
+            let lookups = input
+                .get("lookups")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let results: Vec<Value> = lookups
+                .iter()
+                .map(|value| {
+                    let key = value.as_str().unwrap_or("");
+                    match presets::get(key) {
+                        Some(yaml) => json!({
+                            "input": key,
+                            "found": true,
+                            "yaml_bytes": yaml.len(),
+                            "yaml_sha256": hex::encode(Sha256::digest(yaml.as_bytes())),
+                        }),
+                        None => json!({
+                            "input": key,
+                            "found": false,
+                            "yaml_bytes": null,
+                            "yaml_sha256": null,
+                        }),
+                    }
+                })
+                .collect();
+            Ok(json!({ "names": names, "lookups": results }))
+        }
+        "presets_catalog" => {
+            let entries: Vec<Value> = presets::catalog()
+                .into_iter()
+                .map(|entry| {
+                    let yaml = entry.get("yaml").and_then(Value::as_str).unwrap_or("");
+                    let mut out = entry.clone();
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.remove("yaml");
+                        obj.insert("yaml_bytes".to_string(), json!(yaml.len()));
+                        obj.insert(
+                            "yaml_sha256".to_string(),
+                            json!(hex::encode(Sha256::digest(yaml.as_bytes()))),
+                        );
+                    }
+                    out
+                })
+                .collect();
+            Ok(json!({ "catalog": entries }))
+        }
+        "mapping_parse" => {
+            let mapping = input
+                .get("mapping")
+                .and_then(Value::as_str)
+                .ok_or("mapping missing")?;
+            match parse_and_validate_mapping(mapping.as_bytes()) {
+                Ok((mapping_json, _)) => Ok(json!({
+                    "ok": true,
+                    "mapping_json": mapping_json,
+                    "errors": [],
+                })),
+                Err(errors) => Ok(json!({
+                    "ok": false,
+                    "mapping_json": null,
+                    "errors": errors,
+                })),
+            }
+        }
+        "preview" => {
+            let mapping = if let Some(preset) = input.get("preset").and_then(Value::as_str) {
+                match presets::get(preset) {
+                    Some(yaml) => yaml.to_string(),
+                    None => return Err(format!("unknown preset '{preset}'")),
+                }
+            } else {
+                input
+                    .get("mapping")
+                    .and_then(Value::as_str)
+                    .ok_or("mapping or preset missing")?
+                    .to_string()
+            };
+            let sample = input
+                .get("sample")
+                .and_then(Value::as_str)
+                .ok_or("sample missing")?;
+            match preview_mapping(mapping.as_bytes(), sample) {
+                Ok(preview) => {
+                    let mut preview = preview;
+                    if let Some(obj) = preview.as_object_mut() {
+                        let yaml = obj
+                            .remove("mapping_yaml")
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_default();
+                        obj.remove("mapping_json");
+                        obj.insert("mapping_yaml_bytes".to_string(), json!(yaml.len()));
+                        obj.insert(
+                            "mapping_yaml_sha256".to_string(),
+                            json!(hex::encode(Sha256::digest(yaml.as_bytes()))),
+                        );
+                    }
+                    Ok(json!({ "ok": true, "preview": preview }))
+                }
+                Err(error) => Ok(json!({
+                    "ok": false,
+                    "status": error.status,
+                    "code": error.code,
+                    "detail": error.detail,
+                    "errors": error.errors,
+                })),
+            }
+        }
+        other => Err(format!("unknown import.pure op '{other}'")),
     }
 }
 
@@ -622,21 +974,27 @@ fn eval_replayable(case: &ParityCase) -> Result<Value, String> {
         "journeys.pure" => eval_journeys_pure(&case.input),
         "erasure.pure" => eval_erasure_pure(&case.input),
         "consent.scenario" => eval_consent_validation(&case.input),
-        "api.request" => eval_api_request(&case.input),
+        "connector.pure" => eval_connector_pure(&case.input),
+        "import.pure" => eval_import_pure(&case.input),
         other => Err(format!("kind '{other}' is not replayable here")),
     }
 }
 
 const APP_AND_DB_KINDS: &[&str] = &[
     "analytics.pure",
+    "analytics.scenario",
+    "api.http",
     "identity.scenario",
     "static.import",
     "snapshots.capture",
     "suppression.scenario",
     "erasure.scenario",
     "delivery.provider",
+    "delivery.scenario",
+    "journeys.scenario",
     "journeys.validate",
     "journeys.runtime",
+    "late.scenario",
 ];
 
 fn is_engine_replayable(case: &ParityCase) -> bool {
@@ -654,8 +1012,8 @@ fn legacy_golden(case: &ParityCase) -> Result<Value, String> {
     Ok(case.expected.clone())
 }
 
-#[test]
-fn engine_corpus_cases_replay_against_frozen_goldens() {
+#[tokio::test]
+async fn engine_corpus_cases_replay_against_frozen_goldens() {
     let corpus = frozen_corpus();
     let replayable: Vec<ParityCase> = corpus
         .cases
@@ -665,10 +1023,43 @@ fn engine_corpus_cases_replay_against_frozen_goldens() {
         .collect();
     assert!(!replayable.is_empty(), "no replayable parity cases found");
 
+    if dump_enabled() {
+        dump_actuals("engine", &replayable, eval_replayable);
+        return;
+    }
     let report = DifferentialOracle::new(&replayable).compare(legacy_golden, eval_replayable);
     report.assert_ok();
     assert_eq!(report.compared, replayable.len());
     assert_eq!(report.passed, replayable.len());
+}
+
+fn dump_enabled() -> bool {
+    std::env::var_os("OPENENGAGE_PARITY_DUMP_DIR").is_some()
+}
+
+fn dump_actuals<F>(suite: &str, cases: &[ParityCase], eval: F)
+where
+    F: Fn(&ParityCase) -> Result<Value, String>,
+{
+    let dir = std::env::var("OPENENGAGE_PARITY_DUMP_DIR").expect("dump dir");
+    std::fs::create_dir_all(&dir).expect("create dump dir");
+    let mut map = Map::new();
+    for case in cases {
+        match eval(case) {
+            Ok(value) => {
+                map.insert(case.id.clone(), value);
+            }
+            Err(error) => {
+                map.insert(case.id.clone(), json!({ "__error": error }));
+            }
+        }
+    }
+    let path = std::path::Path::new(&dir).join(format!("{suite}.json"));
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&Value::Object(map)).expect("serialize"),
+    )
+    .expect("write dump");
 }
 
 #[test]
@@ -693,16 +1084,24 @@ fn every_corpus_case_is_executable_by_a_parity_suite() {
     }
     assert_eq!(engine + app + db, corpus.cases.len());
     assert!(engine > 0 && app > 0 && db > 0);
-    // No legacy frozen label-only kinds remain.
+    // Required executable areas must each have real cases.
     for kind in [
+        "analytics.pure",
+        "analytics.scenario",
+        "api.http",
+        "connector.pure",
+        "import.pure",
         "identity.scenario",
         "static.import",
         "snapshots.capture",
         "suppression.scenario",
         "erasure.scenario",
         "delivery.provider",
+        "delivery.scenario",
+        "journeys.scenario",
         "journeys.validate",
         "journeys.runtime",
+        "late.scenario",
     ] {
         assert!(
             corpus

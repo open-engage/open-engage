@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 /// `crates/testkit/fixtures/parity/README.md`). Any addition or edit requires
 /// review and an intentional update to this pin.
 const FROZEN_CORPUS_SHA256: &str =
-    "596d372e6978a3e8003c0f0394bde10cbba1a75f5b18fd231331cb7a44a4ce03";
+    "d204e5fe72b13ed21e5ae7adcfac2238ada6d9fa1ce8d636827fadd82121a3e2";
 
 fn case(id: &str, expected: Value) -> ParityCase {
     ParityCase {
@@ -153,11 +153,12 @@ fn frozen_corpus_is_valid_and_hash_is_pinned() {
     );
     let corpus = frozen_corpus();
     corpus.validate().expect("frozen corpus structurally valid");
-    assert_eq!(corpus.corpus_version, 2);
+    assert_eq!(corpus.corpus_version, 3);
     assert!(!corpus.frozen_at.is_empty());
     assert!(!corpus.cases.is_empty());
 
-    // Coverage report must map every required BASE-002/TEST_STRATEGY §4 area.
+    // Coverage report must map every required BASE-002/TEST_STRATEGY §4 area
+    // with more than a trivial single-case placeholder.
     for category in [
         "rule.ast",
         "rule.validation",
@@ -172,14 +173,42 @@ fn frozen_corpus_is_valid_and_hash_is_pinned() {
         "journeys",
         "analytics",
         "api",
+        "connectors",
+        "imports",
+        "late",
     ] {
+        let refs = corpus
+            .coverage
+            .get(category)
+            .unwrap_or_else(|| panic!("coverage report missing category {category}"));
         assert!(
-            corpus.coverage.contains_key(category),
-            "coverage report missing category {category}"
+            refs.len() >= 2,
+            "coverage category {category} is trivial ({} case(s))",
+            refs.len()
         );
     }
-    // Every case input declares a dispatch kind so both suites agree.
+
+    // Every case must be mapped to at least one parity-matrix feature, and
+    // every feature must have representative cases.
+    let mut feature_refs = std::collections::BTreeSet::new();
+    for index in 1..=16 {
+        let feature = format!("feature.F{index}");
+        let refs = corpus
+            .coverage
+            .get(&feature)
+            .unwrap_or_else(|| panic!("coverage report missing {feature}"));
+        assert!(!refs.is_empty(), "{feature} has no cases");
+        for id in refs {
+            feature_refs.insert(id.as_str());
+        }
+    }
     for c in &corpus.cases {
+        assert!(
+            feature_refs.contains(c.id.as_str()),
+            "case {} is not mapped to any feature",
+            c.id
+        );
+        // Every case input declares a dispatch kind so both suites agree.
         assert!(
             c.input.get("kind").and_then(Value::as_str).is_some(),
             "case {} missing input.kind",

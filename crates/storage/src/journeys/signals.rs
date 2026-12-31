@@ -58,11 +58,13 @@ pub async fn insert_scheduled_signal(
         "segment_id": segment_id.to_string(),
     });
     let res = sqlx::query(
-        "INSERT INTO journeys.journey_signals (signal_type, dedupe_key, occurred_at, payload) \
-         SELECT 'scheduled', $1, $2, $3 \
+        "INSERT INTO journeys.journey_signals \
+           (signal_type, dedupe_key, user_id, occurred_at, payload) \
+         SELECT 'scheduled', $1, $2, $3, $4 \
          WHERE NOT EXISTS (SELECT 1 FROM journeys.journey_signals WHERE dedupe_key = $1)",
     )
     .bind(dedupe_key)
+    .bind(journey_id.to_string())
     .bind(occurrence_at)
     .bind(payload)
     .execute(pool)
