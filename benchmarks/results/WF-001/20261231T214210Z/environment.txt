@@ -1,0 +1,55 @@
+WF-001 workflow runtime benchmark environment — run 20261231T214210Z
+
+Source
+- commit: c7a8ba616c5d5fc9a56aba28345b8433de1791a7
+- branch: desxz/wf-001-workflow-runtime
+- worktree dirty at start of run: false (git status --porcelain empty; artifact written outside worktree and copied after run)
+- harness source: crates/engine/examples/workflow_runtime_benchmark.rs
+- harness sha256: ad7718c1a0fca44ea5491297948524a7b6f5a79fe8e2a30129dc1d2a39a9003d
+- Cargo.lock sha256: 72b0b4724e76d5f7b92230425763ba9c2394dc4eda67b2d8316da616d7aae5a6
+
+Build
+- profile: debug (dev), debug_assertions=true (release not built; shared-target constraint requested avoiding release builds)
+- rustc: rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)
+- cargo: cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)
+- target dir: /Users/muratgun/orca/workspaces/open-engage/melusine/target (shared build cache)
+- example binary: /Users/muratgun/orca/workspaces/open-engage/melusine/target/debug/examples/workflow_runtime_benchmark
+- binary bytes: 17,100,344
+- binary sha256: f52f4d615859f67b2979961551b20146fb73aafc07baa32238db641ed1857359
+
+Host
+- hostname: Murats-MacBook-Pro.local (shared development machine; other agents/builds may run concurrently)
+- CPU: Apple M1 (aarch64, arm64), 8 logical CPUs
+- RAM: 16 GiB (17,179,869,184 bytes)
+- OS/kernel: macOS Darwin 25.6.0 (Darwin Kernel Version 25.6.0: Fri Jul 31 19:17:12 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8103 arm64)
+- storage: local APFS (not measured)
+- database topology: local Docker Desktop container over loopback (127.0.0.1:55481 -> 5432)
+- Docker: 29.10.2
+
+PostgreSQL
+- container: oe-pg18-wf001-w (disposable, torn down after verification)
+- version: PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+- settings (from meta): fsync=on, synchronous_commit=on, shared_buffers=16384 (128 MiB), work_mem=4096 (4 MiB), maintenance_work_mem=65536 (64 MiB), max_connections=100, wal_compression=off, max_wal_size=1024 (1 GB), random_page_cost=4, seq_page_cost=1, effective_cache_size=524288 (8 pages units), autovacuum_vacuum_scale_factor=0.2, server_version=18.7 (Debian 18.7-1.pgdg13+5); all other settings default.
+- each benchmark run used TestDb::fresh (unique oe_test_<uuid> database migrated through the active chain to head 22, dropped on teardown).
+
+Run command
+```
+/usr/bin/time -l -o raw/time.txt env \
+  OPENENGAGE_TEST_DATABASE_URL=postgres://openengage:oe_test_pass@127.0.0.1:55481/postgres \
+  OPENENGAGE_WORKFLOW_BENCH_RUNS=7 \
+  OPENENGAGE_WORKFLOW_BENCH_SAMPLES=5 \
+  CARGO_TARGET_DIR=/Users/muratgun/orca/workspaces/open-engage/melusine/target \
+  cargo run -p open-engage-engine --example workflow_runtime_benchmark --offline \
+  > raw/results.jsonl 2> raw/progress.log
+```
+
+Process measurements (from raw/time.txt)
+- real: 18.40 s (includes cargo up-to-date check, all 21 fresh-database migrations, fixture setup, 105 claim samples, 105 tick samples, verification and teardown)
+- user: 4.87 s
+- sys: 0.71 s
+- maximum resident set size: 12,697,600 bytes (~12.1 MiB)
+- involuntary context switches: see raw/time.txt
+
+Concurrency and limitations
+- The host is shared; concurrent agent or build activity was not excluded. This is disclosed in the summary and residual risks; the run is reproducible via the command above with a fresh disposable PostgreSQL 18 container.
+- Debug build and synthetic complete-step workload only; no release build, no activities/timers/signals/retries, no mixed load, no server CPU/WAL/disk measurement.

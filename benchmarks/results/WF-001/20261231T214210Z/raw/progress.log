@@ -1,0 +1,28 @@
+   Compiling open-engage-migrators v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/wf-001-workflow-runtime/crates/migrators)
+   Compiling open-engage-storage v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/wf-001-workflow-runtime/crates/storage)
+   Compiling open-engage-testkit v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/wf-001-workflow-runtime/crates/testkit)
+   Compiling open-engage-engine v0.1.0 (/Users/muratgun/.local/share/opencode/worktree/d80394/wf-001-workflow-runtime/crates/engine)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.34s
+     Running `/Users/muratgun/orca/workspaces/open-engage/melusine/target/debug/examples/workflow_runtime_benchmark`
+workflow_runtime_benchmark batch_size=1 run=1/7 samples=5
+workflow_runtime_benchmark batch_size=1 run=2/7 samples=5
+workflow_runtime_benchmark batch_size=1 run=3/7 samples=5
+workflow_runtime_benchmark batch_size=1 run=4/7 samples=5
+workflow_runtime_benchmark batch_size=1 run=5/7 samples=5
+workflow_runtime_benchmark batch_size=1 run=6/7 samples=5
+workflow_runtime_benchmark batch_size=1 run=7/7 samples=5
+workflow_runtime_benchmark batch_size=16 run=1/7 samples=5
+workflow_runtime_benchmark batch_size=16 run=2/7 samples=5
+workflow_runtime_benchmark batch_size=16 run=3/7 samples=5
+workflow_runtime_benchmark batch_size=16 run=4/7 samples=5
+workflow_runtime_benchmark batch_size=16 run=5/7 samples=5
+workflow_runtime_benchmark batch_size=16 run=6/7 samples=5
+workflow_runtime_benchmark batch_size=16 run=7/7 samples=5
+workflow_runtime_benchmark batch_size=32 run=1/7 samples=5
+workflow_runtime_benchmark batch_size=32 run=2/7 samples=5
+workflow_runtime_benchmark batch_size=32 run=3/7 samples=5
+workflow_runtime_benchmark batch_size=32 run=4/7 samples=5
+workflow_runtime_benchmark batch_size=32 run=5/7 samples=5
+workflow_runtime_benchmark batch_size=32 run=6/7 samples=5
+workflow_runtime_benchmark batch_size=32 run=7/7 samples=5
+workflow_runtime_benchmark complete
