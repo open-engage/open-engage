@@ -1,6 +1,6 @@
 # Implementation status and quality gates
 
-Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `b422bb9`,
+Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `69fa70c`,
 baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
@@ -9,18 +9,19 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 7 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags) |
-| In review | 0 | None |
-| Pending | 73 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 8 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance), `CORE-004` (storage traits, SQL confinement, role flags), `EXP-002` (block-format benchmark, Parquet+Zstd read as default evidence) |
+| In review | 0 | None in graph; `BASE-002` revised v2 and `EXP-001` (`6bafa08`) are in independent re-review prior to integration |
+| Pending | 72 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | Gated tasks have unmet `depends_on` only |
 
 **Validated:** 80 tasks, no missing dependencies, no cycles, max depth 17. `CORE-004` completed
 and integrated (SQL drain at `c8278b9` + Low-note fixes at `b422bb9`) unblocks `STO-001`,
-`ING-001`, `DUR-001` and `SRCH-001`; `FMT-005` is completed and integrated at `12bfca5`.
-In-flight tasks: `BASE-002` (parity corpus/oracle, critical; revised v2 in re-review),
-`EXP-001` and `EXP-002` (experiments; EXP-002 fixes in re-review). `FMT-002` remains gated on
-`EXP-002`; experiment-gated defaults remain provisional by design.
+`ING-001`, `DUR-001` and `SRCH-001`; `FMT-005` completed at `12bfca5`; `EXP-002` completed and
+integrated at `69fa70c`, unblocking `FMT-002`. In-flight work: `STO-001` and `DUR-001`
+implementation workers, `BASE-002` revised v2 in re-review, and `EXP-001` (`6bafa08`) in
+independent review. `EXP-003…EXP-008` remain open experiments (`FMT-002`, `DUR-002`,
+`SRCH-002`, `ANA-001`, `SEG-003`, `LIFE-004` gated accordingly).
 
 ## Completed tasks and evidence
 
@@ -72,6 +73,15 @@ In-flight tasks: `BASE-002` (parity corpus/oracle, critical; revised v2 in re-re
   `scripts/check-sql-boundaries.py` reports 0 allowlisted/0 unallowlisted. Role stub
   limitations (non-API roles still start the default framework HTTP listener, worker-centric
   readiness, no analytics tick) are deferred to RES-001.
+- **EXP-002** — Block format/compression experiment. Evidence:
+  [`evidence/EXP-002.md`](evidence/EXP-002.md); artifacts
+  [`benchmarks/results/EXP-002/20261231T152428Z/`](../../benchmarks/results/EXP-002/20261231T152428Z/README.md).
+  Parquet+Zstd (91.0 B/ev reference vs row-log 1053.7 B/ev, 11.58×; encode 1.73 µs/ev) read as
+  default evidence for ADR-003/ADR-004, with calibrated fixed-row-group trade-offs and full
+  limitations/errata (invalid duplicate `rg131072` retracted; 244 checks/241 passed/236
+  required/0 required failures after exclusion). Integrated at `69fa70c`; independent re-review
+  approved `c189b9b` with two Low documentation/regeneration notes recorded in evidence.
+  `FMT-002` is now unblocked; no Parquet Rust implementation exists yet.
 
 ## Quality gate results
 
@@ -81,7 +91,7 @@ In-flight tasks: `BASE-002` (parity corpus/oracle, critical; revised v2 in re-re
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005` and `CORE-004` complete; `BASE-002` and `EXP-002` in re-review; `EXP-001` in flight |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002`, `FMT-005`, `CORE-004` and `EXP-002` complete; `STO-001`/`DUR-001` implementing; `BASE-002` and `EXP-001` in review |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
 | Experiments EXP-001…008 | **NOT EXECUTED** | Headless/disposable PostgreSQL 18 runs required; defaults stay provisional |
@@ -105,8 +115,8 @@ In-flight tasks: `BASE-002` (parity corpus/oracle, critical; revised v2 in re-re
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
    `STO-001`, `ING-001`, `DUR-001` and `SRCH-001` are now unblocked.
-3. Integrate reviewed `BASE-002`/`EXP-002`/`EXP-001` work, dispatch ready tasks (for example
-   `STO-001`), and update evidence files and this status after each completed task.
+3. Integrate reviewed `BASE-002` and `EXP-001` work, continue `STO-001`/`DUR-001`, dispatch
+   `FMT-002` and `SRCH-001`, and update evidence files and this status after each completed task.
 
 ## Stop condition
 

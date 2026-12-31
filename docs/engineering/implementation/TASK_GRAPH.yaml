@@ -1,7 +1,7 @@
 schema_version: 1
 generated_at: '2026-12-31'
 goal: Foundation-first infrastructure reconstruction (GOAL 02 implementation active)
-status_note: GOV-001, BASE-001, CORE-001, FMT-001, MIG-002, FMT-005, and CORE-004 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. BASE-001 disposable PostgreSQL 18 baseline artifacts under benchmarks/results/BASE-001/20261231T094230Z/. MIG-002 integrated onto the goal branch at 3ea4605 and independently approved (single checksummed SQL migration chain, adoption hardening, ledger-derived readiness). FMT-005 integrated at 12bfca5 and independently approved (additive migration 0016 partition policy/audit, horizon partition maintenance with final-state DEFAULT alerting and bound verification, safe bounded expiry). CORE-004 completed and integrated with foundations at 9c508a0 and SQL-drain follow-up at c8278b9 plus Low-note fixes at b422bb9; all 73 legacy production SQL sites drained into crates/storage (allowlist empty, 0 unallowlisted), dependents unblocked. Remaining tasks pending until executed and verified.
+status_note: GOV-001, BASE-001, CORE-001, FMT-001, MIG-002, FMT-005, CORE-004, and EXP-002 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. EXP-002 integrated at 69fa70c and independently approved (Parquet+Zstd default evidence; invalid duplicate rg131072 retracted; FMT-002 unblocked). BASE-001 disposable PostgreSQL 18 baseline artifacts under benchmarks/results/BASE-001/20261231T094230Z/. MIG-002 integrated onto the goal branch at 3ea4605 and independently approved (single checksummed SQL migration chain, adoption hardening, ledger-derived readiness). FMT-005 integrated at 12bfca5 and independently approved (additive migration 0016 partition policy/audit, horizon partition maintenance with final-state DEFAULT alerting and bound verification, safe bounded expiry). CORE-004 completed and integrated with foundations at 9c508a0 and SQL-drain follow-up at c8278b9 plus Low-note fixes at b422bb9; all 73 legacy production SQL sites drained into crates/storage (allowlist empty, 0 unallowlisted), dependents unblocked. Remaining tasks pending until executed and verified.
 milestones:
   M00: Repository safety, reproducible baseline and parity harness
   M01: Decisions, canonical contracts, migration foundation and experiments
@@ -224,7 +224,7 @@ tasks:
   milestone: M01
   owner: storage-engineer
   priority: high
-  status: pending
+  status: completed
   depends_on:
   - BASE-001
   specification: benchmarks/experimental-results.md
