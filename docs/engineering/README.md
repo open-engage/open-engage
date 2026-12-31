@@ -56,5 +56,7 @@ generated task graph has not been executed.
 
 Previous engineering research was archived under [`docs/archive/`](../archive/README.md)
 after preservation. The one file that remains in its original location,
-`docs/specs/02-database-schema.sql`, is a compile-time-embedded production artifact; see
-the archive README for the reason.
+`docs/specs/02-database-schema.sql`, was originally kept because it was a compile-time
+embedded production artifact; MIG-002 removed that embedding and the file remains only as
+a legacy design reference until `LEG-004` (the runtime schema is the immutable SQL chain
+under `crates/migrators/migrations/`). See the archive README for details.

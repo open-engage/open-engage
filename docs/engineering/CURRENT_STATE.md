@@ -1,7 +1,9 @@
 # Current state (repository archaeological audit)
 
-Scope: branch `desxz/melusine`, HEAD `4606307` ("feat: add PostgreSQL event rollups, channel
-integrations and SDK reliability"). Everything below is **verified** from source unless
+Scope: repository audit at branch `desxz/melusine`, HEAD `4606307` ("feat: add PostgreSQL
+event rollups, channel integrations and SDK reliability"), updated for the implemented
+CORE-004/MIG-002 changes (single versioned SQL migration chain, ledger-derived readiness,
+`storage -> migrators` dependency). Everything below is **verified** from source unless
 labelled otherwise. Sizes are approximate line counts of tracked source.
 
 ## 1. Repository shape
@@ -11,8 +13,9 @@ labelled otherwise. Sizes are approximate line counts of tracked source.
 | Rust workspace | `Cargo.toml` | members: `crates/{domain,contracts,storage,engine,migrators,connectors,testkit}`, `apps/openengage`, `sdks/server-rust` |
 | Rust application + crates | `crates/`, `apps/openengage/src` | ~106k lines in crates, ~27k lines in `apps/openengage/src` |
 | Dashboard (React/TypeScript, Inertia) | `apps/openengage/resources/js` | ~40 pages/components, unit tests (vitest) alongside source |
-| Database DDL | `docs/specs/02-database-schema.sql` | 2,769 lines; embedded at compile time by `crates/migrators/src/lib.rs` (`include_str!`) |
-| Framework migrations | `apps/openengage/database/migrations/*.rs` | 12 migrations, 230 lines total; initial migration executes the embedded DDL |
+| Database DDL | `crates/migrators/migrations/*.sql` | 15 immutable ordered SQL files (`0001_initial_schema.sql`…`0015_head_reconciliation.sql`), compiled with `include_str!`; SHA-256 checksummed in `app.schema_migrations` |
+| Legacy schema reference | `docs/specs/02-database-schema.sql` | Retained as a design reference until `LEG-004`; no longer embedded, copied into the image, or used by runtime/readiness |
+| Legacy framework migrations | removed (was `apps/openengage/database/migrations/*.rs`) | Removed by MIG-002; old installs are adopted fail-closed into the versioned chain |
 | SDKs | `sdks/web-js`, `sdks/ios`, `sdks/android`, `sdks/server-rust` | ~5.8k lines |
 | Benchmarks | `bench/v0.1`, `bench/sdk-pipeline`, `bench/scale` | harnesses; no stored raw result artifacts |
 | CI | `.github/workflows/quality.yml` | PostgreSQL 18 service; quality gate + ignored SDK pipeline + Android/iOS SDK jobs |
@@ -55,7 +58,7 @@ insecure-webhook switch. No external broker, cache, search engine or object stor
 | `contracts` | wire types, problem details, config, wire fixtures | shared across Rust SDK/API |
 | `storage` | **all SQL**; repositories per domain | ~56k lines incl. tests; largest: `delivery/connectors.rs` (2.8k), `channels.rs` (2.2k), `dashboard.rs` (1.2k), `identity.rs` (915) |
 | `engine` | use-cases and workers | `ingestion/` (parsing, batch, fast path), `identity/`, `segments/`, `journeys/`, `delivery/` (dispatch 2.1k), `connectors/` (runtime 1.5k), `security/` (erasure), `import_engine/`, `channels/` (callbacks), `accounts`, `workflows`, `maintenance` |
-| `migrators` | embedded DDL + incremental upgrade SQL | second migration path alongside framework migrations |
+| `migrators` | single ordered checksummed SQL migration chain, runner, fail-closed legacy adoption, ledger status | no workspace dependency; `storage` depends on it for readiness |
 | `connectors` | provider adapters (email/SMS/push/webhooks, marketplace partners, OAuth) | ~channels + providers |
 | `testkit` | `TestDb::fresh` disposable PostgreSQL databases, lifecycle tests | used by integration tests and benchmark harnesses |
 | `apps/openengage` | HTTP/Inertia app, CLI (`migrate`, `user`, `api-key`, `audit`), workers | handlers split per domain; 13 integration test files + `sdk_pipeline` |
@@ -121,10 +124,13 @@ The schema is **deployment-scoped for one organization** — there is no `tenant
 
 ## 6. Observed architectural characteristics (evidence-backed)
 
-- **Two schema migration paths**: the embedded `open_engage_migrators::DDL` (executed by the
-  framework migration only when `app.api_keys` is absent) plus incremental upgrade SQL
-  constants and framework migrations; readiness probes a long list of `to_regclass`/column
-  checks. Existing installations are "baselined" then upgraded.
+- **Single versioned migration path**: ordered immutable SQL files under
+  `crates/migrators/migrations/` are applied by `open_engage_migrators::MigrationRunner`
+  under a dedicated-connection advisory lock with bounded timeouts, recorded with SHA-256
+  checksums in `app.schema_migrations`. Legacy installations created by the former embedded
+  DDL/framework paths are adopted fail-closed only when baseline tables, contiguous catalog
+  probes, and known framework history agree; `public.migrations` is dropped only by the head
+  migration. Readiness derives from the migration ledger rather than handwritten catalog probes.
 - **Row-per-event storage** with JSONB and two B-tree indexes; `analytics.event_volume_hourly`
   triggers add a per-statement rollup update inside every ingest transaction (potential hot
   row/contention and write amplification at high event rates, and extra WAL).
@@ -173,7 +179,9 @@ The schema is **deployment-scoped for one organization** — there is no `tenant
 4. All workers + HTTP share one pool (20 default) and one process; no CPU/memory/queue
    isolation, no admission control separating analytics from ingest.
 5. Search/filtering over dynamic event properties is unindexed SQL/JSONB; no lexical search.
-6. Two migration paths and an embedded 2.7k-line DDL create upgrade fragility.
+6. ~~Two migration paths and an embedded 2.7k-line DDL create upgrade fragility.~~ Resolved
+   by MIG-002's single immutable SQL chain; remaining operational risk is legacy adoption
+   failure on drifted/non-contiguous installations (fail-closed, manual repair required).
 7. Single-organization schema with no tenant key limits shared/hosted multi-tenant options.
 8. Durable execution patterns (leases, outboxes, idempotency, sagas) are re-implemented per
    subsystem with subtly different semantics.

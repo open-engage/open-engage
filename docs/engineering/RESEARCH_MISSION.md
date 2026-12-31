@@ -33,7 +33,7 @@ Explicitly not done (would require a separate implementation goal):
 ## 3. Repository safety
 
 - `git status --porcelain` was empty at start; branch `desxz/melusine`, HEAD `4606307`.
-- Archived directories: `docs/plans`, `docs/audit`, `docs/cards`, and `docs/specs` (except `02-database-schema.sql`, compile-time embedded by `crates/migrators/src/lib.rs` and `crates/storage/src/channels_tests.rs`). See `docs/archive/README.md`.
+- Archived directories: `docs/plans`, `docs/audit`, `docs/cards`, and `docs/specs` (except `02-database-schema.sql`, which was compile-time embedded at research HEAD `4606307`; MIG-002 later removed that embedding and the file remains only as a legacy design reference until `LEG-004`). See `docs/archive/README.md`.
 - Product/operator documentation kept in place: `docs/run-existing-postgres.md`, `docs/backend-consent.md`, `docs/sdk-event-catalog.md`, `docs/sdk-verification.md`, `README.md`.
 
 ## 4. Research workstreams

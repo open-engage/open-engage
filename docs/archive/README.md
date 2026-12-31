@@ -16,15 +16,15 @@ the current [ADR register](../engineering/TECHNOLOGY_DECISIONS.md).
 | [`engineering-research/specs/`](engineering-research/specs/) | `docs/specs/` (except the DDL) | Original API, schema notes, security, test strategy and framework migration specs |
 | [`engineering-research/cards/`](engineering-research/cards/) | `docs/cards/` | Per-feature implementation cards (CARD-001…016) |
 
-## Why `docs/specs/02-database-schema.sql` is still in place
+## Status of `docs/specs/02-database-schema.sql`
 
-`crates/migrators/src/lib.rs` embeds the file at compile time with
-`include_str!("../../../docs/specs/02-database-schema.sql")`, and
-`crates/storage/src/channels_tests.rs` includes it as well. Moving it during a
-research-only goal would have required a production code change. It therefore remains at
-its original path as an implementation artifact, treated as **legacy schema input**, not
-as architecture documentation. Removing that compile-time coupling is task `MIG-002` in
-[`implementation/TASK_GRAPH.yaml`](../engineering/implementation/TASK_GRAPH.yaml).
+At research time (HEAD `4606307`) `crates/migrators/src/lib.rs` and
+`crates/storage/src/channels_tests.rs` compiled the file in with `include_str!`, so moving
+it during a research-only goal would have required a production code change. Task `MIG-002`
+has since removed that compile-time coupling: the runtime schema is the ordered immutable
+SQL chain under `crates/migrators/migrations/` with a checksummed ledger. The file remains
+at its original path only as a **legacy design reference** until `LEG-004`; it is not
+embedded, copied into the image, or used by runtime or readiness.
 
 ## Preservation
 

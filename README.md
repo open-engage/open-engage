@@ -22,7 +22,7 @@ curl -fsS http://localhost:8080/readyz
 
 The readiness probe can return 503 until the first successful worker passes. To create the first owner, pipe a password from a trusted password source into `docker compose run --rm -T app user create --email owner@example.com --role owner --password-stdin`. Sign in at [the console](http://localhost:8080/console/login) and use Governance to manage operators and issue scoped keys.
 
-For an existing installation, back up PostgreSQL and retain its original keys. Run migrations before starting the updated binary. Read the [upgrade notes and implementation review](docs/audit/RUNTIME-AND-DATA-FLOWS.md) for replay and delivery limitations.
+For an existing installation, back up PostgreSQL and retain its original keys. Run the read-only migration preflight (`migrate:status` and `migrate --plan`, which exit non-zero on checksum/history mismatch, a newer database, or database errors), then `migrate --force` before starting the updated binary; legacy schemas are adopted fail-closed and the migration chain is immutable SQL under `crates/migrators/migrations/`. See [running against an existing PostgreSQL database](docs/run-existing-postgres.md) for timeouts, adoption, `oe_scale`/`0015` notes, and recovery. Read the [upgrade notes and implementation review](docs/audit/RUNTIME-AND-DATA-FLOWS.md) for replay and delivery limitations.
 
 ### Set up a workspace
 

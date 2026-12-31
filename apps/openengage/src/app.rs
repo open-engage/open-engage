@@ -16,16 +16,16 @@ pub fn configure() -> ApplicationBuilder {
 /// Build the application for a selected role. All-in-one keeps the exact
 /// registration order of the original single-process entry point.
 pub fn configure_for_role(role: Role) -> ApplicationBuilder {
-    let builder = Application::configure()
-        .with_commands(|commands, _| {
-            commands.add::<crate::console::UserCli>();
-            commands.add::<crate::console::ApiKeyCli>();
-            commands.add::<crate::console::AuditCli>();
-            commands.add::<crate::console::MigrateCli>();
-            commands.add::<crate::console::MigrateStatusCli>();
-            commands.add::<crate::console::FreshCli>();
-            commands.add::<crate::console::MakeMigrationCli>();
-        });
+    let builder = Application::configure().with_commands(|commands, _| {
+        commands.add::<crate::console::UserCli>();
+        commands.add::<crate::console::ApiKeyCli>();
+        commands.add::<crate::console::AuditCli>();
+        commands.add::<crate::console::MigrateCli>();
+        commands.add::<crate::console::MigrateStatusCli>();
+        commands.add::<crate::console::FreshCli>();
+        commands.add::<crate::console::MakeMigrationCli>();
+        commands.add::<crate::console::SchemaDumpCli>();
+    });
     let builder = if role.runs_api() {
         builder
             .with_routing(|routing, _| {

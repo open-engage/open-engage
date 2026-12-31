@@ -16,8 +16,8 @@ dependencies; test-only dev edge noted separately).
 | `open-engage-contracts` | `domain` | none | Wire types, problem codes, OpenAPI, config. No I/O, web, or DB. |
 | `open-engage-formats` | `domain` | none | Pure canonical event codec/format versions. No storage/engine/SQL/app. |
 | `open-engage-connectors` | `domain` | `testkit` | Pure provider/channel adapters and signing. No storage/engine/SQL. |
-| `open-engage-storage` | `domain` | none | SQL repositories and SQL-facing traits (`stores.rs`). Owns production SQL. |
-| `open-engage-migrators` | `storage` | none | Single versioned DDL/migration chain only. |
+| `open-engage-storage` | `domain`, `migrators` | none | SQL repositories and SQL-facing traits (`stores.rs`). Owns production SQL; uses the migration runner for ledger-derived readiness. |
+| `open-engage-migrators` | none | none | Single versioned SQL migration chain, runner, adoption and ledger-derived status only. No `storage`/`engine` dependency. |
 | `open-engage-engine` | `domain`, `contracts`, `storage`, `connectors` | `testkit` | Business workflows/orchestration; no app or SDK dependency. |
 | `open-engage-testkit` | `migrators`, `storage` | none | Test-only PostgreSQL fixture support (creates/drops test databases). |
 | `open-engage-sdk` | none | none | Standalone Rust wire SDK. |
@@ -29,8 +29,9 @@ Edges enforced by `scripts/check-dependencies.sh` (run in quality CI):
   `storage`, or `engine`.
 - `connectors` may not depend on `sqlx`, `storage`, or `engine`.
 - `formats` may not depend on `sqlx`, `storage`, `engine`, or `openengage`.
-- `storage` may not depend on `engine`, `sdk`, or `openengage`; `engine` may not
-  depend on `openengage` or `sdk`.
+- `storage` may not depend on `engine`, `sdk`, or `openengage`; `migrators` has
+  no workspace dependency (in particular no `storage` dependency, so the edge is
+  `storage -> migrators` only); `engine` may not depend on `openengage` or `sdk`.
 - No workspace cycles; no production `open_engage_testkit` imports; no I/O in
   pure `domain`/`contracts`; no unreviewed duplicate version growth; 10
   workspace packages, baseline 44 reviewed duplicate versions.
@@ -122,6 +123,9 @@ This is a flag/stub only, not process isolation. Non-API roles omit app routes,
 middleware, and out-of-role ticks, but `ApplicationBuilder::run()` with no
 explicit CLI command still starts the framework's default HTTP listener until
 RES-001 adds separate workload commands/budgets/process separation. All roles
-still register shared CLI commands, migrations, and schema. Today's readiness
+register the same app CLI commands (`user`, `api-key`, `audit`, `migrate`,
+`migrate:status`, and the disabled `migrate:fresh`, `make:migration`, and
+`schema:dump`); framework migrations and schema registration are removed, and the
+app-defined `schema:dump` replacement keeps the framework command disabled. Today's readiness
 probe still requires recent worker beats, so a `serve-api`-only process reports
 not-ready until RES-001 makes readiness role-aware.

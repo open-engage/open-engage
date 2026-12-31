@@ -1,5 +1,40 @@
 
-DROP SCHEMA IF EXISTS oe_scale CASCADE;
+-- The optional legacy oe_scale capture schema is no longer used, but never
+-- drop it destructively: if it still contains objects, fail loudly so an
+-- operator can inspect/drop them explicitly. Missing/empty schema is a no-op.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'oe_scale'
+    UNION ALL
+    SELECT 1
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'oe_scale'
+    UNION ALL
+    SELECT 1
+      FROM pg_type t
+      JOIN pg_namespace n ON n.oid = t.typnamespace
+     WHERE n.nspname = 'oe_scale'
+    UNION ALL
+    SELECT 1
+      FROM pg_operator o
+      JOIN pg_namespace n ON n.oid = o.oprnamespace
+     WHERE n.nspname = 'oe_scale'
+    UNION ALL
+    SELECT 1
+      FROM pg_collation co
+      JOIN pg_namespace n ON n.oid = co.collnamespace
+     WHERE n.nspname = 'oe_scale'
+  ) THEN
+    RAISE EXCEPTION 'schema oe_scale still contains objects; inspect and drop them manually before applying 0014_event_volume'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+END $$;
+DROP SCHEMA IF EXISTS oe_scale;
 
 CREATE TABLE IF NOT EXISTS analytics.event_volume_hourly (
     bucket   bigint  PRIMARY KEY CHECK (bucket % 3600 = 0),

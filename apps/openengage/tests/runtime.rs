@@ -5,6 +5,100 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::process::Command;
 
+const LEGACY_BASELINE_DDL: &str =
+    include_str!("../../../crates/migrators/tests/fixtures/legacy/baseline_ddl.sql");
+const LEGACY_PRE_UPGRADE_DDL: &str =
+    include_str!("../../../crates/migrators/tests/fixtures/legacy/pre_upgrade_ddl.sql");
+const LEGACY_UPGRADES: &[(i64, &str)] = &[
+    (
+        2,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/02_journey_webhook.sql"
+        ),
+    ),
+    (
+        3,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/03_sweep_cursor.sql"
+        ),
+    ),
+    (
+        4,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/04_waiting_sweep_cursor.sql"
+        ),
+    ),
+    (
+        5,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/05_scheduled_fanout.sql"
+        ),
+    ),
+    (
+        6,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/06_dashboard_parity.sql"
+        ),
+    ),
+    (
+        7,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/07_stitch_workflows.sql"
+        ),
+    ),
+    (
+        8,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/08_connector_marketplace.sql"
+        ),
+    ),
+    (
+        9,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/09_audience_lifecycle.sql"
+        ),
+    ),
+    (
+        10,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/10_connector_activation.sql"
+        ),
+    ),
+    (
+        11,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/11_governance_roles.sql"
+        ),
+    ),
+    (
+        12,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/12_ingest_dedupe_fingerprint.sql"
+        ),
+    ),
+    (
+        13,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/13_channel_integrations.sql"
+        ),
+    ),
+    (
+        14,
+        include_str!(
+            "../../../crates/migrators/tests/fixtures/legacy/upgrades/14_event_volume.sql"
+        ),
+    ),
+];
+
+async fn apply_legacy_upgrades(pool: &sqlx::PgPool, from: i64, to: i64) -> anyhow::Result<()> {
+    for (version, sql) in LEGACY_UPGRADES {
+        if *version >= from && *version <= to {
+            sqlx::raw_sql(sql).execute(pool).await?;
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn migrated_server_replays_concurrent_writes_and_previews_unsaved_rules() -> anyhow::Result<()>
 {
@@ -26,22 +120,16 @@ async fn finish<T>(db: TestDb, result: anyhow::Result<T>) -> anyhow::Result<T> {
 
 #[tokio::test]
 async fn upgrade_restores_readiness_on_an_older_event_catalogue() -> anyhow::Result<()> {
-    let db = TestDb::fresh().await?;
+    let db = TestDb::empty().await?;
     let result = async {
-        sqlx::query("DROP TABLE app.schema_migrations")
+        // Frozen pre-MIG-002 schema at the pre-event-volume prefix (version 13).
+        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL)
             .execute(&db.pool)
             .await?;
-        sqlx::query("DROP TABLE segments.sweep_cursor")
-            .execute(&db.pool)
-            .await?;
-        sqlx::query("ALTER TABLE delivery.outbound_webhook_events
-            DROP CONSTRAINT outbound_webhook_events_event_type_check,
-            ADD CONSTRAINT outbound_webhook_events_event_type_check CHECK (event_type IN ('message.sent'))")
-            .execute(&db.pool).await?;
+        apply_legacy_upgrades(&db.pool, 2, 13).await?;
         anyhow::ensure!(!open_engage_storage::schema_ready(&db.pool).await?);
         anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await?
-                == open_engage_migrators::UpOutcome::Applied
+            open_engage_migrators::up(&db.pool).await? == open_engage_migrators::UpOutcome::Applied
         );
         anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
         anyhow::ensure!(
@@ -56,25 +144,13 @@ async fn upgrade_restores_readiness_on_an_older_event_catalogue() -> anyhow::Res
 
 #[tokio::test]
 async fn dedupe_fingerprint_upgrade_is_additive_and_keeps_legacy_rows() -> anyhow::Result<()> {
-    let db = TestDb::fresh().await?;
+    let db = TestDb::empty().await?;
     let result = async {
-        // Simulate a pre-0012 installation with no runner ledger.
-        sqlx::query("DROP TABLE app.schema_migrations")
+        // Frozen pre-MIG-002 schema at version 11 (before 0012), no runner ledger.
+        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL)
             .execute(&db.pool)
             .await?;
-        sqlx::query(
-            "ALTER TABLE events.ingest_dedupe \
-             DROP CONSTRAINT IF EXISTS ingest_dedupe_content_fingerprint_check",
-        )
-        .execute(&db.pool)
-        .await?;
-        for column in ["content_version", "content_hash"] {
-            sqlx::query(&format!(
-                "ALTER TABLE events.ingest_dedupe DROP COLUMN {column}"
-            ))
-            .execute(&db.pool)
-            .await?;
-        }
+        apply_legacy_upgrades(&db.pool, 2, 11).await?;
         anyhow::ensure!(
             !open_engage_storage::schema_ready(&db.pool).await?,
             "readiness must require a current migration ledger"
@@ -188,33 +264,8 @@ async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() ->
 {
     let db = TestDb::empty().await?;
     let result = async {
-        anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await?
-                == open_engage_migrators::UpOutcome::Applied
-        );
-        sqlx::query("DROP TABLE app.schema_migrations")
-            .execute(&db.pool)
-            .await?;
-        sqlx::query("DROP TABLE segments.sweep_cursor")
-            .execute(&db.pool)
-            .await?;
-        sqlx::query(
-            "ALTER TABLE delivery.outbound_webhook_events
-            DROP CONSTRAINT outbound_webhook_events_event_type_check,
-            ADD CONSTRAINT outbound_webhook_events_event_type_check CHECK (event_type IN ('message.sent'))",
-        )
-        .execute(&db.pool)
-        .await?;
-        sqlx::raw_sql(
-            "CREATE TABLE public.migrations (
-                id bigserial PRIMARY KEY,
-                migration text NOT NULL,
-                batch integer NOT NULL
-            );
-            INSERT INTO public.migrations (migration, batch) VALUES ('legacy', 1);",
-        )
-        .execute(&db.pool)
-        .await?;
+        // Frozen original baseline DDL (version 1) with no runner ledger.
+        sqlx::raw_sql(LEGACY_BASELINE_DDL).execute(&db.pool).await?;
         let origin = "http://127.0.0.1:1";
         let status = command(&db, origin)
             .args(["migrate", "--force"])
@@ -235,7 +286,7 @@ async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() ->
                 .await?;
         anyhow::ensure!(
             framework.is_none(),
-            "adoption must drop legacy public.migrations: {framework:?}"
+            "framework table must be absent: {framework:?}"
         );
         Ok(())
     }
@@ -371,13 +422,11 @@ async fn embedded_migrator_upgrade_normalizes_existing_growth_seed_idempotently(
 -> anyhow::Result<()> {
     let db = TestDb::empty().await?;
     let result = async {
-        // Build the pre-governance schema without a runner ledger.
-        for migration in open_engage_migrators::migrations()
-            .iter()
-            .filter(|migration| migration.version <= 10)
-        {
-            sqlx::raw_sql(migration.sql).execute(&db.pool).await?;
-        }
+        // Frozen pre-governance legacy schema (version 10) without a runner ledger.
+        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL)
+            .execute(&db.pool)
+            .await?;
+        apply_legacy_upgrades(&db.pool, 2, 10).await?;
         sqlx::query(
             "UPDATE app.role_permissions SET can_admin=false, can_author=true, \
              can_read=true, can_import=true, can_dlq_retry=false, \
@@ -439,6 +488,208 @@ async fn migrate_app(db: &TestDb, origin: &str) -> anyhow::Result<()> {
         .await?;
     anyhow::ensure!(status.success(), "migrate failed");
     Ok(())
+}
+
+fn combined_output(output: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[tokio::test]
+async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -> anyhow::Result<()>
+{
+    let db = TestDb::empty().await?;
+    let result = async {
+        let origin = "http://127.0.0.1:1";
+        // Behind is the normal pending state: status/plan exit 0, --check exits 1.
+        for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
+            let output = command(&db, origin).args(args).output().await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{args:?} should exit 0 when behind: {}",
+                combined_output(&output)
+            );
+            anyhow::ensure!(
+                combined_output(&output)
+                    .contains("state: SchemaMismatch { expected: 15, applied: 0 }"),
+                "{args:?} must print behind state: {}",
+                combined_output(&output)
+            );
+        }
+        let output = command(&db, origin)
+            .args(["migrate", "--check"])
+            .output()
+            .await?;
+        anyhow::ensure!(
+            !output.status.success(),
+            "--check must exit non-zero when behind"
+        );
+        anyhow::ensure!(
+            combined_output(&output)
+                .contains("not ready: SchemaMismatch { expected: 15, applied: 0 }"),
+            "unexpected --check output: {}",
+            combined_output(&output)
+        );
+
+        migrate_app(&db, origin).await?;
+        for args in [
+            &["migrate:status"][..],
+            &["migrate", "--plan"][..],
+            &["migrate", "--check"][..],
+        ] {
+            let output = command(&db, origin).args(args).output().await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{args:?} should exit 0 when ready: {}",
+                combined_output(&output)
+            );
+        }
+
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 15")
+            .execute(&db.pool)
+            .await?;
+        for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
+            let output = command(&db, origin).args(args).output().await?;
+            anyhow::ensure!(
+                !output.status.success(),
+                "{args:?} must exit non-zero on checksum mismatch"
+            );
+            anyhow::ensure!(
+                combined_output(&output).contains("state: ChecksumMismatch"),
+                "{args:?} must still print status: {}",
+                combined_output(&output)
+            );
+        }
+        let output = command(&db, origin)
+            .args(["migrate", "--check"])
+            .output()
+            .await?;
+        anyhow::ensure!(!output.status.success());
+
+        sqlx::query("UPDATE app.schema_migrations SET version = 16 WHERE version = 15")
+            .execute(&db.pool)
+            .await?;
+        for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
+            let output = command(&db, origin).args(args).output().await?;
+            anyhow::ensure!(
+                !output.status.success(),
+                "{args:?} must exit non-zero when database is newer"
+            );
+            anyhow::ensure!(
+                combined_output(&output).contains("database is newer than binary"),
+                "{args:?} must print newer state: {}",
+                combined_output(&output)
+            );
+        }
+
+        let Some(migration) = open_engage_migrators::migrations()
+            .iter()
+            .find(|migration| migration.version == 15)
+        else {
+            anyhow::bail!("migration 15 exists");
+        };
+        let expected_checksum = migration.checksum();
+        sqlx::query(
+            "UPDATE app.schema_migrations SET version = 15, name = 'wrong', checksum = $1 \
+             WHERE version = 16",
+        )
+        .bind(expected_checksum)
+        .execute(&db.pool)
+        .await?;
+        for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
+            let output = command(&db, origin).args(args).output().await?;
+            anyhow::ensure!(
+                !output.status.success(),
+                "{args:?} must exit non-zero on history mismatch"
+            );
+            anyhow::ensure!(
+                combined_output(&output).contains("state: HistoryMismatch"),
+                "{args:?} must print history mismatch: {}",
+                combined_output(&output)
+            );
+        }
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+#[tokio::test]
+async fn cli_migrate_status_reports_database_errors_with_nonzero_exit() -> anyhow::Result<()> {
+    let db = TestDb::empty().await?;
+    let result = async {
+        let origin = "http://127.0.0.1:1";
+        let url = db.url();
+        let (base, query) = match url.split_once('?') {
+            Some((base, query)) => (base, Some(query)),
+            None => (url.as_str(), None),
+        };
+        let Some(path_end) = base.rfind('/') else {
+            anyhow::bail!("database url has a path");
+        };
+        let missing_db = format!(
+            "{}/does_not_exist_for_status{}",
+            &base[..path_end],
+            query.map(|q| format!("?{q}")).unwrap_or_default()
+        );
+        for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
+            let output = command(&db, origin)
+                .env("OPENENGAGE_DATABASE_URL", &missing_db)
+                .args(args)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                !output.status.success(),
+                "{args:?} must exit non-zero when the database is unreachable"
+            );
+        }
+
+        migrate_app(&db, origin).await?;
+        sqlx::query("ALTER TABLE app.schema_migrations RENAME COLUMN checksum TO checksum_renamed")
+            .execute(&db.pool)
+            .await?;
+        for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
+            let output = command(&db, origin).args(args).output().await?;
+            anyhow::ensure!(
+                !output.status.success(),
+                "{args:?} must exit non-zero when reading the ledger fails"
+            );
+            anyhow::ensure!(
+                combined_output(&output).contains("migration status failed"),
+                "{args:?} must report the status error: {}",
+                combined_output(&output)
+            );
+        }
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+#[tokio::test]
+async fn cli_schema_dump_is_disabled() -> anyhow::Result<()> {
+    let db = TestDb::empty().await?;
+    let result = async {
+        let origin = "http://127.0.0.1:1";
+        for args in [
+            &["schema:dump"][..],
+            &["schema:dump", "--database=pgsql", "--prune"][..],
+        ] {
+            let output = command(&db, origin).args(args).output().await?;
+            anyhow::ensure!(!output.status.success(), "{args:?} must exit non-zero");
+            anyhow::ensure!(
+                combined_output(&output).contains("schema:dump is disabled"),
+                "unexpected schema:dump output: {}",
+                combined_output(&output)
+            );
+        }
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
 }
 
 fn command(db: &TestDb, origin: &str) -> Command {

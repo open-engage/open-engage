@@ -400,6 +400,16 @@ impl AuditCli {
 // migrate | migrate:status | migrate:fresh | make:migration
 // ---------------------------------------------------------------------------
 
+fn migration_status_exit_code(state: &open_engage_migrators::MigrationState) -> u8 {
+    use open_engage_migrators::MigrationState;
+    match state {
+        MigrationState::Ready { .. } | MigrationState::Behind { .. } => EXIT_OK,
+        MigrationState::ChecksumMismatch { .. }
+        | MigrationState::Newer { .. }
+        | MigrationState::HistoryMismatch { .. } => EXIT_FAIL,
+    }
+}
+
 #[derive(clap::Parser)]
 #[command(name = "migrate", about = "Apply ordered SQL migrations")]
 pub struct MigrateCli {
@@ -430,7 +440,7 @@ impl MigrateCli {
                         "current_version: {} head_version: {} pending: {:?}",
                         status.current_version, status.head_version, status.pending
                     ));
-                    Ok(EXIT_OK)
+                    Ok(migration_status_exit_code(&status.state))
                 }
                 Err(error) => fail(console, format!("migration status failed: {error}")),
             };
@@ -484,7 +494,7 @@ impl MigrateStatusCli {
                 console.line(format!("head_version: {}", status.head_version));
                 console.line(format!("applied: {:?}", status.applied));
                 console.line(format!("pending: {:?}", status.pending));
-                Ok(EXIT_OK)
+                Ok(migration_status_exit_code(&status.state))
             }
             Err(error) => fail(console, format!("migration status failed: {error}")),
         }
@@ -525,6 +535,27 @@ impl MakeMigrationCli {
         fail(
             console,
             "make:migration is disabled; add immutable SQL under crates/migrators/migrations",
+        )
+    }
+}
+
+#[derive(clap::Parser)]
+#[command(
+    name = "schema:dump",
+    about = "Disabled; the schema is defined by immutable migration files"
+)]
+pub struct SchemaDumpCli {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+#[laravel::console::command]
+impl SchemaDumpCli {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let _ = self.args;
+        fail(
+            console,
+            "schema:dump is disabled; the schema is defined by immutable SQL files under crates/migrators/migrations",
         )
     }
 }

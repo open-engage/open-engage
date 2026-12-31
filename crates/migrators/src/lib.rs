@@ -2,9 +2,12 @@
 //!
 //! Migration files are immutable SQL under `crates/migrators/migrations` and
 //! are applied in version order with a checksummed ledger in
-//! `app.schema_migrations`. Existing installations created by the previous
-//! embedded DDL/upgrade paths are adopted after catalog verification of the
-//! prefix their schema actually contains.
+//! `app.schema_migrations`. Each run uses a dedicated connection with bounded
+//! `lock_timeout` and `statement_timeout`. Existing installations created by
+//! the previous embedded DDL/upgrade paths are adopted only when their catalog
+//! probes form a contiguous prefix and any framework history is a known
+//! contiguous prefix; otherwise adoption fails closed without changing DDL or
+//! history.
 
 use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
 use std::time::Instant;
@@ -13,6 +16,8 @@ const ADVISORY_LOCK_SQL: &str =
     "SELECT pg_advisory_lock(hashtextextended('openengage:migrate', 0))";
 const ADVISORY_UNLOCK_SQL: &str =
     "SELECT pg_advisory_unlock(hashtextextended('openengage:migrate', 0))";
+const LOCK_TIMEOUT_SQL: &str = "SET lock_timeout = '5s'";
+const STATEMENT_TIMEOUT_SQL: &str = "SET statement_timeout = '15min'";
 const CREATE_LEDGER_SQL: &str = "CREATE TABLE IF NOT EXISTS app.schema_migrations (
     version BIGINT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -27,6 +32,11 @@ pub struct Migration {
     pub version: i64,
     pub name: &'static str,
     pub sql: &'static str,
+    /// Transactional migrations run in one transaction. Nontransactional
+    /// migrations run one statement outside a transaction (for example
+    /// `CREATE INDEX CONCURRENTLY`) and must be idempotent/resumable after a
+    /// partial failure.
+    pub transactional: bool,
 }
 
 impl Migration {
@@ -42,76 +52,91 @@ static MIGRATIONS: [Migration; 15] = [
         version: 1,
         name: "initial_schema",
         sql: include_str!("../migrations/0001_initial_schema.sql"),
+        transactional: true,
     },
     Migration {
         version: 2,
         name: "journey_webhook",
         sql: include_str!("../migrations/0002_journey_webhook.sql"),
+        transactional: true,
     },
     Migration {
         version: 3,
         name: "sweep_cursor",
         sql: include_str!("../migrations/0003_sweep_cursor.sql"),
+        transactional: true,
     },
     Migration {
         version: 4,
         name: "waiting_sweep_cursor",
         sql: include_str!("../migrations/0004_waiting_sweep_cursor.sql"),
+        transactional: true,
     },
     Migration {
         version: 5,
         name: "scheduled_fanout",
         sql: include_str!("../migrations/0005_scheduled_fanout.sql"),
+        transactional: true,
     },
     Migration {
         version: 6,
         name: "dashboard_parity",
         sql: include_str!("../migrations/0006_dashboard_parity.sql"),
+        transactional: true,
     },
     Migration {
         version: 7,
         name: "stitch_workflows",
         sql: include_str!("../migrations/0007_stitch_workflows.sql"),
+        transactional: true,
     },
     Migration {
         version: 8,
         name: "connector_marketplace",
         sql: include_str!("../migrations/0008_connector_marketplace.sql"),
+        transactional: true,
     },
     Migration {
         version: 9,
         name: "audience_lifecycle",
         sql: include_str!("../migrations/0009_audience_lifecycle.sql"),
+        transactional: true,
     },
     Migration {
         version: 10,
         name: "connector_activation",
         sql: include_str!("../migrations/0010_connector_activation.sql"),
+        transactional: true,
     },
     Migration {
         version: 11,
         name: "governance_roles",
         sql: include_str!("../migrations/0011_governance_roles.sql"),
+        transactional: true,
     },
     Migration {
         version: 12,
         name: "ingest_dedupe_fingerprint",
         sql: include_str!("../migrations/0012_ingest_dedupe_fingerprint.sql"),
+        transactional: true,
     },
     Migration {
         version: 13,
         name: "channel_integrations",
         sql: include_str!("../migrations/0013_channel_integrations.sql"),
+        transactional: true,
     },
     Migration {
         version: 14,
         name: "event_volume",
         sql: include_str!("../migrations/0014_event_volume.sql"),
+        transactional: true,
     },
     Migration {
         version: 15,
         name: "head_reconciliation",
         sql: include_str!("../migrations/0015_head_reconciliation.sql"),
+        transactional: true,
     },
 ];
 
@@ -120,8 +145,8 @@ pub fn migrations() -> &'static [Migration] {
     &MIGRATIONS
 }
 
-fn head_version() -> i64 {
-    MIGRATIONS.last().map_or(0, |migration| migration.version)
+fn head_version(chain: &[Migration]) -> i64 {
+    chain.last().map_or(0, |migration| migration.version)
 }
 
 /// Health of the database schema relative to this binary's migration chain.
@@ -196,43 +221,80 @@ pub struct MigrationRunner;
 impl MigrationRunner {
     /// Apply every pending migration under a session advisory lock.
     pub async fn migrate(pool: &PgPool) -> Result<MigrationStatus> {
-        let mut conn = pool.acquire().await?;
-        sqlx::query("SET lock_timeout = '5s'")
-            .execute(&mut *conn)
-            .await?;
-        if let Err(error) = sqlx::query(ADVISORY_LOCK_SQL).execute(&mut *conn).await {
-            let _ = sqlx::query("RESET lock_timeout").execute(&mut *conn).await;
-            if is_lock_timeout(&error) {
-                return Err(MigrateError::LockTimeout);
-            }
-            return Err(MigrateError::Db(error));
-        }
-        if let Err(error) = sqlx::query("RESET lock_timeout").execute(&mut *conn).await {
-            let _ = sqlx::query(ADVISORY_UNLOCK_SQL).execute(&mut *conn).await;
-            return Err(MigrateError::Db(error));
-        }
-
-        let result = migrate_locked(&mut conn).await;
-        let unlock = sqlx::query(ADVISORY_UNLOCK_SQL).execute(&mut *conn).await;
-        match (result, unlock) {
-            (Ok(status), Ok(_)) => Ok(status),
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(MigrateError::Db(error)),
-        }
+        migrate_chain(pool, &MIGRATIONS).await
     }
 
     /// Inspect the ledger without creating or changing anything.
     pub async fn status(pool: &PgPool) -> Result<MigrationStatus> {
         let mut conn = pool.acquire().await?;
         let rows = read_ledger_rows(&mut conn).await?;
-        Ok(evaluate_status(&rows, Vec::new(), Vec::new()))
+        Ok(evaluate_status(&MIGRATIONS, &rows, Vec::new(), Vec::new()))
     }
 }
 
-fn is_lock_timeout(error: &sqlx::Error) -> bool {
+/// Run a test-only migration chain through the real runner.
+#[doc(hidden)]
+pub async fn migrate_with_chain(
+    pool: &PgPool,
+    chain: &'static [Migration],
+) -> Result<MigrationStatus> {
+    migrate_chain(pool, chain).await
+}
+
+async fn migrate_chain(pool: &PgPool, chain: &'static [Migration]) -> Result<MigrationStatus> {
+    let options = pool.connect_options();
+    let mut conn = PgConnection::connect_with(options.as_ref()).await?;
+    if let Err(source) = configure_session(&mut conn).await {
+        close_connection(conn).await;
+        return Err(MigrateError::Db(source));
+    }
+    if let Err(source) = sqlx::query(ADVISORY_LOCK_SQL).execute(&mut conn).await {
+        let error = if is_timeout_sqlstate(&source) {
+            MigrateError::LockTimeout
+        } else {
+            MigrateError::Db(source)
+        };
+        close_connection(conn).await;
+        return Err(error);
+    }
+
+    let result = migrate_locked(&mut conn, chain).await;
+    let unlock = sqlx::query_scalar::<_, bool>(ADVISORY_UNLOCK_SQL)
+        .fetch_one(&mut conn)
+        .await;
+    match &unlock {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!("migration advisory lock was not held at unlock"),
+        Err(error) => {
+            tracing::warn!(%error, "failed to release migration advisory lock; closing connection")
+        }
+    }
+    close_connection(conn).await;
+    match (result, unlock) {
+        (Ok(status), _) => Ok(status),
+        (Err(error), _) => Err(error),
+    }
+}
+
+async fn configure_session(conn: &mut PgConnection) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(LOCK_TIMEOUT_SQL).execute(&mut *conn).await?;
+    sqlx::query(STATEMENT_TIMEOUT_SQL)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+async fn close_connection(conn: PgConnection) {
+    if let Err(error) = conn.close().await {
+        tracing::warn!(%error, "failed to close migration connection");
+    }
+}
+
+fn is_timeout_sqlstate(error: &sqlx::Error) -> bool {
     matches!(
         error,
-        sqlx::Error::Database(db) if db.code().as_deref() == Some("55P03")
+        sqlx::Error::Database(db)
+            if matches!(db.code().as_deref(), Some("55P03" | "57014"))
     )
 }
 
@@ -262,11 +324,12 @@ async fn read_ledger_rows(
 }
 
 fn evaluate_status(
+    chain: &[Migration],
     rows: &[(i64, String, String)],
     adopted: Vec<i64>,
     applied_now: Vec<i64>,
 ) -> MigrationStatus {
-    let head = head_version();
+    let head = head_version(chain);
     let mut applied: Vec<i64> = rows
         .iter()
         .map(|row| row.0)
@@ -292,7 +355,7 @@ fn evaluate_status(
                     });
                     break;
                 }
-                let Some(migration) = MIGRATIONS.get(index) else {
+                let Some(migration) = chain.get(index) else {
                     mismatch = Some(MigrationState::HistoryMismatch {
                         detail: format!("unexpected migration version {version}"),
                     });
@@ -349,16 +412,19 @@ fn evaluate_status(
     }
 }
 
-async fn migrate_locked(conn: &mut PgConnection) -> Result<MigrationStatus> {
+async fn migrate_locked(
+    conn: &mut PgConnection,
+    chain: &'static [Migration],
+) -> Result<MigrationStatus> {
     let mut rows = read_ledger_rows(&mut *conn).await?;
     let mut adopted = Vec::new();
 
     if rows.is_empty() && scalar_bool(&mut *conn, BASELINE_PRESENT_SQL).await? {
-        adopted = adopt_legacy(conn).await?;
+        adopted = adopt_legacy(conn, chain).await?;
         rows = read_ledger_rows(&mut *conn).await?;
     }
 
-    let mut status = evaluate_status(&rows, adopted, Vec::new());
+    let mut status = evaluate_status(chain, &rows, adopted, Vec::new());
     let applied_count = match &status.state {
         MigrationState::Ready { .. } => return Ok(status),
         MigrationState::Behind { applied, .. } => *applied,
@@ -386,7 +452,7 @@ async fn migrate_locked(conn: &mut PgConnection) -> Result<MigrationStatus> {
         }
     };
 
-    let pending: Vec<Migration> = MIGRATIONS
+    let pending: Vec<Migration> = chain
         .iter()
         .copied()
         .filter(|migration| migration.version > applied_count)
@@ -401,47 +467,98 @@ async fn migrate_locked(conn: &mut PgConnection) -> Result<MigrationStatus> {
         version: status.head_version,
     };
     status.current_version = status.head_version;
-    status.applied = MIGRATIONS
-        .iter()
-        .map(|migration| migration.version)
-        .collect();
+    status.applied = chain.iter().map(|migration| migration.version).collect();
     status.pending.clear();
     status.applied_now = applied_now;
     Ok(status)
 }
 
+const INSERT_LEDGER_SQL: &str = "INSERT INTO app.schema_migrations \
+    (version, name, checksum, execution_ms) VALUES ($1, $2, $3, $4)";
+
+fn apply_error(migration: &Migration, source: sqlx::Error) -> MigrateError {
+    if is_timeout_sqlstate(&source) {
+        MigrateError::MigrationTimeout {
+            version: migration.version,
+            name: migration.name,
+            source,
+        }
+    } else {
+        MigrateError::Apply {
+            version: migration.version,
+            name: migration.name,
+            source,
+        }
+    }
+}
+
 async fn apply_one(conn: &mut PgConnection, migration: &Migration) -> Result<()> {
     let started = Instant::now();
-    let mut tx = conn.begin().await?;
-    if let Err(source) = (&mut *tx).execute(sqlx::raw_sql(migration.sql)).await {
-        let _ = tx.rollback().await;
-        return Err(MigrateError::Apply {
-            version: migration.version,
-            name: migration.name,
-            source,
-        });
+    if migration.transactional {
+        let mut tx = conn
+            .begin()
+            .await
+            .map_err(|source| apply_error(migration, source))?;
+        if let Err(source) = (&mut *tx).execute(sqlx::raw_sql(migration.sql)).await {
+            let _ = tx.rollback().await;
+            return Err(apply_error(migration, source));
+        }
+        if let Err(source) = sqlx::query(CREATE_LEDGER_SQL).execute(&mut *tx).await {
+            let _ = tx.rollback().await;
+            return Err(apply_error(migration, source));
+        }
+        let execution_ms = started.elapsed().as_millis() as i64;
+        if let Err(source) = sqlx::query(INSERT_LEDGER_SQL)
+            .bind(migration.version)
+            .bind(migration.name)
+            .bind(migration.checksum())
+            .bind(execution_ms)
+            .execute(&mut *tx)
+            .await
+        {
+            let _ = tx.rollback().await;
+            return Err(apply_error(migration, source));
+        }
+        if let Err(source) = tx.commit().await {
+            return Err(apply_error(migration, source));
+        }
+        return Ok(());
     }
-    sqlx::query(CREATE_LEDGER_SQL).execute(&mut *tx).await?;
+
+    if let Err(source) = (&mut *conn).execute(sqlx::raw_sql(migration.sql)).await {
+        return Err(apply_error(migration, source));
+    }
     let execution_ms = started.elapsed().as_millis() as i64;
-    if let Err(source) = sqlx::query(
-        "INSERT INTO app.schema_migrations (version, name, checksum, execution_ms) \
-         VALUES ($1, $2, $3, $4)",
-    )
-    .bind(migration.version)
-    .bind(migration.name)
-    .bind(migration.checksum())
-    .bind(execution_ms)
-    .execute(&mut *tx)
-    .await
+    record_ledger(conn, migration, execution_ms).await
+}
+
+async fn record_ledger(
+    conn: &mut PgConnection,
+    migration: &Migration,
+    execution_ms: i64,
+) -> Result<()> {
+    let mut tx = conn
+        .begin()
+        .await
+        .map_err(|source| apply_error(migration, source))?;
+    if let Err(source) = sqlx::query(CREATE_LEDGER_SQL).execute(&mut *tx).await {
+        let _ = tx.rollback().await;
+        return Err(apply_error(migration, source));
+    }
+    if let Err(source) = sqlx::query(INSERT_LEDGER_SQL)
+        .bind(migration.version)
+        .bind(migration.name)
+        .bind(migration.checksum())
+        .bind(execution_ms)
+        .execute(&mut *tx)
+        .await
     {
         let _ = tx.rollback().await;
-        return Err(MigrateError::Apply {
-            version: migration.version,
-            name: migration.name,
-            source,
-        });
+        return Err(apply_error(migration, source));
     }
-    tx.commit().await?;
+    if let Err(source) = tx.commit().await {
+        return Err(apply_error(migration, source));
+    }
     Ok(())
 }
 
@@ -544,16 +661,9 @@ const PROBES: &[Probe] = &[
             WHERE table_schema = 'delivery' AND table_name = 'connector_flows' AND column_name = 'last_success_at'
         )",
     },
-    Probe {
-        version: 11,
-        sql: "SELECT EXISTS (
-            SELECT 1 FROM app.role_permissions
-            WHERE role = 'growth'
-              AND NOT (version = 1 AND can_admin = false AND can_author = true
-                AND can_read = true AND can_import = true
-                AND can_dlq_retry = false AND can_privacy_erase = false)
-        )",
-    },
+    // Version 11 is a data-only governance update that is a no-op on the
+    // normal legacy seed; it has no structural marker and is therefore not
+    // probed. Structural continuity covers every schema-changing version.
     Probe {
         version: 12,
         sql: "SELECT EXISTS (
@@ -599,9 +709,24 @@ const PROBES: &[Probe] = &[
     },
 ];
 
-async fn adopt_legacy(conn: &mut PgConnection) -> Result<Vec<i64>> {
+const FRAMEWORK_MIGRATIONS: &[(&str, i64)] = &[
+    ("0001_01_01_000000_create_openengage_schema", 1),
+    ("2026_12_28_000001_upgrade_background_workers", 3),
+    ("2026_12_28_000002_journey_waiting_sweep_cursor", 4),
+    ("2026_12_28_000003_journey_scheduled_fanout", 5),
+    ("2026_12_29_000001_dashboard_parity", 6),
+    ("2026_12_29_000002_stitch_workflows", 7),
+    ("2026_12_29_000003_third_party_connectors", 8),
+    ("2026_12_29_000004_audience_lifecycle", 9),
+    ("2026_12_29_000005_connector_activation", 10),
+    ("2026_12_29_000006_governance_roles", 11),
+    ("2026_12_30_000001_ingest_dedupe_fingerprint", 12),
+    ("2026_12_30_000002_channel_integrations", 13),
+];
+
+async fn adopt_legacy(conn: &mut PgConnection, chain: &'static [Migration]) -> Result<Vec<i64>> {
     let mut tx = conn.begin().await?;
-    match adopt_legacy_in_tx(&mut tx).await {
+    match adopt_legacy_in_tx(&mut tx, chain).await {
         Ok(adopted) => {
             tx.commit().await?;
             Ok(adopted)
@@ -613,7 +738,10 @@ async fn adopt_legacy(conn: &mut PgConnection) -> Result<Vec<i64>> {
     }
 }
 
-async fn adopt_legacy_in_tx(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<i64>> {
+async fn adopt_legacy_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    chain: &'static [Migration],
+) -> Result<Vec<i64>> {
     for table in BASELINE_TABLES {
         let sql = format!("SELECT to_regclass('{table}') IS NOT NULL");
         if !scalar_bool(tx, &sql).await? {
@@ -623,23 +751,33 @@ async fn adopt_legacy_in_tx(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<i6
         }
     }
 
-    sqlx::query(CREATE_LEDGER_SQL).execute(&mut **tx).await?;
-
-    let mut adopted = vec![1];
+    let mut prefix = 1;
+    let mut first_missing = None;
     for probe in PROBES.iter().copied() {
         if scalar_bool(tx, probe.sql).await? {
-            adopted.push(probe.version);
-        } else {
-            break;
+            if let Some(missing) = first_missing {
+                return Err(MigrateError::Adoption {
+                    detail: format!(
+                        "non-contiguous legacy schema: version {missing} is missing but version {} is present",
+                        probe.version
+                    ),
+                });
+            }
+            prefix = probe.version;
+        } else if first_missing.is_none() {
+            first_missing = Some(probe.version);
         }
     }
 
-    let adopted_migrations: Vec<Migration> = MIGRATIONS
+    validate_framework_history(tx, prefix).await?;
+
+    sqlx::query(CREATE_LEDGER_SQL).execute(&mut **tx).await?;
+    let adopted: Vec<Migration> = chain
         .iter()
         .copied()
-        .filter(|migration| adopted.contains(&migration.version))
+        .filter(|migration| migration.version <= prefix)
         .collect();
-    for migration in adopted_migrations {
+    for migration in &adopted {
         sqlx::query(
             "INSERT INTO app.schema_migrations (version, name, checksum) \
              VALUES ($1, $2, $3) ON CONFLICT (version) DO NOTHING",
@@ -651,11 +789,60 @@ async fn adopt_legacy_in_tx(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<i6
         .await?;
     }
 
-    sqlx::query("DROP TABLE IF EXISTS public.migrations")
-        .execute(&mut **tx)
-        .await?;
+    Ok(adopted.iter().map(|migration| migration.version).collect())
+}
 
-    Ok(adopted)
+async fn validate_framework_history(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_prefix: i64,
+) -> Result<()> {
+    let exists: bool =
+        scalar_bool(tx, "SELECT to_regclass('public.migrations') IS NOT NULL").await?;
+    if !exists {
+        return Ok(());
+    }
+    let rows =
+        sqlx::query_scalar::<_, String>("SELECT migration FROM public.migrations ORDER BY id")
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|source| MigrateError::Adoption {
+                detail: format!("could not read public.migrations: {source}"),
+            })?;
+    if rows.is_empty() {
+        return Err(MigrateError::Adoption {
+            detail: "public.migrations exists but has no rows; refusing to adopt unknown framework history"
+                .to_string(),
+        });
+    }
+    if rows.len() > FRAMEWORK_MIGRATIONS.len() {
+        return Err(MigrateError::Adoption {
+            detail: format!(
+                "public.migrations has {} rows but only {} framework migrations are known",
+                rows.len(),
+                FRAMEWORK_MIGRATIONS.len()
+            ),
+        });
+    }
+    for (index, recorded) in rows.iter().enumerate() {
+        let (expected, _) = FRAMEWORK_MIGRATIONS[index];
+        if recorded != expected {
+            return Err(MigrateError::Adoption {
+                detail: format!(
+                    "public.migrations row {} is {recorded:?}, expected {expected:?}",
+                    index + 1
+                ),
+            });
+        }
+    }
+    let implied_version = FRAMEWORK_MIGRATIONS[rows.len() - 1].1;
+    if schema_prefix < implied_version {
+        return Err(MigrateError::Adoption {
+            detail: format!(
+                "public.migrations implies schema version {implied_version}, but legacy schema probes only reach version {schema_prefix}"
+            ),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -674,6 +861,13 @@ pub enum MigrateError {
     HistoryMismatch { detail: String },
     #[error("migration {version} ({name}) failed: {source}")]
     Apply {
+        version: i64,
+        name: &'static str,
+        #[source]
+        source: sqlx::Error,
+    },
+    #[error("migration {version} ({name}) exceeded lock_timeout/statement_timeout: {source}")]
+    MigrationTimeout {
         version: i64,
         name: &'static str,
         #[source]

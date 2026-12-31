@@ -1,14 +1,195 @@
 use open_engage_migrators::{
-    migrations, up, MigrateError, MigrationRunner, MigrationState, UpOutcome,
+    migrate_with_chain, migrations, up, MigrateError, Migration, MigrationRunner, MigrationState,
+    UpOutcome,
 };
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::error::Error;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
 const HEAD: i64 = 15;
+
+const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
+const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
+const LEGACY_HEAD_DDL: &str = include_str!("fixtures/legacy/head_ddl.sql");
+const LEGACY_FRAMEWORK_HISTORY: &str = include_str!("fixtures/legacy/framework_history.sql");
+
+const LEGACY_UPGRADES: &[(i64, &str, &str)] = &[
+    (
+        2,
+        "journey_webhook",
+        include_str!("fixtures/legacy/upgrades/02_journey_webhook.sql"),
+    ),
+    (
+        3,
+        "sweep_cursor",
+        include_str!("fixtures/legacy/upgrades/03_sweep_cursor.sql"),
+    ),
+    (
+        4,
+        "waiting_sweep_cursor",
+        include_str!("fixtures/legacy/upgrades/04_waiting_sweep_cursor.sql"),
+    ),
+    (
+        5,
+        "scheduled_fanout",
+        include_str!("fixtures/legacy/upgrades/05_scheduled_fanout.sql"),
+    ),
+    (
+        6,
+        "dashboard_parity",
+        include_str!("fixtures/legacy/upgrades/06_dashboard_parity.sql"),
+    ),
+    (
+        7,
+        "stitch_workflows",
+        include_str!("fixtures/legacy/upgrades/07_stitch_workflows.sql"),
+    ),
+    (
+        8,
+        "connector_marketplace",
+        include_str!("fixtures/legacy/upgrades/08_connector_marketplace.sql"),
+    ),
+    (
+        9,
+        "audience_lifecycle",
+        include_str!("fixtures/legacy/upgrades/09_audience_lifecycle.sql"),
+    ),
+    (
+        10,
+        "connector_activation",
+        include_str!("fixtures/legacy/upgrades/10_connector_activation.sql"),
+    ),
+    (
+        11,
+        "governance_roles",
+        include_str!("fixtures/legacy/upgrades/11_governance_roles.sql"),
+    ),
+    (
+        12,
+        "ingest_dedupe_fingerprint",
+        include_str!("fixtures/legacy/upgrades/12_ingest_dedupe_fingerprint.sql"),
+    ),
+    (
+        13,
+        "channel_integrations",
+        include_str!("fixtures/legacy/upgrades/13_channel_integrations.sql"),
+    ),
+    (
+        14,
+        "event_volume",
+        include_str!("fixtures/legacy/upgrades/14_event_volume.sql"),
+    ),
+];
+
+const SESSION_CHAIN: [Migration; 1] = [Migration {
+    version: 1,
+    name: "session_timeouts",
+    sql: r#"CREATE SCHEMA app;
+DO $$
+BEGIN
+  IF current_setting('lock_timeout') <> '5s' THEN
+    RAISE EXCEPTION 'lock_timeout was reset: %', current_setting('lock_timeout');
+  END IF;
+  IF current_setting('statement_timeout') <> '15min' THEN
+    RAISE EXCEPTION 'statement_timeout not set: %', current_setting('statement_timeout');
+  END IF;
+END $$;"#,
+    transactional: true,
+}];
+
+const BLOCKED_CHAIN: [Migration; 2] = [
+    Migration {
+        version: 1,
+        name: "noop_setup",
+        sql: "SELECT 1",
+        transactional: true,
+    },
+    Migration {
+        version: 2,
+        name: "blocked_alter",
+        sql: "ALTER TABLE test_mig.blocked ADD COLUMN extra integer",
+        transactional: true,
+    },
+];
+
+const TIMEOUT_CHAIN: [Migration; 1] = [Migration {
+    version: 1,
+    name: "slow_query",
+    sql: "SET LOCAL statement_timeout = '100ms'; SELECT pg_sleep(2)",
+    transactional: true,
+}];
+
+const CONCURRENT_OK_CHAIN: [Migration; 2] = [
+    Migration {
+        version: 1,
+        name: "setup_items",
+        sql: "CREATE SCHEMA app;
+              CREATE SCHEMA test_mig;
+              CREATE TABLE test_mig.items (
+                  id bigint PRIMARY KEY,
+                  email text NOT NULL
+              );",
+        transactional: true,
+    },
+    Migration {
+        version: 2,
+        name: "concurrent_unique_index",
+        sql: "CREATE UNIQUE INDEX CONCURRENTLY items_email_uidx ON test_mig.items (email)",
+        transactional: false,
+    },
+];
+
+const CONCURRENT_DUP_CHAIN: [Migration; 2] = [
+    Migration {
+        version: 1,
+        name: "setup_items_duplicates",
+        sql: "CREATE SCHEMA app;
+              CREATE SCHEMA test_mig;
+              CREATE TABLE test_mig.items (
+                  id bigint PRIMARY KEY,
+                  email text NOT NULL
+              );
+              INSERT INTO test_mig.items (id, email)
+              VALUES (1, 'dup@example.invalid'), (2, 'dup@example.invalid');",
+        transactional: true,
+    },
+    Migration {
+        version: 2,
+        name: "concurrent_unique_index_failing",
+        sql: "CREATE UNIQUE INDEX CONCURRENTLY items_email_uidx ON test_mig.items (email)",
+        transactional: false,
+    },
+];
+
+async fn apply_legacy_upgrades(
+    pool: &PgPool,
+    versions: std::ops::RangeInclusive<i64>,
+) -> TestResult {
+    for (version, _, sql) in LEGACY_UPGRADES {
+        if versions.contains(version) {
+            sqlx::raw_sql(sql).execute(pool).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn build_framework_schema(pool: &PgPool) -> TestResult {
+    sqlx::raw_sql(LEGACY_HEAD_DDL).execute(pool).await?;
+    apply_legacy_upgrades(pool, 2..=13).await?;
+    sqlx::raw_sql(LEGACY_FRAMEWORK_HISTORY)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+fn fixture_sha256(contents: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(contents.as_bytes()))
+}
 
 struct TestDatabase {
     pool: PgPool,
@@ -75,15 +256,6 @@ where
     let teardown = db.teardown().await;
     result?;
     teardown?;
-    Ok(())
-}
-
-async fn apply_versions(pool: &PgPool, versions: std::ops::RangeInclusive<i64>) -> TestResult {
-    for migration in migrations() {
-        if versions.contains(&migration.version) {
-            sqlx::raw_sql(migration.sql).execute(pool).await?;
-        }
-    }
     Ok(())
 }
 
@@ -179,6 +351,7 @@ fn migration_chain_is_ordered_immutable_sql_and_not_embedded_docs_ddl() -> TestR
         assert_eq!(migration.version, index as i64 + 1);
         assert!(!migration.name.is_empty());
         assert!(!migration.sql.trim().is_empty());
+        assert!(migration.transactional);
         assert_eq!(migration.checksum().len(), 64);
     }
     let mut versions: Vec<_> = chain.iter().map(|m| m.version).collect();
@@ -425,10 +598,376 @@ async fn fresh_catalog() -> std::result::Result<Vec<String>, Box<dyn Error>> {
 }
 
 #[tokio::test]
+async fn session_timeouts_are_set_and_not_reset_for_migrations() -> TestResult {
+    exercise(|pool| async move {
+        let status = migrate_with_chain(&pool, &SESSION_CHAIN).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: 1 });
+        let rows = ledger_rows(&pool).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, "session_timeouts");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn blocked_ddl_migration_times_out_naming_migration_and_releases_lock() -> TestResult {
+    exercise(|pool| async move {
+        sqlx::raw_sql(
+            "CREATE SCHEMA app;
+             CREATE SCHEMA test_mig;
+             CREATE TABLE test_mig.blocked (id integer PRIMARY KEY);",
+        )
+        .execute(&pool)
+        .await?;
+        let mut blocker = pool.acquire().await?;
+        let mut lock_tx = blocker.begin().await?;
+        sqlx::query("LOCK TABLE test_mig.blocked IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock_tx)
+            .await?;
+
+        let started = Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(15),
+            migrate_with_chain(&pool, &BLOCKED_CHAIN),
+        )
+        .await
+        .map_err(|_| "blocked migration did not respect lock_timeout")?
+        .err()
+        .ok_or("blocked migration must fail")?;
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(
+                &error,
+                MigrateError::MigrationTimeout {
+                    version: 2,
+                    name: "blocked_alter",
+                    ..
+                }
+            ),
+            "unexpected error: {error}"
+        );
+        assert!(
+            elapsed >= Duration::from_secs(4),
+            "lock_timeout fired too early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "lock_timeout was not bounded: {elapsed:?}"
+        );
+        lock_tx.rollback().await?;
+
+        let versions: Vec<i64> = ledger_rows(&pool)
+            .await?
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        assert_eq!(versions, vec![1]);
+        let mut conn = pool.acquire().await?;
+        let acquired: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock(hashtextextended('openengage:migrate', 0))",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert!(
+            acquired,
+            "timed-out migration must release the advisory lock"
+        );
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('openengage:migrate', 0))")
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn advisory_lock_wait_is_bounded_and_releases_after_timeout() -> TestResult {
+    exercise(|pool| async move {
+        let mut holder = pool.acquire().await?;
+        let locked: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock(hashtextextended('openengage:migrate', 0))",
+        )
+        .fetch_one(&mut *holder)
+        .await?;
+        assert!(locked);
+
+        let started = Instant::now();
+        let error = tokio::time::timeout(Duration::from_secs(15), MigrationRunner::migrate(&pool))
+            .await
+            .map_err(|_| "advisory lock wait was not bounded")?
+            .err()
+            .ok_or("migration must fail while another session holds the advisory lock")?;
+        assert!(
+            matches!(error, MigrateError::LockTimeout),
+            "unexpected error: {error}"
+        );
+        assert!(started.elapsed() >= Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('openengage:migrate', 0))")
+            .execute(&mut *holder)
+            .await?;
+        drop(holder);
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn statement_timeout_cancellation_maps_to_migration_timeout() -> TestResult {
+    exercise(|pool| async move {
+        let started = Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            migrate_with_chain(&pool, &TIMEOUT_CHAIN),
+        )
+        .await
+        .map_err(|_| "statement_timeout did not cancel the migration")?
+        .err()
+        .ok_or("slow migration must time out")?;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "test statement_timeout did not take effect"
+        );
+        assert!(
+            matches!(
+                &error,
+                MigrateError::MigrationTimeout {
+                    version: 1,
+                    name: "slow_query",
+                    ..
+                }
+            ),
+            "unexpected error: {error}"
+        );
+        let ledger: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('app.schema_migrations')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(ledger, None);
+
+        let mut conn = pool.acquire().await?;
+        let acquired: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock(hashtextextended('openengage:migrate', 0))",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert!(
+            acquired,
+            "timed-out migration must release the advisory lock"
+        );
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('openengage:migrate', 0))")
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn nontransactional_migration_runs_outside_transaction_and_records_ledger() -> TestResult {
+    exercise(|pool| async move {
+        let status = migrate_with_chain(&pool, &CONCURRENT_OK_CHAIN).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: 2 });
+        assert_eq!(status.applied_now, vec![1, 2]);
+        let rows = ledger_rows(&pool).await?;
+        assert_eq!(rows.len(), 2);
+        let valid: bool = sqlx::query_scalar(
+            "SELECT i.indisvalid
+               FROM pg_class c
+               JOIN pg_index i ON i.indexrelid = c.oid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'test_mig' AND c.relname = 'items_email_uidx'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(valid, "concurrent index must be valid after commit");
+        sqlx::query("INSERT INTO test_mig.items (id, email) VALUES (1, 'same@example.invalid')")
+            .execute(&pool)
+            .await?;
+        let duplicate = sqlx::query(
+            "INSERT INTO test_mig.items (id, email) VALUES (2, 'same@example.invalid')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(duplicate.is_err(), "unique index must enforce uniqueness");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_nontransactional_migration_leaves_invalid_index_for_manual_recovery() -> TestResult
+{
+    exercise(|pool| async move {
+        let error = migrate_with_chain(&pool, &CONCURRENT_DUP_CHAIN)
+            .await
+            .err()
+            .ok_or("duplicate rows must make concurrent unique index fail")?;
+        assert!(
+            matches!(
+                &error,
+                MigrateError::Apply {
+                    version: 2,
+                    name: "concurrent_unique_index_failing",
+                    ..
+                }
+            ),
+            "unexpected error: {error}"
+        );
+        let versions: Vec<i64> = ledger_rows(&pool)
+            .await?
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        assert_eq!(versions, vec![1], "failed run must not record version 2");
+
+        let valid: bool = sqlx::query_scalar(
+            "SELECT i.indisvalid
+               FROM pg_class c
+               JOIN pg_index i ON i.indexrelid = c.oid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'test_mig' AND c.relname = 'items_email_uidx'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            !valid,
+            "failed CREATE INDEX CONCURRENTLY must leave invalid index"
+        );
+
+        let retry = migrate_with_chain(&pool, &CONCURRENT_DUP_CHAIN)
+            .await
+            .err()
+            .ok_or("retry without manual index cleanup must fail loudly")?;
+        assert!(
+            matches!(
+                retry,
+                MigrateError::Apply {
+                    version: 2,
+                    name: "concurrent_unique_index_failing",
+                    ..
+                }
+            ),
+            "unexpected retry error: {retry}"
+        );
+
+        sqlx::query("DROP INDEX CONCURRENTLY test_mig.items_email_uidx")
+            .execute(&pool)
+            .await?;
+        sqlx::query("DELETE FROM test_mig.items WHERE id = 2")
+            .execute(&pool)
+            .await?;
+        let status = migrate_with_chain(&pool, &CONCURRENT_DUP_CHAIN).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: 2 });
+        assert_eq!(status.applied_now, vec![2]);
+        let versions: Vec<i64> = ledger_rows(&pool)
+            .await?
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        assert_eq!(versions, vec![1, 2]);
+        let valid: bool = sqlx::query_scalar(
+            "SELECT i.indisvalid
+               FROM pg_class c
+               JOIN pg_index i ON i.indexrelid = c.oid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'test_mig' AND c.relname = 'items_email_uidx'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(valid, "recovered concurrent index must be valid");
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn legacy_fixtures_are_frozen_immutable_snapshots() -> TestResult {
+    let expected = [
+        (
+            LEGACY_BASELINE_DDL,
+            "215ba3b205767001ba274dff34a628a94938c7188746e24e0bc9239bf3dcd5d6",
+        ),
+        (
+            LEGACY_PRE_UPGRADE_DDL,
+            "47bd5e73f8fbc7eb02183fc1ae2f5c414a6259fe8cbde2be4d9d165924ac6b02",
+        ),
+        (
+            LEGACY_HEAD_DDL,
+            "564f512c014f09ec87771c9dba132e6d89c9963962331aa2282bc22ac411135f",
+        ),
+        (
+            LEGACY_FRAMEWORK_HISTORY,
+            "7ee52080bf1db7d12367bc62ed8897078492b8a3d62e72287831d405f75ff84c",
+        ),
+        (
+            LEGACY_UPGRADES[0].2,
+            "69654af92ff8b46c5efa995675a545d0916e04a019f920afe54c748943bf73d4",
+        ),
+        (
+            LEGACY_UPGRADES[1].2,
+            "295a44d514163fd60775c5ae2e39a866f9a308d95723fc4e10da61638570c6da",
+        ),
+        (
+            LEGACY_UPGRADES[2].2,
+            "3d9ee533451787ae0de4625f14a7cad9971fbd5f8b7987c09dd31a4973492d6d",
+        ),
+        (
+            LEGACY_UPGRADES[3].2,
+            "87185e72833f9ad98ebdab75a7eb2715c8bd269858687700715231fd69fd27db",
+        ),
+        (
+            LEGACY_UPGRADES[4].2,
+            "b6ee6845dca3cd74c7b8dcfca0b68fab12c392265890b6065cdd45584ee140ba",
+        ),
+        (
+            LEGACY_UPGRADES[5].2,
+            "7cca2723c4a51ca8dda6e5f75036c78674bcb5b41b6c7d38459a857ddc3c9607",
+        ),
+        (
+            LEGACY_UPGRADES[6].2,
+            "0300f869bc781709aae31da9a6f0f24f96b43db276084d7bcfcff15d68e10be7",
+        ),
+        (
+            LEGACY_UPGRADES[7].2,
+            "d2a5275420e2414ed1043e551dc9312b4998528d3bb3b28ff7d7b8e2e6c9dba6",
+        ),
+        (
+            LEGACY_UPGRADES[8].2,
+            "844dc584cbb02df089aec6b689959fd978fc53cec1e5647c203f94de8d6ec28d",
+        ),
+        (
+            LEGACY_UPGRADES[9].2,
+            "bf441c6f5d2b8e2dd35507c21ce1f67216f83a6311d64e5a653017bb4d05a8a9",
+        ),
+        (
+            LEGACY_UPGRADES[10].2,
+            "bb833574dea421cfe22e5cef610d033c029a1ad387a0562fd444ff0b22ee4213",
+        ),
+        (
+            LEGACY_UPGRADES[11].2,
+            "2ca5c962105d8771a1b5f6e0f6b7e9ce2219ff91768d62dc722d5ee5b0cdde75",
+        ),
+        (
+            LEGACY_UPGRADES[12].2,
+            "4e4ac4111f82d844bd7ab78f98c2534dfdb6835527a490311f527ae3ab036566",
+        ),
+    ];
+    for (contents, expected_hash) in expected {
+        assert_eq!(fixture_sha256(contents), expected_hash);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn old_baseline_adoption_matches_fresh_chain_catalog() -> TestResult {
     let fresh = fresh_catalog().await?;
     exercise(|pool| async move {
-        apply_versions(&pool, 1..=1).await?;
+        sqlx::raw_sql(LEGACY_BASELINE_DDL).execute(&pool).await?;
         assert!(sqlx::query_scalar::<_, Option<String>>(
             "SELECT to_regclass('app.api_keys')::text"
         )
@@ -446,10 +985,11 @@ async fn old_baseline_adoption_matches_fresh_chain_catalog() -> TestResult {
 }
 
 #[tokio::test]
-async fn old_full_adoption_matches_fresh_chain_catalog() -> TestResult {
+async fn old_embedded_fresh_install_matches_fresh_chain_catalog() -> TestResult {
     let fresh = fresh_catalog().await?;
     exercise(|pool| async move {
-        apply_versions(&pool, 1..=14).await?;
+        sqlx::raw_sql(LEGACY_HEAD_DDL).execute(&pool).await?;
+        apply_legacy_upgrades(&pool, 6..=14).await?;
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
         assert_eq!(status.adopted, (1..=14).collect::<Vec<_>>());
@@ -461,10 +1001,53 @@ async fn old_full_adoption_matches_fresh_chain_catalog() -> TestResult {
 }
 
 #[tokio::test]
-async fn partial_legacy_adoption_applies_only_pending_versions_and_matches_fresh() -> TestResult {
+async fn old_full_legacy_upgrade_matches_fresh_chain_catalog() -> TestResult {
     let fresh = fresh_catalog().await?;
     exercise(|pool| async move {
-        apply_versions(&pool, 1..=8).await?;
+        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL).execute(&pool).await?;
+        apply_legacy_upgrades(&pool, 2..=14).await?;
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.adopted, (1..=14).collect::<Vec<_>>());
+        assert_eq!(status.applied_now, vec![HEAD]);
+        assert_catalog_parity(&catalog(&pool).await?, &fresh);
+
+        let tags_constraints: Vec<String> = sqlx::query_scalar(
+            "SELECT conname FROM pg_constraint
+              WHERE conrelid = 'identity.profiles'::regclass
+                AND conname IN ('profiles_tags_check', 'profiles_tags_limit')
+              ORDER BY conname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(tags_constraints, vec!["profiles_tags_limit"]);
+        let source_rule_validated: bool = sqlx::query_scalar(
+            "SELECT convalidated FROM pg_constraint
+              WHERE conrelid = 'segments.segment_snapshots'::regclass
+                AND conname = 'segment_snapshots_source_rule_check'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(source_rule_validated);
+        let fingerprint_validated: bool = sqlx::query_scalar(
+            "SELECT convalidated FROM pg_constraint
+              WHERE conrelid = 'events.ingest_dedupe'::regclass
+                AND conname = 'ingest_dedupe_content_fingerprint_check'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(!fingerprint_validated, "fingerprint check stays NOT VALID");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn partial_legacy_prefix_adopts_only_completed_versions_and_matches_fresh() -> TestResult {
+    let fresh = fresh_catalog().await?;
+    exercise(|pool| async move {
+        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL).execute(&pool).await?;
+        apply_legacy_upgrades(&pool, 2..=8).await?;
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
         assert_eq!(status.adopted, (1..=8).collect::<Vec<_>>());
@@ -476,67 +1059,45 @@ async fn partial_legacy_adoption_applies_only_pending_versions_and_matches_fresh
 }
 
 #[tokio::test]
-async fn current_ddl_only_adoption_matches_fresh_chain_catalog() -> TestResult {
-    let fresh = fresh_catalog().await?;
+async fn head_ddl_only_is_rejected_as_non_contiguous_legacy_schema() -> TestResult {
     exercise(|pool| async move {
-        // Current DDL + framework upgrades had a validated fingerprint check;
-        // the target head keeps the documented NOT VALID upgrade constraint.
-        MigrationRunner::migrate(&pool).await?;
-        sqlx::query(
-            "ALTER TABLE events.ingest_dedupe \
-             VALIDATE CONSTRAINT ingest_dedupe_content_fingerprint_check",
-        )
-        .execute(&pool)
-        .await?;
-        sqlx::query("DROP TABLE app.schema_migrations")
-            .execute(&pool)
-            .await?;
-        let status = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.adopted, (1..=14).collect::<Vec<_>>());
-        assert_eq!(status.applied_now, vec![HEAD]);
-        assert_catalog_parity(&catalog(&pool).await?, &fresh);
+        sqlx::raw_sql(LEGACY_HEAD_DDL).execute(&pool).await?;
+        let error = MigrationRunner::migrate(&pool)
+            .await
+            .err()
+            .ok_or("stale DDL-only schema must fail fail-closed adoption")?;
+        match &error {
+            MigrateError::Adoption { detail } => {
+                assert!(
+                    detail.contains("non-contiguous"),
+                    "unexpected adoption detail: {detail}"
+                );
+            }
+            other => return Err(format!("unexpected error: {other}").into()),
+        }
+        let ledger_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('app.schema_migrations')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(ledger_table, None, "failed adoption must leave no ledger");
+        let status = MigrationRunner::status(&pool).await?;
+        assert_eq!(
+            status.state,
+            MigrationState::Behind {
+                expected: HEAD,
+                applied: 0
+            }
+        );
         Ok(())
     })
     .await
 }
 
 #[tokio::test]
-async fn framework_history_adoption_drops_public_migrations_and_matches_fresh() -> TestResult {
+async fn framework_history_adoption_matches_fresh_and_drops_history_at_head() -> TestResult {
     let fresh = fresh_catalog().await?;
     exercise(|pool| async move {
-        MigrationRunner::migrate(&pool).await?;
-        sqlx::query(
-            "ALTER TABLE events.ingest_dedupe \
-             VALIDATE CONSTRAINT ingest_dedupe_content_fingerprint_check",
-        )
-        .execute(&pool)
-        .await?;
-        sqlx::query("DROP TABLE app.schema_migrations")
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(
-            "CREATE TABLE public.migrations (
-                id bigserial PRIMARY KEY,
-                migration text NOT NULL,
-                batch integer NOT NULL
-            );
-            INSERT INTO public.migrations (migration, batch) VALUES
-              ('0001_01_01_000000_create_openengage_schema', 1),
-              ('2026_12_28_000001_upgrade_background_workers', 2),
-              ('2026_12_28_000002_journey_waiting_sweep_cursor', 3),
-              ('2026_12_28_000003_journey_scheduled_fanout', 4),
-              ('2026_12_29_000001_dashboard_parity', 5),
-              ('2026_12_29_000002_stitch_workflows', 6),
-              ('2026_12_29_000003_third_party_connectors', 7),
-              ('2026_12_29_000004_audience_lifecycle', 8),
-              ('2026_12_29_000005_connector_activation', 9),
-              ('2026_12_29_000006_governance_roles', 10),
-              ('2026_12_30_000001_ingest_dedupe_fingerprint', 11),
-              ('2026_12_30_000002_channel_integrations', 12);",
-        )
-        .execute(&pool)
-        .await?;
+        build_framework_schema(&pool).await?;
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
         assert_eq!(status.adopted, (1..=14).collect::<Vec<_>>());
@@ -545,8 +1106,138 @@ async fn framework_history_adoption_drops_public_migrations_and_matches_fresh() 
             sqlx::query_scalar("SELECT to_regclass('public.migrations')::text")
                 .fetch_one(&pool)
                 .await?;
-        assert_eq!(framework_table, None);
+        assert_eq!(
+            framework_table, None,
+            "0015 must drop public.migrations at head"
+        );
         assert_catalog_parity(&catalog(&pool).await?, &fresh);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn framework_history_is_preserved_until_0015_succeeds() -> TestResult {
+    exercise(|pool| async move {
+        build_framework_schema(&pool).await?;
+        sqlx::query("ALTER TABLE segments.segment_snapshots DROP COLUMN rule_version")
+            .execute(&pool)
+            .await?;
+        let error = MigrationRunner::migrate(&pool)
+            .await
+            .err()
+            .ok_or("0015 must fail when legacy snapshot columns are missing")?;
+        assert!(
+            matches!(
+                &error,
+                MigrateError::Apply {
+                    version: 15,
+                    name: "head_reconciliation",
+                    ..
+                }
+            ),
+            "unexpected error: {error}"
+        );
+        let framework_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            framework_rows, 12,
+            "failed 0015 must not drop framework history"
+        );
+        let versions: Vec<i64> = ledger_rows(&pool)
+            .await?
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        assert_eq!(versions, (1..=14).collect::<Vec<_>>());
+
+        sqlx::query(
+            "ALTER TABLE segments.segment_snapshots
+             ADD COLUMN rule_version integer NOT NULL DEFAULT 1 CHECK (rule_version >= 1)",
+        )
+        .execute(&pool)
+        .await?;
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![HEAD]);
+        let framework_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('public.migrations')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(framework_table, None);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn framework_history_with_unknown_rows_fails_adoption_and_preserves_history() -> TestResult {
+    exercise(|pool| async move {
+        build_framework_schema(&pool).await?;
+        sqlx::query(
+            "UPDATE public.migrations SET migration = 'unknown_legacy_row'
+              WHERE migration = '2026_12_30_000002_channel_integrations'",
+        )
+        .execute(&pool)
+        .await?;
+        let error = MigrationRunner::migrate(&pool)
+            .await
+            .err()
+            .ok_or("unknown framework migration rows must fail adoption")?;
+        match &error {
+            MigrateError::Adoption { detail } => {
+                assert!(
+                    detail.contains("public.migrations"),
+                    "unexpected adoption detail: {detail}"
+                );
+            }
+            other => return Err(format!("unexpected error: {other}").into()),
+        }
+        let ledger_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('app.schema_migrations')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(ledger_table, None, "failed adoption must leave no ledger");
+        let framework_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(framework_rows, 12, "failed adoption must preserve history");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn framework_history_implying_missing_schema_fails_adoption() -> TestResult {
+    exercise(|pool| async move {
+        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL).execute(&pool).await?;
+        apply_legacy_upgrades(&pool, 2..=8).await?;
+        sqlx::raw_sql(LEGACY_FRAMEWORK_HISTORY)
+            .execute(&pool)
+            .await?;
+        let error = MigrationRunner::migrate(&pool)
+            .await
+            .err()
+            .ok_or("framework history newer than schema must fail adoption")?;
+        match &error {
+            MigrateError::Adoption { detail } => {
+                assert!(
+                    detail.contains("public.migrations") && detail.contains("version 13"),
+                    "unexpected adoption detail: {detail}"
+                );
+            }
+            other => return Err(format!("unexpected error: {other}").into()),
+        }
+        let ledger_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('app.schema_migrations')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(ledger_table, None);
+        let framework_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(framework_rows, 12);
         Ok(())
     })
     .await

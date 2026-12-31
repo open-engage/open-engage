@@ -1,4 +1,4 @@
-use open_engage_migrators::{status, up, UpOutcome};
+use open_engage_migrators::{status, up, MigrateError, UpOutcome};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::error::Error;
 use std::future::Future;
@@ -286,7 +286,8 @@ async fn cross_partition_multi_row_moves_keep_rollup_exact() -> TestResult {
 }
 
 #[tokio::test]
-async fn upgrade_backfills_all_history_removes_legacy_scale_and_is_idempotent() -> TestResult {
+async fn upgrade_backfills_all_history_refuses_nonempty_legacy_scale_and_is_idempotent(
+) -> TestResult {
     exercise_with(|pool| async move {
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
         // Simulate a database created before the PostgreSQL rollup and
@@ -323,6 +324,46 @@ async fn upgrade_backfills_all_history_removes_legacy_scale_and_is_idempotent() 
         insert_event(&pool, recent_hour, "sdk").await?;
 
         assert!(!status(&pool).await?);
+        let error = match up(&pool).await {
+            Err(error) => error,
+            Ok(_) => return Err("0014 must refuse to drop oe_scale with objects".into()),
+        };
+        assert!(
+            matches!(&error, MigrateError::Apply { version: 14, .. }),
+            "expected 0014 guard failure, got {error:?}"
+        );
+        assert!(
+            error.to_string().contains("oe_scale"),
+            "guard error must name oe_scale: {error}"
+        );
+        assert!(!status(&pool).await?);
+        let legacy_schema: Option<String> =
+            sqlx::query_scalar("SELECT to_regnamespace('oe_scale')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(legacy_schema.as_deref(), Some("oe_scale"));
+        let legacy_trigger: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger \
+             WHERE tgname = 'oe_scale_capture_insert' \
+               AND tgrelid = 'events.events'::regclass)",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(legacy_trigger, "guard must not destroy oe_scale objects");
+        let ledger: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM app.schema_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(ledger, (1..=13).collect::<Vec<_>>());
+
+        // Operator drops the trigger/function; now the schema is empty and
+        // 0014 succeeds and drops it.
+        sqlx::raw_sql(
+            "DROP TRIGGER oe_scale_capture_insert ON events.events;
+             DROP FUNCTION oe_scale.capture_insert();",
+        )
+        .execute(&pool)
+        .await?;
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
         assert!(status(&pool).await?);
         let legacy_schema: Option<String> =
