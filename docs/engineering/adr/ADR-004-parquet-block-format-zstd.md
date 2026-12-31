@@ -1,7 +1,7 @@
 # ADR-004: Parquet block format with Zstandard compression
 
 - **Decision ID / Title:** ADR-004 — Parquet block format (Zstd, dictionary/encodings, row-group statistics, promoted property columns)
-- **Status:** Owner-approved 2026-12-31 (implementation contract); codec and size defaults remain calibrated by experiment (`EXP-002`, `EXP-003`, `EXP-004`)
+- **Status:** Owner-approved 2026-12-31 (implementation contract); EXP-002 format/codec evidence published (2026-12-31); codec/size defaults proposed from EXP-002 and remain to be calibrated by `EXP-003`/`EXP-004`
 - **Date:** 2026-12-31
 - **Deciders:** Architecture research organization; project owner approval recorded 2026-12-31
 - **Register entry:** [TECHNOLOGY_DECISIONS.md](../TECHNOLOGY_DECISIONS.md)
@@ -24,7 +24,7 @@ Choose the physical columnar format for sealed event blocks, including compressi
 - **PostgreSQL-only storage:** the encoded block bytes are stored in PostgreSQL `BYTEA`; no mandatory object store.
 - **Versioning and integrity:** explicit block `format_version`, writer Arrow/Parquet schema, algorithm/codec metadata, checksums verified before commit and on read.
 - **Deterministic logical preservation:** encoding is lossless for the canonical envelope and properties; unknown properties remain recoverable.
-- **Calibration by experiment:** block size, row-group size, Zstd level and promoted-column defaults remain parameters until `EXP-002`/`EXP-003`/`EXP-004`.
+- **Calibration by experiment:** block size, row-group size, Zstd level and promoted-column defaults remain parameters until `EXP-002`/`EXP-003`/`EXP-004`; EXP-002 now supplies measured format/codec/size evidence and proposed defaults, while EXP-003/EXP-004 remain pending.
 
 ## Alternatives
 
@@ -44,22 +44,37 @@ Choose the physical columnar format for sealed event blocks, including compressi
 
 ## Experimental evidence
 
-None executed in this research goal. Required experiments:
+### EXP-002 — run 2026-12-31 (**Measured (this goal)**)
 
-- **EXP-002:** compare row-log representation versus Parquet+Zstd on representative typical/verbose/sparse payload distributions at sizes from thousands to millions of rows; measure compressed bytes/event, WAL bytes and encode/decode/query latency, publishing fixtures and raw results.
-- **EXP-003:** compare whole-block `BYTEA` retrieval plus column pruning at decode against separate column-chunk storage for narrow queries and erasure/compaction rewrites.
-- **EXP-004:** calibrate block uncompressed size, row-group size, Zstd level, encoding choices and promoted-property defaults, including duplication overhead of keeping promoted columns alongside canonical JSON properties.
+- **Artifacts:** [run directory](../../../benchmarks/results/EXP-002/20261231T152428Z/README.md) and [evidence](../evidence/EXP-002.md) (`20261231T152428Z`, base commit `1bb213e` with untracked harness/result files).
+- **Method:** deterministic canonical-JSON fixture (seed `20261231`): sparse 256 B, reference 512 B, typical 1,024 B, verbose 4,096 B; promoted columns plus canonical properties JSON. Parquet+Zstd levels 1/3/6/9, row groups 65,536 vs 131,072, dictionary on/off, page checksums on; Arrow IPC uncompressed and Zstd 3; row-log/JSONB baseline on disposable PostgreSQL 18.7 (direct COPY into fresh schema, not the Rust engine). Single Apple M1 host/process, PyArrow 24.0.0, single-threaded codecs; timing N=100,000 ×5 runs, full streaming N=1,000,000 single run, row baseline N=50,000 ×5.
+- **Headline (default Parquet+Zstd level 3 / 65,536-row groups):** 1M compressed bytes/event sparse **48.0**, reference **91.0**, typical **150.0**, verbose **494.9**; row-log total at 50k **717.9 / 1053.7 / 1874.3 / 2290.0 B/event**; row/Parquet ratios **14.96× / 11.58× / 12.50× / 4.63×**. Reference acceptance met (11.58× ≥2×; default encode **1.73 µs/event** ≤100 µs). 100k median decode incl external SHA-256: 0.38 / 0.57 / 0.81 / 2.65 µs/event.
+- **Codec trade-off:** reference 100k medians across Zstd levels 1/3/6/9: 92.8/91.4/84.8/78.2 B/event and 1.34/1.73/4.04/6.83 µs/event encode; verbose: 502.6/495.4/466.6/421.6 B/event and 5.76/5.84/20.37/32.34 µs/event. Compressed Arrow IPC Zstd 3 was close in size (reference 91.5 vs 91.4 B/event at 100k; verbose 487.7 vs 495.4) and faster in this harness, but lacks Parquet row-group statistics/pruning and internal page checksums; corruption detection relied on external SHA-256.
+- **Block results:** fixed 65,536-row groups meet 64 MiB for sparse/reference (max 47.38/49.96 MiB) and 256 MiB for sparse/reference/typical (max 236.86/238.12/233.62 MiB), but miss 64 MiB for typical (max 71.69 MiB) and verbose (max 263.69 MiB) and 256 MiB for verbose (max 263.69 MiB). Those 3 checks are non-required info failures (`required=false`); all adaptive required target checks passed: typical rg16,384/64 MiB max 53.77 MiB (21 blocks, +1.08% overhead), verbose rg4,096/64 MiB max 49.44 MiB (82 blocks, +1.28%), verbose rg16,384/256 MiB max 197.77 MiB (21 blocks, +0.39%). Correctness: 265/268 checks passed, 0 required failures.
+- **Limitations:** synthetic fixture compressibility (R-19); Apple M1/PyArrow build, not Rust or server-class CPU; single run at 1M for size/hash-only variants; row baseline is direct SQL/COPY, excludes Rust engine/WAL/TOAST tuning/partitioning; page-checksum overhead not isolated; co-tenant containers on the same Docker VM; no whole-block `BYTEA`/TOAST storage or DataFusion integration yet.
+
+### Proposed defaults from EXP-002 (for FMT-002 / EXP-004 calibration)
+
+- **Compression:** Parquet + **Zstd level 3 default** (size/CPU knee); level 1 as latency fallback at ~1–2% size cost; levels 6/9 opt-in for storage-sensitive workloads (levels 6/9 cut size further but cost roughly 2–5.5× default encode in this harness). Level 9 was measured at 100k only.
+- **Row-group / block sizing:** **target 64 MiB uncompressed with payload-calibrated row groups**: 65,536 rows for sparse/reference (≤512 B), ~16,384 for ~1 KB typical, ~4,096 for ~4 KB verbose. With a **256 MiB** target, fixed 65,536 rows works for sparse/reference/typical and needs adaptive row groups for verbose (16,384 rows → 197.77 MiB max); fixed 65,536 must not be assumed to meet a hard 64 MiB target across payload classes. EXP-004 must calibrate the final row-group/block policy, PostgreSQL `BYTEA`/TOAST interaction, WAL bytes and promoted-column duplication; EXP-003 must evaluate whole-block vs column-chunk retrieval.
+- **Integrity/in-memory boundary:** keep Parquet page checksums enabled and external SHA-256 mandatory on read. Arrow IPC has no internal page/frame checksum and no row-group pruning/statistics; it remains the in-memory/streaming representation, not the durable block format.
+- These are measured proposals for ADR-004/FMT-002/EXP-004, not final production capacity guarantees.
+
+### Remaining required experiments
+
+- **EXP-003 (pending):** compare whole-block `BYTEA` retrieval plus column pruning at decode against separate column-chunk storage for narrow queries and erasure/compaction rewrites.
+- **EXP-004 (pending):** calibrate block uncompressed size, row-group size, Zstd level, encoding choices and promoted-property defaults, including PostgreSQL `BYTEA`/TOAST, WAL bytes and duplication overhead of keeping promoted columns alongside canonical JSON properties.
 
 ## Selected approach
 
 Adopt **Parquet as the immutable block file format**, with Zstandard compression as the default codec and parameters calibrated by experiments.
 
 - **Logical layout:** fixed envelope columns (event ID, occurrence/receipt timestamps, type, subject/customer key, source, schema/format versions, message ID, internal lineage) plus `properties` as canonical JSON bytes or a typed binary representation faithful to the canonical event model. Registered **promoted property columns** are extracted at seal time for explicitly configured event types/properties; arbitrary properties remain in the canonical JSON column and are preserved.
-- **Row groups and encodings:** row groups sized provisionally in the tens of thousands of rows (65k–131k is a starting range, not a measured optimum), dictionary encoding for low-cardinality columns where Parquet supports it, appropriate numeric/byte-stream-split/delta encodings, and plain encoding as fallback. Row-group min/max and null statistics are written; page indexes are used where reader/library support is verified.
-- **Compression:** Zstd default, compression level and dictionary strategy chosen per column class by `EXP-004`; codec and level are recorded in block metadata. A block is never decoded without checking codec/layout compatibility.
-- **Block sizing:** target uncompressed block size provisionally 64–256 MB, calibrated by `EXP-004` against pruning efficiency, rewrite cost (compaction/erasure) and WAL budget.
+- **Row groups and encodings:** row groups sized to the block target — EXP-002 proposes 65,536 rows for ≤512 B sparse/reference payloads and payload-calibrated ~16,384 (typical ~1 KB) / ~4,096 (verbose ~4 KB) rows for a 64 MiB target, with EXP-004 confirming the final policy — dictionary encoding for low-cardinality columns where Parquet supports it, appropriate numeric/byte-stream-split/delta encodings, and plain encoding as fallback. Row-group min/max and null statistics are written; page indexes are used where reader/library support is verified.
+- **Compression:** Zstd default; EXP-002 proposes **Zstd level 3** as the default, with levels 6/9 opt-in and level 1 as a latency fallback. Final compression/dictionary strategy is chosen per column class by `EXP-004`; codec and level are recorded in block metadata. A block is never decoded without checking codec/layout compatibility.
+- **Block sizing:** target uncompressed block size 64–256 MiB; EXP-002 measured fixed 65,536-row groups overshooting 64 MiB for typical/verbose and 256 MiB for verbose, while payload-calibrated row groups meet the targets with measured per-block overhead. EXP-004 calibrates the final target against pruning efficiency, rewrite cost (compaction/erasure) and WAL budget.
 - **Schema evolution:** every block records writer schema (Arrow schema/Parquet metadata) and `format_version`; readers support all prior format versions and read unknown columns where present; promoted-property definitions are versioned and additive. Removing/reinterpreting a field requires a new schema version and lifecycle re-encode.
-- **Integrity:** the block store computes a cryptographic checksum (for example SHA-256) over the encoded block bytes and stores it in block metadata; the checksum is verified before manifest visibility and on every read (or covered by a verified cache with explicit invalidation). Parquet-internal page checksums are optional defence-in-depth, not the sole integrity record.
+- **Integrity:** the block store computes a cryptographic checksum (for example SHA-256) over the encoded block bytes and stores it in block metadata; the checksum is verified before manifest visibility and on every read (or covered by a verified cache with explicit invalidation). EXP-002 kept Parquet page checksums enabled and verified external SHA-256 on read; page checksums are defence-in-depth, not the sole integrity record (Arrow IPC has no internal checksum).
 - **Storage form:** store one Parquet file per block in `BYTEA`. Readers fetch the whole block row from PostgreSQL and decode only needed columns, pruning row groups via metadata. Split column-chunk storage remains an evaluated extension (new `format_version`/layout) only if `EXP-003` shows the transfer/decode overhead outweighs the complexity. Arrow IPC is used in memory and for streaming between operators, never as the durable block format.
 
 ## Rejected approaches and why
@@ -80,7 +95,7 @@ Column projection and row-group predicate pruning avoid decoding irrelevant data
 
 ## Storage implications
 
-Expected savings over heap/JSONB rows are a hypothesis (`EXP-002`). Block bytes are compressed, but PostgreSQL TOAST may add its own compression attempt unless disabled for block columns; that interaction must be measured and configured deliberately. Promoted columns duplicate values already present in canonical properties unless the layout omits them, which risks losslessness; the duplication cost is part of `EXP-004`. Row-group/page metadata, block statistics, checksums, manifests and compaction generations add overhead. Superseded blocks remain until readers drain and retention/deletion completes (ADR-018).
+EXP-002 measured 4.63–14.96× lower total bytes/event than a direct-SQL row/JSONB baseline on its synthetic payloads (`EXP-002`); production savings over heap/JSONB rows remain a hypothesis until measured with real-like data and the Rust engine/EXP-004. Block bytes are compressed, but PostgreSQL TOAST may add its own compression attempt unless disabled for block columns; that interaction must be measured and configured deliberately. Promoted columns duplicate values already present in canonical properties unless the layout omits them, which risks losslessness; the duplication cost is part of `EXP-004`. Row-group/page metadata, block statistics, checksums, manifests and compaction generations add overhead. Superseded blocks remain until readers drain and retention/deletion completes (ADR-018).
 
 ## Operational implications
 
@@ -104,7 +119,7 @@ Legacy JSONB rows are encoded into initial Parquet blocks by backfill or window 
 
 ## Remaining uncertainty / open questions
 
-- **OQ-05:** final block size, row-group size, Zstd level and promoted-property defaults (`EXP-002`/`EXP-004`).
+- **OQ-05:** final block size, row-group size, Zstd level and promoted-property defaults (`EXP-002` measured and proposed format/codec/size defaults; final calibration pending `EXP-003`/`EXP-004`).
 - **OQ-06:** whether separate column chunks justify their complexity (`EXP-003`).
 - PostgreSQL TOAST interaction with already-compressed Parquet `BYTEA` needs measurement.
 - Exact checksum algorithm/coverage and cache verification policy.
@@ -119,5 +134,5 @@ Legacy JSONB rows are encoded into initial Parquet blocks by backfill or window 
 - [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) OQ-05, OQ-06
 - Related ADRs: [ADR-003](ADR-003-hybrid-log-and-columnar-blocks.md), [ADR-008](ADR-008-analytics-engine-datafusion.md), [ADR-018](ADR-018-storage-lifecycle-compaction-erasure.md)
 - Specifications: `docs/engineering/specifications/storage-format.md`, `specifications/storage-engine.md`, `specifications/compaction.md`
-- Experiment records: `docs/engineering/benchmarks/experimental-results.md` (EXP-002, EXP-003, EXP-004; results pending)
+- Experiment records: `docs/engineering/benchmarks/experimental-results.md` (EXP-002 measured; EXP-003, EXP-004 pending); `docs/engineering/evidence/EXP-002.md`
 - Archived evidence: `docs/archive/engineering-research/plans/2026-12-30-postgres-capacity.md`

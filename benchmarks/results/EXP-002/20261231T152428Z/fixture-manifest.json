@@ -1,0 +1,156 @@
+{
+  "clock_anchor_us": 1798675200000000,
+  "clock_anchor_utc": "2026-12-31T00:00:00+00:00",
+  "distributions": {
+    "reference": 512,
+    "sparse": 256,
+    "typical": 1024,
+    "verbose": 4096
+  },
+  "experiment": "EXP-002",
+  "fixture_construction": "deterministic; excluded from timed operations",
+  "generated_at": "2026-12-31T15:44:02.460865Z",
+  "occurred_step_us": 80000,
+  "raw_row_json_bytes_per_event_note": "average canonical row-log JSON bytes/event over first 1000 rows of the timing fixture",
+  "schema": [
+    {
+      "name": "event_id",
+      "nullable": false,
+      "type": "fixed_size_binary[16]"
+    },
+    {
+      "name": "occurred_at",
+      "nullable": false,
+      "type": "timestamp[us, tz=UTC]"
+    },
+    {
+      "name": "received_at",
+      "nullable": false,
+      "type": "timestamp[us, tz=UTC]"
+    },
+    {
+      "name": "event_type",
+      "nullable": false,
+      "type": "dictionary<values=string, indices=uint16, ordered=0>"
+    },
+    {
+      "name": "schema_version",
+      "nullable": false,
+      "type": "uint16"
+    },
+    {
+      "name": "format_version",
+      "nullable": false,
+      "type": "uint16"
+    },
+    {
+      "name": "customer_id",
+      "nullable": true,
+      "type": "fixed_size_binary[16]"
+    },
+    {
+      "name": "external_id",
+      "nullable": true,
+      "type": "string"
+    },
+    {
+      "name": "anonymous_id",
+      "nullable": true,
+      "type": "string"
+    },
+    {
+      "name": "message_id",
+      "nullable": true,
+      "type": "string"
+    },
+    {
+      "name": "source",
+      "nullable": false,
+      "type": "dictionary<values=string, indices=uint8, ordered=0>"
+    },
+    {
+      "name": "ingest_seq",
+      "nullable": true,
+      "type": "uint64"
+    },
+    {
+      "name": "properties",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "name": "promoted_revenue_usd",
+      "nullable": true,
+      "type": "double"
+    },
+    {
+      "name": "promoted_plan",
+      "nullable": true,
+      "type": "string"
+    },
+    {
+      "name": "promoted_quantity",
+      "nullable": true,
+      "type": "int64"
+    }
+  ],
+  "seed": 20261231,
+  "source": "experiments/EXP-002/exp002/fixture.py",
+  "source_sha256": "8bb4c78ee3c951dde644597a3b8badf2107cd9564e026a89851d6aac25e9c1cb",
+  "summary": {
+    "reference": {
+      "arrow_uncompressed_bytes_per_event_timing_sample": 634.98756,
+      "full_logical_digest_1m": "bc61710c83dce7e22e57ae19e11effde80e7d4b07b084adf125fb3be7ad868fc",
+      "full_logical_digest_batch_size": 65536,
+      "properties_bytes_max": 512,
+      "properties_bytes_mean": 512.0,
+      "properties_bytes_min": 512,
+      "raw_payload_bytes_per_event": 512,
+      "row_json_bytes_per_event_sample": 872.833,
+      "row_json_sample_rows": 1000,
+      "timing_logical_digest_100k": "63daf338bb7947febd50a4a448623ce9c5a047ca9f23919550d86aebb2ef3cbb"
+    },
+    "sparse": {
+      "arrow_uncompressed_bytes_per_event_timing_sample": 378.98756,
+      "full_logical_digest_1m": "d5b68ad480c1c2d8d4d7325114ea2208cde0cd313ff09cbaaabca68694ade0ff",
+      "full_logical_digest_batch_size": 65536,
+      "properties_bytes_max": 256,
+      "properties_bytes_mean": 256.0,
+      "properties_bytes_min": 256,
+      "raw_payload_bytes_per_event": 256,
+      "row_json_bytes_per_event_sample": 582.601,
+      "row_json_sample_rows": 1000,
+      "timing_logical_digest_100k": "703b6bb843fdc134caa76d7d2fa9e95c636a8a1f12ea4f37755987b16f67fbeb"
+    },
+    "typical": {
+      "arrow_uncompressed_bytes_per_event_timing_sample": 1146.98756,
+      "full_logical_digest_1m": "5e9afd9c4da1178035e92450ef4bb0fda5dab334c38ca4482df914702a62bc8f",
+      "full_logical_digest_batch_size": 65536,
+      "properties_bytes_max": 1024,
+      "properties_bytes_mean": 1024.0,
+      "properties_bytes_min": 1024,
+      "raw_payload_bytes_per_event": 1024,
+      "row_json_bytes_per_event_sample": 1434.833,
+      "row_json_sample_rows": 1000,
+      "timing_logical_digest_100k": "0fc53dfdda74617b80b4bf89772a58e29f61f114de1b3c00cb21274c572b584f"
+    },
+    "verbose": {
+      "arrow_uncompressed_bytes_per_event_timing_sample": 4218.98756,
+      "full_logical_digest_1m": "d237debd876e66ca78bf68e2b524b5b93d01cac76970738a6d3ece04f71585b5",
+      "full_logical_digest_batch_size": 65536,
+      "properties_bytes_max": 4096,
+      "properties_bytes_mean": 4096.0,
+      "properties_bytes_min": 4096,
+      "raw_payload_bytes_per_event": 4096,
+      "row_json_bytes_per_event_sample": 4820.833,
+      "row_json_sample_rows": 1000,
+      "timing_logical_digest_100k": "cc3abc1fa74990f0ede42a3ba6d139e9817cb98b76e0d80112ed4030d25ebc41"
+    }
+  },
+  "template_pool_sizes": {
+    "reference": 32768,
+    "sparse": 32768,
+    "typical": 16384,
+    "verbose": 8192
+  }
+}

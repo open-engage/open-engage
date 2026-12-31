@@ -1,0 +1,452 @@
+{
+  "block_configs": [
+    {
+      "distribution": "sparse",
+      "row_group_selection": "fixed_65536_rows",
+      "row_group_size": 65536,
+      "target_bytes": 67108864,
+      "variant": "parquet_zstd3_rg65536_block64MiB"
+    },
+    {
+      "distribution": "sparse",
+      "row_group_selection": "fixed_65536_rows",
+      "row_group_size": 65536,
+      "target_bytes": 268435456,
+      "variant": "parquet_zstd3_rg65536_block256MiB"
+    },
+    {
+      "distribution": "reference",
+      "row_group_selection": "fixed_65536_rows",
+      "row_group_size": 65536,
+      "target_bytes": 67108864,
+      "variant": "parquet_zstd3_rg65536_block64MiB"
+    },
+    {
+      "distribution": "reference",
+      "row_group_selection": "fixed_65536_rows",
+      "row_group_size": 65536,
+      "target_bytes": 268435456,
+      "variant": "parquet_zstd3_rg65536_block256MiB"
+    },
+    {
+      "distribution": "typical",
+      "row_group_selection": "fixed_65536_rows",
+      "row_group_size": 65536,
+      "target_bytes": 67108864,
+      "variant": "parquet_zstd3_rg65536_block64MiB"
+    },
+    {
+      "distribution": "typical",
+      "row_group_selection": "fixed_65536_rows",
+      "row_group_size": 65536,
+      "target_bytes": 268435456,
+      "variant": "parquet_zstd3_rg65536_block256MiB"
+    },
+    {
+      "distribution": "verbose",
+      "row_group_selection": "fixed_65536_rows",
+      "row_group_size": 65536,
+      "target_bytes": 67108864,
+      "variant": "parquet_zstd3_rg65536_block64MiB"
+    },
+    {
+      "distribution": "verbose",
+      "row_group_selection": "fixed_65536_rows",
+      "row_group_size": 65536,
+      "target_bytes": 268435456,
+      "variant": "parquet_zstd3_rg65536_block256MiB"
+    },
+    {
+      "distribution": "typical",
+      "row_group_selection": "adaptive_to_fit_target",
+      "row_group_size": 16384,
+      "target_bytes": 67108864,
+      "variant": "parquet_zstd3_rg16384_block64MiB"
+    },
+    {
+      "distribution": "verbose",
+      "row_group_selection": "adaptive_to_fit_target",
+      "row_group_size": 4096,
+      "target_bytes": 67108864,
+      "variant": "parquet_zstd3_rg4096_block64MiB"
+    },
+    {
+      "distribution": "verbose",
+      "row_group_selection": "adaptive_to_fit_target",
+      "row_group_size": 16384,
+      "target_bytes": 268435456,
+      "variant": "parquet_zstd3_rg16384_block256MiB"
+    }
+  ],
+  "blocks": {
+    "adaptive_configs": [
+      {
+        "distribution": "typical",
+        "row_group_selection": "adaptive_to_fit_target",
+        "row_group_size": 16384,
+        "target_bytes": 67108864,
+        "variant": "parquet_zstd3_rg16384_block64MiB"
+      },
+      {
+        "distribution": "verbose",
+        "row_group_selection": "adaptive_to_fit_target",
+        "row_group_size": 4096,
+        "target_bytes": 67108864,
+        "variant": "parquet_zstd3_rg4096_block64MiB"
+      },
+      {
+        "distribution": "verbose",
+        "row_group_selection": "adaptive_to_fit_target",
+        "row_group_size": 16384,
+        "target_bytes": 268435456,
+        "variant": "parquet_zstd3_rg16384_block256MiB"
+      }
+    ],
+    "fixed_row_group_size": 65536,
+    "row_count": 1000000,
+    "targets": {
+      "block256MiB": 268435456,
+      "block64MiB": 67108864
+    },
+    "zstd_level": 3
+  },
+  "checks": {
+    "all_required_passed": true,
+    "info_count": 8,
+    "items_file": "raw/checks.jsonl",
+    "passed_count": 265,
+    "required_count": 260,
+    "required_failed": 0,
+    "total": 268
+  },
+  "cleanup": {
+    "disk_free_after_bytes": 7942057984,
+    "disk_free_before_bytes": 10566746112,
+    "no_datasets_committed": true,
+    "process_max_rss_bytes": 2773958656,
+    "temp_budget_bytes": 1073741824,
+    "temp_files_cleaned": true,
+    "temp_peak_bytes": 502322521
+  },
+  "cli_args": {
+    "full_n": 1000000,
+    "out_dir": "benchmarks/results/EXP-002/20261231T152428Z",
+    "pg_container": "oe-pg18-exp002-2",
+    "pg_n": 50000,
+    "pg_port": "55441",
+    "pg_runs": 5,
+    "runs": 5,
+    "stage": "all",
+    "timing_n": 100000
+  },
+  "created_at": "2026-12-31T15:24:34.154823Z",
+  "experiment": "EXP-002",
+  "finalized_at": "2026-12-31T15:44:02.904842Z",
+  "fixture": {
+    "clock_anchor_us": 1798675200000000,
+    "clock_anchor_utc": "2026-12-31T00:00:00+00:00",
+    "distributions": {
+      "reference": 512,
+      "sparse": 256,
+      "typical": 1024,
+      "verbose": 4096
+    },
+    "occurred_step_us": 80000,
+    "schema": [
+      {
+        "name": "event_id",
+        "nullable": false,
+        "type": "fixed_size_binary[16]"
+      },
+      {
+        "name": "occurred_at",
+        "nullable": false,
+        "type": "timestamp[us, tz=UTC]"
+      },
+      {
+        "name": "received_at",
+        "nullable": false,
+        "type": "timestamp[us, tz=UTC]"
+      },
+      {
+        "name": "event_type",
+        "nullable": false,
+        "type": "dictionary<values=string, indices=uint16, ordered=0>"
+      },
+      {
+        "name": "schema_version",
+        "nullable": false,
+        "type": "uint16"
+      },
+      {
+        "name": "format_version",
+        "nullable": false,
+        "type": "uint16"
+      },
+      {
+        "name": "customer_id",
+        "nullable": true,
+        "type": "fixed_size_binary[16]"
+      },
+      {
+        "name": "external_id",
+        "nullable": true,
+        "type": "string"
+      },
+      {
+        "name": "anonymous_id",
+        "nullable": true,
+        "type": "string"
+      },
+      {
+        "name": "message_id",
+        "nullable": true,
+        "type": "string"
+      },
+      {
+        "name": "source",
+        "nullable": false,
+        "type": "dictionary<values=string, indices=uint8, ordered=0>"
+      },
+      {
+        "name": "ingest_seq",
+        "nullable": true,
+        "type": "uint64"
+      },
+      {
+        "name": "properties",
+        "nullable": false,
+        "type": "string"
+      },
+      {
+        "name": "promoted_revenue_usd",
+        "nullable": true,
+        "type": "double"
+      },
+      {
+        "name": "promoted_plan",
+        "nullable": true,
+        "type": "string"
+      },
+      {
+        "name": "promoted_quantity",
+        "nullable": true,
+        "type": "int64"
+      }
+    ],
+    "seed": 20261231,
+    "template_pool_sizes": {
+      "reference": 32768,
+      "sparse": 32768,
+      "typical": 16384,
+      "verbose": 8192
+    }
+  },
+  "full": {
+    "ipc_batch_size": 65536,
+    "notes": "single streaming pass per variant/distribution; zstd3 rg65536 and ipc zstd3 round-trip verified; levels 1/6, rg131072 and ipc uncompressed are size-only at 1M (round-trip/determinism at 100k x5); encode wall excludes fixture batch generation and SHA-256 computation, includes file write; decode includes SHA verify",
+    "row_count": 1000000,
+    "runs_per_variant": 1,
+    "stream_batch_size": 65536,
+    "stream_decode_batch_size": 16384
+  },
+  "full_variants": [
+    {
+      "codec": "parquet",
+      "compute_digest": true,
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 65536,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 3
+      },
+      "roundtrip": true,
+      "stats_and_prune": true,
+      "variant": "parquet_zstd3_rg65536"
+    },
+    {
+      "codec": "parquet",
+      "compute_digest": false,
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 65536,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 1
+      },
+      "roundtrip": false,
+      "stats_and_prune": false,
+      "variant": "parquet_zstd1_rg65536"
+    },
+    {
+      "codec": "parquet",
+      "compute_digest": false,
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 65536,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 6
+      },
+      "roundtrip": false,
+      "stats_and_prune": false,
+      "variant": "parquet_zstd6_rg65536"
+    },
+    {
+      "codec": "parquet",
+      "compute_digest": false,
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 131072,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 3
+      },
+      "roundtrip": false,
+      "stats_and_prune": false,
+      "variant": "parquet_zstd3_rg131072"
+    },
+    {
+      "codec": "ipc",
+      "compression": "zstd",
+      "compute_digest": false,
+      "level": 3,
+      "roundtrip": true,
+      "stats_and_prune": false,
+      "variant": "ipc_zstd3"
+    },
+    {
+      "codec": "ipc",
+      "compression": "none",
+      "compute_digest": false,
+      "count_only": true,
+      "level": 0,
+      "roundtrip": false,
+      "stats_and_prune": false,
+      "variant": "ipc_uncompressed"
+    }
+  ],
+  "harness_source_sha256": "7ca61be137572d80a1c1a7e6232b1a18477604a9fe715c6a8a63cca05a507fa9",
+  "limits": {
+    "no_cargo_builds": true,
+    "no_production_code_changes": true,
+    "temp_budget_bytes": 1073741824
+  },
+  "rowlog": {
+    "method": "direct COPY into a fresh-schema non-partitioned table shaped from events.events DDL (same columns/checks/PK/2 B-tree indexes, fillfactor=100); scan via COPY TO STDOUT to /dev/null; not the Rust ingest engine; partitioning/dedupe/signals excluded",
+    "pg_container": "oe-pg18-exp002-2",
+    "pg_port": "55441",
+    "row_count": 50000,
+    "runs": 5
+  },
+  "run_id": "20261231T152428Z",
+  "timing": {
+    "decode_definition": "external SHA-256 verification timed separately and added to decode-only wall time; composite decode_wall_s = checksum_verify_wall_s + decode_only_wall_s",
+    "fixture_construction": "excluded from timed operations",
+    "percentiles": "nearest-rank; n=5 so p95 equals max (sample-size caveat)",
+    "row_count": 100000,
+    "runs": 5,
+    "threading": "single-threaded codec CPU: Arrow cpu/io pools set to 1 and Parquet reads use_threads=False; fixture construction excluded"
+  },
+  "timing_variants": [
+    {
+      "codec": "parquet",
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 65536,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 3
+      },
+      "variant": "parquet_zstd3_rg65536"
+    },
+    {
+      "codec": "parquet",
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 65536,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 1
+      },
+      "variant": "parquet_zstd1_rg65536"
+    },
+    {
+      "codec": "parquet",
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 65536,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 6
+      },
+      "variant": "parquet_zstd6_rg65536"
+    },
+    {
+      "codec": "parquet",
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 65536,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 9
+      },
+      "variant": "parquet_zstd9_rg65536"
+    },
+    {
+      "codec": "parquet",
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 131072,
+        "use_dictionary": true,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 3
+      },
+      "variant": "parquet_zstd3_rg131072"
+    },
+    {
+      "codec": "parquet",
+      "config": {
+        "compression": "zstd",
+        "dictionary_pagesize_limit": 1048576,
+        "row_group_size": 65536,
+        "use_dictionary": false,
+        "write_page_checksum": true,
+        "write_statistics": true,
+        "zstd_level": 3
+      },
+      "variant": "parquet_zstd3_rg65536_nodict"
+    },
+    {
+      "codec": "ipc",
+      "compression": "none",
+      "level": 0,
+      "variant": "ipc_uncompressed"
+    },
+    {
+      "codec": "ipc",
+      "compression": "zstd",
+      "level": 3,
+      "variant": "ipc_zstd3"
+    }
+  ]
+}

@@ -1,0 +1,268 @@
+{"check": "block_target_met", "distribution": "typical", "passed": true, "required": true, "row_group_selection": "adaptive_to_fit_target", "stage": "blocks", "variant": "parquet_zstd3_rg16384_block64MiB"}
+{"check": "block_target_met", "distribution": "verbose", "passed": true, "required": true, "row_group_selection": "adaptive_to_fit_target", "stage": "blocks", "variant": "parquet_zstd3_rg4096_block64MiB"}
+{"check": "block_target_met", "distribution": "verbose", "passed": true, "required": true, "row_group_selection": "adaptive_to_fit_target", "stage": "blocks", "variant": "parquet_zstd3_rg16384_block256MiB"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 2, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 2, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 3, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 3, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 4, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 4, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 5, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 5, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 2, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 2, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 3, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 3, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 4, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 4, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 5, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 5, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 2, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 2, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 3, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 3, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 4, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 4, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 5, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 5, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 2, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 2, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 2, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 3, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 3, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 3, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 4, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 4, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 4, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 5, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 5, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 5, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "full_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_row_group_stats", "distribution": "sparse", "passed": true, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_selective_pruning_read", "distribution": "sparse", "passed": true, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_roundtrip_and_schema", "distribution": "sparse", "passed": true, "run": 1, "stage": "full", "variant": "ipc_zstd3"}
+{"check": "full_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_row_group_stats", "distribution": "reference", "passed": true, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_selective_pruning_read", "distribution": "reference", "passed": true, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_roundtrip_and_schema", "distribution": "reference", "passed": true, "run": 1, "stage": "full", "variant": "ipc_zstd3"}
+{"check": "full_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_row_group_stats", "distribution": "typical", "passed": true, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_selective_pruning_read", "distribution": "typical", "passed": true, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_roundtrip_and_schema", "distribution": "typical", "passed": true, "run": 1, "stage": "full", "variant": "ipc_zstd3"}
+{"check": "full_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_row_group_stats", "distribution": "verbose", "passed": true, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_selective_pruning_read", "distribution": "verbose", "passed": true, "stage": "full", "variant": "parquet_zstd3_rg65536"}
+{"check": "full_roundtrip_and_schema", "distribution": "verbose", "passed": true, "run": 1, "stage": "full", "variant": "ipc_zstd3"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "sparse", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg65536_block64MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "sparse", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg65536_block256MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "reference", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg65536_block64MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "reference", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg65536_block256MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "typical", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg65536_block64MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "typical", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg65536_block256MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "verbose", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg65536_block64MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "verbose", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg65536_block256MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "typical", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg16384_block64MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "verbose", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg4096_block64MiB"}
+{"check": "block_roundtrip_schema_metadata_sha", "distribution": "verbose", "passed": true, "stage": "blocks", "variant": "parquet_zstd3_rg16384_block256MiB"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "sparse", "passed": true, "run": 1, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "sparse", "passed": true, "run": 2, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "sparse", "passed": true, "run": 3, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "sparse", "passed": true, "run": 4, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "sparse", "passed": true, "run": 5, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "reference", "passed": true, "run": 1, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "reference", "passed": true, "run": 2, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "reference", "passed": true, "run": 3, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "reference", "passed": true, "run": 4, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "reference", "passed": true, "run": 5, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "typical", "passed": true, "run": 1, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "typical", "passed": true, "run": 2, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "typical", "passed": true, "run": 3, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "typical", "passed": true, "run": 4, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "typical", "passed": true, "run": 5, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "verbose", "passed": true, "run": 1, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "verbose", "passed": true, "run": 2, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "verbose", "passed": true, "run": 3, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "verbose", "passed": true, "run": 4, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "rowlog_postgres_roundtrip", "distribution": "verbose", "passed": true, "run": 5, "stage": "rowlog", "variant": "postgres18_row_log_direct_copy"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "sparse", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "sparse", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "sparse", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "sparse", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "sparse", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "sparse", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "sparse", "n_runs": 5, "passed": true, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "sparse", "n_runs": 5, "passed": true, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "reference", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "reference", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "reference", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "reference", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "reference", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "reference", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "reference", "n_runs": 5, "passed": true, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "reference", "n_runs": 5, "passed": true, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "typical", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "typical", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "typical", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "typical", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "typical", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "typical", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "typical", "n_runs": 5, "passed": true, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "typical", "n_runs": 5, "passed": true, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "verbose", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "verbose", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd1_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "verbose", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd6_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "verbose", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd9_rg65536"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "verbose", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg131072"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "verbose", "n_runs": 5, "passed": true, "stage": "timing", "variant": "parquet_zstd3_rg65536_nodict"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "verbose", "n_runs": 5, "passed": true, "stage": "timing", "variant": "ipc_uncompressed"}
+{"check": "timing_determinism_across_runs", "distinct_sha256": 1, "distribution": "verbose", "n_runs": 5, "passed": true, "stage": "timing", "variant": "ipc_zstd3"}
+{"check": "parquet_wrong_checksum_rejected", "expected": "ChecksumMismatch", "passed": true}
+{"check": "parquet_tampered_with_checksum_rejected", "expected": "ChecksumMismatch", "passed": true}
+{"check": "parquet_truncated_rejected", "expected": "CorruptBlock", "passed": true}
+{"check": "parquet_garbage_rejected", "expected": "CorruptBlock", "passed": true}
+{"check": "parquet_tampered_without_external_checksum_rejected", "expected": "CodecError", "passed": true}
+{"check": "ipc_wrong_checksum_rejected", "expected": "ChecksumMismatch", "passed": true}
+{"check": "ipc_tampered_with_checksum_rejected", "expected": "ChecksumMismatch", "passed": true}
+{"check": "ipc_truncated_rejected", "expected": "CodecError", "passed": true}
+{"check": "ipc_garbage_rejected", "expected": "CodecError", "passed": true}
+{"check": "rowlog_invalid_json_rejected", "expected": "ValueError", "passed": true}
+{"check": "rowlog_invalid_enum_rejected", "expected": "ValueError", "passed": true}
+{"check": "rowlog_invalid_type_rejected", "expected": "ValueError", "passed": true}
+{"check": "rowlog_oversize_properties_rejected", "expected": "ValueError", "passed": true}
+{"check": "promoted_columns_match_canonical_json", "passed": true}
+{"check": "fixture_deterministic_across_batch_sizes", "passed": true}
+{"check": "schema_fields_and_types_preserved", "passed": true}
+{"check": "disposable_postgres_reachable", "passed": true}
+{"check": "harness_unit_tests", "command": "/Users/muratgun/.local/share/mise/installs/python/3.12.13/bin/python3 -W error::ResourceWarning -m unittest discover -s experiments/EXP-002/tests -v", "log": "raw/unit-tests.log", "passed": true, "returncode": 0}
+{"check": "block_target_met", "distribution": "sparse", "passed": true, "required": false, "row_group_selection": "fixed_65536_rows", "stage": "blocks", "variant": "parquet_zstd3_rg65536_block64MiB"}
+{"check": "block_target_met", "distribution": "sparse", "passed": true, "required": false, "row_group_selection": "fixed_65536_rows", "stage": "blocks", "variant": "parquet_zstd3_rg65536_block256MiB"}
+{"check": "block_target_met", "distribution": "reference", "passed": true, "required": false, "row_group_selection": "fixed_65536_rows", "stage": "blocks", "variant": "parquet_zstd3_rg65536_block64MiB"}
+{"check": "block_target_met", "distribution": "reference", "passed": true, "required": false, "row_group_selection": "fixed_65536_rows", "stage": "blocks", "variant": "parquet_zstd3_rg65536_block256MiB"}
+{"check": "block_target_met", "distribution": "typical", "passed": false, "required": false, "row_group_selection": "fixed_65536_rows", "stage": "blocks", "variant": "parquet_zstd3_rg65536_block64MiB"}
+{"check": "block_target_met", "distribution": "typical", "passed": true, "required": false, "row_group_selection": "fixed_65536_rows", "stage": "blocks", "variant": "parquet_zstd3_rg65536_block256MiB"}
+{"check": "block_target_met", "distribution": "verbose", "passed": false, "required": false, "row_group_selection": "fixed_65536_rows", "stage": "blocks", "variant": "parquet_zstd3_rg65536_block64MiB"}
+{"check": "block_target_met", "distribution": "verbose", "passed": false, "required": false, "row_group_selection": "fixed_65536_rows", "stage": "blocks", "variant": "parquet_zstd3_rg65536_block256MiB"}

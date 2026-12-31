@@ -1,0 +1,51 @@
+EXP-002 benchmark environment
+generated_at: 2026-12-31T15:44:02.725865Z
+run_id: 20261231T152428Z
+artifact_path: benchmarks/results/EXP-002/20261231T152428Z
+git_commit_at_run: 1bb213eaecb750c462022bfa3d635d330e260332
+git_branch: desxz/exp-002-block-format
+git_dirty_tree: True
+git_status_porcelain: ['?? benchmarks/results/EXP-002/', '?? experiments/']
+harness_source_sha256: 7ca61be137572d80a1c1a7e6232b1a18477604a9fe715c6a8a63cca05a507fa9
+python: 3.12.13 (/Users/muratgun/.local/share/mise/installs/python/3.12.13/bin/python3)
+platform: macOS-26.6.2-arm64-arm-64bit
+uname: uname_result(system='Darwin', node='Murats-MacBook-Pro.local', release='25.6.0', version='Darwin Kernel Version 25.6.0: Fri Jul 31 19:17:12 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8103', machine='arm64')
+cpu_brand: Apple M1
+logical_cpus: 8
+ram_bytes: 17179869184
+macos_version: 26.6.2 (25G83)
+kernel: Darwin 25.6.0 arm64
+docker_version: 29.10.2 / 29.10.2
+docker_containers:
+oe-fmt005-pg18 | postgres:18 | Up About a minute
+oe-pg18-base002 | postgres:18 | Up 9 minutes
+oe-pg18-exp002-2 | postgres:18 | Up 19 minutes
+disk_free_before_bytes: 10566746112
+disk_free_after_bytes: 7942057984
+temp_peak_bytes: 502322521
+process_max_rss_bytes: 2773958656
+dependencies:
+  pyarrow==24.0.0 license=Apache-2.0
+  zstandard==0.25.0 license=BSD-3-Clause
+  numpy==2.4.4 license=BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0
+  pandas==3.0.3 license=BSD 3-Clause License   Copyright (c) 2008-2011, AQR Capital Management, LLC, Lambda Foundry, Inc. and PyData Development Team  All rights reserved.   Copyright 
+  duckdb==1.5.2 license=License :: OSI Approved :: MIT License
+pg_container: oe-pg18-exp002-2 (port 55441, disposable helper bench/postgres18)
+PostgreSQL version: PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+PostgreSQL settings (name|setting|unit):
+  autovacuum|on|
+  autovacuum_max_workers|3|
+  checkpoint_timeout|300|s
+  default_toast_compression|pglz|
+  fsync|on|
+  full_page_writes|on|
+  maintenance_work_mem|65536|kB
+  max_connections|100|
+  max_wal_size|1024|MB
+  min_wal_size|80|MB
+  shared_buffers|16384|8kB
+  synchronous_commit|on|
+  wal_compression|off|
+  wal_level|replica|
+  work_mem|4096|kB
+Limitations: single host/process; synthetic deterministic payloads; PyArrow build (not Rust arrow/parquet); row baseline is direct SQL/COPY not the Rust engine; full-N (1000000) single-run; timing matrix N=100000 x5 independent runs.

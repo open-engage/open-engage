@@ -1,0 +1,2 @@
+[2026-12-31T15:24:34.157391Z] /Users/muratgun/.local/share/mise/installs/python/3.12.13/bin/python3 experiments/EXP-002/run.py --stage all --out-dir benchmarks/results/EXP-002/20261231T152428Z --runs 5 --timing-n 100000 --full-n 1000000 --pg-n 50000 --pg-runs 5 --pg-container oe-pg18-exp002-2 --pg-port 55441
+[2026-12-31T15:43:58.956380Z] EXP002_PG_CONTAINER=oe-pg18-exp002-2 EXP002_PG_PORT=55441 /Users/muratgun/.local/share/mise/installs/python/3.12.13/bin/python3 -W error::ResourceWarning -m unittest discover -s experiments/EXP-002/tests -v
