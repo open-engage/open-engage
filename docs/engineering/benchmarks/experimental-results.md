@@ -1,10 +1,13 @@
 # Experimental results and protocols (EXP-001..EXP-008)
 
-Status: **EXP-001, EXP-002, EXP-007 and EXP-008 are completed and reported (Measured (this goal)); EXP-008 is a provisional 3-run single-host baseline with synthetic `drill.*` tables and >20% spread; EXP-001 measures Python bindings only and its latency is provisional per methodology §4 run-to-run variance; its Rust integration gate remains open; EXP-003..EXP-006 are "Not run in this research goal (experiment required)".**
-Date: 2026-12-31. Repository state at blueprint: HEAD `4606307`; EXP-001 run base `073eec6` on branch `desxz/exp-001-analytics-bakeoff`; EXP-002 was measured on base commit `1bb213e`; EXP-007 was measured on base commit `30a248e`; EXP-008 was measured on base commit `db6a90a` on branch `desxz/exp-008-backup-restore-drill` with isolated harness/artifacts (see [EXP-001 evidence](../evidence/EXP-001.md), [EXP-002 evidence](../evidence/EXP-002.md), [EXP-007 evidence](../evidence/EXP-007.md), [EXP-008 evidence](../evidence/EXP-008.md)).
+Status: **EXP-001, EXP-002, EXP-003, EXP-007 and EXP-008 are completed and reported (Measured (this goal)); EXP-003 quiet-host run `20261231T192823Z` satisfies methodology §4 on all 12 `total_ms` variants (max 14.03%) and recommends per-column chunks under the pre-registered rule (wide projection ~17–18% slower; storage +0.55%; owner decision pending); EXP-008 is a provisional 3-run single-host baseline with synthetic `drill.*` tables and >20% spread; EXP-001 measures Python bindings only and its latency is provisional per methodology §4 run-to-run variance; its Rust integration gate remains open; EXP-004..EXP-006 are "Not run in this research goal (experiment required)".**
+Date: 2026-12-31. Repository state at blueprint: HEAD `4606307`; EXP-001 run base `073eec6` on branch `desxz/exp-001-analytics-bakeoff`; EXP-002 was measured on base commit `1bb213e`; EXP-007 was measured on base commit `30a248e`; EXP-008 was measured on base commit `db6a90a` on branch `desxz/exp-008-backup-restore-drill` with isolated harness/artifacts; EXP-003 was measured on branch `desxz/exp-003-block-vs-columns` (run `20261231T192823Z` on final harness `e137f38`, base `db6a90a`) with superseded prior runs kept under `benchmarks/results/EXP-003/` (see [EXP-001 evidence](../evidence/EXP-001.md), [EXP-002 evidence](../evidence/EXP-002.md), [EXP-003 evidence](../evidence/EXP-003.md), [EXP-007 evidence](../evidence/EXP-007.md), [EXP-008 evidence](../evidence/EXP-008.md)).
 
-Only EXP-001, EXP-002, EXP-007 and EXP-008 were executed on 2026-12-31; no numbers in the remaining
-result templates are real. EXP-008's published run `benchmarks/results/EXP-008/20261231T182911Z/`
+Only EXP-001, EXP-002, EXP-003, EXP-007 and EXP-008 were executed on 2026-12-31; no numbers in the remaining
+result templates are real. EXP-003's authoritative published run `benchmarks/results/EXP-003/20261231T192823Z/`
+is **Measured (this goal)** on a quiet host with §4 satisfied on all 12 `total_ms` variants; the prior
+pre-fix `20261231T183205Z` and noisy `20261231T185750Z` runs are kept unchanged and marked superseded
+in evidence. EXP-008's published run `benchmarks/results/EXP-008/20261231T182911Z/`
 is **Measured (this goal)** but is a provisional 3-run single-host baseline with synthetic
 `drill.*` tables and >20% run spread (see its limitations). EXP-001's published run under
 `benchmarks/results/EXP-001/20261231T162427Z/` is **Measured (this goal)** and it measures
@@ -23,7 +26,7 @@ artifacts under `benchmarks/results/<EXP-ID>/`). Task IDs are in
 | --- | --- | --- | --- | --- | --- |
 | EXP-001 | DataFusion vs DuckDB embedded analytics engine | **Measured (this goal) 2026-12-31 — Python-binding harness; latency provisional (methodology §4 variance); Rust integration gate open** ([artifacts](../../../benchmarks/results/EXP-001/20261231T162427Z/README.md)) | EXP-001 | ADR-008 (**Provisional DataFusion retained; Rust integration gate open**) | Analytics engine choice, ANA-001 crate/FFI shape, reversal cost |
 | EXP-002 | Parquet+Zstd vs Arrow IPC vs row-log compression/size/CPU | **Completed — Measured (this goal)** ([evidence](../evidence/EXP-002.md); [artifact](../../../benchmarks/results/EXP-002/20261231T152428Z/README.md)) | EXP-002 | ADR-004 (codec/size calibrated by experiment) | Block format defaults (Zstd level, row group, block size), format viability |
-| EXP-003 | Whole block BYTEA vs separate column chunks | **Not run in this research goal (experiment required)** | EXP-003 | ADR-004 storage layout note | Block retrieval layout; whether chunking complexity is justified |
+| EXP-003 | Whole block BYTEA vs separate column chunks | **Completed — Measured (this goal)** ([evidence](../evidence/EXP-003.md); [artifact](../../../benchmarks/results/EXP-003/20261231T192823Z/README.md)) | EXP-003 | ADR-004 (column-chunk experiment measured: per-column chunks meet the pre-registered rule; §4 satisfied on quiet-host run; wide-projection slowdown and storage trade-offs recorded; owner decision pending) | Block retrieval layout; per-column chunks recommended under measured rule (narrow p50 2.35–5.65× lower, transfer 15.76–25.90× less; wide p50 ~17–18% slower; storage +0.55%) |
 | EXP-004 | Row log vs block WAL/physical storage bytes per event | **Not run in this research goal (experiment required)** | EXP-004 | ADR-003, ADR-018 | Capacity/storage models; compaction headroom; WAL budgets |
 | EXP-005 | Tantivy segments stored in PostgreSQL (size/freshness/merge) | **Not run in this research goal (experiment required)** | EXP-005 | ADR-010 | Whether Tantivy search is built or descoped (SRCH-002/003) |
 | EXP-006 | Roaring bitmap segmentation memory/update/query | **Not run in this research goal (experiment required)** | EXP-006 | ADR-011 | Whether/when planner uses bitmaps (SEG-003 experiment-gated) |
@@ -345,39 +348,31 @@ storage or DataFusion/DuckDB integration (EXP-003/EXP-004/EXP-001). Full list in
 
 ## 4. EXP-003 — Whole-block BYTEA retrieval vs separate column chunks
 
-- **Status:** Not run in this research goal (experiment required).
-- **Gate:** ADR-004 (column-chunk split evaluated); task `EXP-003`; downstream `FMT-002`,
-  `STO-004`.
-- **Hypothesis:** fetching a whole Parquet block from PostgreSQL and projecting/filtering at
-  decode is fast enough for narrow analytical queries; separate per-column-chunk rows only
-  pay off when narrow projections are common and block transfer dominates.
-- **Variants:** (a) single `BYTEA` per block, retrieve full bytes and decode only projected
-  columns (Parquet column projection); (b) block split into separate column-chunk rows
-  (e.g., envelope, properties, promoted column groups) in PostgreSQL, fetch only needed
-  chunks; (c) optional: whole block stored with SQL-visible chunk metadata.
-- **Dataset:** EXP-002 Parquet blocks (1M+ rows, row groups/block sizes from EXP-002) stored
-  in PostgreSQL; query set: narrow (1 promoted column, selective filter), medium (3
-  columns), wide (all columns/properties), aggregate-only, point/time-window scan.
-- **Controls:** same PostgreSQL instance/settings, `shared_buffers`/cache state recorded,
-  same block bytes, same result assertions, release build, concurrency 1/4/16.
-- **Metrics:** bytes fetched from PostgreSQL per query, TOAST/DB bytes overhead per block,
-  query p50/p95/p99, decode CPU, blocks/chunks read, queries/s, compression ratio impact of
-  splitting, write/compaction complexity (row count, WAL per block), cache locality.
-- **Correctness checks:** same query results across layouts; block checksums; chunk
-  reassembly equals full block; missing chunk fails loudly; schema evolution still works.
-- **Acceptance / decision rule:** keep whole-block BYTEA unless narrow queries are >2×
-  slower or transfer >4× the needed column bytes and separate chunks reduce latency
-  materially while keeping format/compaction complexity acceptable and within one block
-  format version. Record explicit trade-off in ADR-004/FMT-002.
-- **Expected decision impact:** FMT-002 block table layout, STO-004 reader interface,
-  compaction write amplification (R-03).
-- **Threats:** page cache warmth, single-node loopback hides network/storage latency.
+- **Status:** **Completed — Measured (this goal)** — 2026-12-31, authoritative quiet-host run `20261231T192823Z`; §4 variance satisfied on all 12 `total_ms` variants (2.23–14.03%); 147/147 checks, 26/26 tests. Evidence: [EXP-003.md](../evidence/EXP-003.md); artifact: [README](../../../benchmarks/results/EXP-003/20261231T192823Z/README.md). Prior runs `20261231T183205Z` (pre-fix, two >20% variants) and `20261231T185750Z` (post-fix noisy host, 11/12 >20%) are kept unchanged and marked superseded.
+- **Gate:** ADR-004 (column-chunk split measured; owner/ADR-004 decision and EXP-004 WAL/compaction calibration pending); task `EXP-003`; downstream `FMT-002`/`FMT-003`/`STO-002`/`STO-003`/`STO-004` block-layout decision (no production layout change in this experiment).
+- **Hypothesis outcome:** whole-block retrieval is **not** fast enough for narrow projections: per-column chunks reduce narrow transfer 15.76×/25.90× and narrow p50 latency 2.35–5.65× across both datasets and both narrow query classes, meeting the pre-registered decision rule (`adopt per-column chunks`). The trade-off is real: chunked wide projection is ~17–18% slower (32 single-column Parquet files vs 2 whole-block files, +0.29–0.47% bytes), wide memory is higher, and storage/bookkeeping is ~+0.55% PostgreSQL bytes with 64 chunk rows vs 4 block rows.
+- **Dataset/variants/controls:** deterministic FMT-002-v1-shaped fixture seed `20261231` (16 columns, `properties` `Utf8` last; reference 512 B and typical 1024 B payloads × 2 blocks × 100,000 rows = 400,000 events; 65,536-row row groups; Zstd level 3; dictionary; statistics + PyArrow page checksums); fresh PostgreSQL 18.7 schema/reload per run; 5 independent runs × 11 timed samples per variant after one untimed warmup, alternated layout order; whole-block `BYTEA` (`STORAGE EXTERNAL`) vs 64 single-column valid Parquet chunk files (`chunk_rows` 64 + `chunked_blocks` 4) with shared manifest; loopback binary COPY wire; query classes `narrow_projection`, `narrow_filtered_aggregate` (client-side window filter/sum), and `wide_projection`; no outlier exclusion; host load/co-tenant and post-run environment append disclosed in evidence.
+- **Measured headline (median of run medians; p50/p95 nearest-rank over 55 pooled samples):**
 
-Raw results template (empty — pending execution):
+| Dataset | Layout | Query class | Bytes fetched | p50 ms | p95 ms | Median ms (run-median min–max) |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| reference | whole_block | narrow_projection | 18,303,122 | 22.08 | 25.41 | 21.67 (21.48–24.52) |
+| reference | column_chunks | narrow_projection | 1,161,292 | 6.32 | 7.11 | 6.33 (6.17–6.75) |
+| reference | whole_block | narrow_filtered_aggregate | 18,303,122 | 27.14 | 29.05 | 26.69 (26.36–28.94) |
+| reference | column_chunks | narrow_filtered_aggregate | 1,161,292 | 11.53 | 13.11 | 11.45 (11.30–12.29) |
+| reference | whole_block | wide_projection | 18,303,122 | 82.29 | 87.19 | 82.39 (81.40–84.83) |
+| reference | column_chunks | wide_projection | 18,389,265 | 97.35 | 107.09 | 96.91 (95.50–100.81) |
+| typical | whole_block | narrow_projection | 30,066,773 | 35.18 | 37.13 | 35.18 (34.84–35.63) |
+| typical | column_chunks | narrow_projection | 1,160,740 | 6.22 | 6.55 | 6.23 (5.93–6.26) |
+| typical | whole_block | narrow_filtered_aggregate | 30,066,773 | 40.85 | 46.85 | 40.10 (38.94–42.38) |
+| typical | column_chunks | narrow_filtered_aggregate | 1,160,740 | 11.50 | 11.96 | 11.41 (11.37–11.68) |
+| typical | whole_block | wide_projection | 30,066,773 | 125.63 | 131.14 | 126.20 (123.39–127.26) |
+| typical | column_chunks | wide_projection | 30,152,687 | 147.53 | 185.20 | 147.58 (145.61–151.09) |
 
-| Layout | Query class | Bytes fetched/query | p50 (ms) | p95 (ms) | DB bytes/block | Decode CPU (ms) | Correctness |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| _pending_ | _pending_ | — | — | — | — | — | — |
+- **Decision facts:** narrow p50 whole/chunked ratios are **3.49×** (reference projection), **2.35×** (reference aggregate), **5.65×** (typical projection), **3.55×** (typical aggregate); transfer ratios **15.76×** / **25.90×**; p95 ratios 3.57/2.22/5.67/3.92. Wide p50 ratios 0.85/0.85 (chunked 18.3%/17.4% slower). Storage: encoded 48,369,895 vs 48,541,952 B (+0.36%), PostgreSQL total 50,257,920 vs 50,536,448 B (+0.55%), TOAST +0.43%; 4 vs 64 chunk rows; manifest 32,768 B unchanged. Narrow peak RSS lower for chunks; wide higher (reference 405.6 vs 363.8 MiB, typical 594.0 vs 576.6 MiB including Python/PyArrow baseline). Phase medians are in evidence (narrow win is transport 9.19–17.87 vs 1.12–1.20 ms plus checksum 7.62–12.52 vs 0.51 ms; decode comparable).
+- **Variance/correctness:** all 12 `total_ms` spread values 2.23–14.03% (<20%), no waiver; minor phase-only spreads >20% on small absolute values (parse 29.0%/20.1%, transport 21.6% on whole/reference/narrow) are disclosed in summary/evidence. 147/147 checks passed (130 correctness, 15 failure-injection, 2 psql cross-checks; 4 whole + 64 chunk rows matched server-side SHA/size); 26/26 tests (20 unit + 6 PG); no silent fallbacks; checksum verification before decode; tamper/deleted-chunk/missing-chunk failures roll back cleanly.
+- **Threats/limits:** synthetic PyArrow 24.0.0 fixture/harness, not Rust `parquet` 60.3.0; no FMT-003 manifest or STO-002/003/004 store; warm cache; no cold-cache/WAL/compaction/rewrite/erasure/concurrency measurements; single host with co-tenant `oe-pg18-exp004`; whole-response in-memory client and full-table decode, no row-group pruning; chunked chunks are separate valid Parquet files with per-file overhead; `environment.txt` host-load lines appended post-run and SHA recomputed; wide-projection slowdown and +16× rows/checksums are real adoption trade-offs.
+- **Decision input (not an owner decision):** EXP-003 meets the pre-registered rule for per-column chunks; ADR-004/OQ-06 owner approval and EXP-004 WAL/compaction calibration are still required before adopting a new block layout/version. STO-002/003/004 specs currently assume whole-block rows and need a chunk-layout path or explicit version gate if adopted.
 
 ## 5. EXP-004 — Row log vs block WAL, physical storage and amplification
 
@@ -603,13 +598,13 @@ Measured results (run `20261231T182911Z`, 3 drills):
 | ADR | Current status | Experiment(s) | What must be recorded before status changes |
 | --- | --- | --- | --- |
 | ADR-003 hybrid log+blocks | Recommended | EXP-004 | Measured WAL/bytes-per-event and compaction amplification confirm benefit/limits |
-| ADR-004 Parquet+Zstd block format | Recommended (EXP-002 measured; EXP-003 pending) | EXP-002, EXP-003 | EXP-002 Zstd level/row group/block size measured/proposed; EXP-003 retrieval layout pending |
+| ADR-004 Parquet+Zstd block format | Recommended (EXP-002 and EXP-003 measured; EXP-004 WAL/TOAST calibration pending; owner decision on column chunks pending) | EXP-002, EXP-003, EXP-004 | EXP-002 Zstd level/row group/block size measured/proposed; EXP-003 quiet-host run satisfies §4 and recommends per-column chunks under the pre-registered rule (wide projection ~17–18% slower; +0.55% storage; new layout/version needs owner approval); EXP-004 WAL/TOAST/promoted-column calibration pending |
 | ADR-007 durable consumption | Recommended (EXP-007 measured: hybrid row-state claims + snapshot-horizon) | EXP-007 | Protocol measured with concurrent commit-order + fault tests; wraparound/failover follow-ups recorded in ADR-007 |
 | ADR-008 DataFusion | **Provisional DataFusion retained after EXP-001 (Python-binding harness; latency provisional per methodology §4 variance); Rust integration gate open** | EXP-001 (measured 2026-12-31) | Rust integration spike: single-binary build/compile, PG BYTEA `TableProvider`/pushdown, memory pools/spill limits, cancellation/timeout, hybrid joins, concurrency, license audit; final owner approval |
 | ADR-010 search architecture | Recommended (index size/freshness measured) | EXP-005 | Index bytes/event, merge/freshness; build or descope Tantivy |
 | ADR-011 segmentation planner | Recommended (bitmap experiment-gated) | EXP-006 | Bitmap memory/update/query vs SQL/columnar; planner defaults |
 | ADR-018 storage lifecycle | Recommended (EXP-008 baseline measured 2026-12-31; provisional; EXP-004 pending) | EXP-004, EXP-008 | Measured WAL/bytes-per-event (EXP-004); EXP-008 baseline restore drill/RPO-RTO recorded on synthetic disposable PG (3 runs, >20% spread); re-run restore drill after M02/M03 with production block/manifest bytes and search segments |
 
-Except the EXP-001, EXP-002, EXP-007 and EXP-008 **Measured (this goal)** results above, all
+Except the EXP-001, EXP-002, EXP-003, EXP-007 and EXP-008 **Measured (this goal)** results above, all
 other numbers in this document are **Assumption** placeholders (thresholds proposed for the
 experiment task) and **not Measured**; they must not be quoted as results.
