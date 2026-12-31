@@ -1254,11 +1254,12 @@ pub(crate) async fn sync_flow_now(request: &Request) -> Result<Response, Respons
     let mut tx = svc.pool.begin().await.map_err(log_db)?;
     // Serialize mutation creation per flow so overlapping Sync now clicks
     // coalesce to the same active snapshot instead of racing.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("connector-sync:{}", flow.flow_id))
-        .execute(&mut *tx)
-        .await
-        .map_err(log_db)?;
+    open_engage_storage::advisory::xact_lock(
+        &mut tx,
+        &format!("connector-sync:{}", flow.flow_id),
+    )
+    .await
+    .map_err(log_db)?;
     if let Some((existing_id, existing_status, existing_members)) =
         dstore::active_snapshot_for_flow(&mut tx, flow.flow_id)
             .await

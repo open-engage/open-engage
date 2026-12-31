@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Enforce the SQL boundary (CORE-004 / ADR-016 + ADR-022).
 
-Production SQL belongs in crates/storage or crates/migrators. Legacy production
-sites outside those crates are pinned by exact per-file counts in
-scripts/legacy-sql-allowlist.txt; new sites, growth, or stale entries fail.
-Test-only code (inline #[cfg(test)] items, tests/examples dirs, tests.rs and
-*_tests.rs files) and the test-only crates/testkit fixture crate are excluded.
+Production SQL belongs in crates/storage or crates/migrators. Any approved
+legacy exceptions outside those crates would be pinned by exact per-file
+counts in scripts/legacy-sql-allowlist.txt (empty since CORE-004); new sites,
+growth, or stale entries fail. Test-only code (inline #[cfg(test)] items,
+tests/examples dirs, tests.rs and *_tests.rs files) and the test-only
+crates/testkit fixture crate are excluded.
 """
 
 from __future__ import annotations

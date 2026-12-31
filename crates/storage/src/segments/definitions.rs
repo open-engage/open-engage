@@ -367,6 +367,21 @@ pub async fn delete_segment(pool: &PgPool, id: Uuid, actor: &str) -> Result<()> 
     Ok(())
 }
 
+/// `(kind, membership_status)` for a non-deleted segment.
+pub async fn segment_trigger_state(
+    pool: &PgPool,
+    segment_id: Uuid,
+) -> Result<Option<(String, String)>> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT kind, membership_status FROM segments.segment_defs \
+         WHERE segment_id = $1 AND status <> 'deleted'",
+    )
+    .bind(segment_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
 /// (status, erased) for an existing profile, None when unknown.
 pub async fn profile_status(pool: &PgPool, user_id: &str) -> Result<Option<(String, bool)>> {
     let row = sqlx::query(

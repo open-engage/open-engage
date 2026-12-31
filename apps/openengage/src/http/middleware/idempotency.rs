@@ -17,8 +17,6 @@ use crate::services::services;
 
 const MAX_BODY: usize = 1_048_576;
 
-type StoredRow = (String, String, String, i32, Option<Vec<u8>>);
-
 pub struct IdempotencyKey;
 
 // Weak entries let unrelated keys proceed without a database connection held
@@ -110,14 +108,7 @@ impl Middleware for IdempotencyKey {
         };
         let hash = request_hash(&actor, &method, &path, &bytes);
         let pool = &services().await?.pool;
-        let existing: Option<StoredRow> = match sqlx::query_as(
-            "SELECT method,path,request_hash,status_code,response_body FROM app.idempotency_keys
-             WHERE key=$1 AND expires_at>statement_timestamp()",
-        )
-        .bind(&key)
-        .fetch_optional(pool)
-        .await
-        {
+        let existing = match open_engage_storage::idempotency::get_live(pool, &key).await {
             Ok(row) => row,
             Err(_) => {
                 return Ok(crate::http::handlers::common::service_unavailable(
@@ -177,21 +168,15 @@ impl Middleware for IdempotencyKey {
         } else {
             None
         };
-        let result = sqlx::query(
-            "INSERT INTO app.idempotency_keys (key,method,path,request_hash,status_code,response_body)
-             VALUES ($1,$2,$3,$4,$5,$6)
-             ON CONFLICT(key) DO UPDATE SET method=excluded.method,path=excluded.path,
-             request_hash=excluded.request_hash,status_code=excluded.status_code,response_body=excluded.response_body,
-             created_at=excluded.created_at,expires_at=excluded.expires_at
-             WHERE app.idempotency_keys.expires_at <= statement_timestamp()",
+        let result = open_engage_storage::idempotency::store(
+            pool,
+            &key,
+            &method,
+            &path,
+            &hash,
+            status,
+            stored.as_deref().unwrap_or(&bytes),
         )
-        .bind(&key)
-        .bind(&method)
-        .bind(&path)
-        .bind(&hash)
-        .bind(status)
-        .bind(stored.as_deref().unwrap_or(&bytes))
-        .execute(pool)
         .await;
         if let Err(error) = result {
             tracing::error!(%error,"could not persist admin replay");

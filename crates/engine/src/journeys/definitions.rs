@@ -498,14 +498,12 @@ pub async fn validate_journey(
         {
             Some(sid) => match sid.parse::<Uuid>() {
                 Ok(id) => {
-                    let kind: Option<String> = sqlx::query_scalar(
-                        "SELECT kind FROM segments.segment_defs \
-                         WHERE segment_id = $1 AND status <> 'deleted'",
-                    )
-                    .bind(id)
-                    .fetch_optional(pool)
-                    .await
-                    .unwrap_or(None);
+                    let kind: Option<String> =
+                        open_engage_storage::segments::segment_trigger_state(pool, id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|(kind, _)| kind);
                     match kind.as_deref() {
                         None => true,
                         Some("static") => {

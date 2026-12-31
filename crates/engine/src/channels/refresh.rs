@@ -121,16 +121,11 @@ where
         .acquire()
         .await
         .map_err(|error| ProviderError::config(format!("refresh lock unavailable: {error}")))?;
-    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
-        .bind(&key)
-        .execute(&mut *lock_conn)
+    open_engage_storage::advisory::session_lock(&mut lock_conn, &key)
         .await
         .map_err(|error| ProviderError::config(format!("refresh lock failed: {error}")))?;
     let result = fut.await;
-    let _ = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
-        .bind(&key)
-        .execute(&mut *lock_conn)
-        .await;
+    let _ = open_engage_storage::advisory::session_unlock(&mut lock_conn, &key).await;
     result
 }
 

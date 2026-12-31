@@ -157,9 +157,7 @@ pub(crate) async fn expand_snapshot(
         .await;
     }
     let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
+    open_engage_storage::set_transaction_repeatable_read(&mut tx).await?;
     let other_snapshot =
         store::has_other_active_snapshot(&mut tx, flow.flow_id, d.delivery_id).await?;
     if other_snapshot {

@@ -258,3 +258,54 @@ pub async fn list_api_keys(pool: &PgPool) -> Result<Vec<ApiKeyRecord>> {
     .await?;
     Ok(rows.iter().map(api_key_from_row).collect())
 }
+
+#[derive(Debug, Clone)]
+pub struct ApiKeyAuthRecord {
+    pub api_key_id: Uuid,
+    pub key_hash: String,
+    pub scopes: Vec<String>,
+    pub created_by: Option<Uuid>,
+    pub status: String,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+type ApiKeyAuthRow = (
+    Uuid,
+    String,
+    Vec<String>,
+    Option<Uuid>,
+    String,
+    Option<DateTime<Utc>>,
+);
+
+pub async fn api_key_by_hash(pool: &PgPool, key_hash: &str) -> Result<Option<ApiKeyAuthRecord>> {
+    let row: Option<ApiKeyAuthRow> = sqlx::query_as(
+            "SELECT api_key_id, key_hash, scopes, created_by, status, expires_at \
+             FROM app.api_keys WHERE key_hash = $1",
+        )
+        .bind(key_hash)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(
+        |(api_key_id, key_hash, scopes, created_by, status, expires_at)| ApiKeyAuthRecord {
+            api_key_id,
+            key_hash,
+            scopes,
+            created_by,
+            status,
+            expires_at,
+        },
+    ))
+}
+
+pub async fn touch_api_key_last_used(pool: &PgPool, api_key_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE app.api_keys SET last_used_at = clock_timestamp() \
+         WHERE api_key_id = $1 \
+           AND (last_used_at IS NULL OR last_used_at < clock_timestamp() - interval '60 seconds')",
+    )
+    .bind(api_key_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}

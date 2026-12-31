@@ -133,17 +133,9 @@ async fn legacy_connection_id(
     channel: &str,
     provider: &str,
 ) -> Result<Option<uuid::Uuid>> {
-    let id: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT connection_id FROM delivery.channel_connections \
-         WHERE credential_source = 'environment' AND channel = $1 AND provider_key = $2 \
-         ORDER BY created_at, connection_id LIMIT 1",
-    )
-    .bind(channel)
-    .bind(provider)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(EngineError::from)?;
-    Ok(id)
+    open_engage_storage::channels::legacy_environment_connection_id(&mut *conn, channel, provider)
+        .await
+        .map_err(EngineError::from)
 }
 
 fn filter_ledger_for_connection(

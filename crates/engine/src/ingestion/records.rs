@@ -336,37 +336,20 @@ fn sha256_bytes(data: &[u8]) -> Vec<u8> {
 }
 
 pub(super) async fn set_tx_timeouts(conn: &mut PgConnection) {
-    let _ = sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *conn)
-        .await;
-    let _ = sqlx::query("SET LOCAL lock_timeout = '2s'")
-        .execute(&mut *conn)
-        .await;
-    let _ = sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '30s'")
-        .execute(&mut *conn)
-        .await;
+    open_engage_storage::ingestion::set_tx_timeouts(&mut *conn).await;
 }
 
 pub(super) async fn savepoint(conn: &mut PgConnection, name: &str) -> Result<()> {
-    sqlx::query(&format!("SAVEPOINT {name}"))
-        .execute(&mut *conn)
-        .await?;
+    open_engage_storage::ingestion::savepoint(&mut *conn, name).await?;
     Ok(())
 }
 
 pub(super) async fn rollback_savepoint(conn: &mut PgConnection, name: &str) -> Result<()> {
-    sqlx::query(&format!("ROLLBACK TO SAVEPOINT {name}"))
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query(&format!("RELEASE SAVEPOINT {name}"))
-        .execute(&mut *conn)
-        .await?;
+    open_engage_storage::ingestion::rollback_savepoint(&mut *conn, name).await?;
     Ok(())
 }
 
 pub(super) async fn release_savepoint(conn: &mut PgConnection, name: &str) -> Result<()> {
-    sqlx::query(&format!("RELEASE SAVEPOINT {name}"))
-        .execute(&mut *conn)
-        .await?;
+    open_engage_storage::ingestion::release_savepoint(&mut *conn, name).await?;
     Ok(())
 }

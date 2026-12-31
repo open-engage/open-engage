@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use open_engage_connectors::providers::common as pcommon;
 use open_engage_storage::delivery as dstore;
 use serde_json::{json, Map, Value};
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use open_engage_contracts::Config;
@@ -227,37 +227,9 @@ pub(super) async fn build_plan(
     request_id: Uuid,
     related: &[String],
 ) -> ErasureResult<ConnectorErasurePlan> {
-    let flow_rows = sqlx::query(
-        "SELECT f.flow_id, f.kind, f.status AS flow_status, f.target, \
-                c.provider, c.status AS connection_status, c.public_config \
-         FROM delivery.connector_flows f \
-         JOIN delivery.connector_connections c ON c.connection_id = f.connection_id \
-         WHERE (f.kind = 'audience_sync' AND ( \
-                  EXISTS (SELECT 1 FROM delivery.connector_deliveries d \
-                          WHERE d.flow_id = f.flow_id \
-                            AND d.op IN ('add','replace','upsert') \
-                            AND d.status <> 'cancelled' \
-                            AND (d.subject_id = ANY($1::text[]) \
-                                 OR d.payload->>'user_id' = ANY($1::text[]) \
-                                 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text( \
-                                      COALESCE(d.payload->'user_ids', '[]'::jsonb)) u \
-                                    WHERE u = ANY($1::text[])))) \
-                  OR (f.segment_id IS NOT NULL AND EXISTS ( \
-                      SELECT 1 FROM segments.segment_membership sm \
-                      WHERE sm.segment_id = f.segment_id AND sm.user_id = ANY($1::text[]))) \
-                )) \
-           OR (f.kind IN ('record_sync','event_forward','notification') AND EXISTS ( \
-                SELECT 1 FROM delivery.connector_deliveries d \
-                WHERE d.flow_id = f.flow_id \
-                  AND (d.subject_id = ANY($1::text[]) \
-                       OR d.payload->>'user_id' = ANY($1::text[]) \
-                       OR EXISTS (SELECT 1 FROM jsonb_array_elements_text( \
-                            COALESCE(d.payload->'user_ids', '[]'::jsonb)) u \
-                          WHERE u = ANY($1::text[])))))",
-    )
-    .bind(related)
-    .fetch_all(pool)
-    .await?;
+    let flow_rows = dstore::erasure_flows(pool, related)
+        .await
+        .map_err(SecurityError::from)?;
 
     let mut materials = Vec::with_capacity(related.len());
     for user_id in related {
@@ -267,12 +239,12 @@ pub(super) async fn build_plan(
     let mut removals = Vec::new();
     let mut obligations = Vec::new();
     for row in &flow_rows {
-        let flow_id: Uuid = row.try_get("flow_id")?;
-        let kind: String = row.try_get("kind")?;
-        let flow_status: String = row.try_get("flow_status")?;
-        let target: Value = row.try_get("target")?;
-        let provider: String = row.try_get("provider")?;
-        let public_config: Value = row.try_get("public_config")?;
+        let flow_id = row.flow_id;
+        let kind = row.kind.clone();
+        let flow_status = row.flow_status.clone();
+        let target = row.target.clone();
+        let provider = row.provider.clone();
+        let public_config = row.public_config.clone();
 
         match kind.as_str() {
             "audience_sync" => {
@@ -389,27 +361,18 @@ pub(super) async fn apply_plan(
     related: &[String],
 ) -> ErasureResult<Value> {
     let related_set: HashSet<String> = related.iter().cloned().collect();
-    let affected_rows = sqlx::query(
-        "SELECT delivery_id, payload, subject_id \
-         FROM delivery.connector_deliveries \
-         WHERE subject_id = ANY($1::text[]) \
-            OR payload->>'user_id' = ANY($1::text[]) \
-            OR EXISTS (SELECT 1 FROM jsonb_array_elements_text( \
-                 COALESCE(payload->'user_ids', '[]'::jsonb)) u WHERE u = ANY($1::text[])) \
-         FOR UPDATE",
-    )
-    .bind(related)
-    .fetch_all(&mut *conn)
-    .await?;
+    let affected_rows = dstore::lock_erasure_deliveries(&mut *conn, related)
+        .await
+        .map_err(SecurityError::from)?;
 
     let mut rows_redacted: i64 = 0;
     let mut rows_cancelled: i64 = 0;
     let mut jobs_deleted: i64 = 0;
 
     for row in &affected_rows {
-        let delivery_id: Uuid = row.try_get("delivery_id")?;
-        let payload: Value = row.try_get("payload").unwrap_or(Value::Null);
-        let subject_id: Option<String> = row.try_get("subject_id").ok().flatten();
+        let delivery_id = row.delivery_id;
+        let payload = row.payload.clone();
+        let subject_id = row.subject_id.clone();
         if !payload_has_related_user(&payload, &related_set)
             && !subject_id
                 .as_deref()
@@ -461,51 +424,31 @@ pub(super) async fn apply_plan(
             || new_payload.get("user_id").and_then(Value::as_str).is_some();
 
         if still_has_members {
-            sqlx::query(
-                "UPDATE delivery.connector_deliveries \
-                 SET payload=$2, subject_id=$3, request_preview='{}'::jsonb, \
-                     response_preview='{}'::jsonb, updated_at=clock_timestamp() \
-                 WHERE delivery_id=$1",
+            dstore::redact_connector_delivery(
+                &mut *conn,
+                delivery_id,
+                &Value::Object(new_payload),
+                new_subject.as_deref(),
             )
-            .bind(delivery_id)
-            .bind(Value::Object(new_payload))
-            .bind(new_subject.as_deref())
-            .execute(&mut *conn)
-            .await?;
+            .await
+            .map_err(SecurityError::from)?;
             rows_redacted += 1;
             continue;
         }
 
         // No remaining members: redact the row and cancel pending work.
-        let status: String = sqlx::query_scalar(
-            "UPDATE delivery.connector_deliveries \
-             SET payload='{}'::jsonb, subject_id=NULL, request_preview='{}'::jsonb, \
-                 response_preview='{}'::jsonb, \
-                 status=CASE WHEN status IN ('pending','failed','processing') \
-                             THEN 'cancelled' ELSE status END, \
-                 last_error=CASE WHEN status IN ('pending','failed','processing') \
-                                 THEN 'profile_erased' ELSE last_error END, \
-                 lease_id=NULL, lease_until=NULL, updated_at=clock_timestamp() \
-             WHERE delivery_id=$1 RETURNING status",
-        )
-        .bind(delivery_id)
-        .fetch_one(&mut *conn)
-        .await?;
+        let status = dstore::cancel_redacted_connector_delivery(&mut *conn, delivery_id)
+            .await
+            .map_err(SecurityError::from)?;
         rows_redacted += 1;
         if status == "cancelled" {
             rows_cancelled += 1;
         }
         // Any remaining pending/failed work for a fully redacted delivery is
         // dead; delete it so it cannot be claimed after erasure.
-        let deleted = sqlx::query(
-            "DELETE FROM delivery.jobs \
-             WHERE kind='connector.deliver' AND payload->>'delivery_id'=$1 \
-               AND status IN ('pending','failed')",
-        )
-        .bind(delivery_id.to_string())
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
+        let deleted = dstore::delete_redacted_connector_jobs(&mut *conn, delivery_id)
+            .await
+            .map_err(SecurityError::from)?;
         jobs_deleted += deleted as i64;
     }
 
@@ -531,25 +474,19 @@ pub(super) async fn apply_plan(
             Some(id) => id,
             None => {
                 // Already queued on a retried step for the same flow/request.
-                let existing: Option<Uuid> = sqlx::query_scalar(
-                    "SELECT delivery_id FROM delivery.connector_deliveries \
-                     WHERE flow_id=$1 AND dedupe_key=$2",
-                )
-                .bind(spec.flow_id)
-                .bind(&dedupe_key)
-                .fetch_optional(&mut *conn)
-                .await?;
+                let existing =
+                    dstore::connector_delivery_id_for_dedupe(&mut *conn, spec.flow_id, &dedupe_key)
+                        .await
+                        .map_err(SecurityError::from)?;
                 match existing {
                     Some(id) => id,
                     None => {
                         // Flow disappeared between planning and apply; record an
                         // honest obligation instead of failing the erasure saga.
-                        let flow_status: Option<String> = sqlx::query_scalar(
-                            "SELECT status FROM delivery.connector_flows WHERE flow_id=$1",
-                        )
-                        .bind(spec.flow_id)
-                        .fetch_optional(&mut *conn)
-                        .await?;
+                        let flow_status =
+                            dstore::connector_flow_status(&mut *conn, spec.flow_id)
+                                .await
+                                .map_err(SecurityError::from)?;
                         if flow_status.is_none() {
                             *obligations_by_capability
                                 .entry("audience_removal".to_string())
@@ -600,15 +537,8 @@ pub(super) async fn count_connector_user_refs(
     pool: &PgPool,
     related: &[String],
 ) -> ErasureResult<i64> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM delivery.connector_deliveries d \
-         WHERE d.subject_id = ANY($1::text[]) \
-            OR d.payload->>'user_id' = ANY($1::text[]) \
-            OR EXISTS (SELECT 1 FROM jsonb_array_elements_text( \
-                 COALESCE(d.payload->'user_ids', '[]'::jsonb)) u WHERE u = ANY($1::text[]))",
-    )
-    .bind(related)
-    .fetch_one(pool)
-    .await?;
+    let count = dstore::count_connector_deliveries_for_users(pool, related)
+        .await
+        .map_err(SecurityError::from)?;
     Ok(count)
 }

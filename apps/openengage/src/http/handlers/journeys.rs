@@ -131,15 +131,10 @@ async fn check_publishable(pool: &sqlx::PgPool, definition: &Value) -> ApiResult
     else {
         return Ok(());
     };
-    let row: Option<(String,)> = sqlx::query_as(
-        "SELECT membership_status FROM segments.segment_defs \
-         WHERE segment_id = $1 AND status <> 'deleted'",
-    )
-    .bind(segment_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| pd_internal())?;
-    let Some((status,)) = row else {
+    let row = seg_store::segment_trigger_state(pool, segment_id)
+        .await
+        .map_err(|_| pd_internal())?;
+    let Some((_kind, status)) = row else {
         return Err(pd_problem(
             422,
             "invalid_journey",

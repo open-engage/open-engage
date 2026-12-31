@@ -428,36 +428,23 @@ pub async fn authenticate_raw(raw: &str) -> Result<Principal, AuthError> {
     }
     let svc = services().await.map_err(|_| AuthError::internal())?;
     let hash = hash_api_key(raw);
-    type ApiKeyRow = (
-        Uuid,
-        String,
-        Vec<String>,
-        Option<Uuid>,
-        String,
-        Option<chrono::DateTime<chrono::Utc>>,
-    );
-    let row: Option<ApiKeyRow> = sqlx::query_as(
-        "SELECT api_key_id, key_hash, scopes, created_by, status, expires_at \
-         FROM app.api_keys WHERE key_hash = $1",
-    )
-    .bind(&hash)
-    .fetch_optional(&svc.pool)
-    .await
-    .map_err(|_| AuthError::internal())?;
+    let record = open_engage_storage::accounts::api_key_by_hash(&svc.pool, &hash)
+        .await
+        .map_err(|_| AuthError::internal())?
+        .ok_or_else(AuthError::invalid_api_key)?;
     let invalid = || AuthError::invalid_api_key();
-    let (id, stored_hash, scopes, created_by, status, expires_at) = row.ok_or_else(invalid)?;
     // Constant-time digest check (defence in depth over the indexed lookup).
-    let eq: bool = stored_hash.as_bytes().ct_eq(hash.as_bytes()).into();
-    if !eq || status != "active" {
+    let eq: bool = record.key_hash.as_bytes().ct_eq(hash.as_bytes()).into();
+    if !eq || record.status != "active" {
         return Err(invalid());
     }
-    if let Some(exp) = expires_at
+    if let Some(exp) = record.expires_at
         && exp <= chrono::Utc::now()
     {
         return Err(invalid());
     }
     // Creator must still exist (active user with a single-org role).
-    let creator = created_by.ok_or_else(invalid)?;
+    let creator = record.created_by.ok_or_else(invalid)?;
     let user = open_engage_storage::security::find_console_user(&svc.pool, creator)
         .await
         .map_err(|_| AuthError::internal())?;
@@ -473,18 +460,12 @@ pub async fn authenticate_raw(raw: &str) -> Result<Principal, AuthError> {
         .and_then(Role::parse)
         .ok_or_else(invalid)?;
     // Debounced last_used_at (at most one write per key per 60 s).
-    let _ = sqlx::query(
-        "UPDATE app.api_keys SET last_used_at = clock_timestamp() \
-         WHERE api_key_id = $1 \
-           AND (last_used_at IS NULL OR last_used_at < clock_timestamp() - interval '60 seconds')",
-    )
-    .bind(id)
-    .execute(&svc.pool)
-    .await;
+    let _ = open_engage_storage::accounts::touch_api_key_last_used(&svc.pool, record.api_key_id)
+        .await;
     Ok(Principal {
-        api_key_id: id,
-        actor: format!("api_key:{id}"),
-        scopes: effective_key_scopes(&svc.pool, role, &scopes).await,
+        api_key_id: record.api_key_id,
+        actor: format!("api_key:{}", record.api_key_id),
+        scopes: effective_key_scopes(&svc.pool, role, &record.scopes).await,
     })
 }
 

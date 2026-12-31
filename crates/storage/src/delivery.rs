@@ -6,6 +6,7 @@ pub type Result<T> = std::result::Result<T, crate::StorageError>;
 
 pub(crate) mod connectors;
 mod dispositions;
+mod erasure;
 mod hooks;
 mod jobs;
 mod ledger;
@@ -18,6 +19,7 @@ mod templates;
 
 pub use connectors::*;
 pub use dispositions::*;
+pub use erasure::*;
 pub use hooks::*;
 pub use jobs::*;
 pub use ledger::*;

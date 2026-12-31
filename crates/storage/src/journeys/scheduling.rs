@@ -7,6 +7,29 @@ use crate::Result;
 use super::model::JourneyRun;
 use super::runs::enqueue_lifecycle;
 
+pub async fn local_now(pool: &PgPool, timezone: &str) -> Result<chrono::NaiveDateTime> {
+    let local_now: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT (clock_timestamp() AT TIME ZONE $1)::timestamp")
+            .bind(timezone)
+            .fetch_one(pool)
+            .await?;
+    Ok(local_now)
+}
+
+pub async fn local_to_utc(
+    pool: &PgPool,
+    candidate: chrono::NaiveDateTime,
+    timezone: &str,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    let occurrence: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT ($1::timestamp AT TIME ZONE $2)::timestamptz")
+            .bind(candidate)
+            .bind(timezone)
+            .fetch_one(pool)
+            .await?;
+    Ok(occurrence)
+}
+
 pub async fn ensure_scheduled_snapshot(
     pool: &PgPool,
     signal_id: Uuid,

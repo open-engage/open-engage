@@ -189,10 +189,7 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
     .await
     .map_err(|_| internal())?;
     if let Some(conn_id) = connection_id {
-        sqlx::query("UPDATE delivery.templates SET connection_id = $1 WHERE template_id = $2")
-            .bind(conn_id)
-            .bind(record.template_id)
-            .execute(&mut *tx)
+        store::set_template_connection(&mut *tx, record.template_id, conn_id)
             .await
             .map_err(|_| internal())?;
     }

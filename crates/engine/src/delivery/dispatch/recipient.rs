@@ -102,16 +102,10 @@ pub(super) async fn guard_before_dispatch(
     let legacy_hash = resolved_address
         .map(|a| recipient_hash_for(cur, &ledger.channel, &ledger.user_id, None, Some(a)));
     let mut tx = pool.begin().await.map_err(EngineError::from)?;
-    let ledger_hash: Option<Option<Vec<u8>>> = sqlx::query_scalar(
-        "SELECT recipient_hash FROM delivery.send_ledger \
-         WHERE message_id=$1 AND lease_id=$2 AND status='sending' \
-         AND lease_until > clock_timestamp() FOR UPDATE",
-    )
-    .bind(&ledger.message_id)
-    .bind(ledger_lease)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(EngineError::from)?;
+    let ledger_hash =
+        store::lock_sending_recipient_hash(&mut tx, &ledger.message_id, ledger_lease)
+            .await
+            .map_err(EngineError::from)?;
     let Some(ledger_hash) = ledger_hash else {
         let _ = tx.rollback().await;
         return Ok(GuardOutcome::LeaseLost);
@@ -150,19 +144,11 @@ pub(super) async fn guard_before_dispatch(
         return Ok(GuardOutcome::LeaseLost);
     }
     if let Some(hash) = resolved_hash.as_deref() {
-        let updated = sqlx::query(
-            "UPDATE delivery.send_ledger SET recipient_hash=$3, updated_at=clock_timestamp() \
-             WHERE message_id=$1 AND lease_id=$2 AND status='sending' \
-             AND lease_until > clock_timestamp()",
-        )
-        .bind(&ledger.message_id)
-        .bind(ledger_lease)
-        .bind(hash)
-        .execute(&mut *tx)
-        .await
-        .map_err(EngineError::from)?
-        .rows_affected();
-        if updated != 1 {
+        let updated =
+            store::set_sending_recipient_hash(&mut tx, &ledger.message_id, ledger_lease, hash)
+                .await
+                .map_err(EngineError::from)?;
+        if !updated {
             let _ = tx.rollback().await;
             return Ok(GuardOutcome::LeaseLost);
         }

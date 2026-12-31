@@ -1,6 +1,7 @@
 //! Segment storage: segment_defs/membership/dirty/runs/snapshots/exports
 //! plus the generic delivery.jobs helpers used by the segment worker.
 
+mod capture;
 mod definitions;
 mod dirty;
 mod evaluation;
@@ -10,6 +11,7 @@ mod membership;
 mod model;
 mod runs;
 
+pub use capture::*;
 pub use definitions::*;
 pub use dirty::*;
 pub use evaluation::*;

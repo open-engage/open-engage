@@ -242,32 +242,15 @@ pub(super) fn template_json(t: &store::TemplateRecord, connection_id: Option<Uui
 pub(super) async fn template_connection_id(
     pool: &sqlx::PgPool,
     template_id: Uuid,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let row: Option<Option<Uuid>> =
-        sqlx::query_scalar("SELECT connection_id FROM delivery.templates WHERE template_id = $1")
-            .bind(template_id)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.flatten())
+) -> Result<Option<Uuid>, open_engage_storage::StorageError> {
+    store::template_connection_id(pool, template_id).await
 }
 
 pub(super) async fn template_connection_ids(
     pool: &sqlx::PgPool,
     ids: &[Uuid],
-) -> Result<HashMap<Uuid, Uuid>, sqlx::Error> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-        "SELECT template_id, connection_id FROM delivery.templates WHERE template_id = ANY($1)",
-    )
-    .bind(ids)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(id, conn)| conn.map(|c| (id, c)))
-        .collect())
+) -> Result<HashMap<Uuid, Uuid>, open_engage_storage::StorageError> {
+    store::template_connection_ids(pool, ids).await
 }
 
 pub(super) fn route_probe_ledger(

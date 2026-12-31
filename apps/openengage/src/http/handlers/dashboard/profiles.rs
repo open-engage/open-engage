@@ -402,13 +402,9 @@ pub(super) async fn profile_detail(
     let group = idstore::merge_group(&mut conn, &params.user_id)
         .await
         .map_err(|_| laravel::abort(500))?;
-    let events_total: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM events.events WHERE user_id = ANY($1::text[])",
-    )
-    .bind(&group)
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap_or(view.event_count);
+    let events_total = idstore::count_events_for_group(&mut conn, &group)
+        .await
+        .unwrap_or(view.event_count);
     let mut profile = json!({
         "user_id": view.user_id,
         "anonymous_id": view.anonymous_id,
@@ -605,13 +601,9 @@ pub(super) async fn profile_inspector(
     let group = idstore::merge_group(&mut conn, &params.user_id)
         .await
         .map_err(|_| laravel::abort(500))?;
-    let events_total: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM events.events WHERE user_id = ANY($1::text[])",
-    )
-    .bind(&group)
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap_or(view.event_count);
+    let events_total = idstore::count_events_for_group(&mut conn, &group)
+        .await
+        .unwrap_or(view.event_count);
     // Keyset cursor: "<occurred_at RFC3339>|<event_id>" of the last shown row.
     let event_cursor = query.get("cursor").and_then(|raw| {
         let (at, id) = raw.split_once('|')?;

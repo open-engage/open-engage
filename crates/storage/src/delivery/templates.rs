@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use sqlx::{Executor, Postgres};
 use uuid::Uuid;
@@ -78,4 +80,51 @@ where
     .fetch_all(exec)
     .await?;
     Ok(rows.iter().map(template_from).collect())
+}
+
+pub async fn template_connection_id<'e, E>(exec: E, template_id: Uuid) -> Result<Option<Uuid>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let row: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT connection_id FROM delivery.templates WHERE template_id = $1")
+            .bind(template_id)
+            .fetch_optional(exec)
+            .await?;
+    Ok(row.flatten())
+}
+
+pub async fn template_connection_ids(
+    pool: &sqlx::PgPool,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Uuid>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT template_id, connection_id FROM delivery.templates WHERE template_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, conn)| conn.map(|c| (id, c)))
+        .collect())
+}
+
+pub async fn set_template_connection<'e, E>(
+    exec: E,
+    template_id: Uuid,
+    connection_id: Uuid,
+) -> Result<()>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    sqlx::query("UPDATE delivery.templates SET connection_id = $1 WHERE template_id = $2")
+        .bind(connection_id)
+        .bind(template_id)
+        .execute(exec)
+        .await?;
+    Ok(())
 }

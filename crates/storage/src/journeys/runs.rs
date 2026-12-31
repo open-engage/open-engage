@@ -60,6 +60,15 @@ async fn enrich_run(pool: &PgPool, mut run: JourneyRun) -> Result<JourneyRun> {
     Ok(run)
 }
 
+pub async fn run_context(pool: &PgPool, run_id: Uuid) -> Result<Option<Value>> {
+    let row: Option<(Value,)> =
+        sqlx::query_as("SELECT context FROM journeys.journey_runs WHERE run_id=$1")
+            .bind(run_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|r| r.0))
+}
+
 pub async fn get_run(pool: &PgPool, run_id: Uuid) -> Result<Option<JourneyRun>> {
     let row = sqlx::query(&format!("{RUN_SELECT} WHERE run_id = $1"))
         .bind(run_id)

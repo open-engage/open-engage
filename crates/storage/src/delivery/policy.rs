@@ -1,9 +1,189 @@
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{Executor, PgPool, Postgres, Row};
 use uuid::Uuid;
 
 use super::*;
+
+#[derive(Debug, Clone)]
+pub struct EligibilityProfile {
+    pub status: String,
+    pub erased: bool,
+    pub hashes: Vec<Vec<u8>>,
+}
+
+#[derive(Debug, Default)]
+pub struct DispatchEligibility {
+    pub profiles: HashMap<String, EligibilityProfile>,
+    pub erasure_users: HashSet<String>,
+    pub suppressed_hashes: HashSet<Vec<u8>>,
+    pub suppressed_users: HashSet<String>,
+    pub consents: HashMap<(String, String, String), String>,
+}
+
+/// Raw canonical state needed for connector dispatch eligibility (5 queries).
+pub async fn dispatch_eligibility(
+    pool: &PgPool,
+    unique: &[String],
+) -> Result<DispatchEligibility> {
+    let profiles = sqlx::query(
+        "SELECT user_id, status, erased_at IS NOT NULL AS erased, email_hash, phone_hash \
+         FROM identity.profiles WHERE user_id = ANY($1::text[])",
+    )
+    .bind(unique)
+    .fetch_all(pool)
+    .await?;
+
+    let mut profile_map: HashMap<String, EligibilityProfile> = HashMap::new();
+    let mut all_hashes: Vec<Vec<u8>> = Vec::new();
+    for row in &profiles {
+        let user_id: String = row.try_get("user_id")?;
+        let email_hash: Option<Vec<u8>> = row.try_get("email_hash").ok().flatten();
+        let phone_hash: Option<Vec<u8>> = row.try_get("phone_hash").ok().flatten();
+        let mut hashes = Vec::new();
+        if let Some(h) = email_hash {
+            hashes.push(h.clone());
+            all_hashes.push(h);
+        }
+        if let Some(h) = phone_hash {
+            hashes.push(h.clone());
+            all_hashes.push(h);
+        }
+        profile_map.insert(
+            user_id,
+            EligibilityProfile {
+                status: row.try_get("status")?,
+                erased: row.try_get("erased")?,
+                hashes,
+            },
+        );
+    }
+
+    let erasure_rows = sqlx::query(
+        "SELECT DISTINCT unnest(ARRAY[user_id] || related_user_ids) AS uid \
+         FROM identity.deletion_requests \
+         WHERE user_id = ANY($1::text[]) OR related_user_ids && $1::text[]",
+    )
+    .bind(unique)
+    .fetch_all(pool)
+    .await?;
+    let mut erasure_users: HashSet<String> = HashSet::new();
+    for row in &erasure_rows {
+        if let Ok(uid) = row.try_get::<String, _>("uid") {
+            erasure_users.insert(uid);
+        }
+    }
+
+    let mut suppressed_hashes: HashSet<Vec<u8>> = HashSet::new();
+    if !all_hashes.is_empty() {
+        let rows = sqlx::query(
+            "SELECT recipient_hash FROM delivery.suppressions \
+             WHERE recipient_hash = ANY($1::bytea[]) \
+               AND (expires_at IS NULL OR expires_at > statement_timestamp())",
+        )
+        .bind(&all_hashes)
+        .fetch_all(pool)
+        .await?;
+        for row in &rows {
+            if let Ok(hash) = row.try_get::<Vec<u8>, _>("recipient_hash") {
+                suppressed_hashes.insert(hash);
+            }
+        }
+    }
+    let suppressed_users_rows = sqlx::query(
+        "SELECT DISTINCT metadata->>'user_id' AS user_id FROM delivery.suppressions \
+         WHERE metadata->>'user_id' = ANY($1::text[]) \
+           AND (expires_at IS NULL OR expires_at > statement_timestamp())",
+    )
+    .bind(unique)
+    .fetch_all(pool)
+    .await?;
+    let mut suppressed_users: HashSet<String> = HashSet::new();
+    for row in &suppressed_users_rows {
+        if let Ok(uid) = row.try_get::<String, _>("user_id") {
+            suppressed_users.insert(uid);
+        }
+    }
+
+    let consent_rows = sqlx::query(
+        "SELECT DISTINCT ON (user_id, channel, purpose) \
+                user_id, channel, purpose, status \
+         FROM identity.consents \
+         WHERE user_id = ANY($1::text[]) \
+           AND (channel = 'webhook' OR (channel = 'email' AND purpose = 'marketing')) \
+         ORDER BY user_id, channel, purpose, \
+                  occurred_at DESC, recorded_at DESC, consent_id DESC",
+    )
+    .bind(unique)
+    .fetch_all(pool)
+    .await?;
+    let mut consents: HashMap<(String, String, String), String> = HashMap::new();
+    for row in &consent_rows {
+        let user_id: String = row.try_get("user_id")?;
+        let channel: String = row.try_get("channel")?;
+        let purpose: String = row.try_get("purpose")?;
+        let status: String = row.try_get("status")?;
+        consents.insert((user_id, channel, purpose), status);
+    }
+
+    Ok(DispatchEligibility {
+        profiles: profile_map,
+        erasure_users,
+        suppressed_hashes,
+        suppressed_users,
+        consents,
+    })
+}
+
+pub async fn lock_channel_limit(
+    conn: &mut sqlx::PgConnection,
+    channel: &str,
+) -> Result<Option<(i32, i32)>> {
+    let row: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT rate_per_second, concurrency FROM delivery.channel_limits \
+         WHERE channel = $1 FOR UPDATE",
+    )
+    .bind(channel)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+pub async fn channel_in_flight_count(
+    conn: &mut sqlx::PgConnection,
+    channel: &str,
+    message_id: &str,
+) -> Result<i64> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.send_ledger \
+         WHERE status = 'sending' AND channel = $1 AND message_id <> $2 \
+           AND (status_reason IS DISTINCT FROM 'provider_rate_limited' \
+                OR provider_message_id IS NOT NULL)",
+    )
+    .bind(channel)
+    .bind(message_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(count)
+}
+
+pub async fn channel_recent_count(
+    conn: &mut sqlx::PgConnection,
+    channel: &str,
+    message_id: &str,
+) -> Result<i64> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.send_ledger WHERE channel = $1 AND message_id <> $2 \
+           AND sent_at >= clock_timestamp() - interval '1 second'",
+    )
+    .bind(channel)
+    .bind(message_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(count)
+}
 
 // ---------------------------------------------------------------------------
 // Suppressions / consents / profiles

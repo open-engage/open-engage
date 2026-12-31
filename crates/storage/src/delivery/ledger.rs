@@ -434,6 +434,84 @@ pub async fn requeue_ledger(
 /// Expired `sending` rows without a live job retry: reconcile when the
 /// provider id was recorded, otherwise keep an operator-visible unresolved
 /// failure instead of blindly resending an ambiguous dispatch.
+pub async fn extend_sending_lease(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+    lease_id: Uuid,
+    lease_until: DateTime<Utc>,
+    reason: &str,
+    metadata_merge: &Value,
+) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE delivery.send_ledger \
+         SET lease_until=$3, status_reason=$4, metadata=metadata || $5::jsonb, updated_at=clock_timestamp() \
+         WHERE message_id=$1 AND lease_id=$2 AND status='sending'",
+    )
+    .bind(message_id)
+    .bind(lease_id)
+    .bind(lease_until)
+    .bind(reason)
+    .bind(metadata_merge)
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+pub async fn update_ledger_route(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+    provider_key: &str,
+    connection_id: Option<Uuid>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE delivery.send_ledger SET provider=$2, connection_id=$3, \
+         updated_at=clock_timestamp() WHERE message_id=$1",
+    )
+    .bind(message_id)
+    .bind(provider_key)
+    .bind(connection_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn lock_sending_recipient_hash(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+    lease_id: Uuid,
+) -> Result<Option<Option<Vec<u8>>>> {
+    let row: Option<Option<Vec<u8>>> = sqlx::query_scalar(
+        "SELECT recipient_hash FROM delivery.send_ledger \
+         WHERE message_id=$1 AND lease_id=$2 AND status='sending' \
+         AND lease_until > clock_timestamp() FOR UPDATE",
+    )
+    .bind(message_id)
+    .bind(lease_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+pub async fn set_sending_recipient_hash(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+    lease_id: Uuid,
+    recipient_hash: &[u8],
+) -> Result<bool> {
+    let updated = sqlx::query(
+        "UPDATE delivery.send_ledger SET recipient_hash=$3, updated_at=clock_timestamp() \
+         WHERE message_id=$1 AND lease_id=$2 AND status='sending' \
+         AND lease_until > clock_timestamp()",
+    )
+    .bind(message_id)
+    .bind(lease_id)
+    .bind(recipient_hash)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok(updated == 1)
+}
+
 pub async fn reconcile_stale_sending(pool: &PgPool) -> Result<i64> {
     let res = sqlx::query(
         "UPDATE delivery.send_ledger s \

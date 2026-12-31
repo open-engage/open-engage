@@ -33,13 +33,13 @@ async fn require_dlq_capability(
         let Ok(uuid) = key_id.parse::<Uuid>() else {
             return Ok(());
         };
-        let creator: std::result::Result<Option<Uuid>, _> =
-            sqlx::query_scalar("SELECT created_by FROM app.api_keys WHERE api_key_id = $1")
-                .bind(uuid)
-                .fetch_optional(&svc.pool)
-                .await;
+        let creator = open_engage_storage::accounts::get_api_key(&svc.pool, uuid)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|key| key.created_by);
         match creator {
-            Ok(Some(creator_id)) => {
+            Some(creator_id) => {
                 open_engage_storage::security::find_console_user(&svc.pool, creator_id)
                     .await
                     .ok()
@@ -49,7 +49,7 @@ async fn require_dlq_capability(
                             .and_then(|role| open_engage_domain::Role::parse(&role))
                     })
             }
-            _ => None,
+            None => None,
         }
     } else {
         None
@@ -184,16 +184,10 @@ pub(super) async fn replay_delivery(request: &Request) -> Result<Response, Respo
     }
     // Idempotent replay: a prior live replay of the same original is
     // returned instead of minting a second row.
-    let prior: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT webhook_event_id FROM delivery.outbound_webhook_events \
-         WHERE replay_of=$1 AND status IN ('pending','delivering','delivered') \
-         ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(delivery_uuid)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| internal())?;
-    if let Some((prior_id,)) = prior {
+    let prior = store::live_replay_for(&mut tx, delivery_uuid)
+        .await
+        .map_err(|_| internal())?;
+    if let Some(prior_id) = prior {
         let existing = store::get_outbound(&mut *tx, prior_id)
             .await
             .map_err(|_| internal())?;

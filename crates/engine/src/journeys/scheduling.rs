@@ -83,13 +83,8 @@ pub async fn tick(pool: &PgPool, _cfg: &Config) -> Result<()> {
         // Resume eligibility: erased profiles never advance, and a wake that
         // lands inside quiet hours is deferred to the next allowed time
         // instead of firing (durable waiter due time).
-        let erased: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM identity.profiles \
-              WHERE user_id = $1 AND (status = 'erased' OR erased_at IS NOT NULL))",
-        )
-        .bind(&run.user_id)
-        .fetch_one(pool)
-        .await?;
+        let erased =
+            open_engage_storage::identity::profile_is_erased(pool, &run.user_id).await?;
         if erased {
             let _ = store::cancel_waiter(pool, w.run_id, &w.node_id, "user_erased").await;
             let _ = store::set_run_state(
@@ -308,11 +303,7 @@ async fn previous_cron_occurrence(
     }
     let dom_restricted = fields[2] != "*";
     let dow_restricted = fields[4] != "*";
-    let local_now: chrono::NaiveDateTime =
-        sqlx::query_scalar("SELECT (clock_timestamp() AT TIME ZONE $1)::timestamp")
-            .bind(timezone)
-            .fetch_one(pool)
-            .await?;
+    let local_now = open_engage_storage::journeys::local_now(pool, timezone).await?;
     // Day-wise lookback (covers yearly schedules); time-of-day candidates are
     // enumerated latest-first so the first match is the previous occurrence.
     for offset in 0..=370_i64 {
@@ -340,12 +331,10 @@ async fn previous_cron_occurrence(
                 if offset == 0 && candidate > local_now {
                     continue;
                 }
-                let occurrence: chrono::DateTime<chrono::Utc> =
-                    sqlx::query_scalar("SELECT ($1::timestamp AT TIME ZONE $2)::timestamptz")
-                        .bind(candidate)
-                        .bind(timezone)
-                        .fetch_one(pool)
-                        .await?;
+                let occurrence = open_engage_storage::journeys::local_to_utc(
+                    pool, candidate, timezone,
+                )
+                .await?;
                 return Ok(Some(occurrence));
             }
         }

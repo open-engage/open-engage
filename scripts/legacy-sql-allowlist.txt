@@ -1,33 +1,7 @@
 # Legacy production SQL allowlist (CORE-004).
 #
-# ADR-016/ADR-022: new SQL belongs in crates/storage or crates/migrators. The
-# existing sites below predate the boundary check; the migration strategy keeps
-# them in place until LEG-* tasks move them (no big-bang rewrite). Counts are
-# exact: growth fails, and shrinking requires lowering/removing the entry here.
+# ADR-016/ADR-022: all production SQL lives in crates/storage or crates/migrators.
+# CORE-004 drained every legacy site; this file is intentionally empty and any
+# entry added here would require a new approved exception. Counts are exact:
+# new sites outside storage/migrators fail, and stale entries also fail.
 # Format: <repo-relative path> <sqlx SQL site count>
-apps/openengage/src/http/auth.rs 2
-apps/openengage/src/http/handlers/connectors/flows.rs 1
-apps/openengage/src/http/handlers/dashboard/profiles.rs 2
-apps/openengage/src/http/handlers/delivery.rs 2
-apps/openengage/src/http/handlers/delivery/outbound.rs 2
-apps/openengage/src/http/handlers/delivery/templates.rs 1
-apps/openengage/src/http/handlers/delivery/unsubscribe.rs 1
-apps/openengage/src/http/handlers/journeys.rs 1
-apps/openengage/src/http/handlers/workflows.rs 1
-apps/openengage/src/http/middleware/idempotency.rs 2
-crates/engine/src/channels/refresh.rs 2
-crates/engine/src/connectors/privacy.rs 5
-crates/engine/src/connectors/snapshot.rs 1
-crates/engine/src/delivery/dispatch.rs 4
-crates/engine/src/delivery/dispatch/recipient.rs 2
-crates/engine/src/delivery/policy.rs 5
-crates/engine/src/delivery/provider_events.rs 1
-crates/engine/src/import_engine/batch.rs 1
-crates/engine/src/import_engine/prepare.rs 1
-crates/engine/src/ingestion/records.rs 7
-crates/engine/src/journeys/definitions.rs 1
-crates/engine/src/journeys/scheduling.rs 3
-crates/engine/src/journeys/transitions.rs 1
-crates/engine/src/security/erasure_connectors.rs 8
-crates/engine/src/security/vault.rs 1
-crates/engine/src/segments/capture.rs 15

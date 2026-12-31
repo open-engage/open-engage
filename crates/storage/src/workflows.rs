@@ -773,6 +773,27 @@ pub async fn insert_engagement_event(
     Ok(res.rows_affected() > 0)
 }
 
+pub async fn record_engagement_timestamps(
+    pool: &PgPool,
+    message_id: &str,
+    event_type: &str,
+    occurred_at: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE delivery.send_ledger SET \
+           opened_at = CASE WHEN $2 IN ('opened','clicked','tapped') THEN COALESCE(opened_at, $3) ELSE opened_at END, \
+           clicked_at = CASE WHEN $2 IN ('clicked','tapped') THEN COALESCE(clicked_at, $3) ELSE clicked_at END, \
+           delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $3) ELSE delivered_at END, \
+           updated_at = clock_timestamp() WHERE message_id = $1",
+    )
+    .bind(message_id)
+    .bind(event_type)
+    .bind(occurred_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn engagement_counts(pool: &PgPool, since: DateTime<Utc>) -> Result<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT event_type, channel, count(*)::bigint AS total FROM analytics.engagement_events \

@@ -92,12 +92,17 @@ pub(super) async fn unsubscribe_post(request: &Request) -> Result<Response, Resp
         .await
         .map_err(|_| service_unavailable("database unavailable"))?;
     if latest.as_deref() != Some("denied") {
-        sqlx::query(
-            "INSERT INTO identity.consents (user_id,channel,purpose,status,source,occurred_at) \
-             VALUES ($1,'email','marketing','denied','system',clock_timestamp())",
+        open_engage_storage::identity::insert_consent(
+            &mut tx,
+            &user_id,
+            "email",
+            "marketing",
+            "denied",
+            "system",
+            chrono::Utc::now(),
+            None,
+            &json!({}),
         )
-        .bind(&user_id)
-        .execute(&mut *tx)
         .await
         .map_err(|_| service_unavailable("database unavailable"))?;
     }

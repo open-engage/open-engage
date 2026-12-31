@@ -445,12 +445,7 @@ pub async fn create_import(
 
     // Idempotent replay (single-org, key-scoped; fingerprint must match).
     if let Some(key) = &input.idempotency_key {
-        let existing: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT import_id, input_fingerprint FROM app.import_jobs WHERE idempotency_key = $1",
-        )
-        .bind(key)
-        .fetch_optional(pool)
-        .await?;
+        let existing = db::find_job_by_idempotency_key(pool, key).await?;
         if let Some((eid, efp)) = existing {
             if efp == fingerprint {
                 return db::get_job(pool, eid)

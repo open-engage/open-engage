@@ -34,10 +34,12 @@ pub async fn encrypt_pii_conn(
     fields: &Value,
 ) -> Result<uuid::Uuid> {
     ensure_kdl(kdl).await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('identity.pii_vault:' || $1, 0))")
-        .bind(user_id)
-        .execute(&mut *conn)
-        .await?;
+    open_engage_storage::advisory::xact_lock(
+        &mut *conn,
+        &format!("identity.pii_vault:{user_id}"),
+    )
+    .await
+    .map_err(SecurityError::from)?;
     let existing = store::get_vault_conn(&mut *conn, user_id)
         .await
         .map_err(SecurityError::from)?;

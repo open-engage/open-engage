@@ -624,6 +624,46 @@ pub async fn create_channel_connection(
         .ok_or_else(|| StorageError::NotFound("channel connection not found".to_string()))
 }
 
+pub async fn count_channel_connections(pool: &PgPool, channel: &str) -> Result<i64> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM delivery.channel_connections WHERE channel = $1")
+            .bind(channel)
+            .fetch_one(pool)
+            .await?;
+    Ok(count)
+}
+
+pub async fn lock_channel_limit(
+    conn: &mut sqlx::PgConnection,
+    channel: &str,
+) -> Result<Option<(i32, i32)>> {
+    let row: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT rate_per_second, concurrency FROM delivery.channel_limits \
+         WHERE channel = $1 FOR UPDATE",
+    )
+    .bind(channel)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+pub async fn legacy_environment_connection_id(
+    conn: &mut sqlx::PgConnection,
+    channel: &str,
+    provider: &str,
+) -> Result<Option<Uuid>> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT connection_id FROM delivery.channel_connections \
+         WHERE credential_source = 'environment' AND channel = $1 AND provider_key = $2 \
+         ORDER BY created_at, connection_id LIMIT 1",
+    )
+    .bind(channel)
+    .bind(provider)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(id)
+}
+
 pub async fn list_channel_connections(
     pool: &PgPool,
     channel: Option<ChannelKind>,

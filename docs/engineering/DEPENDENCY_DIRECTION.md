@@ -59,22 +59,18 @@ flagged. `scripts/test_sql_boundaries.py` self-tests the checker and is run by
 resolver; aliases/re-exports chained through additional third modules are not
 followed across files, so architecture review remains required for new SQL.
 
-**Current state is not yet fully confined.** The boundary check fails on new or
-grown SQL, but 73 legacy production SQL sites across 26 files remain outside
-`crates/storage`/`crates/migrators` and are pinned by exact per-file counts in
-`scripts/legacy-sql-allowlist.txt`:
-
-- `apps/openengage`: 10 files, 15 sites (HTTP auth, handler reads/writes,
-  idempotency middleware).
-- `crates/engine`: 16 files, 58 sites (channels, connectors, delivery, import,
-  ingestion, journeys, security, segments).
-
-The allowlist fails if a file grows above its pinned count, if a site disappears
-without reducing the entry, or if an entry is missing/stale. Moving legacy sites
-into `crates/storage` is the incremental `LEG-*`/`STO-*` work under ADR-022; new
-code must not add allowlist entries without architecture review. Test-only hits
-(such as `accounts.rs`/`maintenance.rs` inline tests and `testkit` database
-setup) are excluded and are not production SQL.
+**Current state is fully confined.** All production SQL lives in
+`crates/storage`/`crates/migrators`. The CORE-004 SQL-drain follow-up moved the
+last 73 legacy production SQL sites across 26 files into storage repositories
+(`apps/openengage`: 10 files/15 sites; `crates/engine`: 16 files/58 sites).
+`scripts/legacy-sql-allowlist.txt` is intentionally empty (comments only); the
+checker reports 0 allowlisted legacy production SQL sites across 0 files and 0
+unallowlisted. The allowlist mechanism remains for any future approved
+exception: it fails on new/grown SQL, stale entries, or missing entries, and
+`scripts/test_sql_boundaries.py` self-tests the checker. New code must not add
+allowlist entries without architecture review. Test-only hits (such as
+`accounts.rs`/`maintenance.rs` inline tests and `testkit` database setup) are
+excluded and are not production SQL.
 
 ## Storage trait seams
 

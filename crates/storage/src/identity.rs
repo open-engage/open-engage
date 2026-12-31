@@ -5,7 +5,8 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::Row;
-use sqlx::postgres::{PgConnection, PgPool};
+use sqlx::postgres::{PgConnection, PgPool, Postgres};
+use sqlx::Executor;
 use uuid::Uuid;
 
 use crate::Result;
@@ -818,6 +819,33 @@ pub async fn count_events(conn: &mut PgConnection, user_id: &str) -> Result<i64>
         .fetch_one(conn)
         .await?;
     Ok(row.0)
+}
+
+pub async fn profile_is_erased<'e, E>(exec: E, user_id: &str) -> Result<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let erased: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM identity.profiles \
+          WHERE user_id = $1 AND (status = 'erased' OR erased_at IS NOT NULL))",
+    )
+    .bind(user_id)
+    .fetch_one(exec)
+    .await?;
+    Ok(erased)
+}
+
+pub async fn profile_timezone<'e, E>(exec: E, user_id: &str) -> Result<Option<String>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let tz: Option<String> =
+        sqlx::query_scalar("SELECT attributes->>'timezone' FROM identity.profiles WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_optional(exec)
+            .await?
+            .flatten();
+    Ok(tz)
 }
 
 pub async fn count_events_for_group(conn: &mut PgConnection, user_ids: &[String]) -> Result<i64> {

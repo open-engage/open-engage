@@ -540,6 +540,62 @@ pub async fn usage_increment(
 
 // ---------------------------------------------------------------- profile events
 
+fn valid_savepoint(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Best-effort ingestion transaction timeouts (errors intentionally ignored).
+pub async fn set_tx_timeouts(conn: &mut PgConnection) {
+    let _ = sqlx::query("SET LOCAL statement_timeout = '5s'")
+        .execute(&mut *conn)
+        .await;
+    let _ = sqlx::query("SET LOCAL lock_timeout = '2s'")
+        .execute(&mut *conn)
+        .await;
+    let _ = sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '30s'")
+        .execute(&mut *conn)
+        .await;
+}
+
+pub async fn savepoint(conn: &mut PgConnection, name: &str) -> Result<()> {
+    if !valid_savepoint(name) {
+        return Err(crate::StorageError::Invalid(format!(
+            "invalid savepoint name: {name}"
+        )));
+    }
+    sqlx::query(&format!("SAVEPOINT {name}"))
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn rollback_savepoint(conn: &mut PgConnection, name: &str) -> Result<()> {
+    if !valid_savepoint(name) {
+        return Err(crate::StorageError::Invalid(format!(
+            "invalid savepoint name: {name}"
+        )));
+    }
+    sqlx::query(&format!("ROLLBACK TO SAVEPOINT {name}"))
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(&format!("RELEASE SAVEPOINT {name}"))
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn release_savepoint(conn: &mut PgConnection, name: &str) -> Result<()> {
+    if !valid_savepoint(name) {
+        return Err(crate::StorageError::Invalid(format!(
+            "invalid savepoint name: {name}"
+        )));
+    }
+    sqlx::query(&format!("RELEASE SAVEPOINT {name}"))
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn list_profile_events(
     conn: &mut PgConnection,

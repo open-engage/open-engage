@@ -75,16 +75,12 @@ async fn load_quiet(conn: &mut sqlx::PgConnection, metadata: &Value, user_id: &s
     };
     let mut tz = get("timezone", "UTC");
     if tz.is_empty() || tz == "profile" {
-        let profile_tz: Option<(String,)> = sqlx::query_as(
-            "SELECT attributes->>'timezone' FROM identity.profiles WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .fetch_optional(&mut *conn)
-        .await
-        .ok()
-        .flatten()
-        .filter(|(value,): &(String,)| !value.trim().is_empty());
-        tz = profile_tz.map(|r| r.0).unwrap_or_else(|| "UTC".to_string());
+        let profile_tz = open_engage_storage::identity::profile_timezone(&mut *conn, user_id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|value| !value.trim().is_empty());
+        tz = profile_tz.unwrap_or_else(|| "UTC".to_string());
     }
     if tz == "profile" || tz.trim().is_empty() {
         tz = "UTC".to_string();
@@ -189,10 +185,11 @@ pub(super) async fn gate_and_claim(
     }
     // Serialize first-claim cap checks per user through the increment. This
     // is a per-user lock, so huge users can become a throughput hot spot.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("delivery.send.caps:{}", ledger.user_id))
-        .execute(&mut *conn)
-        .await?;
+    open_engage_storage::advisory::xact_lock(
+        &mut *conn,
+        &format!("delivery.send.caps:{}", ledger.user_id),
+    )
+    .await?;
     let caps = load_caps(conn).await;
     let global_key = format!("send.user.{}.global.1h", ledger.user_id);
     let global_used = store::counter_sum(&mut *conn, &global_key, caps.global_hours).await?;
@@ -364,34 +361,12 @@ async fn channel_limit_hold(
     channel: &str,
     message_id: &str,
 ) -> Result<Option<DateTime<Utc>>> {
-    let channel_limit: Option<(i32, i32)> = sqlx::query_as(
-        "SELECT rate_per_second, concurrency FROM delivery.channel_limits \
-         WHERE channel = $1 FOR UPDATE",
-    )
-    .bind(channel)
-    .fetch_optional(&mut *conn)
-    .await?;
+    let channel_limit = store::lock_channel_limit(&mut *conn, channel).await?;
     let Some((rate_per_second, concurrency)) = channel_limit else {
         return Ok(None);
     };
-    let in_flight: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM delivery.send_ledger \
-         WHERE status = 'sending' AND channel = $1 AND message_id <> $2 \
-           AND (status_reason IS DISTINCT FROM 'provider_rate_limited' \
-                OR provider_message_id IS NOT NULL)",
-    )
-    .bind(channel)
-    .bind(message_id)
-    .fetch_one(&mut *conn)
-    .await?;
-    let recent: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM delivery.send_ledger WHERE channel = $1 AND message_id <> $2 \
-           AND sent_at >= clock_timestamp() - interval '1 second'",
-    )
-    .bind(channel)
-    .bind(message_id)
-    .fetch_one(&mut *conn)
-    .await?;
+    let in_flight = store::channel_in_flight_count(&mut *conn, channel, message_id).await?;
+    let recent = store::channel_recent_count(&mut *conn, channel, message_id).await?;
     if in_flight >= i64::from(concurrency) || recent >= i64::from(rate_per_second) {
         Ok(Some(Utc::now() + chrono::Duration::seconds(1)))
     } else {

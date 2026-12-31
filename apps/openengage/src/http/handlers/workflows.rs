@@ -342,17 +342,12 @@ async fn api_engagement(request: Request) -> Response {
         .await
         .map_err(|_| pd_internal())?;
         if inserted && let Some(message_id) = message_id {
-            let _ = sqlx::query(
-                "UPDATE delivery.send_ledger SET \
-                   opened_at = CASE WHEN $2 IN ('opened','clicked','tapped') THEN COALESCE(opened_at, $3) ELSE opened_at END, \
-                   clicked_at = CASE WHEN $2 IN ('clicked','tapped') THEN COALESCE(clicked_at, $3) ELSE clicked_at END, \
-                   delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $3) ELSE delivered_at END, \
-                   updated_at = clock_timestamp() WHERE message_id = $1",
+            let _ = wstore::record_engagement_timestamps(
+                &svc.pool,
+                message_id,
+                event_type,
+                occurred_at,
             )
-            .bind(message_id)
-            .bind(event_type)
-            .bind(occurred_at)
-            .execute(&svc.pool)
             .await;
         }
         Ok(json_resp(

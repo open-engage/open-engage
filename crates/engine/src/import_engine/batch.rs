@@ -381,17 +381,14 @@ async fn apply_real_row(
     // rides the same transaction.
     if let Some(uid) = &user_id {
         for consent in &out.consents {
-            let latest_status: Option<String> = sqlx::query_scalar(
-                "SELECT status FROM identity.consents WHERE user_id = $1 AND channel = $2 AND purpose = $3 \
-                 ORDER BY occurred_at DESC, recorded_at DESC LIMIT 1",
+            let latest_status = open_engage_storage::delivery::latest_consent(
+                &mut **tx,
+                uid,
+                &consent.channel,
+                &consent.purpose,
             )
-            .bind(uid)
-            .bind(&consent.channel)
-            .bind(&consent.purpose)
-            .fetch_optional(&mut **tx)
             .await
-            .map_err(|e| RowOutcomeError::Fatal(e.into()))?
-            .flatten();
+            .map_err(|e| RowOutcomeError::Fatal(e.into()))?;
             if latest_status.as_deref() == Some(consent.status.as_str()) {
                 continue;
             }

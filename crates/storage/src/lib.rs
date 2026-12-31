@@ -52,10 +52,12 @@ pub async fn schema_ready(pool: &PgPool) -> Result<bool> {
 }
 
 pub mod accounts;
+pub mod advisory;
 pub mod analytics;
 pub mod channels;
 pub mod dashboard;
 pub mod delivery;
+pub mod idempotency;
 pub mod identity;
 pub mod imports;
 pub mod ingestion;
@@ -66,6 +68,14 @@ pub mod security;
 pub mod segments;
 pub mod stores;
 pub mod workflows;
+
+/// Start a repeatable-read transaction snapshot (caller holds `conn` in a tx).
+pub async fn set_transaction_repeatable_read(conn: &mut sqlx::PgConnection) -> Result<()> {
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(conn)
+        .await?;
+    Ok(())
+}
 
 pub use stores::{
     BoxFuture, EventReader, EventStore, EventVolumeProjectionStore, NewEvent, ProfileEventQuery,

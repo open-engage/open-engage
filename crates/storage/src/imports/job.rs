@@ -167,6 +167,19 @@ fn row_to_job(r: sqlx::postgres::PgRow) -> std::result::Result<ImportJob, Storag
     })
 }
 
+pub async fn find_job_by_idempotency_key(
+    pool: &PgPool,
+    key: &str,
+) -> Result<Option<(Uuid, String)>> {
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT import_id, input_fingerprint FROM app.import_jobs WHERE idempotency_key = $1",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
 pub async fn get_job(pool: &PgPool, import_id: Uuid) -> Result<Option<ImportJob>> {
     let sql = format!("SELECT {JOB_COLS} FROM app.import_jobs WHERE import_id = $1");
     let row = sqlx::query(&sql)

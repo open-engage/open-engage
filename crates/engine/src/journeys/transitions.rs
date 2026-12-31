@@ -50,17 +50,12 @@ pub(super) async fn quiet_adjusted_due(
         return Ok(due);
     };
     if tz.is_empty() || tz == "profile" {
-        tz = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT attributes->>'timezone' FROM identity.profiles WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "UTC".to_string());
+        tz = open_engage_storage::identity::profile_timezone(pool, user_id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "UTC".to_string());
     }
     let mut conn = pool.acquire().await?;
     let first =

@@ -189,6 +189,40 @@ pub async fn claim_jobs(pool: &PgPool, kind: &str, lease_id: Uuid, limit: i64) -
         .collect())
 }
 
+/// Lock a claimed job inside the caller's transaction and report whether its
+/// lease is still valid (row is `FOR UPDATE` even when expired).
+pub async fn lock_claimed_job(conn: &mut sqlx::PgConnection, claim: JobClaim) -> Result<bool> {
+    let row: Option<(bool,)> = sqlx::query_as(
+        "SELECT lease_until > clock_timestamp() FROM delivery.jobs \
+         WHERE job_id=$1 AND lease_id=$2 AND status='processing' FOR UPDATE",
+    )
+    .bind(claim.job_id)
+    .bind(claim.lease_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.is_some_and(|(valid,)| valid))
+}
+
+/// Complete a processing job owned by `claim` without requiring an unexpired
+/// lease (used by the segment capture transaction).
+pub async fn complete_claimed_job(
+    conn: &mut sqlx::PgConnection,
+    claim: JobClaim,
+    result: &Value,
+) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE delivery.jobs SET status='completed', completed_at=clock_timestamp(), \
+           lease_id=NULL, lease_until=NULL, updated_at=clock_timestamp(), result=$3 \
+         WHERE job_id=$1 AND lease_id=$2 AND status='processing'",
+    )
+    .bind(claim.job_id)
+    .bind(claim.lease_id)
+    .bind(result)
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
 pub async fn complete_job(
     pool: &PgPool,
     job_id: Uuid,

@@ -298,6 +298,21 @@ pub fn outbound_envelope(event_type: &str, at: DateTime<Utc>, data: Value) -> Va
     })
 }
 
+pub async fn live_replay_for(
+    conn: &mut sqlx::PgConnection,
+    original_id: Uuid,
+) -> Result<Option<Uuid>> {
+    let prior: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT webhook_event_id FROM delivery.outbound_webhook_events \
+         WHERE replay_of=$1 AND status IN ('pending','delivering','delivered') \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(original_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(prior.map(|(id,)| id))
+}
+
 pub async fn insert_replay(
     conn: &mut sqlx::PgConnection,
     orig: &OutboundRecord,

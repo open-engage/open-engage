@@ -80,14 +80,11 @@ async fn run_context(pool: &PgPool, run_id: Option<Uuid>) -> Value {
     let Some(run_id) = run_id else {
         return json!({});
     };
-    let row: Option<(Value,)> =
-        sqlx::query_as("SELECT context FROM journeys.journey_runs WHERE run_id=$1")
-            .bind(run_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-    row.map(|r| r.0).unwrap_or_else(|| json!({}))
+    open_engage_storage::journeys::run_context(pool, run_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}))
 }
 
 async fn render_context(
@@ -234,20 +231,9 @@ async fn extend_sending_lease(
     reason: &str,
     metadata_merge: &Value,
 ) -> Result<bool> {
-    let res = sqlx::query(
-        "UPDATE delivery.send_ledger \
-         SET lease_until=$3, status_reason=$4, metadata=metadata || $5::jsonb, updated_at=clock_timestamp() \
-         WHERE message_id=$1 AND lease_id=$2 AND status='sending'",
-    )
-    .bind(message_id)
-    .bind(lease_id)
-    .bind(lease_until)
-    .bind(reason)
-    .bind(metadata_merge)
-    .execute(&mut *conn)
-    .await
-    .map_err(EngineError::from)?;
-    Ok(res.rows_affected() == 1)
+    store::extend_sending_lease(conn, message_id, lease_id, lease_until, reason, metadata_merge)
+        .await
+        .map_err(EngineError::from)
 }
 
 async fn update_ledger_route(
@@ -256,16 +242,9 @@ async fn update_ledger_route(
     provider_key: &str,
     connection_id: Option<Uuid>,
 ) -> Result<()> {
-    sqlx::query(
-        "UPDATE delivery.send_ledger SET provider=$2, connection_id=$3, \
-         updated_at=clock_timestamp() WHERE message_id=$1",
-    )
-    .bind(message_id)
-    .bind(provider_key)
-    .bind(connection_id)
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
+    store::update_ledger_route(conn, message_id, provider_key, connection_id)
+        .await
+        .map_err(EngineError::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -560,12 +539,9 @@ async fn is_legacy_email_sms(pool: &PgPool, ledger: &store::LedgerRecord) -> Res
     if !(provider.is_empty() || provider == "route" || provider == expected) {
         return Ok(false);
     }
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM delivery.channel_connections WHERE channel = $1")
-            .bind(&ledger.channel)
-            .fetch_one(pool)
-            .await
-            .map_err(EngineError::from)?;
+    let count = open_engage_storage::channels::count_channel_connections(pool, &ledger.channel)
+        .await
+        .map_err(EngineError::from)?;
     Ok(count == 0)
 }
 

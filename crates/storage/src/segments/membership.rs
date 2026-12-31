@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use sqlx::{PgPool, Row};
+use sqlx::{Executor, PgPool, Postgres, Row};
 use uuid::Uuid;
 
 use crate::Result;
@@ -24,12 +24,15 @@ pub async fn apply_membership(
     Ok(apply_evaluations(pool, &[row], None).await? != (0, 0))
 }
 
-pub async fn count_members(pool: &PgPool, segment_id: Uuid) -> Result<i64> {
+pub async fn count_members<'e, E>(exec: E, segment_id: Uuid) -> Result<i64>
+where
+    E: Executor<'e, Database = Postgres>,
+{
     let n: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM segments.segment_membership WHERE segment_id = $1",
     )
     .bind(segment_id)
-    .fetch_one(pool)
+    .fetch_one(exec)
     .await?;
     Ok(n)
 }
