@@ -50,6 +50,11 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
     if role.runs_workers() || role.runs_compaction() {
         let workers = role.runs_workers();
         let compaction = role.runs_compaction();
+        let journey_runtime = if crate::config::runtime::journey_runtime_enabled() {
+            open_engage_engine::journeys::JourneyRuntime::Durable
+        } else {
+            open_engage_engine::journeys::JourneyRuntime::Legacy
+        };
         builder.with_ticks(move |ticks, _| {
             if workers {
                 // Each domain gets its own cadence. A slow provider or import must
@@ -70,7 +75,26 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     };
                 }
                 register_worker!(segments, SEGMENTS);
-                register_worker!(journeys, JOURNEYS);
+                ticks
+                    .every(1.seconds(), move || async move {
+                        let svc = services().await?;
+                        match open_engage_engine::journeys::tick_with_mode(
+                            &svc.pool,
+                            &svc.config,
+                            journey_runtime,
+                        )
+                        .await
+                        {
+                            Ok(_) => JOURNEYS
+                                .store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
+                            Err(error) => {
+                                tracing::warn!(worker = "journeys", %error, "worker tick failed")
+                            }
+                        }
+                        Ok(())
+                    })
+                    .name("journeys")
+                    .immediately();
                 register_worker!(delivery, DELIVERY);
                 register_worker!(security, PRIVACY);
                 register_worker!(import_engine, IMPORT);

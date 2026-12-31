@@ -21,6 +21,8 @@ pub mod workflows;
 pub enum EngineError {
     #[error("storage: {0}")]
     Storage(#[from] open_engage_storage::StorageError),
+    #[error("runtime: {0}")]
+    Runtime(#[from] open_engage_storage::durable::RuntimeError),
     #[error("database: {0}")]
     Database(#[from] sqlx::Error),
     #[error("io: {0}")]
@@ -60,6 +62,7 @@ impl From<EngineError> for open_engage_contracts::ProblemDetails {
                 &message,
             ),
             EngineError::Storage(_)
+            | EngineError::Runtime(_)
             | EngineError::Database(_)
             | EngineError::Io(_)
             | EngineError::Internal(_) => {

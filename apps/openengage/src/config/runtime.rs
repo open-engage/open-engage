@@ -79,6 +79,15 @@ pub fn from_env() -> Result<Config, ConfigError> {
     config_from(|name| std::env::var(name).ok())
 }
 
+/// Journey worker runtime switch. Defaults to legacy unless explicitly `true`.
+pub fn journey_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    get("OPENENGAGE_JOURNEY_RUNTIME_ENABLED").is_some_and(|value| value.trim() == "true")
+}
+
+pub fn journey_runtime_enabled() -> bool {
+    journey_runtime_enabled_from(|name| std::env::var(name).ok())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -159,6 +168,23 @@ mod tests {
             config_from(bad_length).err().expect("bad length"),
             ConfigError::InvalidKeyLength("OPENENGAGE_MASTER_KEY")
         );
+    }
+
+    #[test]
+    fn journey_runtime_flag_defaults_to_legacy_and_parses_true() {
+        assert!(!journey_runtime_enabled_from(lookup(&[])));
+        assert!(!journey_runtime_enabled_from(lookup(&[(
+            "OPENENGAGE_JOURNEY_RUNTIME_ENABLED",
+            "false",
+        )])));
+        assert!(!journey_runtime_enabled_from(lookup(&[(
+            "OPENENGAGE_JOURNEY_RUNTIME_ENABLED",
+            "1",
+        )])));
+        assert!(journey_runtime_enabled_from(lookup(&[(
+            "OPENENGAGE_JOURNEY_RUNTIME_ENABLED",
+            "true",
+        )])));
     }
 
     #[test]

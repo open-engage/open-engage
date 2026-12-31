@@ -54,9 +54,13 @@ pub async fn insert_waiter(
 pub async fn claim_due_waiters(pool: &PgPool, lease_id: Uuid, limit: i64) -> Result<Vec<Waiter>> {
     let rows = sqlx::query(&format!(
         "WITH due AS ( \
-           SELECT run_id, node_id FROM journeys.journey_waiters \
-           WHERE status = 'waiting' AND due_at IS NOT NULL AND due_at <= clock_timestamp() \
-           ORDER BY due_at LIMIT $1 FOR UPDATE SKIP LOCKED \
+           SELECT w.run_id, w.node_id FROM journeys.journey_waiters w \
+           WHERE w.status = 'waiting' AND w.due_at IS NOT NULL AND w.due_at <= clock_timestamp() \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.kind IN ('journey.timer', 'journey.event_waiter') \
+                 AND t.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id) \
+           ORDER BY w.due_at LIMIT $1 FOR UPDATE SKIP LOCKED \
          ) \
          UPDATE journeys.journey_waiters w SET status = 'claimed', lease_id = $2, \
            lease_until = clock_timestamp() + interval '30 seconds', \
@@ -80,10 +84,14 @@ pub async fn claim_waiters_for_event(
 ) -> Result<Vec<Waiter>> {
     let rows = sqlx::query(&format!(
         "WITH matched AS ( \
-           SELECT run_id, node_id FROM journeys.journey_waiters \
-           WHERE status = 'waiting' AND wait_type = 'event' \
-             AND event_type = $1 AND user_id = $2 \
-           ORDER BY created_at LIMIT $3 FOR UPDATE SKIP LOCKED \
+           SELECT w.run_id, w.node_id FROM journeys.journey_waiters w \
+           WHERE w.status = 'waiting' AND w.wait_type = 'event' \
+             AND w.event_type = $1 AND w.user_id = $2 \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.kind IN ('journey.timer', 'journey.event_waiter') \
+                 AND t.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id) \
+           ORDER BY w.created_at LIMIT $3 FOR UPDATE SKIP LOCKED \
          ) \
          UPDATE journeys.journey_waiters w SET status = 'claimed', lease_id = $4, \
            lease_until = clock_timestamp() + interval '30 seconds', \

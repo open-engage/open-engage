@@ -1,26 +1,46 @@
 use open_engage_contracts::Config;
+use open_engage_storage::durable::{Failure, Lease, RuntimeError};
+use open_engage_storage::journeys::{self as store, JourneyRuntimeAdapter, JourneyRuntimeConfig};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::Result;
-use open_engage_storage::journeys as store;
+use crate::{EngineError, Result};
 
 use super::decisions::*;
 use super::signals::*;
 use super::transitions::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JourneyRuntime {
+    Legacy,
+    Durable,
+}
+
 /// One worker pass: signals, due waiters, running runs, exit scan.
-pub async fn tick(pool: &PgPool, _cfg: &Config) -> Result<()> {
+pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
+    tick_with_mode(pool, cfg, JourneyRuntime::Legacy).await
+}
+
+pub async fn tick_with_mode(pool: &PgPool, _cfg: &Config, runtime: JourneyRuntime) -> Result<()> {
     // 0) Materialize due cron occurrences for scheduled journeys.
     if let Err(error) = materialize_scheduled(pool).await {
         tracing::warn!(%error, "scheduled journey materialization failed");
     }
+    match runtime {
+        JourneyRuntime::Legacy => tick_legacy(pool).await?,
+        JourneyRuntime::Durable => tick_durable(pool).await?,
+    }
+    Ok(())
+}
+
+async fn tick_legacy(pool: &PgPool) -> Result<()> {
     // 1) Signals (event waits/exits/triggers, segment enters).
     let lease = Uuid::now_v7();
     let signals = store::claim_signals(pool, lease, 100).await?;
     for signal in &signals {
         let outcome = match signal.signal_type.as_str() {
-            "event" => process_event_signal(pool, signal, lease).await,
+            "event" => process_event_signal(pool, signal, lease, None).await,
             "segment_enter" => process_segment_signal(pool, signal, true).await,
             "segment_exit" | "api_trigger" => Ok("processed".to_string()),
             "scheduled" => process_scheduled_signal(pool, signal, lease).await,
@@ -52,96 +72,239 @@ pub async fn tick(pool: &PgPool, _cfg: &Config) -> Result<()> {
     // 2) Due waiters (duration timers + event-wait timeouts).
     let due = store::claim_due_waiters(pool, lease, 100).await?;
     for w in &due {
-        let run = match store::claim_waiting_run(pool, w.run_id, lease).await {
-            Ok(Some(r)) => r,
-            _ => {
-                let _ = store::release_waiter(pool, w.run_id, &w.node_id, lease).await;
-                continue;
+        advance_due_waiter(pool, w, lease).await?;
+    }
+    run_running_and_sweep(pool, lease).await
+}
+
+async fn tick_durable(pool: &PgPool) -> Result<()> {
+    let adapter = JourneyRuntimeAdapter::new(JourneyRuntimeConfig::default())?;
+    adapter.reclaim_expired(pool).await?;
+    adapter.bridge_legacy_rows(pool).await?;
+
+    // 1) Signals claimed through durable tasks.
+    let signals = adapter.claim_signals(pool).await?;
+    for claimed in &signals {
+        let signal = &claimed.signal;
+        let lease = claimed.task.lease.lease_id;
+        let outcome = match signal.signal_type.as_str() {
+            "event" => process_event_signal(pool, signal, lease, Some(&adapter)).await,
+            "segment_enter" => process_segment_signal(pool, signal, true).await,
+            "segment_exit" | "api_trigger" => Ok("processed".to_string()),
+            "scheduled" => process_scheduled_signal(pool, signal, lease).await,
+            _ => Ok("processed".to_string()),
+        };
+        match outcome {
+            Ok(status) if status == "processed" => {
+                settle_signal_task(
+                    pool,
+                    &adapter,
+                    &claimed.task.lease,
+                    signal.signal_id,
+                    "processed",
+                    None,
+                )
+                .await?;
             }
-        };
-        // Exit conditions are evaluated while waiting: a due timer whose
-        // exit condition now holds exits instead of advancing.
-        let journey = store::get_journey_version(pool, run.journey_id, run.journey_version).await?;
-        let should_exit = match &journey {
-            Some(j) => exit_condition_met(pool, &j.definition, &run.user_id).await?,
-            None => false,
-        };
-        if should_exit {
-            let _ = store::cancel_waiter(pool, w.run_id, &w.node_id, "exit").await;
-            let _ = store::set_run_state(
-                pool,
-                run.run_id,
-                Some(lease),
-                "exited",
-                run.current_node_id.as_deref(),
-                None,
-                Some("exit_condition"),
-            )
-            .await?;
-            continue;
-        }
-        // Resume eligibility: erased profiles never advance, and a wake that
-        // lands inside quiet hours is deferred to the next allowed time
-        // instead of firing (durable waiter due time).
-        let erased =
-            open_engage_storage::identity::profile_is_erased(pool, &run.user_id).await?;
-        if erased {
-            let _ = store::cancel_waiter(pool, w.run_id, &w.node_id, "user_erased").await;
-            let _ = store::set_run_state(
-                pool,
-                run.run_id,
-                Some(lease),
-                "exited",
-                run.current_node_id.as_deref(),
-                None,
-                Some("user_erased"),
-            )
-            .await?;
-            continue;
-        }
-        if let Some(j) = &journey {
-            let node = j
-                .definition
-                .get("nodes")
-                .and_then(Value::as_array)
-                .and_then(|nodes| {
-                    nodes
-                        .iter()
-                        .find(|n| n.get("id").and_then(Value::as_str) == Some(w.node_id.as_str()))
-                });
-            let now = chrono::Utc::now();
-            let adjusted = quiet_adjusted_due(pool, &j.definition, node, &run.user_id, now).await?;
-            if adjusted > now + chrono::Duration::seconds(30) {
-                if store::reschedule_waiter(pool, w.run_id, &w.node_id, lease, adjusted).await? {
-                    let _ = store::set_run_state(
-                        pool,
-                        run.run_id,
-                        Some(lease),
-                        "waiting",
-                        run.current_node_id.as_deref(),
-                        None,
-                        None,
-                    )
-                    .await?;
+            Ok(status) => {
+                let err = status.strip_prefix("failed:").unwrap_or("reentry_blocked");
+                settle_signal_task(
+                    pool,
+                    &adapter,
+                    &claimed.task.lease,
+                    signal.signal_id,
+                    "failed",
+                    Some(err),
+                )
+                .await?;
+            }
+            Err(error) => {
+                let permanent = matches!(
+                    &error,
+                    EngineError::Conflict(message)
+                        if message.starts_with("segment_failed")
+                            || message.starts_with("segment_missing")
+                );
+                let failure = if permanent {
+                    Failure::permanent("journey.segment_unavailable")
+                } else {
+                    Failure::transient("journey.processing_failed")
+                };
+                tracing::warn!(
+                    task_id = claimed.task.lease.task_id,
+                    permanent,
+                    "journey signal processing failed"
+                );
+                match adapter
+                    .fail_signal(pool, &claimed.task.lease, signal.signal_id, failure)
+                    .await
+                {
+                    Ok(_) | Err(RuntimeError::StaleLease { .. }) => {}
+                    Err(error) => return Err(error.into()),
                 }
-                continue;
             }
-        }
-        let reason = if w.wait_type == "event" {
-            "timeout"
-        } else {
-            "timer"
-        };
-        let label = if w.wait_type == "event" {
-            "timeout"
-        } else {
-            "next"
-        };
-        if store::fire_waiter(pool, w.run_id, &w.node_id, lease, reason, None).await? {
-            execute_run(pool, &run, lease, Some(label.to_string())).await?;
         }
     }
 
+    // 2) Due waiters claimed through timer tasks.
+    let due = adapter.claim_due_waiters(pool).await?;
+    for claimed in &due {
+        let w = &claimed.waiter;
+        let lease = claimed.task.lease.lease_id;
+        if advance_due_waiter(pool, w, lease).await.is_err() {
+            tracing::warn!(
+                task_id = claimed.task.lease.task_id,
+                "journey due waiter processing failed"
+            );
+        }
+        settle_waiter_task(pool, &adapter, &claimed.task.lease, w.run_id, &w.node_id).await?;
+    }
+    let lease = Uuid::now_v7();
+    run_running_and_sweep(pool, lease).await
+}
+
+async fn settle_signal_task(
+    pool: &PgPool,
+    adapter: &JourneyRuntimeAdapter,
+    lease: &Lease,
+    signal_id: Uuid,
+    status: &str,
+    error: Option<&str>,
+) -> Result<()> {
+    match adapter
+        .settle_signal(pool, lease, signal_id, status, error)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(RuntimeError::StaleLease { task_id }) => {
+            tracing::warn!(task_id, "journey signal settlement fenced");
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) async fn settle_waiter_task(
+    pool: &PgPool,
+    adapter: &JourneyRuntimeAdapter,
+    lease: &Lease,
+    run_id: Uuid,
+    node_id: &str,
+) -> Result<()> {
+    match adapter.settle_waiter(pool, lease, run_id, node_id).await {
+        Ok(_) => Ok(()),
+        Err(RuntimeError::StaleLease { task_id }) => {
+            tracing::warn!(task_id, "journey waiter settlement fenced");
+            match adapter
+                .fail_waiter(
+                    pool,
+                    lease,
+                    run_id,
+                    node_id,
+                    Failure::transient("journey.processing_failed"),
+                )
+                .await
+            {
+                Ok(_) | Err(RuntimeError::StaleLease { .. }) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn advance_due_waiter(pool: &PgPool, w: &store::Waiter, lease: Uuid) -> Result<()> {
+    let run = match store::claim_waiting_run(pool, w.run_id, lease).await {
+        Ok(Some(r)) => r,
+        _ => {
+            let _ = store::release_waiter(pool, w.run_id, &w.node_id, lease).await;
+            return Ok(());
+        }
+    };
+    // Exit conditions are evaluated while waiting: a due timer whose
+    // exit condition now holds exits instead of advancing.
+    let journey = store::get_journey_version(pool, run.journey_id, run.journey_version).await?;
+    let should_exit = match &journey {
+        Some(j) => exit_condition_met(pool, &j.definition, &run.user_id).await?,
+        None => false,
+    };
+    if should_exit {
+        let _ = store::cancel_waiter(pool, w.run_id, &w.node_id, "exit").await;
+        let _ = store::set_run_state(
+            pool,
+            run.run_id,
+            Some(lease),
+            "exited",
+            run.current_node_id.as_deref(),
+            None,
+            Some("exit_condition"),
+        )
+        .await?;
+        return Ok(());
+    }
+    // Resume eligibility: erased profiles never advance, and a wake that
+    // lands inside quiet hours is deferred to the next allowed time
+    // instead of firing (durable waiter due time).
+    let erased = open_engage_storage::identity::profile_is_erased(pool, &run.user_id).await?;
+    if erased {
+        let _ = store::cancel_waiter(pool, w.run_id, &w.node_id, "user_erased").await;
+        let _ = store::set_run_state(
+            pool,
+            run.run_id,
+            Some(lease),
+            "exited",
+            run.current_node_id.as_deref(),
+            None,
+            Some("user_erased"),
+        )
+        .await?;
+        return Ok(());
+    }
+    if let Some(j) = &journey {
+        let node = j
+            .definition
+            .get("nodes")
+            .and_then(Value::as_array)
+            .and_then(|nodes| {
+                nodes
+                    .iter()
+                    .find(|n| n.get("id").and_then(Value::as_str) == Some(w.node_id.as_str()))
+            });
+        let now = chrono::Utc::now();
+        let adjusted = quiet_adjusted_due(pool, &j.definition, node, &run.user_id, now).await?;
+        if adjusted > now + chrono::Duration::seconds(30) {
+            if store::reschedule_waiter(pool, w.run_id, &w.node_id, lease, adjusted).await? {
+                let _ = store::set_run_state(
+                    pool,
+                    run.run_id,
+                    Some(lease),
+                    "waiting",
+                    run.current_node_id.as_deref(),
+                    None,
+                    None,
+                )
+                .await?;
+            }
+            return Ok(());
+        }
+    }
+    let reason = if w.wait_type == "event" {
+        "timeout"
+    } else {
+        "timer"
+    };
+    let label = if w.wait_type == "event" {
+        "timeout"
+    } else {
+        "next"
+    };
+    if store::fire_waiter(pool, w.run_id, &w.node_id, lease, reason, None).await? {
+        execute_run(pool, &run, lease, Some(label.to_string())).await?;
+    }
+    Ok(())
+}
+
+async fn run_running_and_sweep(pool: &PgPool, lease: Uuid) -> Result<()> {
     // 3) Running runs (fresh triggers and resumed runs).
     let running = store::claim_running_runs(pool, lease, 100).await?;
     for run in &running {
@@ -331,10 +494,8 @@ async fn previous_cron_occurrence(
                 if offset == 0 && candidate > local_now {
                     continue;
                 }
-                let occurrence = open_engage_storage::journeys::local_to_utc(
-                    pool, candidate, timezone,
-                )
-                .await?;
+                let occurrence =
+                    open_engage_storage::journeys::local_to_utc(pool, candidate, timezone).await?;
                 return Ok(Some(occurrence));
             }
         }

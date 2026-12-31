@@ -10,10 +10,14 @@ use super::*;
 pub async fn claim_signals(pool: &PgPool, lease_id: Uuid, limit: i64) -> Result<Vec<Signal>> {
     let rows = sqlx::query(
         "WITH due AS ( \
-           SELECT signal_id FROM journeys.journey_signals \
-           WHERE status = 'pending' \
-              OR (status = 'processing' AND lease_until < clock_timestamp()) \
-           ORDER BY received_at, signal_id LIMIT $1 FOR UPDATE SKIP LOCKED \
+           SELECT s.signal_id FROM journeys.journey_signals s \
+           WHERE (s.status = 'pending' \
+              OR (s.status = 'processing' AND s.lease_until < clock_timestamp())) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.kind = 'journey.signal' \
+                 AND t.dedupe_key = 'journey.signal:' || s.signal_id::text) \
+           ORDER BY s.received_at, s.signal_id LIMIT $1 FOR UPDATE SKIP LOCKED \
          ) \
          UPDATE journeys.journey_signals s SET status = 'processing', lease_id = $2, \
            lease_until = clock_timestamp() + interval '30 seconds', attempts = s.attempts + 1 \

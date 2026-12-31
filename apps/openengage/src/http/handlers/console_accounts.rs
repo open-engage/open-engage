@@ -323,6 +323,7 @@ fn map_engine_error(error: EngineError) -> ProblemDetails {
             "The request conflicts with the current state.",
         ),
         EngineError::Storage(_)
+        | EngineError::Runtime(_)
         | EngineError::Database(_)
         | EngineError::Io(_)
         | EngineError::Internal(_) => {

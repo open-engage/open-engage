@@ -12,7 +12,7 @@ mod views;
 
 pub use decisions::{ab_variant, journey_message_id, reentry_allowed, try_create_run};
 pub use definitions::validate_journey;
-pub use scheduling::tick;
+pub use scheduling::{tick, tick_with_mode, JourneyRuntime};
 pub use views::{journey_to_json, run_to_json};
 
 #[cfg(test)]

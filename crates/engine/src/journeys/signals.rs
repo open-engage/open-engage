@@ -7,31 +7,65 @@ use crate::Result;
 use open_engage_storage::journeys as store;
 
 use super::decisions::*;
+use super::scheduling::settle_waiter_task;
 use super::transitions::*;
+
+async fn process_claimed_event_waiter(
+    pool: &PgPool,
+    w: &store::Waiter,
+    lease: Uuid,
+    event_id: Option<Uuid>,
+) -> Result<()> {
+    let Some(run) = store::claim_waiting_run(pool, w.run_id, lease).await? else {
+        let _ = store::release_waiter(pool, w.run_id, &w.node_id, lease).await;
+        return Ok(());
+    };
+    if store::fire_waiter(pool, w.run_id, &w.node_id, lease, "event", event_id).await? {
+        execute_run(pool, &run, lease, Some("matched".to_string())).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn process_event_signal(
     pool: &PgPool,
     signal: &store::Signal,
     lease: Uuid,
+    durable: Option<&store::JourneyRuntimeAdapter>,
 ) -> Result<String> {
     // 1) Goals from the event.
     let _ = record_goals_for_event(pool, signal).await;
     // 2) Wait-until-event matches take precedence over exits.
     let mut matched_any = false;
     if let Some(ev) = &signal.event_type {
-        let waiters = store::claim_waiters_for_event(pool, ev, &signal.user_id, lease, 50).await?;
-        for w in waiters {
-            matched_any = true;
-            let run = match store::claim_waiting_run(pool, w.run_id, lease).await? {
-                Some(r) => r,
-                None => {
-                    let _ = store::release_waiter(pool, w.run_id, &w.node_id, lease).await;
-                    continue;
+        match durable {
+            None => {
+                let waiters =
+                    store::claim_waiters_for_event(pool, ev, &signal.user_id, lease, 50).await?;
+                for w in waiters {
+                    matched_any = true;
+                    process_claimed_event_waiter(pool, &w, lease, signal.event_id).await?;
                 }
-            };
-            if store::fire_waiter(pool, w.run_id, &w.node_id, lease, "event", signal.event_id)
-                .await?
-            {
-                execute_run(pool, &run, lease, Some("matched".to_string())).await?;
+            }
+            Some(adapter) => {
+                let waiters = adapter
+                    .claim_event_waiters(pool, ev, &signal.user_id)
+                    .await?;
+                for claimed in waiters {
+                    matched_any = true;
+                    let w = &claimed.waiter;
+                    let waiter_lease = claimed.task.lease.lease_id;
+                    if process_claimed_event_waiter(pool, w, waiter_lease, signal.event_id)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!(
+                            task_id = claimed.task.lease.task_id,
+                            "journey event waiter processing failed"
+                        );
+                    }
+                    settle_waiter_task(pool, adapter, &claimed.task.lease, w.run_id, &w.node_id)
+                        .await?;
+                }
             }
         }
     }
