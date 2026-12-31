@@ -1,6 +1,6 @@
 # Implementation status and quality gates
 
-Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `3ea4605`,
+Date: 2026-12-31. Branch `desxz/goal-02-architectural-implementation`, current HEAD `12bfca5`,
 baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
@@ -9,17 +9,18 @@ owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROV
 
 | State | Count | Notes |
 | --- | ---: | --- |
-| Completed | 5 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain) |
-| In review | 1 | `CORE-004` integrated at `9c508a0` and independently approved; criterion 2 partially met via ADR-016/ADR-022 legacy allowlist baseline (SQL-drain follow-up in flight) |
-| Pending | 74 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
+| Completed | 6 | `GOV-001` (owner approval), `BASE-001` (reproducible PG18 baseline), `CORE-001` (canonical event/rule contracts), `FMT-001` (canonical event codec), `MIG-002` (single versioned migration chain), `FMT-005` (row-log partition policy and safe maintenance) |
+| In review | 1 | `CORE-004` integrated at `9c508a0` and independently approved; criterion 2 partially met via ADR-016/ADR-022 legacy allowlist baseline (SQL-drain follow-up approved, polish in flight) |
+| Pending | 73 | Ready tasks listed below; experiment-gated defaults remain provisional by design |
 | In progress | 0 | Graph status flips only after integration/verification |
 | Blocked | 0 | CORE-004's acceptance residual is explicitly tracked, not waived; dependents remain gated |
 
 **Validated:** 80 tasks, no missing dependencies, no cycles, max depth 17. Next ready tasks:
-`BASE-002` (parity corpus/oracle, critical; in flight), SQL-drain follow-up for `CORE-004`, and
-experiment-gated `EXP-001…EXP-008`. `MIG-002` is completed and integrated at `3ea4605`, so
-`FMT-005` is ready. `CORE-004` is in review, so its dependents (`STO-001`, `ING-001`, `DUR-001`,
-`SRCH-001`) remain gated until the SQL-drain follow-up completes.
+`BASE-002` (parity corpus/oracle, critical; revised v2 in re-review), `EXP-001`/`EXP-002`
+(experiments in flight), and the SQL-drain polish for `CORE-004`. `FMT-005` is completed and
+integrated at `12bfca5`. `CORE-004` is in review, so its dependents (`STO-001`, `ING-001`,
+`DUR-001`, `SRCH-001`) remain gated until the SQL-drain follow-up is integrated; `FMT-002`
+remains gated on `EXP-002`.
 
 ## In-review tasks and evidence
 
@@ -67,6 +68,14 @@ experiment-gated `EXP-001…EXP-008`. `MIG-002` is completed and integrated at `
   command hardening. Integrated onto the goal branch at `3ea4605`; independent review approved
   after fixing the 10-row `governance_roles` adoption prefix regression and adding the
   `migrators` dependency guard.
+- **FMT-005** — Row-log schema evolution and partition policy. Evidence:
+  [`evidence/FMT-005.md`](evidence/FMT-005.md). Additive migration 0016 adds
+  `events.partition_policy` and append-only `events.partition_maintenance_log`;
+  `PartitionMaintenance::ensure_horizon` pre-creates daily partitions, bound-verifies existing
+  children, drains bounded DEFAULT rows, and alerts/audits from final DEFAULT state; bounded
+  `drop_expired` skips non-partitions/misbounded children and reuses rollup cleanup. Expand/
+  contract migration documented with OQ-13/STO-005/LIFE-003 hold gates. Integrated at
+  `12bfca5`; independent review approved after final-state alerting and bound-verification fixes.
 
 ## Quality gate results
 
@@ -76,7 +85,7 @@ experiment-gated `EXP-001…EXP-008`. `MIG-002` is completed and integrated at `
 | Blocking owner decisions recorded | **PASS** | OQ-01/02/09/11 resolved; OQ-03 deferred to measurement, not waived |
 | Task graph dependency-valid | **PASS** | 80 tasks; parse/dependency/cycle check |
 | Documentation links valid | **PASS** | 0 broken internal links at GOV-001 completion; BASE-001 docs/artifacts rechecked 2026-12-31 |
-| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001` and `MIG-002` complete; `CORE-004` integrated/in review with SQL-drain follow-up in flight; `BASE-002` in review |
+| Production implementation | **IN PROGRESS** | `CORE-001`, `FMT-001`, `BASE-001`, `MIG-002` and `FMT-005` complete; `CORE-004` integrated/in review with SQL-drain polish in flight; `BASE-002` and `EXP-002` in re-review |
 | Baseline measurements reproduced | **PASS (with caveats)** | `BASE-001` run `20261231T094230Z`: 25/33 historical numbers reproduced within ±30%, 8 unreproduced; disposable PG18 environment documented |
 | Required quality gate (`check-quality.sh required`) | **PARTIAL** | `BASE-001` host: pre-existing `cargo fmt --check` drift (12 diffs in `crates/storage`, rustfmt 1.11.0); Clippy, dependency checks, testkit lifecycle and workspace tests (570 passed/0 failed/2 ignored) pass independently; dashboard npm checks skipped (`node_modules` absent) |
 | Experiments EXP-001…008 | **NOT EXECUTED** | Headless/disposable PostgreSQL 18 runs required; defaults stay provisional |
@@ -103,9 +112,9 @@ experiment-gated `EXP-001…EXP-008`. `MIG-002` is completed and integrated at `
 
 1. Read `IMPLEMENTATION_HANDOFF.md`, `OWNER_APPROVAL.md`, this file, and `TASK_GRAPH.yaml`.
 2. Recompute ready tasks from completed dependencies; do not bypass acceptance gates.
-3. Finish `CORE-004` criterion 2 by draining the 73 allowlisted legacy SQL sites into
-   `crates/storage`/`crates/migrators` (worker in flight), integrate reviewed `BASE-002` work,
-   and update evidence files and this status after each completed task.
+3. Finish `CORE-004` criterion 2 by integrating the reviewed SQL-drain follow-up (all
+   allowlisted sites drained), integrate reviewed `BASE-002`/`EXP-002`/`EXP-001` work, and
+   update evidence files and this status after each completed task.
 
 ## Stop condition
 
