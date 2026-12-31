@@ -1,7 +1,7 @@
 schema_version: 1
 generated_at: '2026-12-31'
 goal: Foundation-first infrastructure reconstruction (GOAL 02 implementation active)
-status_note: GOV-001, BASE-001, CORE-001, FMT-001, MIG-002, and FMT-005 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. BASE-001 disposable PostgreSQL 18 baseline artifacts under benchmarks/results/BASE-001/20261231T094230Z/. MIG-002 integrated onto the goal branch at 3ea4605 and independently approved (single checksummed SQL migration chain, adoption hardening, ledger-derived readiness). FMT-005 integrated at 12bfca5 and independently approved (additive migration 0016 partition policy/audit, horizon partition maintenance with final-state DEFAULT alerting and bound verification, safe bounded expiry). CORE-004 integrated at 9c508a0 and independently reviewed; graph status in-review because acceptance criterion 2 is partially met (73 legacy SQL sites pinned via ADR-016/ADR-022 allowlist baseline; SQL-drain follow-up in flight). Remaining tasks pending until executed and verified.
+status_note: GOV-001, BASE-001, CORE-001, FMT-001, MIG-002, FMT-005, and CORE-004 completed 2026-12-31; owner approval recorded in OWNER_APPROVAL.md. BASE-001 disposable PostgreSQL 18 baseline artifacts under benchmarks/results/BASE-001/20261231T094230Z/. MIG-002 integrated onto the goal branch at 3ea4605 and independently approved (single checksummed SQL migration chain, adoption hardening, ledger-derived readiness). FMT-005 integrated at 12bfca5 and independently approved (additive migration 0016 partition policy/audit, horizon partition maintenance with final-state DEFAULT alerting and bound verification, safe bounded expiry). CORE-004 completed and integrated with foundations at 9c508a0 and SQL-drain follow-up at c8278b9 plus Low-note fixes at b422bb9; all 73 legacy production SQL sites drained into crates/storage (allowlist empty, 0 unallowlisted), dependents unblocked. Remaining tasks pending until executed and verified.
 milestones:
   M00: Repository safety, reproducible baseline and parity harness
   M01: Decisions, canonical contracts, migration foundation and experiments
@@ -170,7 +170,7 @@ tasks:
   milestone: M01
   owner: platform-architect
   priority: high
-  status: in-review
+  status: completed
   depends_on:
   - CORE-001
   specification: adr/ADR-016-repository-architecture.md

@@ -1,9 +1,9 @@
-# CORE-004 implementation evidence (in review; SQL drain pending integration)
+# CORE-004 implementation evidence (completed)
 
 - **Task:** CORE-004 — Repository architecture foundations: storage traits, crate/module boundaries, role flags
-- **Status:** in-review (criteria 1 and 3 met and independently approved; criterion 2 SQL drain implemented and verified on `desxz/core-004-sql-drain`, approved at `75273e6` with four Low notes addressed in a follow-up commit, pending integration)
+- **Status:** completed (criteria 1–3 met and independently approved; criterion 2 SQL drain integrated at `c8278b9` with Low-note fixes at `b422bb9`)
 - **Date:** 2026-12-31
-- **Branch:** `desxz/core-004-foundations`; integrated onto `desxz/goal-02-architectural-implementation` at `9c508a0` (2026-12-31). SQL drain follow-up on `desxz/core-004-sql-drain` (base `1bb213e`), approved at `75273e6` with Low-note follow-up commit pending integration.
+- **Branch:** `desxz/core-004-foundations`; integrated onto `desxz/goal-02-architectural-implementation` at `9c508a0` (2026-12-31). SQL drain follow-up on `desxz/core-004-sql-drain` (base `1bb213e`), approved at `75273e6`; integrated as `c8278b9` with Low-note follow-up fixes as `b422bb9`.
 - **Owner role:** platform-architect
 
 ## Acceptance criteria mapping
@@ -12,7 +12,7 @@
    - `crates/storage/src/stores.rs` defines object-safe `BoxFuture`-based traits (`EventStore`, `EventReader`, `ProjectionStore`), request/response types (`NewEvent`, `ProfileEventQuery`), and PostgreSQL adapters (`RowLogEventStore`, `RowLogEventReader`, `EventVolumeProjectionStore`), re-exported from `crates/storage/src/lib.rs`.
    - `RowLogEventStore::append` opens a transaction, calls `ingestion::insert_event`, commits, and returns `received_at`; `RowLogEventReader::profile_events` delegates to `ingestion::list_profile_events`; `EventVolumeProjectionStore` delegates to `analytics::report_anchor_hour` / `event_volume_hourly`. Behavior and SQL stay in existing storage functions.
    - Existing analytics HTTP handler (`apps/openengage/src/http/handlers/analytics.rs`) now calls `ProjectionStore` through `EventVolumeProjectionStore` as a safe existing caller; other callers remain on existing functions.
-2. **Dependency direction document matches code and no SQL exists outside storage/migrators — met on `desxz/core-004-sql-drain` (approved at `75273e6`; Low-note follow-up pending integration).**
+2. **Dependency direction document matches code and no SQL exists outside storage/migrators — met; SQL drain integrated at `c8278b9` with Low-note fixes at `b422bb9` (approved at `75273e6`).**
    - `docs/engineering/DEPENDENCY_DIRECTION.md` records the actual workspace crate edges (verified via `cargo metadata`), enforced forbidden edges, trait seams, SQL boundary, and role stub behavior/limitations.
    - `scripts/check-dependencies.sh` adds `connectors -> {sqlx, storage, engine}` and `formats -> {sqlx, storage, engine, openengage}` forbidden edges and runs `scripts/check-sql-boundaries.py` plus its self-tests.
    - **Drain:** all **73 legacy production SQL sites across 26 files** (`apps/openengage`: 10 files/15 sites; `crates/engine`: 16 files/58 sites) were moved out of `apps/openengage/src/**` and `crates/engine/src/**` into `crates/storage/src/**` repositories. New storage modules `advisory.rs`, `idempotency.rs`, `delivery/erasure.rs`, `segments/capture.rs` and existing storage modules preserve transaction boundaries, return types, and observable behavior with no dependencies or reverse crate edges added. Two reviewed deltas are explicitly documented: (a) `delivery::latest_consent` keeps a deterministic `consent_id DESC` tie-break after `occurred_at DESC, recorded_at DESC` (the parent import-consent query had no tie-break; the deterministic improvement is intentionally retained), and (b) SQL errors now surface as `StorageError::Db` (then `EngineError::Storage` in engine callers) instead of raw `EngineError::Database`, with equivalent handler/problem mapping. The unsubscribe consent insert was moved to `identity::insert_unsubscribe_consent`, which uses SQL `clock_timestamp()` and schema defaults (`actor NULL`, `evidence {}`) to match the parent statement exactly; the duplicate `channels::lock_channel_limit` helper was removed so only `delivery::policy::lock_channel_limit` remains. `scripts/legacy-sql-allowlist.txt` is intentionally empty (comments only), and `scripts/check-sql-boundaries.py` reports **0 allowlisted legacy production SQL sites across 0 files; 0 unallowlisted**. New or grown production SQL outside `crates/storage`/`crates/migrators` fails; the empty allowlist mechanism remains for future approved exceptions only.
@@ -51,7 +51,7 @@
 - `scripts/legacy-sql-allowlist.txt` — exact per-file legacy SQL allowlist (originally 26 files, 73 sites; emptied to comments only by the SQL drain follow-up).
 - `scripts/check-dependencies.sh` — forbidden edges + SQL checker/self-tests.
 - `docs/engineering/DEPENDENCY_DIRECTION.md` — current crate edges, SQL status, trait seams, role stub/limitations.
-- `docs/engineering/implementation/tasks/CORE-004.md` — status `in-review` + implementation evidence.
+- `docs/engineering/implementation/tasks/CORE-004.md` — status `completed` + implementation evidence.
 - `docs/engineering/evidence/CORE-004.md` — this file.
 
 ## TDD evidence
@@ -83,7 +83,7 @@ Independent read-only reviews (general subagents) found and drove these fixes:
    - Low — import consent latest tie-break: retained the deterministic `consent_id DESC` tie-break as a documented intentional improvement (not reverted to nondeterminism).
    - Low — duplicate `channels::lock_channel_limit`: removed; tests use only `delivery::lock_channel_limit`.
    - Low — error variant shift (`sqlx::Error` -> `StorageError::Db` -> `EngineError::Storage`): documented as an equivalent mapping to the previous direct `EngineError::Database` path and handler/problem responses.
-   The Low-note follow-up commit is not yet integrated; graph status stays `in-review` until integration.
+   The SQL-drain follow-up and Low-note fixes were integrated onto the goal branch (`c8278b9`, `b422bb9`); graph status is `completed`.
 
 ## Verification commands/results (final state)
 
@@ -105,7 +105,7 @@ Independent read-only reviews (general subagents) found and drove these fixes:
 
 ## Risks / remaining work
 
-- Criterion 2 is met on `desxz/core-004-sql-drain` (0 allowlisted sites, 0 unallowlisted) and commit `75273e6` was independently approved with four Low notes addressed in the follow-up commit, but that branch is not yet integrated; CORE-004 graph status stays `in-review` and its dependents stay gated until then. Future SQL exceptions would require architecture review and an allowlist entry.
+- Criterion 2 is met (0 allowlisted sites, 0 unallowlisted); the SQL drain and Low-note fixes are integrated (`c8278b9`, `b422bb9`), graph status is `completed`, and dependents are unblocked. Future SQL exceptions would require architecture review and an allowlist entry.
 - Role stub does not isolate processes/listeners; non-API roles still start framework default HTTP listener and shared migrations/schema/CLI commands; readiness is worker-centric. RES-001 owns these plus per-role budgets and process binaries.
 - Process role selection must be leading (before subcommand); placing `--role` after a subcommand intentionally belongs to that subcommand.
 - Middleware omission and tick-registration branches for roles are verified by inspection; tests assert capability matrix and route registration, not the framework's private middleware/tick lists.
