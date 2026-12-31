@@ -11,7 +11,7 @@ use std::error::Error;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use open_engage_storage::blocks::{
     BlockError, BlockMeta, BlockRepo, BlockState, ManifestTransition, PgBlockRepo, ReadSnapshot,
-    SupersedeBlock, MAX_VISIBLE_BLOCKS,
+    SupersedeBlock, MAX_BLOCK_BYTES, MAX_VISIBLE_BLOCKS,
 };
 use open_engage_testkit::TestDb;
 use serde_json::json;
@@ -487,6 +487,14 @@ async fn guards_reject_bad_checksum_size_state_and_bounds() -> TestResult {
                 },
                 "block.invalid_stats",
             ),
+            (
+                {
+                    let mut meta = valid.clone();
+                    meta.compressed_bytes = MAX_BLOCK_BYTES as i64 + 1;
+                    meta
+                },
+                "block.bytes_too_large",
+            ),
         ] {
             let mut tx = db.pool.begin().await?;
             let error = repo
@@ -743,6 +751,131 @@ async fn visible_blocks_are_snapshot_consistent_during_concurrent_generation_com
             vec![id_b]
         );
         assert_eq!(repo.load_block(id_b).await?.state, BlockState::Ready);
+        Ok(())
+    }
+    .await;
+    finish(db, result).await
+}
+
+#[tokio::test]
+async fn corrupted_bytea_on_read_fails_loudly_without_partial_data() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let repo = PgBlockRepo::new(db.pool.clone());
+        let (start, end) = window();
+        let scope = "dataset-size-mismatch";
+        let payload: Vec<u8> = (0..4096).map(|index| (index % 251) as u8).collect();
+        let block_id = Uuid::now_v7();
+        let meta = block_meta(block_id, 1, start, end, &payload);
+        stage(&repo, &db.pool, &meta, &payload).await?;
+        commit(
+            &repo,
+            &db.pool,
+            transition(scope, start, end, vec![block_id]),
+        )
+        .await?;
+
+        // A healthy control block remains loadable while the target is corrupted.
+        let control_bytes = b"control-block-payload".to_vec();
+        let control_id = Uuid::now_v7();
+        let control_meta = block_meta(control_id, 1, start, end, &control_bytes);
+        stage(&repo, &db.pool, &control_meta, &control_bytes).await?;
+
+        // Truncated stored bytes with matching compressed_bytes fail checksum verification.
+        let truncated = payload[..payload.len() - 17].to_vec();
+        sqlx::query(
+            "UPDATE events.event_blocks SET data = $2, compressed_bytes = $3 WHERE block_id = $1",
+        )
+        .bind(block_id)
+        .bind(&truncated)
+        .bind(truncated.len() as i64)
+        .execute(&db.pool)
+        .await?;
+        let truncated_error = repo
+            .load_block(block_id)
+            .await
+            .expect_err("truncated block must fail loudly");
+        assert_eq!(truncated_error.code(), "block.checksum_mismatch");
+        assert!(!truncated_error.is_retryable());
+        assert!(!truncated_error.to_string().contains("control-block"));
+
+        // An empty bytea is rejected rather than treated as an empty block.
+        sqlx::query(
+            "UPDATE events.event_blocks SET data = $2, compressed_bytes = $3 WHERE block_id = $1",
+        )
+        .bind(block_id)
+        .bind(Vec::<u8>::new())
+        .bind(0i64)
+        .execute(&db.pool)
+        .await?;
+        let empty_error = repo
+            .load_block(block_id)
+            .await
+            .expect_err("empty block must fail loudly");
+        assert_eq!(empty_error.code(), "block.checksum_mismatch");
+        assert!(!empty_error.is_retryable());
+
+        // Tampered checksum metadata over otherwise intact bytes is rejected.
+        sqlx::query(
+            "UPDATE events.event_blocks \
+                SET data = $2, compressed_bytes = $3, checksum_sha256 = $4 \
+              WHERE block_id = $1",
+        )
+        .bind(block_id)
+        .bind(&payload)
+        .bind(payload.len() as i64)
+        .bind([9u8; 32].as_slice())
+        .execute(&db.pool)
+        .await?;
+        let checksum_error = repo
+            .load_block(block_id)
+            .await
+            .expect_err("tampered checksum metadata must fail loudly");
+        assert_eq!(checksum_error.code(), "block.checksum_mismatch");
+        assert!(!checksum_error.is_retryable());
+
+        // Defense-in-depth size check: relax only the table equality constraint in
+        // this disposable test database, then store fewer bytes than compressed_bytes.
+        let constraint: String = sqlx::query_scalar(
+            "SELECT conname FROM pg_constraint \
+              WHERE conrelid = 'events.event_blocks'::regclass AND contype = 'c' \
+                AND pg_get_constraintdef(oid) LIKE '%compressed_bytes = octet_length(data)%'",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        let drop_constraint = format!(
+            "ALTER TABLE events.event_blocks DROP CONSTRAINT \"{}\"",
+            constraint.replace('"', "\"\"")
+        );
+        sqlx::query(&drop_constraint).execute(&db.pool).await?;
+        let short = payload[..payload.len() - 1].to_vec();
+        sqlx::query(
+            "UPDATE events.event_blocks SET data = $2, checksum_sha256 = $3 WHERE block_id = $1",
+        )
+        .bind(block_id)
+        .bind(&short)
+        .bind(meta.checksum_sha256.as_slice())
+        .execute(&db.pool)
+        .await?;
+        let size_error = repo
+            .load_block(block_id)
+            .await
+            .expect_err("size-mismatched block must fail loudly");
+        assert_eq!(size_error.code(), "block.size_mismatch");
+        assert!(!size_error.is_retryable());
+
+        // The manifest still lists the ready block; reading it fails loudly with no
+        // partial data while unaffected blocks still load intact.
+        let visible = repo.visible_blocks(&ReadSnapshot::latest(scope)).await?;
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].block_id, block_id);
+        let still_corrupt = repo
+            .load_block(block_id)
+            .await
+            .expect_err("corrupt visible block must keep failing");
+        assert_eq!(still_corrupt.code(), "block.size_mismatch");
+        assert!(!still_corrupt.is_retryable());
+        assert_eq!(repo.load_block(control_id).await?.data, control_bytes);
         Ok(())
     }
     .await;
