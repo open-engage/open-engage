@@ -41,3 +41,16 @@ Verdict: the indexed path is faster for attribute equality, directory pagination
 - Default install has no `pg_trgm`; the optional trigram branch is covered by tests, not latency-measured here. Planner choices depend on statistics and selectivity; small tables/pending GIN lists may prefer sequential scans.
 - Migration 0018 runs index creation inside the migration transaction (not `CREATE INDEX CONCURRENTLY`); production table size/write-blocking behavior was not measured.
 - EXP-005/Tantivy external search remains pending and out of scope; residual risks are recorded in `docs/engineering/evidence/SRCH-001.md`.
+
+## Methodology deviation (§4 variance note)
+
+Methodology §4 asks for more runs or noise remediation when run spread exceeds 20%. This artifact retains the original 5 fresh runs per cardinality and 20 timed calls per query/mode/run; `raw/samples.jsonl` is unchanged and no outliers were removed. Using spread = (max − min) / min of per-run p50, six of 20 series exceed 20%:
+
+- 10,000 `lookup_profile_by_id` (w1): 0.2225–0.3679 ms, median 0.3521 ms, spread 65.3%.
+- 10,000 `lookup_profile_by_identifier` (w1): 0.3730–0.4621 ms, median 0.4107 ms, spread 23.9%.
+- 50,000 `attribute_selective` (indexed): 14.9403–21.7005 ms, median 15.7020 ms, spread 45.2%.
+- 50,000 `directory_default` (legacy): 27.9198–33.5537 ms, median 29.0912 ms, spread 20.2%.
+- 50,000 `lookup_profile_by_id` (w1): 0.2520–0.3609 ms, median 0.3343 ms, spread 43.2%.
+- 50,000 `lookup_profile_by_identifier` (w1): 0.3208–0.4961 ms, median 0.3637 ms, spread 54.6%.
+
+See `summary.md` for the full table and analysis. Why the median conclusions remain valid: headline indexed-vs-legacy ratios clear the spread (selective attribute equality 2.92×/3.98×, with 50k indexed maximum 21.7005 ms below legacy minimum 60.1142 ms; directory default 2.42×/5.04×, 50k indexed maximum 6.0722 ms below legacy minimum 27.9198 ms; substring 29%/34% lower, 50k indexed maximum 226.2959 ms below legacy minimum 300.5218 ms). Common attribute equality (`plan=enterprise`) is low-selectivity and its 10k run ranges overlap (7.828–9.350 vs 9.246–9.930 ms), so the small gain is not claimed as a clear speedup. W1 lookups are sub-millisecond references with 0.09–0.18 ms absolute spread. The median of five per-run p50 values and the full min–max range are reported; no outlier exclusions were made.

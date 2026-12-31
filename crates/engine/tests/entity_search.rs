@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use open_engage_storage::dashboard::{self, ProfileFilter};
 use open_engage_storage::search::{EntitySearch, EntitySearchError, QueryMode};
+use open_engage_storage::StorageError;
 use open_engage_testkit::TestDb;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -1135,6 +1136,73 @@ async fn feature_flag_selects_indexed_path_with_legacy_default() -> TestResult {
 
         let _legacy = EnvGuard::set(Some("0"));
         assert_eq!(dashboard::profiles_index(&db.pool, &filter).await?.total, 3);
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dashboard_legacy_error_contract_is_preserved_while_indexed_path_is_sanitized() -> TestResult
+{
+    let _lock = ENV_LOCK.lock().await;
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        {
+            let _env = EnvGuard::set(None);
+            match dashboard::profiles_index(&db.pool, &ProfileFilter::default())
+                .await
+                .expect_err("limit 0 must be rejected")
+            {
+                StorageError::Invalid(message) => {
+                    assert_eq!(message, "limit must be positive");
+                }
+                other => panic!("legacy validation error changed: {other:?}"),
+            }
+        }
+
+        sqlx::query("DROP TABLE identity.profiles CASCADE")
+            .execute(&db.pool)
+            .await?;
+
+        {
+            let _env = EnvGuard::set(None);
+            let error = dashboard::profiles_index(&db.pool, &base_filter())
+                .await
+                .expect_err("legacy DB failure must surface");
+            match &error {
+                StorageError::Db(_) => {
+                    let rendered = error.to_string();
+                    assert!(rendered.starts_with("database error: "), "{rendered}");
+                    assert!(rendered.contains("does not exist"), "{rendered}");
+                }
+                other => panic!("legacy DB failure must stay StorageError::Db, got {other:?}"),
+            }
+        }
+
+        {
+            let _env = EnvGuard::set(Some("1"));
+            let dashboard_error = dashboard::profiles_index(&db.pool, &base_filter())
+                .await
+                .expect_err("indexed DB failure must surface");
+            match &dashboard_error {
+                StorageError::Invalid(message) => {
+                    assert_eq!(message, "database error");
+                }
+                other => panic!("indexed dashboard error must stay sanitized, got {other:?}"),
+            }
+
+            let direct = EntitySearch::new(db.pool.clone())
+                .profiles_index(&base_filter())
+                .await
+                .expect_err("indexed repository failure must stay typed");
+            assert_eq!(direct.code(), "entity_search.db_error");
+            assert!(!direct.retryable());
+            assert_eq!(direct.to_string(), "database error");
+        }
         Ok(())
     }
     .await;

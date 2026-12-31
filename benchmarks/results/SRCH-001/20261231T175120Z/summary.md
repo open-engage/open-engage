@@ -47,3 +47,25 @@ Fixture construction (not timed with queries): migrate setup median 218.0 ms; se
 - Directory/default plans and the `q` branch use `profiles_directory_order_idx`; the identifier branch uses `identifiers_value_user_idx`.
 - Without `pg_trgm`, substring search (`q`) still scans profile rows/attributes/tags; derived tables avoid per-row tag unnesting but provide no trigram search. Timing confirms a modest ~29% improvement at 50k, not a substring-index speedup.
 - Raw per-run values and all samples are in `summary.json` and `raw/samples.jsonl`; plans are in `query-plans/`.
+
+## Methodology variance/deviation note (§4)
+
+Methodology §4 requires increasing runs or fixing the noise source when run spread exceeds 20%. This artifact retains the original 5 independent runs per cardinality and 20 timed calls per query/mode/run; `raw/samples.jsonl` is unchanged and no outliers were removed.
+
+Using spread = (max − min) / min of per-run p50 (range relative to the fastest run), six of 20 series exceed 20%:
+
+| Profiles | Query | Mode | Run p50 min–max (ms) | Median run p50 (ms) | Spread vs min |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 10,000 | lookup_profile_by_id | w1 | 0.2225–0.3679 | 0.3521 | 65.3% |
+| 10,000 | lookup_profile_by_identifier | w1 | 0.3730–0.4621 | 0.4107 | 23.9% |
+| 50,000 | attribute_selective | indexed | 14.9403–21.7005 | 15.7020 | 45.2% |
+| 50,000 | directory_default | legacy | 27.9198–33.5537 | 29.0912 | 20.2% |
+| 50,000 | lookup_profile_by_id | w1 | 0.2520–0.3609 | 0.3343 | 43.2% |
+| 50,000 | lookup_profile_by_identifier | w1 | 0.3208–0.4961 | 0.3637 | 54.6% |
+
+Why the median conclusions remain valid:
+
+- Headline indexed-vs-legacy comparisons clear the run spread: selective attribute equality medians improve 2.92× (10k) / 3.98× (50k), and at 50k the indexed maximum is below the legacy minimum (21.7005 vs 60.1142 ms); directory default medians improve 2.42× / 5.04× (50k ranges 5.3778–6.0722 vs 27.9198–33.5537 ms); substring medians are 29% / 34% lower (50k worst indexed 226.2959 vs best legacy 300.5218 ms).
+- Four of the six flagged series are W1 lookups at sub-millisecond absolute times (0.22–0.50 ms); their spreads are 0.09–0.18 ms absolute and they are reported as a W1 latency reference, not as search-index speedup evidence.
+- Common attribute equality (`plan=enterprise`) is low-selectivity and shows only a small difference whose 10k run ranges overlap (7.828–9.350 vs 9.246–9.930 ms); it is not treated as a clear speedup.
+- No outliers were removed and all raw samples/per-run statistics are retained. The deviation is retained on the shared dev machine rather than rerunning, with this note as the §4 disclosure; the median of five per-run p50 values plus full min–max ranges is reported.

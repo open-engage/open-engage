@@ -5,11 +5,11 @@ base_commit: 2be45bcc106576bf5359b356a3bfff069586d07c
 working_tree_dirty_at_run: true (SRCH-001 changes uncommitted on branch desxz/srch-001-entity-search)
 source_sha256:
   crates/storage/src/search.rs: 112c0c31d1efbeb232f8624f0d84be4b1ed5ca29f7ac374bcef3e5ab9ab7b75b
-  crates/storage/src/dashboard.rs: 07878e3f996b5b4343de8335b22748791082ff823543be7b6decaf74429b6c60
+  crates/storage/src/dashboard.rs: 0a8873827f08058cf2d60b7521c0ca033b61507f75a9866f128f1a11faba19d4
   crates/migrators/migrations/0018_entity_search_indexes.sql: 8326820c463ead383207a5c6b9ffb3aa50deb3c769f01aa4e9c92981f0145646
   crates/migrators/src/lib.rs: 3f3e0a6ca4040dafbfff58f70fe82e4cab42ab4c7f816b687ec6df41d1fa412f
   crates/engine/examples/entity_search_latency.rs: 2be4589a0a4fe253b21083860a115dea9055d64305ca1f9e23c5a3852bab37fa
-  crates/engine/tests/entity_search.rs: 7e7771d2a825380b6fce4fc60362103c6cb87b85d94670593699372b2621ec2d
+  crates/engine/tests/entity_search.rs: 4b28acef9845b0e5fedeae4eccdfdafb9d9e68348c7ccf6064affc34349a3a52
 cargo_lock_sha256: 8b614ff492433023f7e2dbb6e14a4a9a3196a7b6df30f61e8cc94158587552b7
 build_profile: release
 binary: target/release/examples/entity_search_latency size_bytes=5993664 sha256=fff0d20933a55f406d1f39ec9e9199338036dff7d33765b1a5e063143f23dc90
@@ -24,3 +24,4 @@ feature_flag: OPENENGAGE_ENTITY_SEARCH_INDEXED unset
 filesystem: host SSD; target/ and disposable test databases left on container during run
 notes: fixture generation and migration setup are timed separately and emitted in raw/samples.jsonl; measured calls exclude fixture construction.
 binary_build_note: measured release binary was built before final rustfmt-only formatting of crates/engine/examples/entity_search_latency.rs; recorded binary hash is the measured binary.
+post_run_review_note: follow-up commit changed crates/storage/src/dashboard.rs legacy dispatch and crates/engine/tests/entity_search.rs (new legacy error-contract test); measured harness indexed path is unaffected, and source_sha256 entries reflect final branch source. README.md/summary.md §4 variance note appended after review; raw/samples.jsonl unchanged.

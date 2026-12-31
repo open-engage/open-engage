@@ -288,15 +288,21 @@ fn profile_filter_sql() -> String {
 }
 
 pub async fn profiles_index(pool: &PgPool, filter: &ProfileFilter) -> Result<ProfilesPage> {
-    crate::search::EntitySearch::new(pool.clone())
-        .profiles_index(filter)
-        .await
-        .map_err(|error| match error {
-            crate::search::EntitySearchError::InvalidInput { detail, .. } => {
-                StorageError::Invalid(detail)
-            }
-            other => StorageError::Invalid(other.to_string()),
-        })
+    let search = crate::search::EntitySearch::new(pool.clone());
+    match search.mode() {
+        crate::search::QueryMode::Legacy => profiles_index_legacy(pool, filter).await,
+        crate::search::QueryMode::Indexed => {
+            search
+                .profiles_index(filter)
+                .await
+                .map_err(|error| match error {
+                    crate::search::EntitySearchError::InvalidInput { detail, .. } => {
+                        StorageError::Invalid(detail)
+                    }
+                    other => StorageError::Invalid(other.to_string()),
+                })
+        }
+    }
 }
 
 pub(crate) async fn profiles_index_legacy(
