@@ -59,6 +59,7 @@ pub mod channels;
 pub mod checkpoint;
 pub mod compaction;
 pub mod dashboard;
+pub mod dedupe;
 pub mod delivery;
 pub mod durable;
 pub mod event_log;
@@ -85,6 +86,11 @@ pub async fn set_transaction_repeatable_read(conn: &mut sqlx::PgConnection) -> R
     Ok(())
 }
 
+pub use dedupe::{
+    DedupeConfig, DedupeOutcome, DedupeStore, DEDUPE_CONTENT_CONFLICT_CODE, DEDUPE_WINDOW_ENV,
+    DEFAULT_DEDUPE_PURGE_BATCH_ROWS, DEFAULT_DEDUPE_WINDOW_SECONDS, MAX_DEDUPE_PURGE_BATCH_ROWS,
+    MAX_DEDUPE_WINDOW_SECONDS, MIN_DEDUPE_WINDOW_SECONDS,
+};
 pub use event_log::{
     AppendDisposition, AppendError, AppendEventResult, AppendLimits, AppendOutcome,
     AppendRejectCode, EventLogRepo, PgEventLogRepo, PreparedEvent, DEFAULT_MAX_CHUNK_BYTES,

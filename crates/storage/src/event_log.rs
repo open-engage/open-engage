@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use sqlx::postgres::PgConnection;
 use uuid::Uuid;
 
+use crate::dedupe::{DedupeOutcome, DedupeStore};
 use crate::stores::BoxFuture;
 use crate::{ingestion, segments, StorageError};
 
@@ -254,9 +255,19 @@ pub trait EventLogRepo: Send + Sync {
 }
 
 /// PostgreSQL adapter over the existing `events.events` row log.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct PgEventLogRepo {
     limits: AppendLimits,
+    dedupe: DedupeStore,
+}
+
+impl Default for PgEventLogRepo {
+    fn default() -> Self {
+        Self {
+            limits: AppendLimits::default(),
+            dedupe: DedupeStore::from_env(),
+        }
+    }
 }
 
 impl PgEventLogRepo {
@@ -265,11 +276,23 @@ impl PgEventLogRepo {
     }
 
     pub fn with_limits(limits: AppendLimits) -> Self {
-        Self { limits }
+        Self {
+            limits,
+            dedupe: DedupeStore::from_env(),
+        }
+    }
+
+    pub fn with_dedupe_store(mut self, dedupe: DedupeStore) -> Self {
+        self.dedupe = dedupe;
+        self
     }
 
     pub fn limits(&self) -> AppendLimits {
         self.limits
+    }
+
+    pub fn dedupe_store(&self) -> DedupeStore {
+        self.dedupe
     }
 }
 
@@ -280,6 +303,7 @@ impl EventLogRepo for PgEventLogRepo {
         events: &'a [PreparedEvent],
     ) -> BoxFuture<'a, Result<AppendOutcome, AppendError>> {
         let limits = self.limits;
+        let dedupe = self.dedupe;
         Box::pin(async move {
             validate_chunk(limits, events)?;
             if events.is_empty() {
@@ -295,7 +319,7 @@ impl EventLogRepo for PgEventLogRepo {
                 .await
                 .map_err(AppendError::from_storage)?;
 
-            let results = match append_rows(tx, events, &ordered).await {
+            let results = match append_rows(tx, events, &ordered, dedupe).await {
                 Ok(results) => results,
                 Err(error) => {
                     if let Err(rollback) = ingestion::rollback_savepoint(tx, SAVEPOINT_NAME).await {
@@ -348,23 +372,20 @@ async fn append_rows(
     tx: &mut PgConnection,
     events: &[PreparedEvent],
     ordered: &[usize],
+    dedupe: DedupeStore,
 ) -> Result<Vec<AppendEventResult>, AppendError> {
     let mut results = Vec::with_capacity(ordered.len());
     let mut accepted_users: Vec<&str> = Vec::new();
     let mut outbox: Vec<ingestion::EventOutboxIntent<'_>> = Vec::new();
     for &index in ordered {
         let event = &events[index];
-        let reservation = ingestion::reserve_dedupe_with_winner(
-            tx,
-            event.event_id,
-            event.message_id.as_deref(),
-            event.content_version,
-            &event.content_hash,
-        )
-        .await
-        .map_err(AppendError::from_storage)?;
-        let disposition = match reservation.decision {
-            ingestion::DedupeDecision::Inserted => {
+        let outcome = dedupe
+            .check_and_insert(tx, event.clone())
+            .await
+            .map_err(AppendError::from_storage)?;
+        let result_event_id = outcome.winner_event_id().unwrap_or(event.event_id);
+        let disposition = match outcome {
+            DedupeOutcome::Inserted => {
                 ingestion::insert_event(
                     tx,
                     event.occurred_at,
@@ -402,13 +423,13 @@ async fn append_rows(
                 });
                 AppendDisposition::Accepted
             }
-            ingestion::DedupeDecision::Duplicate => AppendDisposition::Duplicate,
-            ingestion::DedupeDecision::Conflict => {
+            DedupeOutcome::Duplicate { .. } => AppendDisposition::Duplicate,
+            DedupeOutcome::ContentConflict { .. } => {
                 AppendDisposition::Rejected(AppendRejectCode::IdConflict)
             }
         };
         results.push(AppendEventResult {
-            event_id: reservation.event_id,
+            event_id: result_event_id,
             input_index: index,
             disposition,
         });

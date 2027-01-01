@@ -196,15 +196,24 @@ pub struct RetentionDeleted {
     pub deletion_requests: i64,
 }
 
+/// Drain expired dedupe rows through the bounded public purge API.
+async fn drain_expired_dedupe(conn: &mut PgConnection) -> Result<i64> {
+    let store = crate::dedupe::DedupeStore::from_env();
+    let batch = store.config().purge_batch_rows();
+    let mut total = 0i64;
+    loop {
+        let n = store.purge_expired(&mut *conn).await?;
+        total += n as i64;
+        if n < batch as u64 {
+            break;
+        }
+    }
+    Ok(total)
+}
+
 pub async fn retention_delete_all(conn: &mut PgConnection) -> Result<RetentionDeleted> {
     Ok(RetentionDeleted {
-        ingest_dedupe: batch_delete(
-            conn,
-            "DELETE FROM events.ingest_dedupe WHERE event_id IN \
-             (SELECT event_id FROM events.ingest_dedupe \
-              WHERE expires_at < clock_timestamp() LIMIT 10000)",
-        )
-        .await?,
+        ingest_dedupe: drain_expired_dedupe(conn).await?,
         provider_events: batch_delete(
             conn,
             "DELETE FROM delivery.provider_events WHERE ctid IN \

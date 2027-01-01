@@ -10,6 +10,7 @@ use sqlx::postgres::PgConnection;
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::dedupe::{DedupeOutcome, DedupeStore};
 use crate::Result;
 
 #[derive(Debug, Clone)]
@@ -43,46 +44,6 @@ pub enum DedupeDecision {
     Conflict,
 }
 
-fn compare_fingerprint(
-    stored_version: Option<i16>,
-    stored_hash: Option<Vec<u8>>,
-    content_version: i16,
-    content_hash: &[u8],
-) -> DedupeDecision {
-    match (stored_version, stored_hash) {
-        // Legacy/pre-migration rows carry no fingerprint: keep their original
-        // duplicate behavior instead of guessing a conflict.
-        (None, None) => DedupeDecision::Duplicate,
-        (Some(version), Some(hash)) if version == content_version => {
-            if hash.as_slice() == content_hash {
-                DedupeDecision::Duplicate
-            } else {
-                DedupeDecision::Conflict
-            }
-        }
-        // Unknown future fingerprint version or inconsistent row: retain the
-        // conservative duplicate behavior and never create a second effect.
-        _ => DedupeDecision::Duplicate,
-    }
-}
-
-async fn stored_fingerprint(
-    conn: &mut PgConnection,
-    event_id: Uuid,
-    message_id: Option<&str>,
-) -> Result<Option<(Uuid, Option<i16>, Option<Vec<u8>>)>> {
-    let row: Option<(Uuid, Option<i16>, Option<Vec<u8>>)> = sqlx::query_as(
-        "SELECT event_id, content_version, content_hash FROM events.ingest_dedupe \
-         WHERE event_id = $1 OR ($2::text IS NOT NULL AND message_id = $2) \
-         LIMIT 1",
-    )
-    .bind(event_id)
-    .bind(message_id)
-    .fetch_optional(conn)
-    .await?;
-    Ok(row)
-}
-
 /// Dedupe reservation with the committed event id that owns the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DedupeReservation {
@@ -90,6 +51,25 @@ pub struct DedupeReservation {
     /// Winning committed event id, or the supplied id when the reservation was
     /// inserted or no conflicting row is visible in a stale snapshot.
     pub event_id: Uuid,
+}
+
+impl DedupeReservation {
+    fn from_outcome(outcome: DedupeOutcome, inserted_event_id: Uuid) -> Self {
+        match outcome {
+            DedupeOutcome::Inserted => Self {
+                decision: DedupeDecision::Inserted,
+                event_id: inserted_event_id,
+            },
+            DedupeOutcome::Duplicate { winner_event_id } => Self {
+                decision: DedupeDecision::Duplicate,
+                event_id: winner_event_id,
+            },
+            DedupeOutcome::ContentConflict { winner_event_id } => Self {
+                decision: DedupeDecision::Conflict,
+                event_id: winner_event_id,
+            },
+        }
+    }
 }
 
 /// Insert into the dedupe ledger. `ON CONFLICT DO NOTHING` catches both the
@@ -110,9 +90,9 @@ pub async fn reserve_dedupe(
     )
 }
 
-/// Reserve a dedupe key and return the committed winning event id for
-/// duplicate/conflict decisions, including `message_id` collisions with a
-/// fresh input event id.
+/// Reserve a dedupe key with the configured bounded window and return the
+/// committed winning event id for duplicate/conflict decisions, including
+/// `message_id` collisions with a fresh input event id.
 pub async fn reserve_dedupe_with_winner(
     conn: &mut PgConnection,
     event_id: Uuid,
@@ -120,37 +100,10 @@ pub async fn reserve_dedupe_with_winner(
     content_version: i16,
     content_hash: &[u8],
 ) -> Result<DedupeReservation> {
-    let row = sqlx::query(
-        "INSERT INTO events.ingest_dedupe \
-         (event_id, message_id, content_version, content_hash) \
-         VALUES ($1, $2, $3, $4) \
-         ON CONFLICT DO NOTHING RETURNING event_id",
-    )
-    .bind(event_id)
-    .bind(message_id)
-    .bind(content_version)
-    .bind(content_hash)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if row.is_some() {
-        return Ok(DedupeReservation {
-            decision: DedupeDecision::Inserted,
-            event_id,
-        });
-    }
-    // A concurrent transaction may have committed the conflicting row while
-    // this statement waited; a fresh statement snapshot sees it. If nothing
-    // is visible, stay conservative and treat it as a duplicate.
-    match stored_fingerprint(&mut *conn, event_id, message_id).await? {
-        Some((winner_event_id, version, hash)) => Ok(DedupeReservation {
-            decision: compare_fingerprint(version, hash, content_version, content_hash),
-            event_id: winner_event_id,
-        }),
-        None => Ok(DedupeReservation {
-            decision: DedupeDecision::Duplicate,
-            event_id,
-        }),
-    }
+    let outcome = DedupeStore::from_env()
+        .check_and_insert_keys(conn, event_id, message_id, content_version, content_hash)
+        .await?;
+    Ok(DedupeReservation::from_outcome(outcome, event_id))
 }
 
 /// Read-only duplicate check matching `reserve_dedupe` conflict keys.
@@ -176,12 +129,10 @@ pub async fn dedupe_status_with_winner(
     content_version: i16,
     content_hash: &[u8],
 ) -> Result<Option<DedupeReservation>> {
-    Ok(stored_fingerprint(conn, event_id, message_id).await?.map(
-        |(winner_event_id, version, hash)| DedupeReservation {
-            decision: compare_fingerprint(version, hash, content_version, content_hash),
-            event_id: winner_event_id,
-        },
-    ))
+    Ok(DedupeStore::from_env()
+        .check_existing(conn, event_id, message_id, content_version, content_hash)
+        .await?
+        .map(|outcome| DedupeReservation::from_outcome(outcome, event_id)))
 }
 
 /// `pg_column_size` for each JSON value, in input order, using the same jsonb
@@ -341,7 +292,8 @@ pub async fn lock_active_external_owners(
     Ok(Some(identifiers.into_iter().collect()))
 }
 
-/// Insert all candidate dedupe keys in one statement. Returns inserted rows.
+/// Insert all candidate dedupe keys in one statement with the configured
+/// expiry window. Returns inserted rows.
 pub async fn insert_dedupe_batch(
     conn: &mut PgConnection,
     event_ids: &[Uuid],
@@ -349,23 +301,15 @@ pub async fn insert_dedupe_batch(
     content_versions: &[i16],
     content_hashes: &[Vec<u8>],
 ) -> Result<u64> {
-    let res = sqlx::query(
-        "INSERT INTO events.ingest_dedupe \
-           (event_id, message_id, content_version, content_hash) \
-         SELECT event_id, message_id, content_version, content_hash \
-         FROM unnest($1::uuid[], $2::text[], $3::smallint[], $4::bytea[]) \
-           WITH ORDINALITY AS d(event_id, message_id, content_version, \
-                                content_hash, ord) \
-         ORDER BY ord \
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(event_ids.to_vec())
-    .bind(message_ids.to_vec())
-    .bind(content_versions.to_vec())
-    .bind(content_hashes.to_vec())
-    .execute(&mut *conn)
-    .await?;
-    Ok(res.rows_affected())
+    DedupeStore::from_env()
+        .insert_batch(
+            conn,
+            event_ids,
+            message_ids,
+            content_versions,
+            content_hashes,
+        )
+        .await
 }
 
 /// Refresh locked external identifiers with one set-based update.
