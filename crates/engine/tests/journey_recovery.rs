@@ -139,7 +139,10 @@ async fn scheduled_fanout_preserves_snapshot_and_dedupes_replayed_occurrence() -
         let def = json!({
             "trigger": {
                 "type": "scheduled",
-                "cron": "0 9 * * *",
+                // Never-matching calendar date isolates this test to the
+                // explicitly inserted occurrence (materialize_scheduled does
+                // not add a cron occurrence at current membership).
+                "cron": "0 0 31 2 *",
                 "timezone": "UTC",
                 "segment_id": segment.segment_id.to_string()
             },

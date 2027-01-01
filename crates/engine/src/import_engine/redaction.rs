@@ -89,7 +89,7 @@ impl Redactor {
                 for p in &self.paths {
                     redact_at_path(&mut v, p);
                 }
-                serde_json::to_string(&v).unwrap_or_default()
+                serde_json::to_string(&sorted_json_value(&v)).unwrap_or_default()
             }
         }
     }
@@ -124,6 +124,24 @@ impl Redactor {
             }
         }
         text
+    }
+}
+
+/// Stable key ordering for redacted JSON source previews, independent of
+/// serde_json `preserve_order` feature unification.
+fn sorted_json_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let mut out = serde_json::Map::new();
+            for (key, child) in entries {
+                out.insert(key.clone(), sorted_json_value(child));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted_json_value).collect()),
+        other => other.clone(),
     }
 }
 
