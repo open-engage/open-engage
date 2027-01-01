@@ -15,6 +15,7 @@ use super::transitions::*;
 pub enum JourneyRuntime {
     Legacy,
     Durable,
+    Workflow,
 }
 
 /// One worker pass: signals, due waiters, running runs, exit scan.
@@ -39,6 +40,9 @@ pub async fn tick_with_mode_batch(
     match runtime {
         JourneyRuntime::Legacy => tick_legacy(pool, batch).await?,
         JourneyRuntime::Durable => tick_durable(pool, batch).await?,
+        JourneyRuntime::Workflow => {
+            let _ = super::workflow_runtime::tick(pool).await?;
+        }
     }
     Ok(())
 }

@@ -104,6 +104,39 @@ pub fn segment_runtime_enabled() -> bool {
     segment_runtime_enabled_from(|name| std::env::var(name).ok())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JourneyRuntimeMode {
+    Legacy,
+    Durable,
+    Workflow,
+}
+
+/// Per-deployment journey runtime cutover. `OPENENGAGE_JOURNEY_WORKFLOW_ENABLED`
+/// takes precedence: `true` selects the WF-002 workflow runtime, explicit
+/// `false` rolls back to legacy even when the DUR-004 flag is on, and an
+/// absent value falls back to `OPENENGAGE_JOURNEY_RUNTIME_ENABLED`.
+pub fn journey_runtime_mode_from(get: impl Fn(&str) -> Option<String>) -> JourneyRuntimeMode {
+    match get("OPENENGAGE_JOURNEY_WORKFLOW_ENABLED")
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("true") => JourneyRuntimeMode::Workflow,
+        Some("false") => JourneyRuntimeMode::Legacy,
+        _ => {
+            if get("OPENENGAGE_JOURNEY_RUNTIME_ENABLED").is_some_and(|value| value.trim() == "true")
+            {
+                JourneyRuntimeMode::Durable
+            } else {
+                JourneyRuntimeMode::Legacy
+            }
+        }
+    }
+}
+
+pub fn journey_runtime_mode() -> JourneyRuntimeMode {
+    journey_runtime_mode_from(|name| std::env::var(name).ok())
+}
+
 /// WF-001 workflow runtime switch. Defaults to disabled; only exact `true` enables the loop.
 pub fn workflow_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
     get("OPENENGAGE_WORKFLOW_RUNTIME_ENABLED").is_some_and(|value| value.trim() == "true")
@@ -262,6 +295,39 @@ mod tests {
             "OPENENGAGE_SEGMENT_RUNTIME_ENABLED",
             " true ",
         )])));
+    }
+
+    #[test]
+    fn journey_workflow_flag_takes_precedence_with_explicit_rollback() {
+        assert_eq!(journey_runtime_mode_from(lookup(&[])), JourneyRuntimeMode::Legacy);
+        assert_eq!(
+            journey_runtime_mode_from(lookup(&[(
+                "OPENENGAGE_JOURNEY_RUNTIME_ENABLED",
+                "true",
+            )])),
+            JourneyRuntimeMode::Durable
+        );
+        assert_eq!(
+            journey_runtime_mode_from(lookup(&[
+                ("OPENENGAGE_JOURNEY_RUNTIME_ENABLED", "true"),
+                ("OPENENGAGE_JOURNEY_WORKFLOW_ENABLED", "true"),
+            ])),
+            JourneyRuntimeMode::Workflow
+        );
+        assert_eq!(
+            journey_runtime_mode_from(lookup(&[
+                ("OPENENGAGE_JOURNEY_RUNTIME_ENABLED", "true"),
+                ("OPENENGAGE_JOURNEY_WORKFLOW_ENABLED", "false"),
+            ])),
+            JourneyRuntimeMode::Legacy
+        );
+        assert_eq!(
+            journey_runtime_mode_from(lookup(&[(
+                "OPENENGAGE_JOURNEY_WORKFLOW_ENABLED",
+                "true",
+            )])),
+            JourneyRuntimeMode::Workflow
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use chrono::Utc;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::segments::{evaluate_profile, parse_duration_secs};
@@ -46,24 +46,37 @@ pub(super) async fn quiet_adjusted_due(
     user_id: &str,
     due: chrono::DateTime<Utc>,
 ) -> Result<chrono::DateTime<Utc>> {
+    let mut tx = pool.begin().await?;
+    let adjusted = quiet_adjusted_due_conn(&mut tx, def, node, user_id, due).await?;
+    tx.commit().await?;
+    Ok(adjusted)
+}
+
+/// Same quiet-hours adjustment pinned to the caller's connection/transaction.
+pub(super) async fn quiet_adjusted_due_conn(
+    conn: &mut PgConnection,
+    def: &Value,
+    node: Option<&Value>,
+    user_id: &str,
+    due: chrono::DateTime<Utc>,
+) -> Result<chrono::DateTime<Utc>> {
     let Some((mut tz, start, end)) = wait_quiet_hours(def, node) else {
         return Ok(due);
     };
     if tz.is_empty() || tz == "profile" {
-        tz = open_engage_storage::identity::profile_timezone(pool, user_id)
+        tz = open_engage_storage::identity::profile_timezone(&mut *conn, user_id)
             .await
             .ok()
             .flatten()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "UTC".to_string());
     }
-    let mut conn = pool.acquire().await?;
     let first =
-        open_engage_storage::delivery::quiet_hours_next_at(&mut conn, &tz, &start, &end, due).await;
+        open_engage_storage::delivery::quiet_hours_next_at(&mut *conn, &tz, &start, &end, due).await;
     let (in_quiet, next_allowed) = match first {
         Ok(result) => result,
         Err(_) => {
-            open_engage_storage::delivery::quiet_hours_next_at(&mut conn, "UTC", &start, &end, due)
+            open_engage_storage::delivery::quiet_hours_next_at(&mut *conn, "UTC", &start, &end, due)
                 .await?
         }
     };

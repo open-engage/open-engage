@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::Result;
@@ -447,16 +447,48 @@ pub async fn create_run_limited(
     journey_id: Uuid,
     version: i32,
     user_id: &str,
-    _entry_epoch_hint: i32,
+    entry_epoch_hint: i32,
     current_node_id: &str,
     context: Value,
     reentry_policy: &str,
     max_entries: Option<(i64, i64)>,
 ) -> Result<Option<JourneyRun>> {
     let mut tx = pool.begin().await?;
+    let run = create_run_limited_conn(
+        &mut tx,
+        journey_id,
+        version,
+        user_id,
+        entry_epoch_hint,
+        current_node_id,
+        context,
+        reentry_policy,
+        max_entries,
+    )
+    .await?;
+    if run.is_some() {
+        tx.commit().await?;
+    }
+    Ok(run)
+}
+
+/// Connection-aware variant so trigger fan-out can record its idempotency
+/// marker in the same transaction as the legacy run row and outbox.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn create_run_limited_conn(
+    conn: &mut PgConnection,
+    journey_id: Uuid,
+    version: i32,
+    user_id: &str,
+    _entry_epoch_hint: i32,
+    current_node_id: &str,
+    context: Value,
+    reentry_policy: &str,
+    max_entries: Option<(i64, i64)>,
+) -> Result<Option<JourneyRun>> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("{journey_id}:{user_id}"))
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM journeys.journey_runs \
@@ -464,7 +496,7 @@ pub async fn create_run_limited(
     )
     .bind(journey_id)
     .bind(user_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
     if active {
         return Ok(None);
@@ -476,7 +508,7 @@ pub async fn create_run_limited(
             )
             .bind(journey_id)
             .bind(user_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *conn)
             .await?;
             if total > 0 {
                 return Ok(None);
@@ -489,7 +521,7 @@ pub async fn create_run_limited(
             )
             .bind(journey_id)
             .bind(user_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *conn)
             .await?;
             if blocked {
                 return Ok(None);
@@ -506,7 +538,7 @@ pub async fn create_run_limited(
         .bind(journey_id)
         .bind(user_id)
         .bind(hours.max(1) as i32)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
         if used >= max.max(1) {
             return Ok(None);
@@ -520,7 +552,7 @@ pub async fn create_run_limited(
     )
     .bind(journey_id)
     .bind(user_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
     let row = sqlx::query(
         "INSERT INTO journeys.journey_runs \
@@ -533,13 +565,12 @@ pub async fn create_run_limited(
     .bind(entry_epoch)
     .bind(current_node_id)
     .bind(context)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await?;
     let Some(row) = row else {
         return Ok(None);
     };
     let run = run_from_row(&row);
-    enqueue_lifecycle(&mut tx, &run, "journey.entered", run.started_at).await?;
-    tx.commit().await?;
+    enqueue_lifecycle(&mut *conn, &run, "journey.entered", run.started_at).await?;
     Ok(Some(run))
 }

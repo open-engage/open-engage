@@ -154,10 +154,16 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
     if role.runs_workers() || role.runs_compaction() {
         let workers = role.runs_workers();
         let compaction = role.runs_compaction();
-        let journey_runtime = if crate::config::runtime::journey_runtime_enabled() {
-            open_engage_engine::journeys::JourneyRuntime::Durable
-        } else {
-            open_engage_engine::journeys::JourneyRuntime::Legacy
+        let journey_runtime = match crate::config::runtime::journey_runtime_mode() {
+            crate::config::runtime::JourneyRuntimeMode::Workflow => {
+                open_engage_engine::journeys::JourneyRuntime::Workflow
+            }
+            crate::config::runtime::JourneyRuntimeMode::Durable => {
+                open_engage_engine::journeys::JourneyRuntime::Durable
+            }
+            crate::config::runtime::JourneyRuntimeMode::Legacy => {
+                open_engage_engine::journeys::JourneyRuntime::Legacy
+            }
         };
         let delivery_runtime = if crate::config::runtime::delivery_runtime_enabled() {
             open_engage_engine::delivery::DeliveryRuntime::Durable

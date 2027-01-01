@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::segments::evaluate_profile;
+use crate::segments::{evaluate_profile, evaluate_profile_tx};
 use crate::{EngineError, Result};
 use open_engage_storage::journeys as store;
 
@@ -149,6 +149,24 @@ pub(super) fn next_node(def: &Value, from: &str, label: &str) -> Option<String> 
                 }
             })
         })
+}
+
+pub(super) async fn exit_condition_met_tx(
+    conn: &mut sqlx::PgConnection,
+    def: &Value,
+    user_id: &str,
+) -> Result<bool> {
+    let exits = def
+        .get("exit_conditions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for rule in &exits {
+        if evaluate_profile_tx(&mut *conn, user_id, rule).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) async fn exit_condition_met(pool: &PgPool, def: &Value, user_id: &str) -> Result<bool> {

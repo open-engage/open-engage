@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use crate::{EngineError, Result};
 use open_engage_storage::segments as store;
@@ -159,6 +159,49 @@ pub async fn evaluate_profile_with_mode(
         super::EvaluatorMode::Planned => {
             let plan = super::planned::logical_plan_for_rule(rule)?;
             let rows = store::evaluate_plans(pool, store::Candidates::User(user), &[&plan]).await?;
+            Ok(rows
+                .first()
+                .and_then(|row| row.matched.first().copied())
+                .unwrap_or(false))
+        }
+    }
+}
+
+/// Same evaluation pinned to the caller's transaction/connection so journey
+/// workflow transitions can evaluate rules while holding run fences.
+pub async fn evaluate_profile_tx(
+    conn: &mut PgConnection,
+    user: &str,
+    rule: &Value,
+) -> Result<bool> {
+    match super::evaluator_mode() {
+        super::EvaluatorMode::Legacy => {
+            let preds = collect_event_preds(rule);
+            let consent_preds = collect_consent_preds(rule);
+            let row = store::evaluation_inputs(
+                &mut *conn,
+                store::Candidates::User(user),
+                &preds,
+                &consent_preds,
+            )
+            .await?
+            .pop()
+            .ok_or_else(|| EngineError::NotFound("evaluation input missing".into()))?;
+            let counts = counts_for(&preds, row.counts);
+            let consents = consents_for(&consent_preds, &row.consents);
+            Ok(row
+                .attributes
+                .as_ref()
+                .is_some_and(|a| eval_rule(rule, a, &counts, &consents)))
+        }
+        super::EvaluatorMode::Planned => {
+            let plan = super::planned::logical_plan_for_rule(rule)?;
+            let rows = store::evaluate_plans(
+                &mut *conn,
+                store::Candidates::User(user),
+                &[&plan],
+            )
+            .await?;
             Ok(rows
                 .first()
                 .and_then(|row| row.matched.first().copied())

@@ -544,6 +544,35 @@ pub async fn get_run(
     row.as_ref().map(run_from_row).transpose()
 }
 
+/// Create a run preserving an existing start time (used when adopting a
+/// legacy journey run into the workflow runtime).
+pub async fn create_run_at(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    definition_id: Uuid,
+    revision: i32,
+    input: &Value,
+    correlation_id: Option<&str>,
+    started_at: DateTime<Utc>,
+) -> Result<RunRecord, WorkflowStoreError> {
+    ensure_jsonb_payload_size(conn, input, MAX_PAYLOAD_BYTES, "run input").await?;
+    let sql = format!(
+        "INSERT INTO workflow.runs \
+         (run_id, definition_id, revision, input, correlation_id, status, started_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, 'running', $6, $6) RETURNING {RUN_COLS}"
+    );
+    let row = sqlx::query(&sql)
+        .bind(run_id)
+        .bind(definition_id)
+        .bind(revision)
+        .bind(input)
+        .bind(correlation_id)
+        .bind(started_at)
+        .fetch_one(conn)
+        .await?;
+    run_from_row(&row)
+}
+
 pub async fn lock_run(
     conn: &mut PgConnection,
     run_id: Uuid,
@@ -566,11 +595,12 @@ pub async fn claim_runs(
     let limit = batch_limit(limit, MAX_CLAIM_BATCH)?;
     let sql = format!(
         "WITH picked AS ( \
-             SELECT run_id FROM workflow.runs \
-             WHERE status = 'running' \
-               AND (lease_id IS NULL OR lease_until < now()) \
-             ORDER BY updated_at, run_id \
-             FOR UPDATE SKIP LOCKED \
+             SELECT r.run_id FROM workflow.runs r \
+             JOIN workflow.definitions d ON d.definition_id = r.definition_id \
+             WHERE d.kind <> 'journey' AND r.status = 'running' \
+               AND (r.lease_id IS NULL OR r.lease_until < now()) \
+             ORDER BY r.updated_at, r.run_id \
+             FOR UPDATE OF r SKIP LOCKED \
              LIMIT $3 \
          ), updated AS ( \
              UPDATE workflow.runs r \
@@ -602,11 +632,12 @@ pub async fn reclaim_expired_runs(
     let limit = batch_limit(limit, MAX_CLAIM_BATCH)?;
     let result = sqlx::query(
         "WITH stale AS ( \
-             SELECT run_id FROM workflow.runs \
-             WHERE status IN ('running','waiting') AND lease_id IS NOT NULL \
-               AND lease_until < now() \
-             ORDER BY lease_until, run_id \
-             FOR UPDATE SKIP LOCKED \
+             SELECT r.run_id FROM workflow.runs r \
+             JOIN workflow.definitions d ON d.definition_id = r.definition_id \
+             WHERE d.kind <> 'journey' AND r.status IN ('running','waiting') \
+               AND r.lease_id IS NOT NULL AND r.lease_until < now() \
+             ORDER BY r.lease_until, r.run_id \
+             FOR UPDATE OF r SKIP LOCKED \
              LIMIT $1 \
          ) \
          UPDATE workflow.runs r \
@@ -621,6 +652,98 @@ pub async fn reclaim_expired_runs(
     .execute(conn)
     .await?;
     Ok(result.rows_affected())
+}
+
+/// Kind-filtered run claim so WF-002 journey runs and WF-001 linear runs
+/// never steal each other's work.
+pub async fn claim_runs_for_kind(
+    conn: &mut PgConnection,
+    kind: &str,
+    lease_id: Uuid,
+    lease_ttl: Duration,
+    limit: usize,
+) -> Result<Vec<ClaimedRun>, WorkflowStoreError> {
+    let millis = lease_millis(lease_ttl)?;
+    let limit = batch_limit(limit, MAX_CLAIM_BATCH)?;
+    let sql = format!(
+        "WITH picked AS ( \
+             SELECT r.run_id FROM workflow.runs r \
+             JOIN workflow.definitions d ON d.definition_id = r.definition_id \
+             WHERE d.kind = $4 AND r.status = 'running' \
+               AND (r.lease_id IS NULL OR r.lease_until < now()) \
+             ORDER BY r.updated_at, r.run_id \
+             FOR UPDATE OF r SKIP LOCKED \
+             LIMIT $3 \
+         ), updated AS ( \
+             UPDATE workflow.runs r \
+             SET lease_id = $1, \
+                 lease_until = now() + make_interval(secs => ($2::bigint / 1000.0)::double precision), \
+                 fencing_token = r.fencing_token + 1, \
+                 updated_at = now() \
+             FROM picked \
+             WHERE r.run_id = picked.run_id \
+             RETURNING r.* \
+         ) \
+         SELECT {RUN_COLS} FROM updated ORDER BY updated_at, run_id"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(lease_id)
+        .bind(millis)
+        .bind(limit)
+        .bind(kind)
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(claimed_run_from_row).collect()
+}
+
+/// Kind-filtered expiry reclaim.
+pub async fn reclaim_expired_runs_for_kind(
+    conn: &mut PgConnection,
+    kind: &str,
+    limit: usize,
+) -> Result<u64, WorkflowStoreError> {
+    let limit = batch_limit(limit, MAX_CLAIM_BATCH)?;
+    let result = sqlx::query(
+        "WITH stale AS ( \
+             SELECT r.run_id FROM workflow.runs r \
+             JOIN workflow.definitions d ON d.definition_id = r.definition_id \
+             WHERE d.kind = $2 AND r.status IN ('running','waiting') \
+               AND r.lease_id IS NOT NULL AND r.lease_until < now() \
+             ORDER BY r.lease_until, r.run_id \
+             FOR UPDATE OF r SKIP LOCKED \
+             LIMIT $1 \
+         ) \
+         UPDATE workflow.runs r \
+         SET lease_id = NULL, lease_until = NULL, \
+             fencing_token = r.fencing_token + 1, updated_at = now() \
+         FROM stale WHERE r.run_id = stale.run_id",
+    )
+    .bind(limit)
+    .bind(kind)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Fenced release for a failed pass: bumps the fencing token so a stale
+/// worker cannot commit later while freeing the lease for immediate retry.
+pub async fn release_run_lease_fenced(
+    conn: &mut PgConnection,
+    lease: &RunLease,
+) -> Result<bool, WorkflowStoreError> {
+    let result = sqlx::query(
+        "UPDATE workflow.runs \
+         SET lease_id = NULL, lease_until = NULL, \
+             fencing_token = fencing_token + 1, updated_at = now() \
+         WHERE run_id = $1 AND lease_id = $2 AND fencing_token = $3 \
+           AND status NOT IN ('completed','exited','cancelled','failed')",
+    )
+    .bind(lease.run_id)
+    .bind(lease.lease_id)
+    .bind(lease.fencing_token)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 /// Claim a specific nonterminal run for an event (timer/signal/activity)

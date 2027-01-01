@@ -127,6 +127,25 @@ pub async fn list_active_journeys(pool: &PgPool) -> Result<Vec<Journey>> {
     Ok(rows.iter().map(journey_from_row).collect())
 }
 
+/// Keyset page over active journeys for bounded trigger fan-out scans.
+pub async fn list_active_journeys_after(
+    pool: &PgPool,
+    after_journey_id: Option<Uuid>,
+    limit: i64,
+) -> Result<Vec<Journey>> {
+    let rows = sqlx::query(&format!(
+        "{JOURNEY_SELECT} WHERE d.status = 'active' AND d.active_version IS NOT NULL \
+           AND r.version = d.active_version \
+           AND ($1::uuid IS NULL OR d.journey_id > $1) \
+         ORDER BY d.journey_id LIMIT $2"
+    ))
+    .bind(after_journey_id)
+    .bind(limit.max(1))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(journey_from_row).collect())
+}
+
 pub async fn insert_revision(
     pool: &PgPool,
     journey_id: Uuid,

@@ -55,7 +55,9 @@ pub async fn claim_due_waiters(pool: &PgPool, lease_id: Uuid, limit: i64) -> Res
     let rows = sqlx::query(&format!(
         "WITH due AS ( \
            SELECT w.run_id, w.node_id FROM journeys.journey_waiters w \
-           WHERE w.status = 'waiting' AND w.due_at IS NOT NULL AND w.due_at <= clock_timestamp() \
+           WHERE (w.status = 'waiting' \
+                  OR (w.status = 'claimed' AND w.lease_until < clock_timestamp())) \
+             AND w.due_at IS NOT NULL AND w.due_at <= clock_timestamp() \
              AND NOT EXISTS ( \
                SELECT 1 FROM ops.tasks t \
                WHERE t.kind IN ('journey.timer', 'journey.event_waiter') \
@@ -85,7 +87,9 @@ pub async fn claim_waiters_for_event(
     let rows = sqlx::query(&format!(
         "WITH matched AS ( \
            SELECT w.run_id, w.node_id FROM journeys.journey_waiters w \
-           WHERE w.status = 'waiting' AND w.wait_type = 'event' \
+           WHERE (w.status = 'waiting' \
+                  OR (w.status = 'claimed' AND w.lease_until < clock_timestamp())) \
+             AND w.wait_type = 'event' \
              AND w.event_type = $1 AND w.user_id = $2 \
              AND NOT EXISTS ( \
                SELECT 1 FROM ops.tasks t \

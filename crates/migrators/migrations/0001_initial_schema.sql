@@ -4489,6 +4489,104 @@ CREATE INDEX IF NOT EXISTS segment_window_due_due_idx
 CREATE INDEX IF NOT EXISTS segment_window_due_segment_idx
     ON segments.segment_window_due (segment_id);
 
+
+-- ============================================================================
+-- Former migration: 0024_journey_workflow.sql (WF-002)
+-- ============================================================================
+
+-- WF-002: journey runtime mapping and bridge markers onto WF-001 workflows.
+-- Additive only: journeys.* rows stay the API/dashboard projection and the
+-- rollback-visible legacy claim surface.
+
+CREATE TABLE IF NOT EXISTS journeys.workflow_definitions (
+    journey_id               uuid PRIMARY KEY
+                               REFERENCES journeys.journey_defs (journey_id) ON DELETE CASCADE,
+    workflow_definition_id   uuid NOT NULL,
+    synced_revision          integer NOT NULL DEFAULT 0 CHECK (synced_revision >= 0),
+    synced_active_version    integer CHECK (synced_active_version IS NULL OR synced_active_version >= 1),
+    synced_at                timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS journeys.workflow_runs (
+    run_id          uuid PRIMARY KEY
+                      REFERENCES journeys.journey_runs (run_id) ON DELETE CASCADE,
+    definition_id   uuid NOT NULL,
+    revision        integer NOT NULL CHECK (revision >= 1),
+    imported_at     timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS journeys.workflow_signal_bridge (
+    signal_id      uuid PRIMARY KEY
+                     REFERENCES journeys.journey_signals (signal_id) ON DELETE CASCADE,
+    status         text NOT NULL CHECK (status IN ('claimed', 'processed', 'failed')),
+    lease_id       uuid,
+    lease_until    timestamptz,
+    claimed_at     timestamptz,
+    processed_at   timestamptz,
+    result         text,
+    error          text,
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    CHECK ((status = 'claimed') = (lease_id IS NOT NULL AND lease_until IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS journeys.workflow_waiter_bridge (
+    run_id         uuid NOT NULL,
+    node_id        text NOT NULL,
+    status         text NOT NULL CHECK (status IN ('claimed', 'processed', 'failed')),
+    lease_id       uuid,
+    lease_until    timestamptz,
+    claimed_at     timestamptz,
+    processed_at   timestamptz,
+    result         text,
+    error          text,
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (run_id, node_id),
+    FOREIGN KEY (run_id, node_id)
+        REFERENCES journeys.journey_waiters (run_id, node_id) ON DELETE CASCADE,
+    CHECK ((status = 'claimed') = (lease_id IS NOT NULL AND lease_until IS NOT NULL))
+);
+
+-- Trigger fan-out idempotency: a retried signal never creates a second run
+-- for the same (legacy signal id, journey).
+CREATE TABLE IF NOT EXISTS journeys.workflow_trigger_runs (
+    signal_id   uuid NOT NULL
+                  REFERENCES journeys.journey_signals (signal_id) ON DELETE CASCADE,
+    journey_id  uuid NOT NULL
+                  REFERENCES journeys.journey_defs (journey_id) ON DELETE CASCADE,
+    run_id      uuid NOT NULL
+                  REFERENCES journeys.journey_runs (run_id) ON DELETE CASCADE,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (signal_id, journey_id)
+);
+
+CREATE INDEX IF NOT EXISTS workflow_runs_definition_idx
+    ON journeys.workflow_runs (definition_id, revision);
+CREATE INDEX IF NOT EXISTS workflow_signal_bridge_open_idx
+    ON journeys.workflow_signal_bridge (status, lease_until)
+    WHERE status = 'claimed';
+CREATE INDEX IF NOT EXISTS workflow_waiter_bridge_open_idx
+    ON journeys.workflow_waiter_bridge (status, lease_until)
+    WHERE status = 'claimed';
+
+-- Resumable paged scheduled fan-out cursor over schedule_fanout_members.
+ALTER TABLE journeys.schedule_fanout_progress
+    ADD COLUMN IF NOT EXISTS after_ordinal bigint NOT NULL DEFAULT 0
+        CHECK (after_ordinal >= 0);
+ALTER TABLE journeys.schedule_fanout_progress
+    ADD COLUMN IF NOT EXISTS completed boolean NOT NULL DEFAULT false;
+
+COMMENT ON TABLE journeys.workflow_definitions IS
+  'WF-002 mapping journey definitions to immutable workflow definitions and synced revision pointers.';
+COMMENT ON TABLE journeys.workflow_runs IS
+  'WF-002 mapping legacy journey runs to adopted workflow runs (same run id).';
+COMMENT ON TABLE journeys.workflow_signal_bridge IS
+  'WF-002 fenced idempotent marker for draining legacy journey_signals through the workflow runtime.';
+COMMENT ON TABLE journeys.workflow_waiter_bridge IS
+  'WF-002 fenced idempotent marker for draining legacy journey_waiters through the workflow runtime.';
+COMMENT ON TABLE journeys.workflow_trigger_runs IS
+  'WF-002 idempotency marker for runs created by a legacy trigger signal; prevents duplicate runs on replay.';
+
 -- ============================================================================
 -- End of baseline schema
 -- ============================================================================
