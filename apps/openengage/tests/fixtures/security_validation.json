@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "authz_matrix": [
+    {
+      "capability": "ingest",
+      "method": "POST",
+      "path": "/v1/ingest/events",
+      "required_scope": "write",
+      "anonymous_status": 401,
+      "read_only_status": 403,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "profiles",
+      "method": "GET",
+      "path": "/v1/profiles",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "profiles",
+      "method": "POST",
+      "path": "/v1/profiles/merge",
+      "required_scope": "write",
+      "anonymous_status": 401,
+      "read_only_status": 403,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "segments",
+      "method": "GET",
+      "path": "/v1/segments",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "segments",
+      "method": "POST",
+      "path": "/v1/segments",
+      "required_scope": "write",
+      "anonymous_status": 401,
+      "read_only_status": 403,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "journeys",
+      "method": "GET",
+      "path": "/v1/journeys",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "delivery",
+      "method": "POST",
+      "path": "/v1/messages",
+      "required_scope": "write",
+      "anonymous_status": 401,
+      "read_only_status": 403,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "channels",
+      "method": "GET",
+      "path": "/v1/channels",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "connectors",
+      "method": "GET",
+      "path": "/v1/connectors",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "privacy",
+      "method": "POST",
+      "path": "/v1/privacy/erasure-requests",
+      "required_scope": "admin",
+      "anonymous_status": 401,
+      "read_only_status": 403,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "imports",
+      "method": "GET",
+      "path": "/v1/imports",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "analytics",
+      "method": "POST",
+      "path": "/v1/analytics/query",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "search",
+      "method": "GET",
+      "path": "/v1/search/events",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "workflows",
+      "method": "GET",
+      "path": "/v1/workflows",
+      "required_scope": "read",
+      "anonymous_status": 401,
+      "read_only_status": 200,
+      "wrong_scope_status": 403
+    },
+    {
+      "capability": "admin",
+      "method": "GET",
+      "path": "/v1/admin/keys",
+      "required_scope": "admin",
+      "anonymous_status": 401,
+      "read_only_status": 403,
+      "wrong_scope_status": 403
+    }
+  ],
+  "oauth_checks": [
+    {
+      "case": "missing_state",
+      "expected": "rejected"
+    },
+    {
+      "case": "tampered_signature",
+      "expected": "rejected"
+    },
+    {
+      "case": "expired_state",
+      "expected": "rejected"
+    },
+    {
+      "case": "reused_state_second_callback",
+      "expected": "rejected"
+    },
+    {
+      "case": "redirect_base_mismatch",
+      "expected": "rejected"
+    },
+    {
+      "case": "valid_state_first_callback",
+      "expected": "accepted"
+    }
+  ],
+  "pii_markers": [
+    "pii-marker@example.test",
+    "pii-marker-token-sk-test",
+    "pii-marker-phone"
+  ],
+  "limit_cases": [
+    {
+      "case": "compression_bomb",
+      "expected_status": 413
+    },
+    {
+      "case": "oversized_batch",
+      "expected_status": 413
+    },
+    {
+      "case": "query_timeout",
+      "expected_status": 504
+    },
+    {
+      "case": "rate_limit",
+      "expected_status": 429
+    }
+  ],
+  "findings": [
+    {
+      "id": "SEC-001-R1",
+      "severity": "medium",
+      "status": "tracked",
+      "owner": "security",
+      "summary": "Full PG-backed adversarial authz/OAuth/PII/limit integration suite deferred to final combined verification; guards and fixtures checked in now."
+    },
+    {
+      "id": "SEC-001-R2",
+      "severity": "low",
+      "status": "tracked",
+      "owner": "platform",
+      "summary": "Provider capability matrix built from conservative primary-API knowledge (OQ-15); re-verify before lifting experiment gate."
+    }
+  ]
+}
