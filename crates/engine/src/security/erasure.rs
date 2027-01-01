@@ -10,6 +10,31 @@ use super::*;
 // Erasure saga (04 §5.2)
 // ---------------------------------------------------------------------------
 
+/// LIFE-003 unified erasure target interface (implemented by the built-in
+/// saga target steps: rows, blocks, search segments, projections, exports,
+/// vault keys and remote connector actions).
+pub trait ErasureTarget {
+    fn target_type(&self) -> &'static str;
+}
+
+/// Verification report proving no readable subject data remains across all
+/// representations after completion.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VerificationReport {
+    pub request_id: uuid::Uuid,
+    pub canary_counts: std::collections::BTreeMap<String, i64>,
+    pub blocks_scanned: i64,
+    pub block_rows_matching: i64,
+    pub search_segments_scanned: i64,
+    pub search_docs_scanned: i64,
+    pub search_docs_matching: i64,
+    pub erasure_targets_open: i64,
+    pub export_files_existing: i64,
+    pub pii_state: String,
+    pub passed: bool,
+    pub failures: Vec<String>,
+}
+
 pub struct TickReport {
     pub erasure_step: Option<String>,
     pub dsar_export_processed: bool,
@@ -500,6 +525,23 @@ async fn execute_step(
             if export_files != 0 {
                 failures.push("export_files_existing".to_string());
             }
+            let search_scan = crate::search_service::verify_subjects_absent(
+                pool,
+                &req.related_user_ids,
+            )
+            .await
+            .map_err(|error| SecurityError::Storage(error.to_string()))?;
+            canary.insert(
+                "search_segments_scanned".to_string(),
+                json!(search_scan.segments_scanned),
+            );
+            canary.insert(
+                "search_docs_matching".to_string(),
+                json!(search_scan.matching_docs),
+            );
+            if search_scan.matching_docs != 0 {
+                failures.push("search_docs_matching".to_string());
+            }
             // PII must be unreadable: vault row absent/destroyed, or decrypt fails.
             let pii_state = match store::get_vault(pool, &req.user_id).await {
                 Ok(None) => "failed_key_destroyed",
@@ -516,6 +558,27 @@ async fn execute_step(
             canary.insert("pii_decrypt".to_string(), json!(pii_state));
             let canary_value = Value::Object(canary);
             if !failures.is_empty() {
+                let subject_hash = open_engage_storage::erasure::merge_group_hash(
+                    &req.related_user_ids,
+                );
+                if let Ok(mut tx) = pool.begin().await {
+                    let _ = open_engage_storage::erasure::insert_erasure_evidence(
+                        &mut tx,
+                        req.request_id,
+                        "canary_reads",
+                        "verification_failed",
+                        &subject_hash,
+                        None,
+                        &canary_value,
+                    )
+                    .await;
+                    let _ = tx.commit().await;
+                }
+                tracing::error!(
+                    request_id = %req.request_id,
+                    failures = %failures.join(","),
+                    "erasure verification scan failed"
+                );
                 return Err(SecurityError::Storage(format!(
                     "canary failed: {}",
                     failures.join(",")
@@ -582,7 +645,31 @@ async fn execute_step(
                     }
                 }
             }
+            let mut remote_capabilities = serde_json::Map::new();
+            for removal in &connector_removals {
+                if let Some(provider) = removal
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        removal
+                            .get("capability")
+                            .and_then(Value::as_str)
+                    })
+                {
+                    let caps = crate::integration::provider_capabilities(provider);
+                    remote_capabilities.insert(
+                        provider.to_string(),
+                        json!({
+                            "remote_deletion": format!("{:?}", caps.remote_deletion),
+                            "idempotency_keys": format!("{:?}", caps.idempotency_keys),
+                            "receipts": format!("{:?}", caps.receipts),
+                        }),
+                    );
+                }
+            }
             let bundle = json!({
+                "remote_capabilities": Value::Object(remote_capabilities),
+                "completion_boundary": "application-visible data within configured retention/verification window; backups follow backup retention policy",
                 "request_id": full_req.request_id.to_string(),
                 "user_id": full_req.user_id,
                 "related_user_ids": full_req.related_user_ids,

@@ -526,3 +526,48 @@ pub async fn erase_subjects_from_index(pool: &PgPool, subjects: &[String]) -> Re
     }
     Ok(removed)
 }
+
+/// LIFE-003 verification: count subject docs remaining in visible event search
+/// segments (checksum-verified, bounded). Used by the erasure canary scanner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchVerification {
+    pub segments_scanned: i64,
+    pub docs_scanned: i64,
+    pub matching_docs: i64,
+}
+
+pub async fn verify_subjects_absent(
+    pool: &PgPool,
+    subjects: &[String],
+) -> Result<SearchVerification> {
+    if subjects.is_empty() {
+        return Ok(SearchVerification::default());
+    }
+    let subject_set: std::collections::BTreeSet<&str> =
+        subjects.iter().map(String::as_str).collect();
+    let metas = store::visible_segments(pool, EntityKind::Event)
+        .await
+        .map_err(map_segment_error)?;
+    let mut report = SearchVerification::default();
+    for meta in &metas {
+        let (bytes, _) = store::load_segment_bytes(pool, meta.segment_id)
+            .await
+            .map_err(map_segment_error)?;
+        let segment =
+            LoadedSegment::from_bytes(&bytes, &meta.checksum).map_err(map_search_error)?;
+        report.segments_scanned += 1;
+        for doc in segment.documents() {
+            report.docs_scanned += 1;
+            let matches = doc
+                .fields
+                .get("customer_id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|customer| subject_set.contains(customer))
+                || subject_set.contains(doc.doc_id.as_str());
+            if matches {
+                report.matching_docs += 1;
+            }
+        }
+    }
+    Ok(report)
+}
