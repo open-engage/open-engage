@@ -31,6 +31,76 @@ pub async fn dirty_backlog(pool: &PgPool) -> Result<DirtyBacklog> {
     })
 }
 
+#[derive(Default)]
+pub struct WindowDueBacklog {
+    pub pending: i64,
+    pub scheduled: i64,
+    pub oldest_age_seconds: f64,
+}
+
+/// Rolling-window due rows: overdue (`pending`), future (`scheduled`) and the
+/// age of the oldest overdue row (0 when none are due).
+pub async fn window_due_backlog(pool: &PgPool) -> Result<WindowDueBacklog> {
+    let row: (i64, i64, f64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE due_at <= clock_timestamp())::bigint, \
+                count(*) FILTER (WHERE due_at > clock_timestamp())::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() \
+                  - min(due_at) FILTER (WHERE due_at <= clock_timestamp()))), 0), 0)::float8 \
+           FROM segments.segment_window_due WHERE due_at IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(WindowDueBacklog {
+        pending: row.0,
+        scheduled: row.1,
+        oldest_age_seconds: row.2,
+    })
+}
+
+#[derive(Default)]
+pub struct SegmentFreshness {
+    pub freshness_violations: i64,
+    pub max_lag_seconds: f64,
+    pub drift_users: i64,
+    pub stale_versions: i64,
+}
+
+/// Honest per-segment freshness against each segment's `freshness_slo`, plus
+/// reconcile drift from the latest completed run and stale-version rejections
+/// still behind the current rule version.
+pub async fn segment_freshness(pool: &PgPool) -> Result<SegmentFreshness> {
+    let row: (i64, f64, i64, i64) = sqlx::query_as(
+        "SELECT \
+           (SELECT count(*) FROM segments.segment_defs \
+             WHERE kind='dynamic' AND membership_origin='dynamic' AND status='active' \
+               AND (evaluated_at IS NULL \
+                    OR clock_timestamp() - evaluated_at > freshness_slo))::bigint, \
+           (SELECT GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() \
+                - max(evaluated_at))), 0), 0)::float8 \
+              FROM segments.segment_defs \
+             WHERE kind='dynamic' AND membership_origin='dynamic' AND status='active'), \
+           (SELECT COALESCE(SUM(r.members_added + r.members_removed), 0)::bigint FROM ( \
+              SELECT DISTINCT ON (segment_id) members_added, members_removed \
+                FROM segments.segment_runs \
+               WHERE run_type='reconcile' AND status='completed' \
+               ORDER BY segment_id, completed_at DESC NULLS LAST, run_id DESC \
+            ) r), \
+           (SELECT count(*) FROM segments.segment_runs r \
+              JOIN segments.segment_defs d ON d.segment_id = r.segment_id \
+             WHERE r.run_type='reconcile' AND r.status='failed' \
+               AND r.error='superseded_by_newer_rule_version' \
+               AND r.rule_version < d.rule_version AND d.status='active')::bigint",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(SegmentFreshness {
+        freshness_violations: row.0,
+        max_lag_seconds: row.1,
+        drift_users: row.2,
+        stale_versions: row.3,
+    })
+}
+
 /// (kind, pending_count, dead_count). Pending = queued/failed/in-flight.
 pub async fn job_counts(pool: &PgPool) -> Result<Vec<(String, i64, i64)>> {
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(

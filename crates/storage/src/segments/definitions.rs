@@ -10,7 +10,7 @@ use super::jobs::enqueue_reconcile;
 use super::*;
 
 const SEGMENT_SELECT: &str = "SELECT s.segment_id, s.name, s.description, s.kind, s.rule, \
-    s.rule_version, s.mode, s.planner_mode, EXTRACT(EPOCH FROM s.freshness_slo)::bigint AS slo_secs, \
+    s.rule_version, s.mode, s.planner_mode, s.expiry_mode, EXTRACT(EPOCH FROM s.freshness_slo)::bigint AS slo_secs, \
     s.status, s.membership_origin, s.membership_status, s.captured_at, \
     s.capture_error AS membership_error, s.member_count, s.evaluated_at, s.reconciled_at, \
     s.created_by, s.created_at, s.updated_at \
@@ -43,6 +43,7 @@ fn segment_from_row(row: &sqlx::postgres::PgRow) -> Segment {
         rule_version: row.get("rule_version"),
         mode: row.get("mode"),
         planner_mode: row.get("planner_mode"),
+        expiry_mode: row.get("expiry_mode"),
         freshness_slo_secs: row.get("slo_secs"),
         status: row.get("status"),
         membership_origin: row.get("membership_origin"),
@@ -171,6 +172,19 @@ pub async fn list_dynamic_segments(pool: &PgPool) -> Result<Vec<Segment>> {
     Ok(rows.iter().map(segment_from_row).collect())
 }
 
+/// Lightweight fencing probe: current rule version of an active dynamic
+/// segment (None when deleted, non-dynamic or inactive).
+pub async fn segment_rule_version(pool: &PgPool, segment_id: Uuid) -> Result<Option<i32>> {
+    Ok(sqlx::query_scalar(
+        "SELECT rule_version FROM segments.segment_defs \
+         WHERE segment_id=$1 AND status='active' AND kind='dynamic' \
+           AND membership_origin='dynamic'",
+    )
+    .bind(segment_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
 pub async fn segment_in_use(pool: &PgPool, segment_id: Uuid) -> Result<bool> {
     let row: (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM journeys.journey_defs d \
@@ -242,6 +256,17 @@ fn validate_planner_mode(planner_mode: &str) -> Result<()> {
     ))
 }
 
+const EXPIRY_MODES: [&str; 3] = ["inherit", "legacy", "due"];
+
+fn validate_expiry_mode(expiry_mode: &str) -> Result<()> {
+    if EXPIRY_MODES.contains(&expiry_mode) {
+        return Ok(());
+    }
+    Err(crate::StorageError::Invalid(
+        "segment_expiry_mode.invalid: expiry_mode must be inherit, legacy or due".into(),
+    ))
+}
+
 pub async fn create_segment(
     pool: &PgPool,
     name: &str,
@@ -262,8 +287,56 @@ pub async fn create_segment_with_planner_mode(
     planner_mode: Option<&str>,
     created_by: Option<&str>,
 ) -> Result<Segment> {
+    create_segment_with_modes(
+        pool,
+        name,
+        description,
+        kind,
+        rule,
+        planner_mode,
+        None,
+        created_by,
+    )
+    .await
+}
+
+pub async fn create_segment_with_expiry_mode(
+    pool: &PgPool,
+    name: &str,
+    description: Option<&str>,
+    kind: &str,
+    rule: Option<Value>,
+    expiry_mode: Option<&str>,
+    created_by: Option<&str>,
+) -> Result<Segment> {
+    create_segment_with_modes(
+        pool,
+        name,
+        description,
+        kind,
+        rule,
+        None,
+        expiry_mode,
+        created_by,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_segment_with_modes(
+    pool: &PgPool,
+    name: &str,
+    description: Option<&str>,
+    kind: &str,
+    rule: Option<Value>,
+    planner_mode: Option<&str>,
+    expiry_mode: Option<&str>,
+    created_by: Option<&str>,
+) -> Result<Segment> {
     let planner_mode = planner_mode.unwrap_or("inherit");
     validate_planner_mode(planner_mode)?;
+    let expiry_mode = expiry_mode.unwrap_or("inherit");
+    validate_expiry_mode(expiry_mode)?;
     let mut tx = pool.begin().await?;
     let is_rule_capture = kind == "static" && rule.is_some();
     let mode = if kind == "static" {
@@ -290,8 +363,8 @@ pub async fn create_segment_with_planner_mode(
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO segments.segment_defs \
            (name, description, kind, rule, mode, membership_origin, membership_status, created_by, \
-            planner_mode) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING segment_id",
+            planner_mode, expiry_mode) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING segment_id",
     )
     .bind(name)
     .bind(description)
@@ -302,6 +375,7 @@ pub async fn create_segment_with_planner_mode(
     .bind(status)
     .bind(created_by)
     .bind(planner_mode)
+    .bind(expiry_mode)
     .fetch_one(&mut *tx)
     .await?;
     if is_rule_capture {
@@ -354,15 +428,66 @@ pub async fn update_segment_with_planner_mode(
     planner_mode: Option<&str>,
     actor: Option<&str>,
 ) -> Result<Segment> {
+    update_segment_with_modes(
+        pool,
+        segment_id,
+        name,
+        description,
+        rule,
+        planner_mode,
+        None,
+        actor,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_segment_with_expiry_mode(
+    pool: &PgPool,
+    segment_id: Uuid,
+    name: Option<&str>,
+    description: Option<Option<String>>,
+    rule: Option<Value>,
+    expiry_mode: Option<&str>,
+    actor: Option<&str>,
+) -> Result<Segment> {
+    update_segment_with_modes(
+        pool,
+        segment_id,
+        name,
+        description,
+        rule,
+        None,
+        expiry_mode,
+        actor,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_segment_with_modes(
+    pool: &PgPool,
+    segment_id: Uuid,
+    name: Option<&str>,
+    description: Option<Option<String>>,
+    rule: Option<Value>,
+    planner_mode: Option<&str>,
+    expiry_mode: Option<&str>,
+    actor: Option<&str>,
+) -> Result<Segment> {
     if let Some(mode) = planner_mode {
         validate_planner_mode(mode)?;
     }
+    if let Some(mode) = expiry_mode {
+        validate_expiry_mode(mode)?;
+    }
     let mut tx = pool.begin().await?;
-    let (version, changed): (i32, bool) = sqlx::query_as(
+    let (version, changed, expiry_changed): (i32, bool, bool) = sqlx::query_as(
         "UPDATE segments.segment_defs SET
            name=COALESCE($2,name),description=CASE WHEN $3 THEN $4 ELSE description END,
            rule=COALESCE($5::jsonb,rule),
            planner_mode=COALESCE($6,planner_mode),
+           expiry_mode=COALESCE($7,expiry_mode),
            rule_version=rule_version + (rule IS DISTINCT FROM COALESCE($5::jsonb,rule))::int,
            membership_status=CASE
              WHEN kind='dynamic' AND rule IS DISTINCT FROM COALESCE($5::jsonb,rule)
@@ -373,7 +498,8 @@ pub async fn update_segment_with_planner_mode(
            updated_at=clock_timestamp()
          WHERE segment_id=$1 AND status <> 'deleted'
            AND (kind='dynamic' OR $5::jsonb IS NULL)
-         RETURNING new.rule_version, old.rule_version <> new.rule_version",
+         RETURNING new.rule_version, old.rule_version <> new.rule_version, \
+           old.expiry_mode IS DISTINCT FROM new.expiry_mode",
     )
     .bind(segment_id)
     .bind(name)
@@ -381,15 +507,25 @@ pub async fn update_segment_with_planner_mode(
     .bind(description.flatten())
     .bind(rule)
     .bind(planner_mode)
+    .bind(expiry_mode)
     .fetch_one(&mut *tx)
     .await?;
+    if changed {
+        // Predicate keys derive from the rule; stale due times must not keep
+        // waking users for windows that no longer exist.
+        sqlx::query("DELETE FROM segments.segment_window_due WHERE segment_id=$1")
+            .bind(segment_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // Switching expiry mode backfills/clears due rows through a reconcile.
     record_change(
         &mut tx,
         segment_id,
         version,
         "segment.updated",
         actor,
-        changed,
+        changed || expiry_changed,
     )
     .await?;
     tx.commit().await?;
@@ -397,6 +533,36 @@ pub async fn update_segment_with_planner_mode(
         Some(s) => Ok(s),
         None => Err(crate::StorageError::NotFound("segment vanished".into())),
     }
+}
+
+/// Per-segment expiry rollout/rollback switch without rule or membership
+/// changes.
+pub async fn set_segment_expiry_mode(
+    pool: &PgPool,
+    segment_id: Uuid,
+    expiry_mode: &str,
+) -> Result<Segment> {
+    validate_expiry_mode(expiry_mode)?;
+    let exists = sqlx::query_scalar::<_, Uuid>(
+        "SELECT segment_id FROM segments.segment_defs \
+         WHERE segment_id=$1 AND status <> 'deleted'",
+    )
+    .bind(segment_id)
+    .fetch_optional(pool)
+    .await?;
+    if exists.is_none() {
+        return Err(crate::StorageError::NotFound("segment not found".into()));
+    }
+    update_segment_with_expiry_mode(
+        pool,
+        segment_id,
+        None,
+        None,
+        None,
+        Some(expiry_mode),
+        Some("system"),
+    )
+    .await
 }
 
 pub async fn delete_segment(pool: &PgPool, id: Uuid, actor: &str) -> Result<()> {

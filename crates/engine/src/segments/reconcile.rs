@@ -15,6 +15,9 @@ use super::planned::logical_plan_for_rule;
 use super::*;
 
 use super::evaluation::{consents_for, counts_for, load_input};
+use super::expiry::{
+    expiry_limit, prepare_expiry, refresh_due_for_segment_users, refresh_due_for_users, ExpiryPlan,
+};
 use super::exports::process_export_jobs;
 
 enum DirtyLease {
@@ -456,6 +459,82 @@ async fn process_dirty_batch(
     Ok(())
 }
 
+const RECONCILE_PAGE: i64 = 500;
+
+async fn fetch_reconcile_page(
+    pool: &PgPool,
+    segment_id: Uuid,
+    rule: &Value,
+    preds: &[store::EventPredicate],
+    consent_preds: &[(String, String, String)],
+    planned: Option<&LogicalPlan>,
+    after: Option<&str>,
+) -> Result<Vec<(String, i64, bool)>> {
+    match planned {
+        Some(plan) => Ok(store::evaluate_plans(
+            pool,
+            store::Candidates::Reconcile {
+                segment: segment_id,
+                after,
+                limit: RECONCILE_PAGE,
+            },
+            &[plan],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            let matched = row.matched.first().copied().unwrap_or(false);
+            (row.user_id, row.epoch, matched)
+        })
+        .collect()),
+        None => Ok(store::evaluation_inputs(
+            pool,
+            store::Candidates::Reconcile {
+                segment: segment_id,
+                after,
+                limit: RECONCILE_PAGE,
+            },
+            preds,
+            consent_preds,
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            let counts = counts_for(preds, row.counts.clone());
+            let consents = consents_for(consent_preds, &row.consents);
+            let matched = row
+                .attributes
+                .as_ref()
+                .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents));
+            (row.user_id, row.epoch, matched)
+        })
+        .collect()),
+    }
+}
+
+fn reconcile_evaluations<'a>(
+    segment_id: Uuid,
+    rule_version: i32,
+    batch: &'a [(String, i64, bool)],
+) -> Vec<store::Evaluation<'a>> {
+    batch
+        .iter()
+        .map(|(user_id, epoch, matched)| store::Evaluation {
+            segment_id,
+            user_id,
+            rule_version,
+            matched: *matched,
+            expected_epoch: Some(*epoch),
+        })
+        .collect()
+}
+
+fn stale_reconcile_error(current: i32, epoch: i32) -> EngineError {
+    EngineError::Conflict(format!(
+        "segment_reconcile.stale_epoch: reconcile epoch {epoch} does not match current rule version {current}"
+    ))
+}
+
 struct ReconcileRunOutcome {
     evaluated: i32,
     added: i32,
@@ -494,6 +573,7 @@ async fn reconcile_with_claim(
     };
     let preds = collect_event_preds(rule);
     let consent_preds = collect_consent_preds(rule);
+    let expiry_default = super::expiry_mode();
     let (mut evaluated, mut added, mut removed) = (0i32, 0i32, 0i32);
     let mut after: Option<String> = None;
     loop {
@@ -508,58 +588,22 @@ async fn reconcile_with_claim(
                 });
             }
         }
-        let batch: Vec<(String, i64, bool)> = match &planned {
-            Some(plan) => store::evaluate_plans(
-                pool,
-                store::Candidates::Reconcile {
-                    segment: segment_id,
-                    after: after.as_deref(),
-                    limit: 500,
-                },
-                &[plan],
-            )
-            .await?
-            .into_iter()
-            .map(|row| {
-                let matched = row.matched.first().copied().unwrap_or(false);
-                (row.user_id, row.epoch, matched)
-            })
-            .collect(),
-            None => store::evaluation_inputs(
-                pool,
-                store::Candidates::Reconcile {
-                    segment: segment_id,
-                    after: after.as_deref(),
-                    limit: 500,
-                },
-                &preds,
-                &consent_preds,
-            )
-            .await?
-            .into_iter()
-            .map(|row| {
-                let counts = counts_for(&preds, row.counts.clone());
-                let consents = consents_for(&consent_preds, &row.consents);
-                let matched = row
-                    .attributes
-                    .as_ref()
-                    .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents));
-                (row.user_id, row.epoch, matched)
-            })
-            .collect(),
-        };
-        let last = batch.len() < 500;
+        if store::segment_rule_version(pool, segment_id).await? != Some(seg.rule_version) {
+            break;
+        }
+        let batch = fetch_reconcile_page(
+            pool,
+            segment_id,
+            rule,
+            &preds,
+            &consent_preds,
+            planned.as_ref(),
+            after.as_deref(),
+        )
+        .await?;
+        let last = (batch.len() as i64) < RECONCILE_PAGE;
         after = batch.last().map(|(user_id, _, _)| user_id.clone());
-        let evaluations: Vec<store::Evaluation<'_>> = batch
-            .iter()
-            .map(|(user_id, epoch, matched)| store::Evaluation {
-                segment_id,
-                user_id,
-                rule_version: seg.rule_version,
-                matched: *matched,
-                expected_epoch: Some(*epoch),
-            })
-            .collect();
+        let evaluations = reconcile_evaluations(segment_id, seg.rule_version, &batch);
         let applied = if let Some(claim) = claim {
             match store::apply_evaluations_for_job(pool, &evaluations, claim).await? {
                 Some(result) => result,
@@ -579,6 +623,8 @@ async fn reconcile_with_claim(
         evaluated += batch.len() as i32;
         added += applied.0;
         removed += applied.1;
+        let page_users: Vec<String> = batch.iter().map(|(user_id, _, _)| user_id.clone()).collect();
+        refresh_due_for_segment_users(pool, &seg, expiry_default, &page_users).await?;
         if last {
             break;
         }
@@ -631,6 +677,153 @@ pub async fn reconcile_segment_with_mode(
         outcome.removed,
         outcome.member_count,
     ))
+}
+
+/// Outcome of a fenced full-set reconcile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconcileOutcome {
+    pub evaluated: i32,
+    pub added: i32,
+    pub removed: i32,
+    pub member_count: i64,
+    pub drift_users: i32,
+}
+
+/// Fenced reconcile for one dynamic segment. `run_fenced(epoch)` requires
+/// `epoch` to equal the segment's current rule version, fences every page by
+/// rule version and per-user input epoch, and rejects a stale completion with
+/// `segment_reconcile.stale_epoch`.
+pub struct Reconcile {
+    pool: PgPool,
+    segment_id: Uuid,
+    mode: EvaluatorMode,
+}
+
+impl Reconcile {
+    pub fn new(pool: &PgPool, segment_id: Uuid) -> Self {
+        Self {
+            pool: pool.clone(),
+            segment_id,
+            mode: super::evaluator_mode(),
+        }
+    }
+
+    pub fn with_mode(pool: &PgPool, segment_id: Uuid, mode: EvaluatorMode) -> Self {
+        Self {
+            pool: pool.clone(),
+            segment_id,
+            mode,
+        }
+    }
+
+    pub async fn run_fenced(&self, epoch: i32) -> Result<ReconcileOutcome> {
+        let seg = store::get_segment(&self.pool, self.segment_id)
+            .await?
+            .ok_or_else(|| EngineError::NotFound("segment not found".into()))?;
+        if seg.kind != "dynamic" || seg.membership_origin != "dynamic" {
+            return Err(EngineError::Conflict(
+                "segment_not_dynamic: only dynamic segments can be reconciled".into(),
+            ));
+        }
+        if seg.rule_version != epoch {
+            return Err(stale_reconcile_error(seg.rule_version, epoch));
+        }
+        let mode = evaluator_mode_for_segment(&seg, self.mode)?;
+        let rule = seg
+            .rule
+            .as_ref()
+            .ok_or_else(|| EngineError::InvalidInput("dynamic rule missing".into()))?;
+        let planned = match mode {
+            EvaluatorMode::Legacy => None,
+            EvaluatorMode::Planned => Some(logical_plan_for_rule(rule)?),
+        };
+        let run = store::create_run(&self.pool, self.segment_id, "reconcile", epoch).await?;
+        let preds = collect_event_preds(rule);
+        let consent_preds = collect_consent_preds(rule);
+        let expiry_default = super::expiry_mode();
+        let page_pool = &self.pool;
+        let result: Result<(i32, i32, i32)> = async {
+            let (mut evaluated, mut added, mut removed) = (0i32, 0i32, 0i32);
+            let mut after: Option<String> = None;
+            loop {
+                if store::segment_rule_version(page_pool, self.segment_id).await? != Some(epoch) {
+                    break;
+                }
+                let batch = fetch_reconcile_page(
+                    page_pool,
+                    self.segment_id,
+                    rule,
+                    &preds,
+                    &consent_preds,
+                    planned.as_ref(),
+                    after.as_deref(),
+                )
+                .await?;
+                let last = (batch.len() as i64) < RECONCILE_PAGE;
+                after = batch.last().map(|(user_id, _, _)| user_id.clone());
+                let evaluations = reconcile_evaluations(self.segment_id, epoch, &batch);
+                let applied =
+                    store::apply_evaluations(page_pool, &evaluations, None).await?;
+                evaluated += batch.len() as i32;
+                added += applied.0;
+                removed += applied.1;
+                let page_users: Vec<String> =
+                    batch.iter().map(|(user_id, _, _)| user_id.clone()).collect();
+                refresh_due_for_segment_users(page_pool, &seg, expiry_default, &page_users)
+                    .await?;
+                if last {
+                    break;
+                }
+            }
+            Ok((evaluated, added, removed))
+        }
+        .await;
+        let (evaluated, added, removed) = match result {
+            Ok(values) => values,
+            Err(error) => {
+                let _ = store::fail_run(&self.pool, run, &error.to_string()).await;
+                return Err(error);
+            }
+        };
+        let finish = store::finalize_reconcile_success(
+            &self.pool,
+            self.segment_id,
+            epoch,
+            run,
+            evaluated,
+            added,
+            removed,
+            None,
+        )
+        .await?;
+        match finish {
+            store::ReconcileFinish::Completed { member_count } => Ok(ReconcileOutcome {
+                evaluated,
+                added,
+                removed,
+                member_count,
+                drift_users: added + removed,
+            }),
+            store::ReconcileFinish::Superseded => {
+                let current = store::segment_rule_version(&self.pool, self.segment_id)
+                    .await?
+                    .unwrap_or(epoch);
+                Err(stale_reconcile_error(current, epoch))
+            }
+            store::ReconcileFinish::ClaimLost => Err(EngineError::Conflict(
+                "segment_reconcile.claim_lost: reconcile claim lost".into(),
+            )),
+        }
+    }
+}
+
+/// Convenience wrapper for a fenced reconcile of `segment_id` at `epoch`.
+pub async fn reconcile_fenced(
+    pool: &PgPool,
+    segment_id: Uuid,
+    epoch: i32,
+) -> Result<ReconcileOutcome> {
+    Reconcile::new(pool, segment_id).run_fenced(epoch).await
 }
 
 async fn process_reconcile_jobs(
@@ -793,81 +986,121 @@ pub async fn tick_with_runtime_batch(
     batch: usize,
 ) -> Result<()> {
     let batch = batch.max(1);
+    let adapter = dirty_adapter(batch)?;
+    let segments = store::list_dynamic_segments(pool).await?;
+    let expiry_plan = prepare_expiry(pool, &segments, super::expiry_mode()).await?;
+    // Indexed due-time scheduler runs first; the legacy rotating sweep only
+    // stays active while an event-predicate segment resolves to legacy.
+    store::sweep_window_due(
+        pool,
+        &expiry_plan.due_segments,
+        runtime,
+        expiry_limit(batch),
+    )
+    .await?;
+    if expiry_plan.legacy_sweep {
+        match runtime {
+            store::SegmentRuntime::Legacy => {
+                store::enqueue_absence_sweep(pool, 50).await?;
+            }
+            store::SegmentRuntime::Durable => {
+                adapter.enqueue_absence_sweep(pool, 50).await?;
+            }
+        }
+    }
+    dirty_pass(
+        pool,
+        &segments,
+        &expiry_plan,
+        mode,
+        runtime,
+        &adapter,
+        batch,
+    )
+    .await?;
+    process_reconcile_jobs(pool, mode, batch).await?;
+    super::capture::process_snapshot_jobs(pool, mode, batch).await?;
+    process_export_jobs(pool, cfg, batch).await?;
+    Ok(())
+}
+
+fn dirty_adapter(batch: usize) -> Result<store::DirtyUsers> {
     let config = store::DirtyUsersConfig {
         claim_batch: batch,
         bridge_batch: batch,
         ..Default::default()
     };
-    let adapter = store::DirtyUsers::new(config)?;
-    match runtime {
-        store::SegmentRuntime::Legacy => tick_legacy(pool, cfg, mode, &adapter, batch).await,
-        store::SegmentRuntime::Durable => tick_durable(pool, cfg, mode, &adapter, batch).await,
-    }
+    Ok(store::DirtyUsers::new(config)?)
 }
 
-fn has_event_predicates(segments: &[store::Segment]) -> bool {
-    segments
-        .iter()
-        .filter_map(|s| s.rule.as_ref())
-        .any(|r| !collect_event_preds(r).is_empty())
-}
-
-async fn tick_legacy(
+/// Dirty evaluator task handler: claim one bounded batch of dirty users,
+/// evaluate them incrementally with epoch fencing, and refresh rolling-window
+/// due times for every user claimed. Returns the claimed count.
+pub async fn dirty_evaluator_task(
     pool: &PgPool,
-    cfg: &Config,
     mode: EvaluatorMode,
+    runtime: store::SegmentRuntime,
+    batch: usize,
+) -> Result<usize> {
+    let batch = batch.max(1);
+    let adapter = dirty_adapter(batch)?;
+    let segments = store::list_dynamic_segments(pool).await?;
+    let expiry_plan = prepare_expiry(pool, &segments, super::expiry_mode()).await?;
+    dirty_pass(
+        pool,
+        &segments,
+        &expiry_plan,
+        mode,
+        runtime,
+        &adapter,
+        batch,
+    )
+    .await
+}
+
+async fn dirty_pass(
+    pool: &PgPool,
+    segments: &[store::Segment],
+    expiry_plan: &ExpiryPlan,
+    mode: EvaluatorMode,
+    runtime: store::SegmentRuntime,
     adapter: &store::DirtyUsers,
     batch: usize,
-) -> Result<()> {
-    let segments = store::list_dynamic_segments(pool).await?;
-    if has_event_predicates(&segments) {
-        store::enqueue_absence_sweep(pool, 50).await?;
-    }
-    let lease = Uuid::now_v7();
-    let dirty_batch = store::claim_dirty_batch(pool, lease, batch as i64).await?;
-    let jobs: Vec<DirtyJob> = dirty_batch
-        .into_iter()
-        .map(|dirty| DirtyJob {
-            dirty,
-            lease: DirtyLease::Legacy(lease),
-        })
-        .collect();
-    process_dirty_batch(pool, adapter, &jobs, &segments, mode).await?;
-    process_reconcile_jobs(pool, mode, batch).await?;
-    super::capture::process_snapshot_jobs(pool, mode, batch).await?;
-    process_export_jobs(pool, cfg, batch).await?;
-    Ok(())
-}
-
-async fn tick_durable(
-    pool: &PgPool,
-    cfg: &Config,
-    mode: EvaluatorMode,
-    adapter: &store::DirtyUsers,
-    batch: usize,
-) -> Result<()> {
-    let segments = store::list_dynamic_segments(pool).await?;
-    adapter.reclaim_expired(pool).await?;
-    adapter.bridge_legacy_rows(pool).await?;
-    if has_event_predicates(&segments) {
-        adapter.enqueue_absence_sweep(pool, 50).await?;
-    }
-    let claimed = adapter.claim_due(pool).await?;
-    let jobs: Vec<DirtyJob> = claimed
-        .into_iter()
-        .map(|claim| DirtyJob {
-            dirty: store::DirtyUser {
-                user_id: claim.user_id.clone(),
-                segment_ids: claim.segment_ids.clone(),
-                reason: claim.reason.clone(),
-                attempts: claim.task.attempts,
-            },
-            lease: DirtyLease::Durable(claim),
-        })
-        .collect();
-    process_dirty_batch(pool, adapter, &jobs, &segments, mode).await?;
-    process_reconcile_jobs(pool, mode, batch).await?;
-    super::capture::process_snapshot_jobs(pool, mode, batch).await?;
-    process_export_jobs(pool, cfg, batch).await?;
-    Ok(())
+) -> Result<usize> {
+    let jobs: Vec<DirtyJob> = match runtime {
+        store::SegmentRuntime::Legacy => {
+            let lease = Uuid::now_v7();
+            store::claim_dirty_batch(pool, lease, batch as i64)
+                .await?
+                .into_iter()
+                .map(|dirty| DirtyJob {
+                    dirty,
+                    lease: DirtyLease::Legacy(lease),
+                })
+                .collect()
+        }
+        store::SegmentRuntime::Durable => {
+            adapter.reclaim_expired(pool).await?;
+            adapter.bridge_legacy_rows(pool).await?;
+            adapter
+                .claim_due(pool)
+                .await?
+                .into_iter()
+                .map(|claim| DirtyJob {
+                    dirty: store::DirtyUser {
+                        user_id: claim.user_id.clone(),
+                        segment_ids: claim.segment_ids.clone(),
+                        reason: claim.reason.clone(),
+                        attempts: claim.task.attempts,
+                    },
+                    lease: DirtyLease::Durable(claim),
+                })
+                .collect()
+        }
+    };
+    let users: Vec<String> = jobs.iter().map(|job| job.dirty.user_id.clone()).collect();
+    let claimed = jobs.len();
+    process_dirty_batch(pool, adapter, &jobs, segments, mode).await?;
+    refresh_due_for_users(pool, expiry_plan, &users).await?;
+    Ok(claimed)
 }

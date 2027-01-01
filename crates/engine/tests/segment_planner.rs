@@ -3452,3 +3452,387 @@ async fn planner_mode_overrides_global_default_in_dirty_reconcile_and_capture() 
     );
     db.teardown().await.unwrap();
 }
+
+#[tokio::test]
+async fn due_expiry_scheduler_handles_more_than_sweep_page_without_legacy_cursor() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let users: Vec<String> = (1..=60).map(|n| format!("usr_due_{n:03}")).collect();
+    sqlx::query(
+        "INSERT INTO identity.profiles (user_id, attributes) \
+         SELECT u, '{}'::jsonb FROM unnest($1::text[]) AS u",
+    )
+    .bind(&users)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO events.events (occurred_at, event_id, user_id, type) \
+         SELECT clock_timestamp() - interval '500 milliseconds', uuidv7(), u, 'trial' \
+         FROM unnest($1::text[]) AS u",
+    )
+    .bind(&users)
+    .execute(pool)
+    .await
+    .unwrap();
+    let user_refs: Vec<&str> = users.iter().map(String::as_str).collect();
+    store::upsert_dirty_batch(pool, &user_refs, &[], "event")
+        .await
+        .unwrap();
+    let rule = json!({"type":"event","event":"trial","window":"PT2S","op":"gte","count":1});
+    let seg = store::create_segment_with_expiry_mode(
+        pool,
+        "due60",
+        None,
+        "dynamic",
+        Some(rule),
+        Some("due"),
+        None,
+    )
+    .await
+    .unwrap();
+    let claimed = segments::dirty_evaluator_task(
+        pool,
+        EvaluatorMode::Planned,
+        store::SegmentRuntime::Legacy,
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed, 60);
+    assert_eq!(members(pool, seg.segment_id).await.len(), 60);
+    let due_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM segments.segment_window_due \
+         WHERE segment_id=$1 AND due_at IS NOT NULL",
+    )
+    .bind(seg.segment_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(due_rows, 60);
+    let backlog = open_engage_storage::metrics::window_due_backlog(pool)
+        .await
+        .unwrap();
+    assert_eq!(backlog.pending + backlog.scheduled, 60);
+    assert_eq!(backlog.scheduled, 60);
+    let wait_ms: f64 = sqlx::query_scalar(
+        "SELECT GREATEST(EXTRACT(EPOCH FROM (max(due_at) - clock_timestamp())) \
+           * 1000 + 150, 0)::float8 FROM segments.segment_window_due WHERE segment_id=$1",
+    )
+    .bind(seg.segment_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(wait_ms.ceil() as u64)).await;
+    // One tick claims all 60 due rows (the legacy sweep only handled 50/tick).
+    segments::tick_with_mode(pool, &cfg(), EvaluatorMode::Planned)
+        .await
+        .unwrap();
+    assert!(members(pool, seg.segment_id).await.is_empty());
+    let due_left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM segments.segment_window_due WHERE segment_id=$1",
+    )
+    .bind(seg.segment_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(due_left, 0);
+    let sweep_cursor: Option<String> =
+        sqlx::query_scalar("SELECT after_user_id FROM segments.sweep_cursor")
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            .flatten();
+    assert!(
+        sweep_cursor.is_none(),
+        "due mode must not advance the legacy sweep cursor"
+    );
+    let dirty_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM segments.segment_dirty_users")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(dirty_rows, 0);
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn due_expiry_scheduler_advances_to_next_qualifying_event() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let user = "usr_due_advance";
+    seed_profile(pool, user, json!({})).await;
+    sqlx::query(
+        "INSERT INTO events.events (occurred_at, event_id, user_id, type) VALUES \
+         (clock_timestamp() - interval '1500 milliseconds', uuidv7(), $1, 'trial'), \
+         (clock_timestamp() - interval '500 milliseconds', uuidv7(), $1, 'trial')",
+    )
+    .bind(user)
+    .execute(pool)
+    .await
+    .unwrap();
+    store::upsert_dirty(pool, user, &[], "event").await.unwrap();
+    let rule = json!({"type":"event","event":"trial","window":"PT2S","op":"gte","count":1});
+    let seg = store::create_segment_with_expiry_mode(
+        pool,
+        "due-advance",
+        None,
+        "dynamic",
+        Some(rule),
+        Some("due"),
+        None,
+    )
+    .await
+    .unwrap();
+    let claimed = segments::dirty_evaluator_task(
+        pool,
+        EvaluatorMode::Legacy,
+        store::SegmentRuntime::Legacy,
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed, 1);
+    assert_eq!(members(pool, seg.segment_id).await, vec![user.to_string()]);
+    let first_due: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT due_at FROM segments.segment_window_due WHERE segment_id=$1 AND user_id=$2",
+    )
+    .bind(seg.segment_id)
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let wait_ms: f64 = sqlx::query_scalar(
+        "SELECT GREATEST(EXTRACT(EPOCH FROM (max(due_at) - clock_timestamp())) \
+           * 1000 + 150, 0)::float8 FROM segments.segment_window_due WHERE segment_id=$1",
+    )
+    .bind(seg.segment_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(wait_ms.ceil() as u64)).await;
+
+    let first = segments::run_expiry_scheduler(
+        pool,
+        segments::ExpiryMode::Legacy,
+        store::SegmentRuntime::Legacy,
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.claimed, 1);
+    assert_eq!(members(pool, seg.segment_id).await, vec![user.to_string()]);
+    let next_due: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT due_at FROM segments.segment_window_due WHERE segment_id=$1 AND user_id=$2",
+    )
+    .bind(seg.segment_id)
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        next_due > first_due,
+        "due time must advance to the next qualifying event"
+    );
+    let (reason, target_ids): (String, Vec<Uuid>) = sqlx::query_as(
+        "SELECT reason, segment_ids FROM segments.segment_dirty_users WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(reason, "absence_sweep");
+    assert_eq!(target_ids, vec![seg.segment_id]);
+
+    let wait_ms: f64 = sqlx::query_scalar(
+        "SELECT GREATEST(EXTRACT(EPOCH FROM (max(due_at) - clock_timestamp())) \
+           * 1000 + 150, 0)::float8 FROM segments.segment_window_due WHERE segment_id=$1",
+    )
+    .bind(seg.segment_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(wait_ms.ceil() as u64)).await;
+    let second = segments::run_expiry_scheduler(
+        pool,
+        segments::ExpiryMode::Legacy,
+        store::SegmentRuntime::Legacy,
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.claimed, 1);
+    let due_left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM segments.segment_window_due WHERE segment_id=$1",
+    )
+    .bind(seg.segment_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(due_left, 0);
+    let consumed = segments::dirty_evaluator_task(
+        pool,
+        EvaluatorMode::Legacy,
+        store::SegmentRuntime::Legacy,
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(consumed, 1);
+    assert!(members(pool, seg.segment_id).await.is_empty());
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn fenced_reconcile_detects_drift_and_rejects_stale_completion() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let u1 = "usr_fr_01";
+    let u2 = "usr_fr_02";
+    let u3 = "usr_fr_03";
+    seed_profile(pool, u1, json!({"country":"TR"})).await;
+    seed_profile(pool, u2, json!({"country":"US"})).await;
+    seed_profile(pool, u3, json!({"country":"TR"})).await;
+    let rule_tr = json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"});
+    let seg = store::create_segment(pool, "fenced_rec", None, "dynamic", Some(rule_tr), None)
+        .await
+        .unwrap();
+    let epoch = seg.rule_version;
+    let rec = segments::Reconcile::with_mode(pool, seg.segment_id, EvaluatorMode::Planned);
+    let first = rec.run_fenced(epoch).await.unwrap();
+    assert_eq!(first.evaluated, 3);
+    assert_eq!(first.added, 2);
+    assert_eq!(first.removed, 0);
+    assert_eq!(first.member_count, 2);
+    assert_eq!(first.drift_users, 2);
+    assert_eq!(
+        members(pool, seg.segment_id).await,
+        vec![u1.to_string(), u3.to_string()]
+    );
+    let idempotent = rec.run_fenced(epoch).await.unwrap();
+    assert_eq!(
+        (
+            idempotent.added,
+            idempotent.removed,
+            idempotent.drift_users,
+            idempotent.member_count
+        ),
+        (0, 0, 0, 2)
+    );
+    // Introduce drift by removing a member row behind the evaluator's back.
+    sqlx::query("DELETE FROM segments.segment_membership WHERE segment_id=$1 AND user_id=$2")
+        .bind(seg.segment_id)
+        .bind(u3)
+        .execute(pool)
+        .await
+        .unwrap();
+    let drift = rec.run_fenced(epoch).await.unwrap();
+    assert_eq!(drift.added, 1);
+    assert_eq!(drift.removed, 0);
+    assert_eq!(drift.drift_users, 1);
+    assert_eq!(
+        members(pool, seg.segment_id).await,
+        vec![u1.to_string(), u3.to_string()]
+    );
+    let freshness = open_engage_storage::metrics::segment_freshness(pool)
+        .await
+        .unwrap();
+    assert_eq!(freshness.drift_users, 1);
+
+    // Block the page write on the user epoch lock, then bump the rule version.
+    // The in-flight run must fail as stale and commit no membership changes.
+    let mut epoch_lock = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO segments.segment_user_epochs (user_key, generation) \
+         VALUES (sha256(convert_to($1,'UTF8')), 0) ON CONFLICT DO NOTHING",
+    )
+    .bind(u1)
+    .execute(&mut *epoch_lock)
+    .await
+    .unwrap();
+    let _: i64 = sqlx::query_scalar(
+        "SELECT generation FROM segments.segment_user_epochs \
+         WHERE user_key=sha256(convert_to($1,'UTF8')) FOR UPDATE",
+    )
+    .bind(u1)
+    .fetch_one(&mut *epoch_lock)
+    .await
+    .unwrap();
+    let pool_clone = pool.clone();
+    let segment_id = seg.segment_id;
+    let inflight = tokio::spawn(async move {
+        segments::Reconcile::with_mode(&pool_clone, segment_id, EvaluatorMode::Planned)
+            .run_fenced(epoch)
+            .await
+    });
+    let mut started = false;
+    for _ in 0..200 {
+        let running: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM segments.segment_runs \
+             WHERE segment_id=$1 AND rule_version=$2 AND status='running'",
+        )
+        .bind(seg.segment_id)
+        .bind(epoch)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if running > 0 {
+            started = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(started, "fenced reconcile did not start its run");
+    store::update_segment(
+        pool,
+        seg.segment_id,
+        None,
+        None,
+        Some(json!({"type":"attribute","attribute":"country","op":"eq","value":"US"})),
+        None,
+    )
+    .await
+    .unwrap();
+    epoch_lock.commit().await.unwrap();
+    let stale_error = inflight
+        .await
+        .unwrap()
+        .expect_err("stale completion must be rejected");
+    assert!(
+        matches!(
+            &stale_error,
+            EngineError::Conflict(message) if message.contains("segment_reconcile.stale_epoch")
+        ),
+        "unexpected stale error: {stale_error}"
+    );
+    let superseded_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM segments.segment_runs \
+         WHERE segment_id=$1 AND status='failed' AND error='superseded_by_newer_rule_version'",
+    )
+    .bind(seg.segment_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(superseded_runs, 1);
+    let freshness = open_engage_storage::metrics::segment_freshness(pool)
+        .await
+        .unwrap();
+    assert_eq!(freshness.stale_versions, 1);
+
+    let stale_epoch = rec.run_fenced(epoch).await.expect_err("old epoch");
+    assert!(
+        matches!(&stale_epoch, EngineError::Conflict(message)
+            if message.contains("segment_reconcile.stale_epoch")),
+        "unexpected stale epoch error: {stale_epoch}"
+    );
+    let fresh_epoch = store::get_segment(pool, seg.segment_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .rule_version;
+    assert_eq!(fresh_epoch, epoch + 1);
+    let fresh = rec.run_fenced(fresh_epoch).await.unwrap();
+    assert_eq!(fresh.member_count, 1);
+    assert_eq!(members(pool, seg.segment_id).await, vec![u2.to_string()]);
+    db.teardown().await.unwrap();
+}

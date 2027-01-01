@@ -355,6 +355,13 @@ struct DbSnapshot {
     compaction_metrics_up: bool,
     dirty_pending: i64,
     dirty_oldest_age: f64,
+    window_due_pending: i64,
+    window_due_scheduled: i64,
+    window_due_oldest_age: f64,
+    freshness_violations: i64,
+    freshness_max_lag: f64,
+    reconcile_drift_users: i64,
+    stale_versions: i64,
     jobs: Vec<(String, i64, i64)>,
     outbox_lag: f64,
     partitions: Vec<(String, i64)>,
@@ -419,6 +426,12 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
     };
     let dirty = health
         .query_if_up("dirty_backlog", db::dirty_backlog(pool))
+        .await;
+    let window_due = health
+        .query_if_up("window_due_backlog", db::window_due_backlog(pool))
+        .await;
+    let freshness = health
+        .query_if_up("segment_freshness", db::segment_freshness(pool))
         .await;
     let jobs = health.query_if_up("job_counts", db::job_counts(pool)).await;
     let outbox_lag = health
@@ -513,6 +526,13 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         compaction_metrics_up: health.compaction_up,
         dirty_pending: dirty.pending,
         dirty_oldest_age: dirty.oldest_age_seconds,
+        window_due_pending: window_due.pending,
+        window_due_scheduled: window_due.scheduled,
+        window_due_oldest_age: window_due.oldest_age_seconds,
+        freshness_violations: freshness.freshness_violations,
+        freshness_max_lag: freshness.max_lag_seconds,
+        reconcile_drift_users: freshness.drift_users,
+        stale_versions: freshness.stale_versions,
         jobs,
         outbox_lag,
         partitions,
@@ -1062,6 +1082,90 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
         &mut out,
         "openengage_segment_sweep_duration_seconds",
         "Absence/window sweep duration",
+    );
+    header(
+        &mut out,
+        "openengage_segment_window_due_pending",
+        "Overdue rolling-window due rows waiting for the expiry scheduler",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_segment_window_due_pending",
+        &[],
+        snapshot.window_due_pending as f64,
+    );
+    header(
+        &mut out,
+        "openengage_segment_window_due_scheduled",
+        "Future rolling-window due rows",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_segment_window_due_scheduled",
+        &[],
+        snapshot.window_due_scheduled as f64,
+    );
+    header(
+        &mut out,
+        "openengage_segment_window_due_oldest_age_seconds",
+        "Age of the oldest overdue rolling-window due row",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_segment_window_due_oldest_age_seconds",
+        &[],
+        snapshot.window_due_oldest_age,
+    );
+    header(
+        &mut out,
+        "openengage_segment_freshness_violations",
+        "Active dynamic segments evaluated later than their freshness SLO",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_segment_freshness_violations",
+        &[],
+        snapshot.freshness_violations as f64,
+    );
+    header(
+        &mut out,
+        "openengage_segment_freshness_max_lag_seconds",
+        "Max age since the last evaluation across active dynamic segments",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_segment_freshness_max_lag_seconds",
+        &[],
+        snapshot.freshness_max_lag,
+    );
+    header(
+        &mut out,
+        "openengage_segment_reconcile_drift_users",
+        "Membership changes detected by the latest completed reconcile",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_segment_reconcile_drift_users",
+        &[],
+        snapshot.reconcile_drift_users as f64,
+    );
+    header(
+        &mut out,
+        "openengage_segment_stale_versions",
+        "Stale reconcile runs rejected behind the current rule version",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_segment_stale_versions",
+        &[],
+        snapshot.stale_versions as f64,
     );
     header(
         &mut out,
@@ -1746,6 +1850,8 @@ mod tests {
         assert!(text.contains("openengage_db_up 1"));
         assert!(text.contains("openengage_segment_dirty_users_pending 3"));
         assert!(text.contains("openengage_segment_dirty_backlog_age_seconds 12.5"));
+        assert!(text.contains("openengage_segment_window_due_pending 0"));
+        assert!(text.contains("openengage_segment_freshness_violations 0"));
         assert!(text.contains("openengage_jobs_pending{kind=\"delivery.send\"} 2"));
         assert!(text.contains("openengage_jobs_dead{kind=\"delivery.send\"} 1"));
         // Zero-filled canonical kinds present too.

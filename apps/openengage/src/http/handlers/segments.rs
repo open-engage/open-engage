@@ -106,6 +106,25 @@ fn parse_planner_mode(value: Option<&Value>) -> ApiResult<Option<&'static str>> 
         })
 }
 
+const EXPIRY_MODES: [&str; 3] = ["inherit", "legacy", "due"];
+
+fn parse_expiry_mode(value: Option<&Value>) -> ApiResult<Option<&'static str>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .and_then(|text| EXPIRY_MODES.iter().copied().find(|mode| *mode == text))
+        .map(Some)
+        .ok_or_else(|| {
+            pd_invalid_payload(vec![field_error(
+                "expiry_mode",
+                codes::INVALID_PAYLOAD,
+                "expiry_mode must be inherit, legacy or due",
+            )])
+        })
+}
+
 fn write_error(error: open_engage_storage::StorageError) -> ProblemDetails {
     if let open_engage_storage::StorageError::Db(sqlx::Error::Database(cause)) = &error
         && cause.constraint() == Some("segment_defs_name_uidx")
@@ -145,6 +164,7 @@ async fn create_segment(request: Request) -> Response {
                 "rule",
                 "idempotency_key",
                 "planner_mode",
+                "expiry_mode",
             ],
         )?;
         let obj = body.as_object().ok_or_else(pd_internal)?;
@@ -172,6 +192,7 @@ async fn create_segment(request: Request) -> Response {
             return Err(pd_invalid_payload(errors));
         }
         let planner_mode = parse_planner_mode(obj.get("planner_mode"))?;
+        let expiry_mode = parse_expiry_mode(obj.get("expiry_mode"))?;
         let rule = obj.get("rule").cloned().filter(|v| !v.is_null());
         if kind == "dynamic" {
             let rule = rule.as_ref().ok_or_else(|| {
@@ -188,13 +209,14 @@ async fn create_segment(request: Request) -> Response {
         }
         let created_by = principal.actor.clone();
         let svc = services().await.map_err(|_| pd_internal())?;
-        let seg = store::create_segment_with_planner_mode(
+        let seg = store::create_segment_with_modes(
             &svc.pool,
             name,
             description.as_deref(),
             kind,
             rule,
             planner_mode,
+            expiry_mode,
             Some(&created_by),
         )
         .await
@@ -275,7 +297,10 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
             ));
         }
         let body = parse_json_body(bytes)?;
-        reject_unknown(&body, &["name", "description", "rule", "planner_mode"])?;
+        reject_unknown(
+            &body,
+            &["name", "description", "rule", "planner_mode", "expiry_mode"],
+        )?;
         let id = params.segment_id;
         let svc = services().await.map_err(|_| pd_internal())?;
         let seg = load_segment(&svc.pool, id).await?;
@@ -299,6 +324,7 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
         }
         let description = validate_description(obj.get("description"))?;
         let planner_mode = parse_planner_mode(obj.get("planner_mode"))?;
+        let expiry_mode = parse_expiry_mode(obj.get("expiry_mode"))?;
         if seg.kind == "dynamic" && obj.get("rule").is_some_and(Value::is_null) {
             return Err(pd_invalid_payload(vec![field_error(
                 "rule",
@@ -317,13 +343,14 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
             }
             validate_rule(rule)?;
         }
-        let updated = store::update_segment_with_planner_mode(
+        let updated = store::update_segment_with_modes(
             &svc.pool,
             id,
             name,
             description,
             rule_to_set.cloned(),
             planner_mode,
+            expiry_mode,
             Some(&principal.actor),
         )
         .await

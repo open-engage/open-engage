@@ -486,6 +486,50 @@ impl DirtyUsers {
         Ok(changed)
     }
 
+    /// Enqueue targeted dirty work without bumping input epochs, used by the
+    /// due-time expiry scheduler (time-only observation, like absence sweep).
+    pub(crate) async fn enqueue_without_epoch(
+        &self,
+        conn: &mut PgConnection,
+        users: &[String],
+        segment_ids: &[Uuid],
+        reason: &str,
+    ) -> Result<u64> {
+        validate_reason(reason)?;
+        if users.is_empty() {
+            return Ok(0);
+        }
+        let mut users = users
+            .iter()
+            .map(|user| {
+                CustomerId::try_new(user.as_str())
+                    .map(CustomerId::into_string)
+                    .map_err(|_| invalid_user_id())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        users.sort();
+        users.dedup();
+        let mut segment_ids = segment_ids.to_vec();
+        segment_ids.sort();
+        segment_ids.dedup();
+        let window = self.window_bucket(&mut *conn).await?;
+        let scopes = scopes_for(&segment_ids);
+        let mut enqueued = 0_u64;
+        for user in &users {
+            for (scope, scoped_ids) in &scopes {
+                let key = format!("{DEDUPE_PREFIX}{scope}:{user}:{window}");
+                let payload = json!({
+                    "user_id": user,
+                    "segment_ids": scoped_ids,
+                    "reason": reason,
+                });
+                self.arm_task(&mut *conn, &key, payload, None, false).await?;
+                enqueued += 1;
+            }
+        }
+        Ok(enqueued)
+    }
+
     async fn window_bucket(&self, conn: &mut PgConnection) -> Result<i64> {
         Ok(sqlx::query_scalar("SELECT floor(extract(epoch FROM now()) / $1)::bigint")
             .bind(self.config.dedupe_window_secs)

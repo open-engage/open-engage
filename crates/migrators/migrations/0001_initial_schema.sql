@@ -4448,6 +4448,47 @@ COMMENT ON COLUMN ops.backfill_windows.output_block_ids IS
 COMMENT ON COLUMN ops.backfill_windows.query_parity_digest IS
   'STO-005 digest of the window query-parity result (no PII).';
 
+-- SEG-004: indexed rolling-window expiry scheduler and per-segment expiry mode.
+-- SEG-004: indexed rolling-window expiry scheduler and per-segment expiry mode.
+-- Additive and idempotent: existing segment definitions, membership and dirty
+-- queues are untouched; existing segments inherit the global legacy default.
+
+ALTER TABLE segments.segment_defs
+    ADD COLUMN IF NOT EXISTS expiry_mode text NOT NULL DEFAULT 'inherit';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = 'segments.segment_defs'::regclass
+          AND conname = 'segment_defs_expiry_mode_check'
+    ) THEN
+        ALTER TABLE segments.segment_defs
+            ADD CONSTRAINT segment_defs_expiry_mode_check
+            CHECK (expiry_mode IN ('inherit', 'legacy', 'due'));
+    END IF;
+END $$;
+
+-- One row per customer/segment/predicate holding the next time a currently
+-- qualifying rolling-window event ages out. NULL due rows are not stored.
+CREATE TABLE IF NOT EXISTS segments.segment_window_due (
+    user_id       text        NOT NULL,
+    segment_id    uuid        NOT NULL
+                    REFERENCES segments.segment_defs(segment_id) ON DELETE CASCADE,
+    predicate_key text        NOT NULL CHECK (char_length(predicate_key) BETWEEN 1 AND 128),
+    due_at        timestamptz,
+    updated_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, segment_id, predicate_key)
+);
+
+CREATE INDEX IF NOT EXISTS segment_window_due_due_idx
+    ON segments.segment_window_due (due_at)
+    WHERE due_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS segment_window_due_segment_idx
+    ON segments.segment_window_due (segment_id);
+
 -- ============================================================================
 -- End of baseline schema
 -- ============================================================================

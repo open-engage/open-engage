@@ -28,6 +28,25 @@ pub struct EventPredicate {
     pub filters: Vec<PropertyFilter>,
 }
 
+impl EventPredicate {
+    /// Stable opaque key for due-time rows; rule edits change the key and
+    /// stale rows are removed in the same evaluation.
+    pub fn key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let canonical = serde_json::json!({
+            "event": self.event,
+            "window_secs": self.window_secs,
+            "filters": self.filters.iter().map(|f| serde_json::json!({
+                "property": f.property,
+                "op": f.op,
+                "value": f.value,
+            })).collect::<Vec<_>>(),
+        });
+        let digest = Sha256::digest(canonical.to_string().as_bytes());
+        hex::encode(digest)
+    }
+}
+
 /// Aggregate every requested window against a single statement timestamp.
 /// The same query drives an individual user, a preview, and a reconcile page.
 pub struct EvaluationInput {
@@ -64,7 +83,7 @@ pub enum Candidates<'a> {
 /// Append one validated property predicate against `properties` (the events
 /// row in scope for the aggregate). Paths and values are bound parameters;
 /// the operator is selected from a fixed whitelist, never interpolated.
-pub(super) fn push_property_filter(
+pub(crate) fn push_property_filter(
     q: &mut sqlx::QueryBuilder<sqlx::Postgres>,
     filter: &PropertyFilter,
 ) {
@@ -129,7 +148,7 @@ pub(super) fn push_property_filter(
     }
 }
 
-pub(super) fn push_candidates_cte<'a>(
+pub(crate) fn push_candidates_cte<'a>(
     q: &mut sqlx::QueryBuilder<'a, sqlx::Postgres>,
     candidates: Candidates<'a>,
 ) {
