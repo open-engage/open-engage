@@ -540,3 +540,39 @@ pub(super) async fn run_one_step(
         }
     }
 }
+
+/// Execute a durable-claimed saga step; settlement is fenced through the
+/// durable task lease.
+pub(super) async fn run_one_step_durable(
+    pool: &PgPool,
+    kdl: &PgPool,
+    cfg: &Config,
+    request_id: uuid::Uuid,
+    step_name: &str,
+    adapter: &open_engage_storage::queue_adapters::PrivacyQueueAdapter,
+    lease: &open_engage_storage::durable::Lease,
+) -> Result<()> {
+    let (req, _steps) = store::get_request(pool, request_id)
+        .await
+        .map_err(SecurityError::from)?
+        .ok_or_else(|| SecurityError::NotFound("erasure_request_not_found".to_string()))?;
+    match execute_step(pool, kdl, cfg, &req, step_name).await {
+        Ok(result) => {
+            adapter
+                .complete_step(pool, lease, request_id, step_name, &result)
+                .await
+                .map_err(SecurityError::from)?;
+            Ok(())
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            if let Err(error) = adapter
+                .fail_step(pool, lease, request_id, step_name, &msg)
+                .await
+            {
+                tracing::warn!(%error, "erasure durable step failure settlement failed");
+            }
+            Err(e)
+        }
+    }
+}

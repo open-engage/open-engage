@@ -49,9 +49,14 @@ pub async fn claim_jobs(
         return Ok(Vec::new());
     }
     let chosen = sqlx::query(
-        "SELECT job_id FROM delivery.jobs \
-         WHERE kind = ANY($1::text[]) AND status IN ('pending','failed') AND due_at <= clock_timestamp() \
-         ORDER BY due_at, job_id FOR UPDATE SKIP LOCKED LIMIT $2",
+        "SELECT j.job_id FROM delivery.jobs j \
+         WHERE j.kind = ANY($1::text[]) AND j.status IN ('pending','failed') \
+           AND j.due_at <= clock_timestamp() \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM ops.tasks t \
+             WHERE t.dedupe_key = 'job:' || j.job_id::text \
+               AND t.kind IN ('delivery.job','connector.job','import.job')) \
+         ORDER BY j.due_at, j.job_id FOR UPDATE SKIP LOCKED LIMIT $2",
     )
     .bind(kinds)
     .bind(limit)
@@ -85,18 +90,34 @@ pub async fn complete_job(
     lease_id: Uuid,
     result: &Value,
 ) -> Result<bool> {
-    let res = sqlx::query(
-        "UPDATE delivery.jobs \
-         SET status='completed', lease_id=NULL, lease_until=NULL, result=$3, \
-             completed_at=clock_timestamp(), updated_at=clock_timestamp() \
-         WHERE job_id=$1 AND lease_id=$2 AND status='processing'",
+    let rows: i64 = sqlx::query_scalar(
+        "WITH job AS ( \
+           UPDATE delivery.jobs j \
+           SET status='completed', lease_id=NULL, lease_until=NULL, result=$3, \
+               completed_at=clock_timestamp(), updated_at=clock_timestamp() \
+           WHERE j.job_id=$1 AND j.lease_id=$2 AND j.status='processing' \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.dedupe_key = 'job:' || j.job_id::text \
+                 AND t.kind IN ('delivery.job','connector.job','import.job') \
+                 AND NOT (t.status='claimed' AND t.lease_id=$2)) \
+           RETURNING j.job_id \
+         ), task AS ( \
+           UPDATE ops.tasks t SET status='done', lease_id=NULL, lease_until=NULL, \
+             last_error=NULL, updated_at=now() \
+           WHERE t.dedupe_key = 'job:' || $1::text \
+             AND t.kind IN ('delivery.job','connector.job','import.job') \
+             AND t.status='claimed' AND t.lease_id=$2 \
+             AND EXISTS (SELECT 1 FROM job) \
+           RETURNING t.id \
+         ) SELECT count(*) FROM job",
     )
     .bind(job_id)
     .bind(lease_id)
     .bind(result)
-    .execute(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
-    Ok(res.rows_affected() == 1)
+    Ok(rows == 1)
 }
 
 pub async fn fail_job(
@@ -108,20 +129,37 @@ pub async fn fail_job(
     dead: bool,
 ) -> Result<bool> {
     let status = if dead { "dead" } else { "failed" };
-    let res = sqlx::query(&format!(
-        "UPDATE delivery.jobs \
-         SET status='{status}', lease_id=NULL, lease_until=NULL, last_error=$3, \
-             due_at=$4, dead_lettered_at=CASE WHEN '{status}'='dead' THEN clock_timestamp() ELSE dead_lettered_at END, \
-             updated_at=clock_timestamp() \
-         WHERE job_id=$1 AND lease_id=$2 AND status='processing' AND attempt <= max_attempts"
+    let task_status = if dead { "dead" } else { "pending" };
+    let rows: i64 = sqlx::query_scalar(&format!(
+        "WITH job AS ( \
+           UPDATE delivery.jobs j \
+           SET status='{status}', lease_id=NULL, lease_until=NULL, last_error=$3, \
+               due_at=$4, dead_lettered_at=CASE WHEN '{status}'='dead' THEN clock_timestamp() ELSE dead_lettered_at END, \
+               updated_at=clock_timestamp() \
+           WHERE j.job_id=$1 AND j.lease_id=$2 AND j.status='processing' AND j.attempt <= j.max_attempts \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.dedupe_key = 'job:' || j.job_id::text \
+                 AND t.kind IN ('delivery.job','connector.job','import.job') \
+                 AND NOT (t.status='claimed' AND t.lease_id=$2)) \
+           RETURNING j.job_id \
+         ), task AS ( \
+           UPDATE ops.tasks t SET status='{task_status}', lease_id=NULL, lease_until=NULL, \
+             last_error=$3, due_at=$4, updated_at=now() \
+           WHERE t.dedupe_key = 'job:' || $1::text \
+             AND t.kind IN ('delivery.job','connector.job','import.job') \
+             AND t.status='claimed' AND t.lease_id=$2 \
+             AND EXISTS (SELECT 1 FROM job) \
+           RETURNING t.id \
+         ) SELECT count(*) FROM job"
     ))
     .bind(job_id)
     .bind(lease_id)
     .bind(error)
     .bind(due_at)
-    .execute(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
-    Ok(res.rows_affected() == 1)
+    Ok(rows == 1)
 }
 
 /// Reschedule a claimed job without consuming the attempt (quiet hold,
@@ -133,19 +171,35 @@ pub async fn reschedule_job(
     due_at: DateTime<Utc>,
     error: &str,
 ) -> Result<bool> {
-    let res = sqlx::query(
-        "UPDATE delivery.jobs \
-         SET status='pending', lease_id=NULL, lease_until=NULL, \
-             attempt=GREATEST(attempt-1,0), last_error=$3, due_at=$4, updated_at=clock_timestamp() \
-         WHERE job_id=$1 AND lease_id=$2 AND status='processing'",
+    let rows: i64 = sqlx::query_scalar(
+        "WITH job AS ( \
+           UPDATE delivery.jobs j \
+           SET status='pending', lease_id=NULL, lease_until=NULL, \
+               attempt=GREATEST(attempt-1,0), last_error=$3, due_at=$4, updated_at=clock_timestamp() \
+           WHERE j.job_id=$1 AND j.lease_id=$2 AND j.status='processing' \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.dedupe_key = 'job:' || j.job_id::text \
+                 AND t.kind IN ('delivery.job','connector.job','import.job') \
+                 AND NOT (t.status='claimed' AND t.lease_id=$2)) \
+           RETURNING j.job_id \
+         ), task AS ( \
+           UPDATE ops.tasks t SET status='pending', lease_id=NULL, lease_until=NULL, \
+             attempts=GREATEST(attempts-1,0), last_error=$3, due_at=$4, updated_at=now() \
+           WHERE t.dedupe_key = 'job:' || $1::text \
+             AND t.kind IN ('delivery.job','connector.job','import.job') \
+             AND t.status='claimed' AND t.lease_id=$2 \
+             AND EXISTS (SELECT 1 FROM job) \
+           RETURNING t.id \
+         ) SELECT count(*) FROM job",
     )
     .bind(job_id)
     .bind(lease_id)
     .bind(error)
     .bind(due_at)
-    .execute(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
-    Ok(res.rows_affected() == 1)
+    Ok(rows == 1)
 }
 
 pub async fn get_job<'e, E>(exec: E, job_id: Uuid) -> Result<Option<JobRecord>>

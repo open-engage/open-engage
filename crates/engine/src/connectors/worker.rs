@@ -148,8 +148,14 @@ async fn handle_processing_error(
     let _ = tx.commit().await;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectorRuntime {
+    Legacy,
+    Durable,
+}
+
 pub async fn tick(pool: &PgPool, cfg: &Config) -> crate::Result<()> {
-    tick_with_batch(pool, cfg, MAX_JOBS_PER_TICK).await
+    tick_with_mode(pool, cfg, ConnectorRuntime::Legacy).await
 }
 
 pub async fn tick_with_batch(
@@ -157,6 +163,30 @@ pub async fn tick_with_batch(
     cfg: &Config,
     max_jobs: usize,
 ) -> crate::Result<()> {
+    tick_with_mode_batch(pool, cfg, ConnectorRuntime::Legacy, max_jobs).await
+}
+
+pub async fn tick_with_mode(
+    pool: &PgPool,
+    cfg: &Config,
+    runtime: ConnectorRuntime,
+) -> crate::Result<()> {
+    tick_with_mode_batch(pool, cfg, runtime, MAX_JOBS_PER_TICK).await
+}
+
+pub async fn tick_with_mode_batch(
+    pool: &PgPool,
+    cfg: &Config,
+    runtime: ConnectorRuntime,
+    max_jobs: usize,
+) -> crate::Result<()> {
+    match runtime {
+        ConnectorRuntime::Legacy => tick_legacy(pool, cfg, max_jobs).await,
+        ConnectorRuntime::Durable => tick_durable(pool, cfg, max_jobs).await,
+    }
+}
+
+async fn tick_legacy(pool: &PgPool, cfg: &Config, max_jobs: usize) -> crate::Result<()> {
     store::recover_connector_work(pool).await?;
     let client = http_client();
 
@@ -180,44 +210,74 @@ pub async fn tick_with_batch(
         let Some(job) = claimed_job else {
             break;
         };
+        process_claimed_job(pool, cfg, &job, job_lease, client).await?;
+    }
+    Ok(())
+}
 
-        let delivery_id = job
-            .payload
-            .get("delivery_id")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok());
-        let Some(delivery_id) = delivery_id else {
-            complete_only(pool, &job, job_lease, &json!({"error": "bad_delivery_id"})).await?;
-            continue;
-        };
+async fn tick_durable(
+    pool: &PgPool,
+    cfg: &Config,
+    max_jobs: usize,
+) -> crate::Result<()> {
+    let adapter = open_engage_storage::queue_adapters::ConnectorQueueAdapter::new(
+        open_engage_storage::queue_adapters::ConnectorQueueAdapter::default_config(),
+    )?;
+    adapter.bridge_legacy_rows(pool).await?;
+    adapter.reclaim_expired(pool).await?;
+    let client = http_client();
 
-        let claimed_delivery = {
-            let mut tx = pool.begin().await?;
-            let delivery_lease = Uuid::now_v7();
-            let until = Utc::now() + chrono::Duration::seconds(DELIVERY_LEASE_SECONDS);
-            let delivery =
-                store::claim_delivery(&mut tx, delivery_id, delivery_lease, until).await?;
-            tx.commit().await?;
-            delivery
+    for _ in 0..max_jobs {
+        let Some(claimed) = adapter.claim_job(pool).await? else {
+            break;
         };
-        let Some(delivery) = claimed_delivery else {
-            let result = json!({"status": "skipped", "delivery_id": delivery_id.to_string()});
-            complete_only(pool, &job, job_lease, &result).await?;
-            continue;
-        };
+        process_claimed_job(pool, cfg, &claimed.job, claimed.lease_id, client).await?;
+    }
+    Ok(())
+}
 
-        if let Err(error) =
-            runtime::process_delivery(pool, cfg, &job, job_lease, &delivery, client).await
-        {
-            tracing::warn!(
-                job_id = %job.job_id,
-                delivery_id = %delivery_id,
-                provider = %delivery.provider,
-                error = %error,
-                "connector delivery processing error"
-            );
-            handle_processing_error(pool, &job, job_lease, &delivery).await;
-        }
+async fn process_claimed_job(
+    pool: &PgPool,
+    cfg: &Config,
+    job: &JobRecord,
+    job_lease: Uuid,
+    client: &reqwest::Client,
+) -> crate::Result<()> {
+    let delivery_id = job
+        .payload
+        .get("delivery_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let Some(delivery_id) = delivery_id else {
+        complete_only(pool, job, job_lease, &json!({"error": "bad_delivery_id"})).await?;
+        return Ok(());
+    };
+
+    let claimed_delivery = {
+        let mut tx = pool.begin().await?;
+        let delivery_lease = Uuid::now_v7();
+        let until = Utc::now() + chrono::Duration::seconds(DELIVERY_LEASE_SECONDS);
+        let delivery = store::claim_delivery(&mut tx, delivery_id, delivery_lease, until).await?;
+        tx.commit().await?;
+        delivery
+    };
+    let Some(delivery) = claimed_delivery else {
+        let result = json!({"status": "skipped", "delivery_id": delivery_id.to_string()});
+        complete_only(pool, job, job_lease, &result).await?;
+        return Ok(());
+    };
+
+    if let Err(error) =
+        runtime::process_delivery(pool, cfg, job, job_lease, &delivery, client).await
+    {
+        tracing::warn!(
+            job_id = %job.job_id,
+            delivery_id = %delivery_id,
+            provider = %delivery.provider,
+            error = %error,
+            "connector delivery processing error"
+        );
+        handle_processing_error(pool, job, job_lease, &delivery).await;
     }
     Ok(())
 }

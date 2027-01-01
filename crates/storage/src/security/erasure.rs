@@ -363,6 +363,10 @@ pub async fn next_pending_step(pool: &PgPool) -> Result<Option<(uuid::Uuid, Stri
          WHERE r.status IN ('pending','in_progress') AND (\
            s.status = 'pending' OR (s.status = 'in_progress' \
              AND s.started_at < clock_timestamp() - interval '60 seconds')) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM ops.tasks t \
+             WHERE t.kind = 'privacy.erasure_step' \
+               AND t.dedupe_key = 'privacy.step:' || s.request_id::text || ':' || s.step_name) \
          ORDER BY s.step_order ASC, r.requested_at ASC LIMIT 1",
     )
     .fetch_optional(pool)
@@ -468,6 +472,10 @@ pub async fn claim_next_step(pool: &PgPool) -> Result<Option<ClaimedStep>> {
              SELECT 1 FROM identity.deletion_request_steps p \
              WHERE p.request_id = s.request_id AND p.step_order < s.step_order \
                AND p.status <> 'completed') \
+           AND NOT EXISTS (\
+             SELECT 1 FROM ops.tasks t \
+             WHERE t.kind = 'privacy.erasure_step' \
+               AND t.dedupe_key = 'privacy.step:' || s.request_id::text || ':' || s.step_name) \
          ORDER BY s.step_order ASC, r.requested_at ASC LIMIT 1 \
          FOR UPDATE OF s SKIP LOCKED",
     )

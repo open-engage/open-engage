@@ -75,6 +75,7 @@ pub mod journeys;
 pub mod maintenance;
 pub mod metrics;
 pub mod promoted;
+pub mod queue_adapters;
 pub mod resources;
 pub mod search;
 pub mod security;

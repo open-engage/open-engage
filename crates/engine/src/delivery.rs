@@ -40,7 +40,10 @@ pub use message::*;
 pub use open_engage_connectors::push::{PushAdapter, PushError, PushSendRequest};
 pub(crate) use provider_events::apply_suppression_for_recipients;
 pub use provider_events::*;
-pub use recovery::{tick, tick_with_adapters, tick_with_batch, tick_with_registry};
+pub use recovery::{
+    tick, tick_with_adapters, tick_with_batch, tick_with_mode, tick_with_mode_batch,
+    tick_with_registry, DeliveryRuntime,
+};
 pub use template::*;
 
 #[cfg(test)]

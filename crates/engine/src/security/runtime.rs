@@ -38,7 +38,21 @@ async fn resolve_kdl_pool(pool: &PgPool, cfg: &Config) -> Result<PgPool> {
     Ok(opened)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivacyRuntime {
+    Legacy,
+    Durable,
+}
+
 pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<TickReport> {
+    tick_with_mode(pool, cfg, PrivacyRuntime::Legacy).await
+}
+
+pub async fn tick_with_mode(
+    pool: &PgPool,
+    cfg: &Config,
+    runtime: PrivacyRuntime,
+) -> Result<TickReport> {
     let kdl = resolve_kdl_pool(pool, cfg)
         .await
         .map_err(|_| SecurityError::KdlUnavailable)?;
@@ -50,14 +64,39 @@ pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<TickReport> {
         dsar_export_processed: false,
         retention_ran: false,
     };
-    if let Some(claim) = store::claim_next_step(pool)
-        .await
-        .map_err(SecurityError::from)?
-    {
-        // Step failures are recorded on the request/step (04 §5.2); tick
-        // still reports progress rather than failing the whole loop.
-        let _ = run_one_step(pool, &kdl, cfg, &claim).await;
-        report.erasure_step = Some(claim.step_name);
+    match runtime {
+        PrivacyRuntime::Legacy => {
+            if let Some(claim) = store::claim_next_step(pool)
+                .await
+                .map_err(SecurityError::from)?
+            {
+                // Step failures are recorded on the request/step (04 §5.2); tick
+                // still reports progress rather than failing the whole loop.
+                let _ = run_one_step(pool, &kdl, cfg, &claim).await;
+                report.erasure_step = Some(claim.step_name);
+            }
+        }
+        PrivacyRuntime::Durable => {
+            let adapter =
+                open_engage_storage::queue_adapters::PrivacyQueueAdapter::new(
+                    open_engage_storage::queue_adapters::PrivacyQueueAdapter::default_config(),
+                )?;
+            adapter.bridge_legacy_rows(pool).await?;
+            adapter.reclaim_expired(pool).await?;
+            if let Some(claimed) = adapter.claim_step(pool).await? {
+                let _ = run_one_step_durable(
+                    pool,
+                    &kdl,
+                    cfg,
+                    claimed.request_id,
+                    &claimed.step_name,
+                    &adapter,
+                    &claimed.task.lease,
+                )
+                .await;
+                report.erasure_step = Some(claimed.step_name);
+            }
+        }
     }
     if let Some(job) = store::claim_next_export(pool)
         .await

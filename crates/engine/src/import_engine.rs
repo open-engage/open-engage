@@ -105,6 +105,11 @@ impl From<sqlx::Error> for ImportError {
         ImportError::new(500, "internal_error", &e.to_string())
     }
 }
+impl From<open_engage_storage::durable::RuntimeError> for ImportError {
+    fn from(e: open_engage_storage::durable::RuntimeError) -> Self {
+        ImportError::new(500, "internal_error", &e.to_string())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RowErr {

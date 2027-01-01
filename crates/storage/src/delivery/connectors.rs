@@ -1380,6 +1380,207 @@ pub async fn recover_stale_deliveries(pool: &PgPool) -> Result<u64> {
     recover_connector_work(pool).await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectorRecoveryOutcome {
+    Completed,
+    Requeued,
+    Dead,
+}
+
+/// Recover one expired connector job + delivery inside the caller's tx.
+/// A delivery whose provider attempt may already have started is never
+/// resubmitted: it becomes terminal `dead` with `ambiguous_provider_outcome`
+/// instead. Snapshot expansion has no provider side effect and may be
+/// requeued safely.
+pub(crate) async fn recover_connector_row_tx(
+    conn: &mut sqlx::PgConnection,
+    row: &sqlx::postgres::PgRow,
+) -> Result<ConnectorRecoveryOutcome> {
+    let job_id: Uuid = row.try_get("job_id").unwrap_or_else(|_| Uuid::nil());
+    let job_max: i32 = row.try_get("job_max_attempts").unwrap_or(6);
+    let delivery_id: Option<Uuid> = row.try_get("delivery_id").ok().flatten();
+    let Some(delivery_id) = delivery_id else {
+        sqlx::query(
+            "UPDATE delivery.jobs SET status='dead', lease_id=NULL, lease_until=NULL, \
+             dead_lettered_at=clock_timestamp(), last_error='delivery_missing', \
+             updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
+        )
+        .bind(job_id)
+        .execute(&mut *conn)
+        .await?;
+        return Ok(ConnectorRecoveryOutcome::Dead);
+    };
+    let kind: String = row.try_get("kind").unwrap_or_default();
+    let status: String = row.try_get("delivery_status").unwrap_or_default();
+    let attempts: i32 = row.try_get("attempts").unwrap_or(0);
+    let max_attempts: i32 = row.try_get("delivery_max_attempts").unwrap_or(6);
+    let item_count: i32 = row.try_get("item_count").unwrap_or(0);
+    let prior_failure_summary: Value = row
+        .try_get("prior_failure_summary")
+        .unwrap_or_else(|_| json!([]));
+    match status.as_str() {
+        "processing" => {
+            let has_children = if kind == "audience_snapshot" {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM delivery.connector_deliveries \
+                     WHERE payload->>'snapshot_parent'=$1",
+                )
+                .bind(delivery_id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+                if count > 0 {
+                    refresh_snapshot_parent_tx(conn, delivery_id).await?;
+                    sqlx::query(
+                        "UPDATE delivery.jobs SET status='completed', lease_id=NULL, \
+                         lease_until=NULL, completed_at=clock_timestamp(), \
+                         result='{\"status\":\"recovered_parent\"}'::jsonb, \
+                         updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
+                    )
+                    .bind(job_id)
+                    .execute(&mut *conn)
+                    .await?;
+                    return Ok(ConnectorRecoveryOutcome::Completed);
+                }
+                false
+            } else {
+                false
+            };
+            if kind == "audience_snapshot"
+                && !has_children
+                && attempts < max_attempts
+                && attempts < job_max
+            {
+                sqlx::query(
+                    "UPDATE delivery.connector_deliveries SET status='pending', \
+                     lease_id=NULL, lease_until=NULL, due_at=clock_timestamp(), \
+                     last_error='worker_lease_expired_requeued', \
+                     response_preview='{}'::jsonb, updated_at=clock_timestamp() \
+                     WHERE delivery_id=$1 AND status='processing'",
+                )
+                .bind(delivery_id)
+                .execute(&mut *conn)
+                .await?;
+                sqlx::query(
+                    "UPDATE delivery.jobs SET status='pending', lease_id=NULL, \
+                     lease_until=NULL, due_at=clock_timestamp(), \
+                     last_error='worker_lease_expired_requeued', \
+                     updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
+                )
+                .bind(job_id)
+                .execute(&mut *conn)
+                .await?;
+                return Ok(ConnectorRecoveryOutcome::Requeued);
+            }
+            // Provider side effect may already have happened: never
+            // resubmit automatically. Record a safe terminal state.
+            let n = item_count.max(1);
+            let mut summary = prior_failure_summary
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            summary.push(json!({
+                "reason": "ambiguous_provider_outcome",
+                "count": n,
+                "retriable": false
+            }));
+            sqlx::query(
+                "UPDATE delivery.connector_deliveries SET status='dead', \
+                 last_error='ambiguous_provider_outcome', \
+                 failure_summary=$2::jsonb, success_count=0, \
+                 failed_count=GREATEST(item_count, 1), \
+                 lease_id=NULL, lease_until=NULL, updated_at=clock_timestamp() \
+                 WHERE delivery_id=$1 AND status='processing'",
+            )
+            .bind(delivery_id)
+            .bind(Value::Array(summary))
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(
+                "UPDATE delivery.jobs SET status='dead', lease_id=NULL, lease_until=NULL, \
+                 dead_lettered_at=clock_timestamp(), \
+                 last_error='ambiguous_provider_outcome', \
+                 updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
+            )
+            .bind(job_id)
+            .execute(&mut *conn)
+            .await?;
+            if let Some(flow_id) = sqlx::query_scalar::<_, Uuid>(
+                "SELECT flow_id FROM delivery.connector_deliveries WHERE delivery_id=$1",
+            )
+            .bind(delivery_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            {
+                set_flow_last_run(conn, flow_id, Some("ambiguous_provider_outcome")).await?;
+            }
+            maybe_refresh_snapshot_parent_tx(conn, delivery_id).await?;
+            Ok(ConnectorRecoveryOutcome::Dead)
+        }
+        "pending" | "failed" => {
+            if attempts >= max_attempts || job_max <= 0 {
+                let n = item_count.max(1);
+                let summary = json!([{
+                    "reason": "worker_lease_expired",
+                    "count": n,
+                    "retriable": false
+                }]);
+                sqlx::query(
+                    "UPDATE delivery.connector_deliveries SET status='dead', \
+                     last_error='worker_lease_expired', failure_summary=$2::jsonb, \
+                     failed_count=GREATEST(item_count, 1), lease_id=NULL, lease_until=NULL, \
+                     updated_at=clock_timestamp() WHERE delivery_id=$1 \
+                     AND status IN ('pending','failed')",
+                )
+                .bind(delivery_id)
+                .bind(summary)
+                .execute(&mut *conn)
+                .await?;
+                sqlx::query(
+                    "UPDATE delivery.jobs SET status='dead', lease_id=NULL, \
+                     lease_until=NULL, dead_lettered_at=clock_timestamp(), \
+                     last_error='worker_lease_expired', updated_at=clock_timestamp() \
+                     WHERE job_id=$1 AND status='processing'",
+                )
+                .bind(job_id)
+                .execute(&mut *conn)
+                .await?;
+                Ok(ConnectorRecoveryOutcome::Dead)
+            } else {
+                sqlx::query(
+                    "UPDATE delivery.connector_deliveries SET due_at=clock_timestamp(), \
+                     updated_at=clock_timestamp() \
+                     WHERE delivery_id=$1 AND status IN ('pending','failed')",
+                )
+                .bind(delivery_id)
+                .execute(&mut *conn)
+                .await?;
+                sqlx::query(
+                    "UPDATE delivery.jobs SET status='pending', lease_id=NULL, \
+                     lease_until=NULL, due_at=clock_timestamp(), \
+                     last_error='worker_lease_expired_requeued', \
+                     updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
+                )
+                .bind(job_id)
+                .execute(&mut *conn)
+                .await?;
+                Ok(ConnectorRecoveryOutcome::Requeued)
+            }
+        }
+        _ => {
+            sqlx::query(
+                "UPDATE delivery.jobs SET status='completed', lease_id=NULL, \
+                 lease_until=NULL, completed_at=clock_timestamp(), \
+                 result='{\"status\":\"stale_job_closed\"}'::jsonb, \
+                 updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
+            )
+            .bind(job_id)
+            .execute(&mut *conn)
+            .await?;
+            Ok(ConnectorRecoveryOutcome::Completed)
+        }
+    }
+}
+
 /// Recover expired connector job + delivery as one logical unit. A delivery
 /// whose provider attempt may already have started is never resubmitted:
 /// it becomes terminal `dead` with `ambiguous_provider_outcome` instead.
@@ -1396,197 +1597,17 @@ pub async fn recover_connector_work(pool: &PgPool) -> Result<u64> {
            ON d.delivery_id::text = j.payload->>'delivery_id' \
          WHERE j.kind='connector.deliver' AND j.status='processing' \
            AND j.lease_until < clock_timestamp() \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM ops.tasks t \
+             WHERE t.kind='connector.job' AND t.dedupe_key='job:' || j.job_id::text) \
          ORDER BY j.job_id LIMIT 100 FOR UPDATE OF j SKIP LOCKED",
     )
     .fetch_all(&mut *tx)
     .await?;
     let mut recovered = 0u64;
     for row in &rows {
-        let job_id: Uuid = row.try_get("job_id").unwrap_or_else(|_| Uuid::nil());
-        let job_max: i32 = row.try_get("job_max_attempts").unwrap_or(6);
-        let delivery_id: Option<Uuid> = row.try_get("delivery_id").ok().flatten();
-        let Some(delivery_id) = delivery_id else {
-            sqlx::query(
-                "UPDATE delivery.jobs SET status='dead', lease_id=NULL, lease_until=NULL, \
-                 dead_lettered_at=clock_timestamp(), last_error='delivery_missing', \
-                 updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
-            )
-            .bind(job_id)
-            .execute(&mut *tx)
-            .await?;
-            recovered += 1;
-            continue;
-        };
-        let kind: String = row.try_get("kind").unwrap_or_default();
-        let status: String = row.try_get("delivery_status").unwrap_or_default();
-        let attempts: i32 = row.try_get("attempts").unwrap_or(0);
-        let max_attempts: i32 = row.try_get("delivery_max_attempts").unwrap_or(6);
-        let item_count: i32 = row.try_get("item_count").unwrap_or(0);
-        let prior_failure_summary: Value = row
-            .try_get("prior_failure_summary")
-            .unwrap_or_else(|_| json!([]));
-        match status.as_str() {
-            "processing" => {
-                let has_children = if kind == "audience_snapshot" {
-                    let count: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM delivery.connector_deliveries \
-                         WHERE payload->>'snapshot_parent'=$1",
-                    )
-                    .bind(delivery_id.to_string())
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    if count > 0 {
-                        refresh_snapshot_parent_tx(&mut tx, delivery_id).await?;
-                        sqlx::query(
-                            "UPDATE delivery.jobs SET status='completed', lease_id=NULL, \
-                             lease_until=NULL, completed_at=clock_timestamp(), \
-                             result='{\"status\":\"recovered_parent\"}'::jsonb, \
-                             updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
-                        )
-                        .bind(job_id)
-                        .execute(&mut *tx)
-                        .await?;
-                        recovered += 1;
-                        continue;
-                    }
-                    false
-                } else {
-                    false
-                };
-                if kind == "audience_snapshot"
-                    && !has_children
-                    && attempts < max_attempts
-                    && attempts < job_max
-                {
-                    sqlx::query(
-                        "UPDATE delivery.connector_deliveries SET status='pending', \
-                         lease_id=NULL, lease_until=NULL, due_at=clock_timestamp(), \
-                         last_error='worker_lease_expired_requeued', \
-                         response_preview='{}'::jsonb, updated_at=clock_timestamp() \
-                         WHERE delivery_id=$1 AND status='processing'",
-                    )
-                    .bind(delivery_id)
-                    .execute(&mut *tx)
-                    .await?;
-                    sqlx::query(
-                        "UPDATE delivery.jobs SET status='pending', lease_id=NULL, \
-                         lease_until=NULL, due_at=clock_timestamp(), \
-                         last_error='worker_lease_expired_requeued', \
-                         updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
-                    )
-                    .bind(job_id)
-                    .execute(&mut *tx)
-                    .await?;
-                    recovered += 1;
-                    continue;
-                }
-                // Provider side effect may already have happened: never
-                // resubmit automatically. Record a safe terminal state.
-                let n = item_count.max(1);
-                let mut summary = prior_failure_summary
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                summary.push(json!({
-                    "reason": "ambiguous_provider_outcome",
-                    "count": n,
-                    "retriable": false
-                }));
-                sqlx::query(
-                    "UPDATE delivery.connector_deliveries SET status='dead', \
-                     last_error='ambiguous_provider_outcome', \
-                     failure_summary=$2::jsonb, success_count=0, \
-                     failed_count=GREATEST(item_count, 1), \
-                     lease_id=NULL, lease_until=NULL, updated_at=clock_timestamp() \
-                     WHERE delivery_id=$1 AND status='processing'",
-                )
-                .bind(delivery_id)
-                .bind(Value::Array(summary))
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query(
-                    "UPDATE delivery.jobs SET status='dead', lease_id=NULL, lease_until=NULL, \
-                     dead_lettered_at=clock_timestamp(), \
-                     last_error='ambiguous_provider_outcome', \
-                     updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
-                )
-                .bind(job_id)
-                .execute(&mut *tx)
-                .await?;
-                if let Some(flow_id) = sqlx::query_scalar::<_, Uuid>(
-                    "SELECT flow_id FROM delivery.connector_deliveries WHERE delivery_id=$1",
-                )
-                .bind(delivery_id)
-                .fetch_optional(&mut *tx)
-                .await?
-                {
-                    set_flow_last_run(&mut tx, flow_id, Some("ambiguous_provider_outcome")).await?;
-                }
-                maybe_refresh_snapshot_parent_tx(&mut tx, delivery_id).await?;
-                recovered += 1;
-            }
-            "pending" | "failed" => {
-                if attempts >= max_attempts || job_max <= 0 {
-                    let n = item_count.max(1);
-                    let summary = json!([{
-                        "reason": "worker_lease_expired",
-                        "count": n,
-                        "retriable": false
-                    }]);
-                    sqlx::query(
-                        "UPDATE delivery.connector_deliveries SET status='dead', \
-                         last_error='worker_lease_expired', failure_summary=$2::jsonb, \
-                         failed_count=GREATEST(item_count, 1), lease_id=NULL, lease_until=NULL, \
-                         updated_at=clock_timestamp() WHERE delivery_id=$1 \
-                         AND status IN ('pending','failed')",
-                    )
-                    .bind(delivery_id)
-                    .bind(summary)
-                    .execute(&mut *tx)
-                    .await?;
-                    sqlx::query(
-                        "UPDATE delivery.jobs SET status='dead', lease_id=NULL, \
-                         lease_until=NULL, dead_lettered_at=clock_timestamp(), \
-                         last_error='worker_lease_expired', updated_at=clock_timestamp() \
-                         WHERE job_id=$1 AND status='processing'",
-                    )
-                    .bind(job_id)
-                    .execute(&mut *tx)
-                    .await?;
-                } else {
-                    sqlx::query(
-                        "UPDATE delivery.connector_deliveries SET due_at=clock_timestamp(), \
-                         updated_at=clock_timestamp() \
-                         WHERE delivery_id=$1 AND status IN ('pending','failed')",
-                    )
-                    .bind(delivery_id)
-                    .execute(&mut *tx)
-                    .await?;
-                    sqlx::query(
-                        "UPDATE delivery.jobs SET status='pending', lease_id=NULL, \
-                         lease_until=NULL, due_at=clock_timestamp(), \
-                         last_error='worker_lease_expired_requeued', \
-                         updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
-                    )
-                    .bind(job_id)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                recovered += 1;
-            }
-            _ => {
-                sqlx::query(
-                    "UPDATE delivery.jobs SET status='completed', lease_id=NULL, \
-                     lease_until=NULL, completed_at=clock_timestamp(), \
-                     result='{\"status\":\"stale_job_closed\"}'::jsonb, \
-                     updated_at=clock_timestamp() WHERE job_id=$1 AND status='processing'",
-                )
-                .bind(job_id)
-                .execute(&mut *tx)
-                .await?;
-                recovered += 1;
-            }
-        }
+        let _ = recover_connector_row_tx(&mut tx, row).await?;
+        recovered += 1;
     }
     tx.commit().await?;
     Ok(recovered)

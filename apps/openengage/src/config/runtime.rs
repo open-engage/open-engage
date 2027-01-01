@@ -113,6 +113,43 @@ pub fn workflow_runtime_enabled() -> bool {
     workflow_runtime_enabled_from(|name| std::env::var(name).ok())
 }
 
+fn adapter_runtime_enabled_from(name: &str, get: impl Fn(&str) -> Option<String>) -> bool {
+    get(name).is_some_and(|value| value.trim() == "true")
+}
+
+/// DUR-005 per-subsystem queue adapter switches (default legacy).
+pub fn delivery_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    adapter_runtime_enabled_from("OPENENGAGE_DELIVERY_RUNTIME_ENABLED", get)
+}
+
+pub fn delivery_runtime_enabled() -> bool {
+    delivery_runtime_enabled_from(|name| std::env::var(name).ok())
+}
+
+pub fn connector_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    adapter_runtime_enabled_from("OPENENGAGE_CONNECTOR_RUNTIME_ENABLED", get)
+}
+
+pub fn connector_runtime_enabled() -> bool {
+    connector_runtime_enabled_from(|name| std::env::var(name).ok())
+}
+
+pub fn import_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    adapter_runtime_enabled_from("OPENENGAGE_IMPORT_RUNTIME_ENABLED", get)
+}
+
+pub fn import_runtime_enabled() -> bool {
+    import_runtime_enabled_from(|name| std::env::var(name).ok())
+}
+
+pub fn privacy_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    adapter_runtime_enabled_from("OPENENGAGE_PRIVACY_RUNTIME_ENABLED", get)
+}
+
+pub fn privacy_runtime_enabled() -> bool {
+    privacy_runtime_enabled_from(|name| std::env::var(name).ok())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -240,6 +277,35 @@ mod tests {
             "OPENENGAGE_WORKFLOW_RUNTIME_ENABLED",
             " true ",
         )])));
+    }
+
+    #[test]
+    fn adapter_runtime_flags_default_to_legacy_and_require_exact_true() {
+        macro_rules! check_flag {
+            ($name:literal, $parse:ident) => {{
+                assert!(!$parse(lookup(&[])), "{} default", $name);
+                for value in ["false", "1", "TRUE", "yes", ""] {
+                    assert!(!$parse(lookup(&[($name, value)])), "{}={:?}", $name, value);
+                }
+                assert!($parse(lookup(&[($name, " true ")])), "{} trimmed true", $name);
+            }};
+        }
+        check_flag!(
+            "OPENENGAGE_DELIVERY_RUNTIME_ENABLED",
+            delivery_runtime_enabled_from
+        );
+        check_flag!(
+            "OPENENGAGE_CONNECTOR_RUNTIME_ENABLED",
+            connector_runtime_enabled_from
+        );
+        check_flag!(
+            "OPENENGAGE_IMPORT_RUNTIME_ENABLED",
+            import_runtime_enabled_from
+        );
+        check_flag!(
+            "OPENENGAGE_PRIVACY_RUNTIME_ENABLED",
+            privacy_runtime_enabled_from
+        );
     }
 
     #[test]

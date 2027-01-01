@@ -39,14 +39,40 @@ const JOB_KINDS: &[&str] = &[
     crate::channels::JOB_KIND_CHANNEL_REFRESH_TOKEN,
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryRuntime {
+    Legacy,
+    Durable,
+}
+
 pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
-    tick_with_batch(pool, cfg, TICK_MAX_JOBS).await
+    tick_with_mode(pool, cfg, DeliveryRuntime::Legacy).await
 }
 
 pub async fn tick_with_batch(pool: &PgPool, cfg: &Config, max_jobs: usize) -> Result<()> {
+    tick_with_mode_batch(pool, cfg, DeliveryRuntime::Legacy, max_jobs).await
+}
+
+pub async fn tick_with_mode(pool: &PgPool, cfg: &Config, runtime: DeliveryRuntime) -> Result<()> {
+    tick_with_mode_batch(pool, cfg, runtime, TICK_MAX_JOBS).await
+}
+
+pub async fn tick_with_mode_batch(
+    pool: &PgPool,
+    cfg: &Config,
+    runtime: DeliveryRuntime,
+    max_jobs: usize,
+) -> Result<()> {
     let registry = crate::channels::build_registry(pool).await?;
     let (email, sms) = default_adapters();
-    tick_inner(pool, cfg, &registry, email, sms, max_jobs).await
+    match runtime {
+        DeliveryRuntime::Legacy => {
+            tick_inner(pool, cfg, &registry, email, sms, max_jobs).await
+        }
+        DeliveryRuntime::Durable => {
+            tick_durable(pool, cfg, &registry, email, sms, max_jobs).await
+        }
+    }
 }
 
 pub async fn tick_with_adapters(
@@ -109,6 +135,59 @@ async fn tick_inner(
         let Some(job) = claimed else {
             break;
         };
+        let result = match job.kind.as_str() {
+            "delivery.send" => {
+                process_send_job(
+                    pool,
+                    cfg,
+                    registry,
+                    &job,
+                    job_lease,
+                    email_adapter,
+                    sms_adapter,
+                )
+                .await
+            }
+            "delivery.webhook" => process_webhook_job(pool, cfg, &job, job_lease).await,
+            crate::channels::JOB_KIND_CHANNEL_REFRESH_TOKEN => {
+                crate::channels::refresh::process_refresh_job(pool, cfg, registry, &job, job_lease)
+                    .await
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = result {
+            tracing::warn!(job_id=%job.job_id,kind=%job.kind,%error,"delivery job failed");
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+async fn tick_durable(
+    pool: &PgPool,
+    cfg: &Config,
+    registry: &ProviderRegistry,
+    email_adapter: &dyn ChannelAdapter,
+    sms_adapter: &dyn ChannelAdapter,
+    max_jobs: usize,
+) -> Result<()> {
+    let adapter = open_engage_storage::queue_adapters::DeliveryQueueAdapter::new(
+        open_engage_storage::queue_adapters::DeliveryQueueAdapter::default_config(),
+    )?;
+    adapter.bridge_legacy_rows(pool).await?;
+    // Reconciler: stale `sending` rows with no scheduled job retry.
+    store::reconcile_stale_sending(pool).await?;
+    store::recover_webhooks(pool).await?;
+    adapter.reclaim_expired(pool).await?;
+    if let Err(error) = crate::channels::refresh::enqueue_due_refreshes(pool, Utc::now()).await {
+        tracing::warn!(%error, "token refresh enqueue failed");
+    }
+    for _ in 0..max_jobs {
+        let Some(claimed) = adapter.claim_jobs(pool, 1).await?.into_iter().next() else {
+            break;
+        };
+        let job = claimed.job;
+        let job_lease = claimed.lease_id;
         let result = match job.kind.as_str() {
             "delivery.send" => {
                 process_send_job(

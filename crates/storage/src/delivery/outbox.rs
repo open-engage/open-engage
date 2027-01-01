@@ -382,9 +382,13 @@ pub async fn activation_block(
 pub async fn recover_webhooks(pool: &PgPool) -> Result<()> {
     sqlx::query(
         "WITH stale AS (
-           SELECT job_id FROM delivery.jobs WHERE kind='delivery.webhook'
-           AND status='processing' AND lease_until < statement_timestamp()
-           ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED
+           SELECT j.job_id FROM delivery.jobs j WHERE j.kind='delivery.webhook'
+           AND j.status='processing' AND j.lease_until < statement_timestamp()
+           AND NOT EXISTS (
+             SELECT 1 FROM ops.tasks t
+             WHERE t.kind='delivery.job' AND t.dedupe_key='job:' || j.job_id::text
+           )
+           ORDER BY j.lease_until LIMIT 100 FOR UPDATE SKIP LOCKED
         ), recovered AS (
            UPDATE delivery.jobs j SET
            status=CASE WHEN attempt>=max_attempts THEN 'dead' ELSE 'failed' END,
@@ -403,12 +407,15 @@ pub async fn recover_webhooks(pool: &PgPool) -> Result<()> {
     // Expired claims for send jobs are returned to the queue; process_send_job
     // then reconciles or marks an ambiguous ledger instead of blind-resending.
     sqlx::query(
-        "UPDATE delivery.jobs SET \
-         status=CASE WHEN attempt>=max_attempts THEN 'dead' ELSE 'failed' END, \
+        "UPDATE delivery.jobs j SET \
+         status=CASE WHEN j.attempt>=j.max_attempts THEN 'dead' ELSE 'failed' END, \
          lease_id=NULL, lease_until=NULL, locked_by=NULL, last_error='lease_expired', \
-         dead_lettered_at=CASE WHEN attempt>=max_attempts THEN now() END, \
+         dead_lettered_at=CASE WHEN j.attempt>=j.max_attempts THEN now() END, \
          due_at=now(), updated_at=now() \
-         WHERE kind='delivery.send' AND status='processing' AND lease_until < clock_timestamp()",
+         WHERE j.kind='delivery.send' AND j.status='processing' AND j.lease_until < clock_timestamp() \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM ops.tasks t \
+             WHERE t.kind='delivery.job' AND t.dedupe_key='job:' || j.job_id::text)",
     )
     .execute(pool)
     .await?;

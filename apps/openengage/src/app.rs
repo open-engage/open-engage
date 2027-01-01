@@ -150,6 +150,26 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
         } else {
             open_engage_engine::journeys::JourneyRuntime::Legacy
         };
+        let delivery_runtime = if crate::config::runtime::delivery_runtime_enabled() {
+            open_engage_engine::delivery::DeliveryRuntime::Durable
+        } else {
+            open_engage_engine::delivery::DeliveryRuntime::Legacy
+        };
+        let connector_runtime = if crate::config::runtime::connector_runtime_enabled() {
+            open_engage_engine::connectors::ConnectorRuntime::Durable
+        } else {
+            open_engage_engine::connectors::ConnectorRuntime::Legacy
+        };
+        let import_runtime = if crate::config::runtime::import_runtime_enabled() {
+            open_engage_engine::import_engine::ImportQueueRuntime::Durable
+        } else {
+            open_engage_engine::import_engine::ImportQueueRuntime::Legacy
+        };
+        let privacy_runtime = if crate::config::runtime::privacy_runtime_enabled() {
+            open_engage_engine::security::PrivacyRuntime::Durable
+        } else {
+            open_engage_engine::security::PrivacyRuntime::Legacy
+        };
         let workflow_runtime = if crate::config::runtime::workflow_runtime_enabled() {
             match open_engage_engine::workflow_runtime::WorkflowRuntime::new(
                 workflow_runtime_config(),
@@ -205,13 +225,14 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("journeys")
                     .immediately();
                 ticks
-                    .every(1.seconds(), || async {
+                    .every(1.seconds(), move || async move {
                         let svc = services().await?;
-                        run_worker_tick(svc, &DELIVERY, "delivery", |svc| async move {
+                        run_worker_tick(svc, &DELIVERY, "delivery", move |svc| async move {
                             let batch = svc.resources.claim_batch_size;
-                            open_engage_engine::delivery::tick_with_batch(
+                            open_engage_engine::delivery::tick_with_mode_batch(
                                 svc.worker_pool(),
                                 &svc.config,
+                                delivery_runtime,
                                 batch,
                             )
                             .await
@@ -222,12 +243,13 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("delivery")
                     .immediately();
                 ticks
-                    .every(1.seconds(), || async {
+                    .every(1.seconds(), move || async move {
                         let svc = services().await?;
-                        run_worker_tick(svc, &PRIVACY, "security", |svc| async move {
-                            open_engage_engine::security::tick(
+                        run_worker_tick(svc, &PRIVACY, "security", move |svc| async move {
+                            open_engage_engine::security::tick_with_mode(
                                 svc.worker_pool(),
                                 &svc.config,
+                                privacy_runtime,
                             )
                             .await
                             .map(|_| ())
@@ -238,12 +260,13 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("security")
                     .immediately();
                 ticks
-                    .every(1.seconds(), || async {
+                    .every(1.seconds(), move || async move {
                         let svc = services().await?;
-                        run_worker_tick(svc, &IMPORT, "import_engine", |svc| async move {
-                            open_engage_engine::import_engine::tick(
+                        run_worker_tick(svc, &IMPORT, "import_engine", move |svc| async move {
+                            open_engage_engine::import_engine::tick_with_mode(
                                 svc.worker_pool(),
                                 &svc.config,
+                                import_runtime,
                             )
                             .await
                             .map(|_| ())
@@ -254,13 +277,14 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("import_engine")
                     .immediately();
                 ticks
-                    .every(1.seconds(), || async {
+                    .every(1.seconds(), move || async move {
                         let svc = services().await?;
-                        run_worker_tick(svc, &CONNECTORS, "connectors", |svc| async move {
+                        run_worker_tick(svc, &CONNECTORS, "connectors", move |svc| async move {
                             let batch = svc.resources.claim_batch_size;
-                            open_engage_engine::connectors::tick_with_batch(
+                            open_engage_engine::connectors::tick_with_mode_batch(
                                 svc.worker_pool(),
                                 &svc.config,
+                                connector_runtime,
                                 batch,
                             )
                             .await

@@ -39,6 +39,12 @@ impl From<open_engage_storage::StorageError> for SecurityError {
     }
 }
 
+impl From<open_engage_storage::durable::RuntimeError> for SecurityError {
+    fn from(e: open_engage_storage::durable::RuntimeError) -> Self {
+        SecurityError::Storage(e.to_string())
+    }
+}
+
 const WRAP_KEY_FALLBACK: &str = "env:v1";
 
 /// Active wrap key id (spec-local: env `OPENENGAGE_MASTER_KEY_ID`).

@@ -27,9 +27,26 @@ pub enum TickOutcome {
     BatchLimit(Uuid),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportQueueRuntime {
+    Legacy,
+    Durable,
+}
+
 pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<TickOutcome, ImportError> {
+    tick_with_mode(pool, cfg, ImportQueueRuntime::Legacy).await
+}
+
+pub async fn tick_with_mode(
+    pool: &PgPool,
+    cfg: &Config,
+    queue_runtime: ImportQueueRuntime,
+) -> Result<TickOutcome, ImportError> {
     let runtime = ImportRuntime::from_config(pool, cfg).await;
-    tick_inner(pool, &runtime, None).await
+    match queue_runtime {
+        ImportQueueRuntime::Legacy => tick_inner(pool, &runtime, None).await,
+        ImportQueueRuntime::Durable => tick_durable(pool, &runtime).await,
+    }
 }
 
 pub async fn tick_with_runtime(
@@ -37,6 +54,21 @@ pub async fn tick_with_runtime(
     runtime: &ImportRuntime,
 ) -> Result<TickOutcome, ImportError> {
     tick_inner(pool, runtime, None).await
+}
+
+async fn tick_durable(
+    pool: &PgPool,
+    runtime: &ImportRuntime,
+) -> Result<TickOutcome, ImportError> {
+    let adapter = open_engage_storage::queue_adapters::ImportQueueAdapter::new(
+        open_engage_storage::queue_adapters::ImportQueueAdapter::default_config(),
+    )?;
+    adapter.bridge_legacy_rows(pool).await?;
+    adapter.reclaim_expired(pool).await?;
+    let Some(claimed) = adapter.claim_job(pool).await? else {
+        return Ok(TickOutcome::Idle);
+    };
+    process_claimed(pool, runtime, &claimed, None).await
 }
 
 pub(super) async fn tick_inner(
@@ -47,6 +79,15 @@ pub(super) async fn tick_inner(
     let Some(claimed) = db::claim_import_job(pool).await? else {
         return Ok(TickOutcome::Idle);
     };
+    process_claimed(pool, runtime, &claimed, max_batches).await
+}
+
+async fn process_claimed(
+    pool: &PgPool,
+    runtime: &ImportRuntime,
+    claimed: &db::ClaimedJob,
+    max_batches: Option<usize>,
+) -> Result<TickOutcome, ImportError> {
     let import_id: Uuid = claimed
         .payload
         .get("import_id")
@@ -148,7 +189,7 @@ pub(super) async fn tick_inner(
     match process_job(
         pool,
         runtime,
-        &claimed,
+        claimed,
         &job,
         &files,
         &mapping,

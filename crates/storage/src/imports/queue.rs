@@ -25,11 +25,14 @@ pub async fn claim_import_job(pool: &PgPool) -> Result<Option<ClaimedJob>> {
     let mut conn = pool.acquire().await?;
     let mut tx = conn.begin().await?;
     let row = sqlx::query(
-        "SELECT job_id, payload, attempt, max_attempts FROM delivery.jobs \
-         WHERE kind = 'import.batch' AND (\
-           (status IN ('pending','failed') AND due_at <= clock_timestamp()) \
-           OR (status = 'processing' AND lease_until < clock_timestamp())) \
-         ORDER BY due_at, job_id FOR UPDATE SKIP LOCKED LIMIT 1",
+        "SELECT j.job_id, j.payload, j.attempt, j.max_attempts FROM delivery.jobs j \
+         WHERE j.kind = 'import.batch' AND (\
+           (j.status IN ('pending','failed') AND j.due_at <= clock_timestamp()) \
+           OR (j.status = 'processing' AND j.lease_until < clock_timestamp())) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM ops.tasks t \
+             WHERE t.kind = 'import.job' AND t.dedupe_key = 'job:' || j.job_id::text) \
+         ORDER BY j.due_at, j.job_id FOR UPDATE SKIP LOCKED LIMIT 1",
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -88,16 +91,31 @@ pub async fn claim_import_job(pool: &PgPool) -> Result<Option<ClaimedJob>> {
 }
 
 pub async fn renew_lease(conn: &mut PgConnection, job_id: Uuid, lease_id: Uuid) -> Result<bool> {
-    let res = sqlx::query(
-        "UPDATE delivery.jobs SET lease_until = clock_timestamp() + interval '120 seconds', \
-         updated_at = clock_timestamp() \
-         WHERE job_id = $1 AND lease_id = $2 AND status = 'processing'",
+    let rows: i64 = sqlx::query_scalar(
+        "WITH job AS ( \
+           UPDATE delivery.jobs j \
+           SET lease_until = clock_timestamp() + interval '120 seconds', \
+               updated_at = clock_timestamp() \
+           WHERE j.job_id = $1 AND j.lease_id = $2 AND j.status = 'processing' \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.kind = 'import.job' AND t.dedupe_key = 'job:' || j.job_id::text \
+                 AND NOT (t.status = 'claimed' AND t.lease_id = $2)) \
+           RETURNING j.job_id \
+         ), task AS ( \
+           UPDATE ops.tasks t \
+           SET lease_until = clock_timestamp() + interval '120 seconds', updated_at = now() \
+           WHERE t.kind = 'import.job' AND t.dedupe_key = 'job:' || $1::text \
+             AND t.status = 'claimed' AND t.lease_id = $2 \
+             AND EXISTS (SELECT 1 FROM job) \
+           RETURNING t.id \
+         ) SELECT count(*) FROM job",
     )
     .bind(job_id)
     .bind(lease_id)
-    .execute(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
-    Ok(res.rows_affected() > 0)
+    Ok(rows == 1)
 }
 
 pub async fn complete_queue_job(
@@ -107,9 +125,25 @@ pub async fn complete_queue_job(
     result: &Value,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE delivery.jobs SET status='completed', lease_id=NULL, lease_until=NULL, \
-         locked_by=NULL, result = $3, completed_at = clock_timestamp(), updated_at = clock_timestamp() \
-         WHERE job_id = $1 AND lease_id = $2 AND status = 'processing'",
+        "WITH job AS ( \
+           UPDATE delivery.jobs j \
+           SET status='completed', lease_id=NULL, lease_until=NULL, \
+               locked_by=NULL, result = $3, completed_at = clock_timestamp(), \
+               updated_at = clock_timestamp() \
+           WHERE j.job_id = $1 AND j.lease_id = $2 AND j.status = 'processing' \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.kind = 'import.job' AND t.dedupe_key = 'job:' || j.job_id::text \
+                 AND NOT (t.status = 'claimed' AND t.lease_id = $2)) \
+           RETURNING j.job_id \
+         ), task AS ( \
+           UPDATE ops.tasks t SET status='done', lease_id=NULL, lease_until=NULL, \
+             last_error=NULL, updated_at=now() \
+           WHERE t.kind = 'import.job' AND t.dedupe_key = 'job:' || $1::text \
+             AND t.status = 'claimed' AND t.lease_id = $2 \
+             AND EXISTS (SELECT 1 FROM job) \
+           RETURNING t.id \
+         ) SELECT count(*) FROM job",
     )
     .bind(job_id)
     .bind(lease_id)
@@ -126,11 +160,43 @@ pub async fn fail_queue_job(
     error: &str,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE delivery.jobs SET status='failed', lease_id=NULL, lease_until=NULL, \
-         locked_by=NULL, last_error = $3, \
-         due_at = clock_timestamp() + make_interval(secs => LEAST(3600, 4) * attempt), \
-         updated_at = clock_timestamp() \
-         WHERE job_id = $1 AND lease_id = $2 AND status = 'processing'",
+        "WITH job AS ( \
+           UPDATE delivery.jobs j \
+           SET status=CASE WHEN j.attempt >= j.max_attempts THEN 'dead' ELSE 'failed' END, \
+               lease_id=NULL, lease_until=NULL, locked_by=NULL, last_error = $3, \
+               due_at = CASE WHEN j.attempt >= j.max_attempts THEN j.due_at \
+                 ELSE clock_timestamp() + make_interval(secs => LEAST(3600, 4) * j.attempt) END, \
+               dead_lettered_at = CASE WHEN j.attempt >= j.max_attempts \
+                 THEN COALESCE(j.dead_lettered_at, clock_timestamp()) ELSE j.dead_lettered_at END, \
+               updated_at = clock_timestamp() \
+           WHERE j.job_id = $1 AND j.lease_id = $2 AND j.status = 'processing' \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM ops.tasks t \
+               WHERE t.kind = 'import.job' AND t.dedupe_key = 'job:' || j.job_id::text \
+                 AND NOT (t.status = 'claimed' AND t.lease_id = $2)) \
+           RETURNING j.job_id, j.status, j.payload, j.due_at \
+         ), task AS ( \
+           UPDATE ops.tasks t \
+           SET status = CASE WHEN t.attempts >= t.max_attempts THEN 'dead' ELSE 'pending' END, \
+               lease_id=NULL, lease_until=NULL, last_error = $3, \
+               due_at = (SELECT j.due_at FROM job j), \
+               updated_at = now() \
+           WHERE t.kind = 'import.job' AND t.dedupe_key = 'job:' || $1::text \
+             AND t.status = 'claimed' AND t.lease_id = $2 \
+             AND EXISTS (SELECT 1 FROM job) \
+           RETURNING t.id \
+         ), import_fail AS ( \
+           UPDATE app.import_jobs i \
+           SET state = 'failed', \
+               last_error = jsonb_build_object('code','import_worker_attempts_exhausted', \
+                 'message','max attempts exhausted'), \
+               completed_at = COALESCE(i.completed_at, clock_timestamp()), \
+               updated_at = clock_timestamp() \
+           WHERE i.state IN ('pending','running','paused') \
+             AND i.import_id::text = (SELECT j.payload->>'import_id' FROM job j \
+               WHERE j.status = 'dead') \
+           RETURNING i.import_id \
+         ) SELECT count(*) FROM job",
     )
     .bind(job_id)
     .bind(lease_id)
