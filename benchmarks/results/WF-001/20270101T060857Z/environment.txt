@@ -1,0 +1,58 @@
+WF-001 workflow runtime benchmark environment — run 20270101T060857Z
+
+Source
+- commit: 9758ac3e08ec96fc9c682e37188264cfb680670a
+- branch: desxz/wf-001-workflow-runtime
+- worktree dirty at start of run: false (git status --porcelain empty; artifact written outside worktree and copied after run)
+- harness source: crates/engine/examples/workflow_runtime_benchmark.rs
+- harness sha256: ad7718c1a0fca44ea5491297948524a7b6f5a79fe8e2a30129dc1d2a39a9003d
+- Cargo.lock sha256: 588e842b3756e64ede217b6bdf539854a508eebb3a4572f4a4252c59a2e9ca6c
+
+Build
+- profile: debug (dev), debug_assertions=true (release not built; shared-target constraint requested avoiding release builds)
+- rustc: rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)
+- cargo: cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)
+- target dir: /Users/muratgun/orca/workspaces/open-engage/melusine/target (shared build cache)
+- example binary: /Users/muratgun/orca/workspaces/open-engage/melusine/target/debug/examples/workflow_runtime_benchmark
+- binary bytes: 17,617,704
+- binary sha256: 0d563f47b4bbe756943ee5a6ae5e727c93cfdec343fdf3b9734fb8039dc82e32
+
+Host
+- hostname: Murats-MacBook-Pro.local (shared development machine; other agents/builds may run concurrently)
+- CPU: Apple M1 (aarch64, arm64), 8 logical CPUs
+- RAM: 16 GiB (17,179,869,184 bytes)
+- OS/kernel: macOS 26.6.2; Darwin Murats-MacBook-Pro.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:17:12 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8103 arm64
+- storage: local APFS (not measured)
+- database topology: local Docker Desktop container over loopback (127.0.0.1:55481 -> 5432)
+- Docker: 29.10.2, build 57d3ebd
+
+PostgreSQL
+- container: oe-pg18-wf001-w (disposable, torn down after verification)
+- version: PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+- settings (from meta): fsync=on, synchronous_commit=on, shared_buffers=16384 (128 MiB), work_mem=4096 (4 MiB), maintenance_work_mem=65536 (64 MiB), max_connections=100, wal_compression=off, max_wal_size=1024 (1 GB), random_page_cost=4, seq_page_cost=1, effective_cache_size=524288 (8 pages units), autovacuum_vacuum_scale_factor=0.2, server_version=18.7 (Debian 18.7-1.pgdg13+5); all other settings default.
+- each benchmark run used TestDb::fresh (unique oe_test_<uuid> database migrated through the active chain to head 22, dropped on teardown).
+
+Run command
+```
+/usr/bin/time -l -o raw/time.txt env \
+  OPENENGAGE_TEST_DATABASE_URL=postgres://openengage:oe_test_pass@127.0.0.1:55481/postgres \
+  OPENENGAGE_WORKFLOW_BENCH_RUNS=20 \
+  OPENENGAGE_WORKFLOW_BENCH_SAMPLES=20 \
+  CARGO_TARGET_DIR=/Users/muratgun/orca/workspaces/open-engage/melusine/target \
+  cargo run -p open-engage-engine --example workflow_runtime_benchmark --offline \
+  > raw/results.jsonl 2> raw/progress.log
+```
+
+Process measurements (from raw/time.txt)
+- real: 201.27 s (includes cargo up-to-date/rebuild check, all 60 fresh-database migrations, fixture setup, 1,200 claim samples, 1,200 tick samples, verification and teardown)
+- user: 52.22 s
+- sys: 8.98 s
+- maximum resident set size: 14,237,696 bytes (~13.6 MiB)
+- voluntary context switches: 63; involuntary context switches: 1,439,092
+- instructions retired: 474,357,899,498; cycles elapsed: 182,259,200,596
+- benchmark wall timestamps (UTC): started 2027-01-01T06:08:57Z (run id), results.jsonl completed 2027-01-01T06:12:18Z
+
+Concurrency and limitations
+- The host is shared; concurrent agent or build activity was not excluded (see raw/time.txt involuntary context switches and the >20% spread waiver in summary.json/README). The run is reproducible via the command above with a fresh disposable PostgreSQL 18 container.
+- Harness sample limits: OPENENGAGE_WORKFLOW_BENCH_RUNS and OPENENGAGE_WORKFLOW_BENCH_SAMPLES are each capped at 20; this run used 20 x 20 = 400 samples per batch-size series (1,200 claim + 1,200 tick samples total). p99 is measured (n=400 >= 100); p99.9 is not measured (n=400 < 1000) per methodology.
+- Debug build and synthetic complete-step workload only; no release build, no activities/timers/signals/retries, no mixed load, no server CPU/WAL/disk measurement.
