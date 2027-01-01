@@ -3,7 +3,7 @@
 //! and legal-hold guards. All destructive work happens in bounded transactions
 //! that re-verify the lease and safety guards; dry-run only counts.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -29,7 +29,16 @@ const DATASET_SCOPE: &str = "dataset";
 const RAW_MIN_SECONDS: i64 = 7 * 86_400;
 const RAW_MAX_SECONDS: i64 = 90 * 86_400;
 const LEGAL_FLOOR_SECONDS: i64 = 365 * 86_400;
-const BLOCKED_REASONS: [&str; 4] = ["legal_hold", "erasure", "policy_disabled", "manual"];
+const PROJECTION_MIN_SECONDS: i64 = 7 * 86_400;
+const BLOCKED_REASONS: [&str; 7] = [
+    "legal_hold",
+    "erasure",
+    "policy_disabled",
+    "manual",
+    "active_compaction",
+    "blocks_present",
+    "partition_held",
+];
 
 /// Canonical data classes persisted in `ops.retention_policies`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -815,6 +824,12 @@ pub fn validate_policy_set(
                 ),
             ));
         }
+    }
+    if by_class[&DataClass::ProjectionsRollups].retention_seconds < PROJECTION_MIN_SECONDS {
+        return Err(RetentionError::validation(
+            "retention.invalid_retention",
+            "projections_rollups retention must be at least 7 days",
+        ));
     }
     let audit = by_class[&DataClass::AuditLog];
     let tombstones = by_class[&DataClass::DeletionTombstones];
@@ -2269,6 +2284,14 @@ impl LifecycleJob {
                 .fetch_one(&mut *tx)
                 .await?;
                 if active_compaction || blocks_present {
+                    record_skip(
+                        &mut cursor.skipped,
+                        if active_compaction {
+                            "active_compaction"
+                        } else {
+                            "blocks_present"
+                        },
+                    );
                     cursor.after = Some(name);
                     let json = raw_cursor_json(&cursor);
                     persist_progress(&mut tx, ctx.lease, &json, 0, 0, state).await?;
@@ -2833,6 +2856,23 @@ fn batch_steps(class: DataClass) -> &'static [BatchStep] {
                 ts_expr: "(t.day::timestamp AT TIME ZONE 'UTC')",
                 key_expr: "t.segment_id::text",
             },
+            BatchStep {
+                table: "analytics.projection_buckets",
+                predicate: "t.bucket_start < COALESCE( \
+                        (SELECT CASE WHEN d.retention_days IS NOT NULL \
+                                     THEN clock_timestamp() - make_interval(days => d.retention_days) \
+                                     ELSE $1::timestamptz END \
+                           FROM analytics.projection_defs d \
+                          WHERE d.projection_id = t.projection_id \
+                            AND d.version = t.version), \
+                        $1::timestamptz) \
+                    AND (SELECT d.definition->>'bucket' \
+                           FROM analytics.projection_defs d \
+                          WHERE d.projection_id = t.projection_id \
+                            AND d.version = t.version) IS DISTINCT FROM 'none'",
+                ts_expr: "t.bucket_start",
+                key_expr: "t.projection_id::text || ':' || t.version::text || ':' || t.group_key",
+            },
         ],
         DataClass::ProviderEvents => &[BatchStep {
             table: "delivery.provider_events",
@@ -2926,6 +2966,31 @@ fn invalid_cursor(detail: impl Into<String>) -> RetentionError {
     RetentionError::validation("retention.invalid_cursor", detail)
 }
 
+fn parse_skipped(value: Option<&Value>) -> Result<BTreeMap<String, i64>, RetentionError> {
+    match value {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Object(map)) => {
+            let mut skipped = BTreeMap::new();
+            for (reason, count) in map {
+                if reason.is_empty() || reason.len() > 64 {
+                    return Err(invalid_cursor("invalid skipped reason"));
+                }
+                let count = count
+                    .as_i64()
+                    .filter(|count| *count >= 0)
+                    .ok_or_else(|| invalid_cursor("invalid skipped count"))?;
+                skipped.insert(reason.clone(), count);
+            }
+            Ok(skipped)
+        }
+        _ => Err(invalid_cursor("invalid skipped map")),
+    }
+}
+
+fn record_skip(skipped: &mut BTreeMap<String, i64>, reason: &str) {
+    *skipped.entry(reason.to_string()).or_insert(0) += 1;
+}
+
 fn parse_opt_ts(
     value: Option<&Value>,
     field: &str,
@@ -2984,6 +3049,7 @@ struct RawCursor {
     key: Option<String>,
     default_rows: i64,
     default_bytes: i64,
+    skipped: BTreeMap<String, i64>,
 }
 
 fn parse_raw_cursor(value: &Value) -> Result<RawCursor, RetentionError> {
@@ -3044,6 +3110,7 @@ fn parse_raw_cursor(value: &Value) -> Result<RawCursor, RetentionError> {
             .ok_or_else(|| invalid_cursor("invalid default_bytes"))?,
         _ => return Err(invalid_cursor("invalid default_bytes")),
     };
+    let skipped = parse_skipped(map.get("skipped"))?;
     Ok(RawCursor {
         partitions_done,
         after,
@@ -3052,6 +3119,7 @@ fn parse_raw_cursor(value: &Value) -> Result<RawCursor, RetentionError> {
         key,
         default_rows,
         default_bytes,
+        skipped,
     })
 }
 
@@ -3064,6 +3132,7 @@ fn raw_cursor_json(cursor: &RawCursor) -> Value {
         "key": cursor.key,
         "default_rows": cursor.default_rows,
         "default_bytes": cursor.default_bytes,
+        "skipped": cursor.skipped,
     })
 }
 
@@ -3073,6 +3142,7 @@ fn raw_result(state: &JobState, cursor: &RawCursor) -> Value {
         "bytes_reclaimed": state.bytes_reclaimed,
         "default_rows": cursor.default_rows,
         "default_bytes": cursor.default_bytes,
+        "skipped": cursor.skipped,
     })
 }
 
@@ -3081,7 +3151,7 @@ fn default_extra_ledger(ctx: &JobCtx<'_>, cursor: &RawCursor) -> Vec<LedgerEntry
         return Vec::new();
     }
     vec![LedgerEntry {
-        object_kind: "events_default",
+        object_kind: "row_batch",
         object_key: "events.events_default".to_string(),
         rows_deleted: cursor.default_rows,
         bytes_reclaimed: cursor.default_bytes,
@@ -3148,6 +3218,7 @@ struct BlocksCursor {
     after_start: Option<DateTime<Utc>>,
     after_end: Option<DateTime<Utc>>,
     retiring_done: bool,
+    skipped: BTreeMap<String, i64>,
 }
 
 fn parse_blocks_cursor(value: &Value) -> Result<BlocksCursor, RetentionError> {
@@ -3169,10 +3240,12 @@ fn parse_blocks_cursor(value: &Value) -> Result<BlocksCursor, RetentionError> {
         Some(Value::Bool(flag)) => *flag,
         _ => return Err(invalid_cursor("invalid retiring_done")),
     };
+    let skipped = parse_skipped(map.get("skipped"))?;
     Ok(BlocksCursor {
         after_start,
         after_end,
         retiring_done,
+        skipped,
     })
 }
 
@@ -3181,6 +3254,7 @@ fn blocks_cursor_json(cursor: &BlocksCursor) -> Value {
         "after_start": cursor.after_start,
         "after_end": cursor.after_end,
         "retiring_done": cursor.retiring_done,
+        "skipped": cursor.skipped,
     })
 }
 
@@ -3475,6 +3549,22 @@ mod tests {
         assert_eq!(parse_rule_duration("0d"), None);
         assert_eq!(parse_rule_duration("PT"), None);
         assert_eq!(parse_rule_duration("5x"), None);
+    }
+
+    #[test]
+    fn skip_map_rejects_invalid_and_accumulates() {
+        let mut skipped = BTreeMap::new();
+        record_skip(&mut skipped, "active_compaction");
+        record_skip(&mut skipped, "active_compaction");
+        assert_eq!(skipped.get("active_compaction"), Some(&2));
+        assert!(parse_skipped(Some(&json!({"": 1}))).is_err());
+        assert!(parse_skipped(Some(&json!({"blocks_present": -1}))).is_err());
+        assert_eq!(
+            parse_skipped(Some(&json!({"blocks_present": 3})))
+                .unwrap()
+                .get("blocks_present"),
+            Some(&3)
+        );
     }
 
     #[test]
