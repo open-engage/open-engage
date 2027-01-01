@@ -839,12 +839,10 @@ pub async fn projection_watermark_lags(pool: &PgPool) -> Result<Vec<(String, f64
     let row: (f64, f64, f64, f64) = sqlx::query_as(
         "SELECT \
             GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - \
-                COALESCE( \
-                    (SELECT max(b.bucket_start) FROM analytics.projection_buckets b \
-                       JOIN analytics.projection_defs d ON d.projection_id = b.projection_id \
-                        AND d.version = b.version \
-                      WHERE d.name = 'event_volume_hourly' AND d.status = 'active'), \
-                    to_timestamp((SELECT max(bucket) FROM analytics.event_volume_hourly) + 3600))))::float8, 0), 0), \
+                (SELECT max(b.bucket_start) FROM analytics.projection_buckets b \
+                   JOIN analytics.projection_defs d ON d.projection_id = b.projection_id \
+                    AND d.version = b.version \
+                  WHERE d.name = 'event_volume_hourly' AND d.status = 'active')))::float8, 0), 0), \
             GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - \
                 (SELECT max(updated_at) FROM analytics.user_daily_features)))::float8, 0), 0), \
             GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - \

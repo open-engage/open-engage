@@ -59,14 +59,6 @@ pub async fn drop_event_partition(conn: &mut PgConnection, name: &str) -> Result
     let day_start = day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp();
     let day_end = day_start + 86_400;
     sqlx::query(
-        "DELETE FROM analytics.event_volume_hourly \
-         WHERE bucket >= $1 AND bucket < $2",
-    )
-    .bind(day_start)
-    .bind(day_end)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
         "DELETE FROM analytics.projection_buckets b \
          USING analytics.projection_defs d \
          WHERE d.projection_id = b.projection_id AND d.version = b.version \

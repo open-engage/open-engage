@@ -143,3 +143,15 @@ old schema/version; upgrade then runs the chain — test this path in `MIG-002`/
 
 All four require the four removal conditions in `FEATURE_PARITY_MATRIX.md` and the §1
 preconditions; none may be marked complete on code deletion alone.
+
+## LEG-001 cleanup (event-volume rollup)
+
+- Production readers now use the ANA-003 `event_volume_hourly` projection only;
+  the `OPENENGAGE_EVENT_VOLUME_LEGACY_ROLLUP` legacy read fallback, legacy
+  rollup lag fallback and partition-drop legacy rollup deletion were removed.
+- Trigger functions/triggers were already removed from the baseline schema by
+  ANA-003; the dormant legacy table itself is dropped with the LEG-004 schema
+  cleanup after retention/backfill evidence.
+- Rollback no longer depends on legacy event-volume reads; prior projection
+  versions serve as rollback read targets. `legacy_removal_guards` test fails
+  CI if production source references the legacy rollup table again.

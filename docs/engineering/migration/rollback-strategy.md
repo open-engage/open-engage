@@ -225,3 +225,8 @@ Per-endpoint-group cutover uses `OPENENGAGE_COMPAT_<CAPABILITY>` (`ingest`,
 Rollback flips a capability back to `legacy` without deploy of code; shadow
 mode compares responses without changing user-visible output and never
 duplicates mutations.
+
+## LEG-001 rollback note
+
+Event-volume rollback uses the previous active ANA-002 projection version /
+projection rebuild path, not the removed trigger-maintained rollup read path.

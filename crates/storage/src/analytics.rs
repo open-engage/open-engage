@@ -1,21 +1,12 @@
 //! Bounded read helpers for the authenticated event-volume report.
 //!
-//! Reads the ANA-003 `event_volume_hourly` projection (compatibility adapter)
-//! with the dormant legacy rollup table available as an explicit rollback
-//! (`OPENENGAGE_EVENT_VOLUME_LEGACY_ROLLUP=true`).
+//! Reads the ANA-003 `event_volume_hourly` projection exclusively; the legacy
+//! trigger rollup read path was removed by LEG-001.
 
 use sqlx::{PgPool, Row};
 
 use crate::query::{CancelToken, QueryError, QueryGuard};
 use crate::Result;
-
-/// Rollback switch: read the dormant trigger-era rollup table instead of the
-/// projection. Unset/false reads the ANA-003 projection (default).
-pub fn legacy_event_volume_rollup_enabled() -> bool {
-    std::env::var("OPENENGAGE_EVENT_VOLUME_LEGACY_ROLLUP")
-        .ok()
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
-}
 
 const EVENT_VOLUME_PROJECTION_SQL: &str = "SELECT \
     (floor(extract(epoch FROM b.bucket_start) / 3600)::bigint * 3600) AS bucket, \
@@ -31,17 +22,8 @@ const EVENT_VOLUME_PROJECTION_SQL: &str = "SELECT \
    AND b.bucket_start < to_timestamp($2) \
  GROUP BY 1 ORDER BY 1";
 
-const EVENT_VOLUME_LEGACY_SQL: &str = "SELECT bucket, http, batch, sdk, imported \
-     FROM analytics.event_volume_hourly \
-     WHERE bucket >= $1 AND bucket < $2 \
-     ORDER BY bucket";
-
 fn event_volume_sql() -> &'static str {
-    if legacy_event_volume_rollup_enabled() {
-        EVENT_VOLUME_LEGACY_SQL
-    } else {
-        EVENT_VOLUME_PROJECTION_SQL
-    }
+    EVENT_VOLUME_PROJECTION_SQL
 }
 
 /// Freshness/lag of the `event_volume_hourly` projection for dashboards and
