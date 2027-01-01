@@ -3010,14 +3010,6 @@ BEGIN
 END $$;
 DROP SCHEMA IF EXISTS oe_scale;
 
-CREATE TABLE IF NOT EXISTS analytics.event_volume_hourly (
-    bucket   bigint  PRIMARY KEY CHECK (bucket % 3600 = 0),
-    http     bigint  NOT NULL DEFAULT 0 CHECK (http >= 0),
-    batch    bigint  NOT NULL DEFAULT 0 CHECK (batch >= 0),
-    sdk      bigint  NOT NULL DEFAULT 0 CHECK (sdk >= 0),
-    imported bigint  NOT NULL DEFAULT 0 CHECK (imported >= 0)
-);
-
 -- ANA-003: trigger-maintained rollup removed from the ingest transaction.
 -- The legacy table remains dormant as a rollback read target; the
 -- event_volume_hourly projection (analytics.projection_defs) replaces it.
@@ -5633,6 +5625,16 @@ COMMENT ON TABLE search.segments IS
   'SRCH-002/003 derived immutable search segment manifest (BYTEA parts in search.segment_blocks); rebuildable, never a source of truth.';
 COMMENT ON TABLE search.segment_blocks IS
   'SRCH-002 immutable search segment byte parts (checksum verified on every load).';
+
+
+-- ============================================================================
+-- LEG-004 obsolete legacy schema cleanup
+-- ============================================================================
+
+-- Trigger-maintained rollup replaced by ANA-003 projection; drop the dormant
+-- legacy table on both fresh and upgraded databases.
+DROP TABLE IF EXISTS analytics.event_volume_hourly;
+
 
 -- ============================================================================
 -- End of baseline schema

@@ -18,6 +18,10 @@ the current [ADR register](../engineering/TECHNOLOGY_DECISIONS.md).
 
 ## Status of `docs/specs/02-database-schema.sql`
 
+LEG-004: this file was removed from the active docs tree; the single baseline
+migration `crates/migrators/migrations/0001_initial_schema.sql` is the sole
+schema authority and no production code/tests embed the old DDL file.
+
 At research time (HEAD `4606307`) `crates/migrators/src/lib.rs` and
 `crates/storage/src/channels_tests.rs` compiled the file in with `include_str!`, so moving
 it during a research-only goal would have required a production code change. Task `MIG-002`
