@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 23;
+const HEAD: i64 = 24;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1605,7 +1605,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![18, 19, 20, 21, 22, 23]);
+        assert_eq!(status.applied_now, vec![18, 19, 20, 21, 22, 23, 24]);
 
         for table in [
             "identity.profile_attributes",
@@ -1746,7 +1746,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
             .execute(&pool)
             .await?;
         let rerun = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21, 22, 23]);
+        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21, 22, 23, 24]);
         let attribute_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_upgrade_search'",
         )
@@ -1855,7 +1855,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![19, 20, 21, 22, 23]);
+        assert_eq!(status.applied_now, vec![19, 20, 21, 22, 23, 24]);
 
         let checkpoint_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -1982,7 +1982,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![19, 20, 21, 22, 23]);
+        assert_eq!(reapplied.applied_now, vec![19, 20, 21, 22, 23, 24]);
         let preserved: (i64, i64) = sqlx::query_as(
             "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 's1'",
         )
@@ -2034,7 +2034,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![20, 21, 22, 23]);
+        assert_eq!(status.applied_now, vec![20, 21, 22, 23, 24]);
 
         let block_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2308,7 +2308,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![20, 21, 22, 23]);
+        assert_eq!(reapplied.applied_now, vec![20, 21, 22, 23, 24]);
         let block_count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.event_blocks WHERE block_id = $1")
                 .bind(block_id)
@@ -2350,7 +2350,7 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![21, 22, 23]);
+        assert_eq!(status.applied_now, vec![21, 22, 23, 24]);
 
         let columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2563,7 +2563,7 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![21, 22, 23]);
+        assert_eq!(reapplied.applied_now, vec![21, 22, 23, 24]);
         let registry_rows: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.promoted_properties")
                 .fetch_one(&pool)
@@ -2611,7 +2611,7 @@ async fn migration_0022_adds_segment_planner_mode_and_preserves_existing_state()
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![22, 23]);
+        assert_eq!(status.applied_now, vec![22, 23, 24]);
 
         let meta: (String, String, Option<String>) = sqlx::query_as(
             "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
@@ -2686,7 +2686,7 @@ async fn migration_0022_adds_segment_planner_mode_and_preserves_existing_state()
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![22, 23]);
+        assert_eq!(reapplied.applied_now, vec![22, 23, 24]);
         let preserved: String = sqlx::query_scalar(
             "SELECT planner_mode FROM segments.segment_defs WHERE segment_id = $1",
         )
@@ -2744,7 +2744,7 @@ async fn migration_0023_adds_workflow_runtime_and_preserves_existing_state() -> 
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![23]);
+        assert_eq!(status.applied_now, vec![23, 24]);
 
         for table in [
             "definitions",
@@ -3001,12 +3001,12 @@ async fn migration_0023_adds_workflow_runtime_and_preserves_existing_state() -> 
             "resolved signals require processed_at"
         );
 
-        // Re-running 0023 after a ledger-row delete is idempotent and keeps rows.
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 23")
+        // Re-running 0023/0024 after a ledger rollback is idempotent and keeps rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 23")
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![23]);
+        assert_eq!(reapplied.applied_now, vec![23, 24]);
         let run_rows: i64 =
             sqlx::query_scalar("SELECT count(*) FROM workflow.runs WHERE run_id = $1")
                 .bind(run_id)
@@ -3018,6 +3018,421 @@ async fn migration_0023_adds_workflow_runtime_and_preserves_existing_state() -> 
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(preserved_again, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0024_adds_compaction_schema_and_preserves_existing_state() -> TestResult {
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0024 = chain
+            .iter()
+            .position(|migration| migration.version == 24)
+            .ok_or("migration 24 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0024]).await?;
+
+        for table in ["events.compaction_windows", "ops.compaction_jobs"] {
+            let present: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+                .bind(table)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(present, None, "{table} must not exist before 0024");
+        }
+        for column in ["ingest_seq", "compacted_seq", "compacted_at"] {
+            let present: Option<String> = sqlx::query_scalar(
+                "SELECT column_name FROM information_schema.columns \
+                  WHERE table_schema = 'events' AND table_name = 'events' \
+                    AND column_name = $1",
+            )
+            .bind(column)
+            .fetch_optional(&pool)
+            .await?;
+            assert_eq!(present, None, "events.{column} must not exist before 0024");
+        }
+
+        let existing_event = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO events.events (occurred_at, event_id, user_id, type) \
+             VALUES (now(), $1, 'usr_sto003', 'page_viewed')",
+        )
+        .bind(existing_event)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO ops.checkpoints (stream, horizon_xmin, generation) \
+             VALUES ('sto003-legacy', 9, 4)",
+        )
+        .execute(&pool)
+        .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![24]);
+
+        let event_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_schema = 'events' AND table_name = 'events' \
+                AND column_name IN ('ingest_seq', 'compacted_seq', 'compacted_at') \
+              ORDER BY column_name",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            event_columns,
+            vec!["compacted_at", "compacted_seq", "ingest_seq"]
+        );
+
+        let window_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_schema = 'events' AND table_name = 'compaction_windows' \
+              ORDER BY ordinal_position",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            window_columns,
+            vec![
+                "window_start",
+                "window_end",
+                "tenant_id",
+                "generation",
+                "state",
+                "visible_manifest_rev",
+                "last_sealed_at",
+                "last_reseal_at",
+                "reseal_count_window",
+                "reseal_count_since",
+                "sealed_rows",
+                "sealed_bytes",
+                "fencing_token",
+                "updated_at",
+            ]
+        );
+
+        let job_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+              WHERE table_schema = 'ops' AND table_name = 'compaction_jobs' \
+              ORDER BY ordinal_position",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            job_columns,
+            vec![
+                "job_id",
+                "kind",
+                "tenant_id",
+                "window_start",
+                "window_end",
+                "level",
+                "source_block_ids",
+                "status",
+                "priority",
+                "attempt",
+                "max_attempts",
+                "lease_id",
+                "lease_until",
+                "fencing_token",
+                "due_at",
+                "output_block_id",
+                "bytes_read",
+                "bytes_written",
+                "rows_in",
+                "rows_out",
+                "wal_bytes",
+                "temp_bytes_peak",
+                "result",
+                "last_error",
+                "created_at",
+                "updated_at",
+            ]
+        );
+
+        // Log retirement marker consistency and partial NULL tenant uniqueness.
+        assert!(
+            sqlx::query("UPDATE events.events SET compacted_seq = 1 WHERE event_id = $1",)
+                .bind(existing_event)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query("UPDATE events.events SET compacted_at = now() WHERE event_id = $1",)
+                .bind(existing_event)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(sqlx::query(
+            "UPDATE events.events SET compacted_seq = 0, compacted_at = now() WHERE event_id = $1",
+        )
+        .bind(existing_event)
+        .execute(&pool)
+        .await
+        .is_err());
+        sqlx::query(
+            "UPDATE events.events SET compacted_seq = 1, compacted_at = now() WHERE event_id = $1",
+        )
+        .bind(existing_event)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO events.compaction_windows (window_start, window_end, state) \
+             VALUES ('2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z', 'sealable')",
+        )
+        .execute(&pool)
+        .await?;
+        let duplicate_window = sqlx::query(
+            "INSERT INTO events.compaction_windows (window_start, window_end, state) \
+             VALUES ('2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z', 'open')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            duplicate_window.is_err(),
+            "NULL tenant window rows must be unique"
+        );
+        let invalid_window = sqlx::query(
+            "INSERT INTO events.compaction_windows \
+               (window_start, window_end, state) \
+             VALUES ('2026-01-01T02:00:00Z', '2026-01-01T03:00:00Z', 'unknown')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(invalid_window.is_err(), "unknown state must be rejected");
+
+        // Job lease consistency and active-job partial uniqueness.
+        let lease_id = Uuid::now_v7();
+        let job_id = Uuid::now_v7();
+        let bad_job = sqlx::query(
+            "INSERT INTO ops.compaction_jobs \
+               (kind, window_start, window_end, status) \
+             VALUES ('seal', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z', 'claimed')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            bad_job.is_err(),
+            "active job without lease must be rejected"
+        );
+        sqlx::query(
+            "INSERT INTO ops.compaction_jobs \
+               (job_id, kind, window_start, window_end, status, lease_id, lease_until, attempt) \
+             VALUES ($1, 'seal', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z', \
+                     'claimed', $2, clock_timestamp() + interval '5 minutes', 1)",
+        )
+        .bind(job_id)
+        .bind(lease_id)
+        .execute(&pool)
+        .await?;
+        let duplicate_active = sqlx::query(
+            "INSERT INTO ops.compaction_jobs \
+               (kind, window_start, window_end, status, lease_id, lease_until, attempt) \
+             VALUES ('seal', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z', \
+                     'claimed', $1, clock_timestamp() + interval '5 minutes', 1)",
+        )
+        .bind(Uuid::now_v7())
+        .execute(&pool)
+        .await;
+        assert!(
+            duplicate_active.is_err(),
+            "one active job per window/level must be enforced"
+        );
+        let invalid_kind = sqlx::query(
+            "INSERT INTO ops.compaction_jobs \
+               (kind, window_start, window_end) \
+             VALUES ('unknown', '2026-01-01T02:00:00Z', '2026-01-01T03:00:00Z')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(invalid_kind.is_err(), "unknown job kind must be rejected");
+
+        for (lease_id_value, lease_until_value) in [
+            (
+                format!("'{lease_id}'::uuid"),
+                "NULL::timestamptz".to_string(),
+            ),
+            (
+                "NULL::uuid".to_string(),
+                "(clock_timestamp() + interval '5 minutes')".to_string(),
+            ),
+        ] {
+            let partial_lease = sqlx::query(&format!(
+                "INSERT INTO ops.compaction_jobs \
+                   (kind, window_start, window_end, status, lease_id, lease_until) \
+                 VALUES ('seal', '2026-01-01T04:00:00Z', '2026-01-01T05:00:00Z', \
+                         'pending', {lease_id_value}, {lease_until_value})"
+            ))
+            .execute(&pool)
+            .await;
+            assert!(
+                partial_lease.is_err(),
+                "inactive job with only one lease field must be rejected"
+            );
+        }
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes \
+              WHERE (schemaname = 'events' AND tablename = 'compaction_windows') \
+                 OR (schemaname = 'ops' AND tablename = 'compaction_jobs') \
+              ORDER BY indexname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        for expected in [
+            "compaction_windows_state_due_idx",
+            "compaction_jobs_active_uidx",
+            "compaction_jobs_claim_idx",
+        ] {
+            assert!(
+                indexes.iter().any(|name| name == expected),
+                "{expected} missing: {indexes:?}"
+            );
+        }
+
+        {
+            let parent_def: Option<String> = sqlx::query_scalar(
+                "SELECT indexdef FROM pg_indexes \
+                  WHERE schemaname = 'events' AND tablename = 'events' \
+                    AND indexname = 'events_uncompacted_window_idx'",
+            )
+            .fetch_optional(&pool)
+            .await?;
+            let parent_def = parent_def.ok_or("partial unsealed-events index missing")?;
+            assert!(
+                parent_def.contains("compacted_seq IS NULL") && parent_def.contains("occurred_at"),
+                "partial index predicate/key mismatch: {parent_def}"
+            );
+
+            let child_defs: Vec<String> = sqlx::query_scalar(
+                "SELECT pg_get_indexdef(ci.oid) \
+                   FROM pg_class pi \
+                   JOIN pg_inherits ih ON ih.inhparent = pi.oid \
+                   JOIN pg_class ci ON ci.oid = ih.inhrelid \
+                  WHERE pi.oid = 'events.events_uncompacted_window_idx'::regclass",
+            )
+            .fetch_all(&pool)
+            .await?;
+            let child_names: Vec<String> = sqlx::query_scalar(
+                "SELECT ci.relname \
+                   FROM pg_class pi \
+                   JOIN pg_inherits ih ON ih.inhparent = pi.oid \
+                   JOIN pg_class ci ON ci.oid = ih.inhrelid \
+                  WHERE pi.oid = 'events.events_uncompacted_window_idx'::regclass",
+            )
+            .fetch_all(&pool)
+            .await?;
+            let partition_count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_inherits ih \
+                   JOIN pg_class c ON c.oid = ih.inhrelid \
+                  WHERE ih.inhparent = 'events.events'::regclass AND c.relkind = 'r'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                child_defs.len() as i64,
+                partition_count,
+                "every event partition must carry the partial index"
+            );
+            assert!(!child_defs.is_empty());
+            for def in &child_defs {
+                assert!(
+                    def.contains("compacted_seq IS NULL"),
+                    "child index must be partial on unsealed rows: {def}"
+                );
+            }
+
+            // Planner picks between the partial child indexes and legacy
+            // indexes based on realism of stats; with small tables the parent
+            // name never appears in EXPLAIN, only the child index name does.
+            let mut tx = pool.begin().await?;
+            sqlx::query("SET LOCAL enable_seqscan = off")
+                .execute(&mut *tx)
+                .await?;
+            let plan: Vec<String> = sqlx::query_scalar(
+                "EXPLAIN SELECT occurred_at FROM events.events \
+                  WHERE compacted_seq IS NULL AND occurred_at < now() \
+                  ORDER BY occurred_at ASC, event_id ASC LIMIT 1",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.rollback().await?;
+            let plan_text = plan.join("\n");
+            assert!(
+                child_names.iter().any(|name| plan_text.contains(name)),
+                "unsealed-row lookup must use a partial-index child ({child_names:?}): {plan_text}"
+            );
+            for legacy in [
+                "_pkey",
+                "events_user_occurred_idx",
+                "events_type_user_occurred_idx",
+            ] {
+                assert!(
+                    !plan_text.contains(legacy),
+                    "unsealed-row lookup must not use legacy index {legacy}: {plan_text}"
+                );
+            }
+        }
+        let cutoff_constraint: String = sqlx::query_scalar(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+              WHERE conrelid = 'events.block_manifest'::regclass \
+                AND conname = 'block_manifest_cutoff_end_check'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            cutoff_constraint.contains("cutoff <= window_end"),
+            "conservative cutoff may lag window_start but not pass window_end: {cutoff_constraint}"
+        );
+        let comments: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT obj_description('events.compaction_windows'::regclass), \
+                    obj_description('ops.compaction_jobs'::regclass)",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            comments
+                .0
+                .as_deref()
+                .is_some_and(|text| text.contains("STO-003"))
+                && comments
+                    .1
+                    .as_deref()
+                    .is_some_and(|text| text.contains("STO-003")),
+            "compaction table comments missing: {comments:?}"
+        );
+
+        // 0024 is additive: existing event/checkpoint rows survive.
+        let preserved_event: (i64, bool) = sqlx::query_as(
+            "SELECT compacted_seq, compacted_at IS NOT NULL FROM events.events WHERE event_id = $1",
+        )
+        .bind(existing_event)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved_event, (1, true));
+        let preserved_checkpoint: (i64, i64) = sqlx::query_as(
+            "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 'sto003-legacy'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved_checkpoint, (9, 4));
+
+        // Re-running 0024 after a ledger rollback is idempotent and keeps rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 24")
+            .execute(&pool)
+            .await?;
+        let reapplied = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(reapplied.applied_now, vec![24]);
+        let windows: i64 = sqlx::query_scalar("SELECT count(*) FROM events.compaction_windows")
+            .fetch_one(&pool)
+            .await?;
+        let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM ops.compaction_jobs")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!((windows, jobs), (1, 1));
         Ok(())
     })
     .await

@@ -5,6 +5,9 @@
 use chrono::{Duration, Utc};
 use sqlx::PgPool;
 
+use open_engage_storage::compaction::{
+    CompactionBudget, CompactionConfig, CompactionRunReport, Compactor,
+};
 use open_engage_storage::maintenance as store;
 use open_engage_storage::maintenance::{
     DefaultPartitionAlert, DropPolicy, DroppedPartition, HorizonPolicy, MovedPartition,
@@ -130,6 +133,235 @@ pub async fn maintain_event_partitions(pool: &PgPool) -> Result<PartitionTickRep
         dropped: dropped.dropped,
         skipped: dropped.skipped,
     })
+}
+
+const OPENENGAGE_COMPACTION_ENABLED: &str = "OPENENGAGE_COMPACTION_ENABLED";
+const OPENENGAGE_COMPACTION_WINDOW_WIDTH: &str = "OPENENGAGE_COMPACTION_WINDOW_WIDTH";
+const OPENENGAGE_COMPACTION_SEAL_DELAY: &str = "OPENENGAGE_COMPACTION_SEAL_DELAY";
+const OPENENGAGE_COMPACTION_LEASE_TTL: &str = "OPENENGAGE_COMPACTION_LEASE_TTL";
+const OPENENGAGE_COMPACTION_MAX_ATTEMPTS: &str = "OPENENGAGE_COMPACTION_MAX_ATTEMPTS";
+const OPENENGAGE_COMPACTION_RETRY_BACKOFF: &str = "OPENENGAGE_COMPACTION_RETRY_BACKOFF";
+const OPENENGAGE_COMPACTION_DEFER_DELAY: &str = "OPENENGAGE_COMPACTION_DEFER_DELAY";
+const OPENENGAGE_COMPACTION_MAX_ROWS_PER_BLOCK: &str = "OPENENGAGE_COMPACTION_MAX_ROWS_PER_BLOCK";
+const OPENENGAGE_COMPACTION_MAX_BLOCK_BYTES: &str = "OPENENGAGE_COMPACTION_MAX_BLOCK_BYTES";
+const OPENENGAGE_COMPACTION_MAX_UNCOMPRESSED_BYTES: &str =
+    "OPENENGAGE_COMPACTION_MAX_UNCOMPRESSED_BYTES";
+const OPENENGAGE_COMPACTION_CLEANUP_BATCH_ROWS: &str = "OPENENGAGE_COMPACTION_CLEANUP_BATCH_ROWS";
+const OPENENGAGE_COMPACTION_ORPHAN_GRACE: &str = "OPENENGAGE_COMPACTION_ORPHAN_GRACE";
+const OPENENGAGE_COMPACTION_SWEEP_LIMIT: &str = "OPENENGAGE_COMPACTION_SWEEP_LIMIT";
+const OPENENGAGE_COMPACTION_HEADROOM_FRACTION: &str = "OPENENGAGE_COMPACTION_HEADROOM_FRACTION";
+const OPENENGAGE_COMPACTION_HEADROOM_PATH: &str = "OPENENGAGE_COMPACTION_HEADROOM_PATH";
+const OPENENGAGE_COMPACTION_MAX_JOBS_PER_RUN: &str = "OPENENGAGE_COMPACTION_MAX_JOBS_PER_RUN";
+
+fn compaction_invalid(detail: impl AsRef<str>) -> EngineError {
+    EngineError::InvalidInput(format!("compaction_config_invalid: {}", detail.as_ref()))
+}
+
+fn parse_compaction_duration(name: &str, raw: &str) -> Result<Duration, EngineError> {
+    let text = raw.trim();
+    let (digits, unit_ms): (&str, i64) = if let Some(prefix) = text.strip_suffix("ms") {
+        (prefix, 1)
+    } else if let Some(prefix) = text.strip_suffix('s') {
+        (prefix, 1_000)
+    } else if let Some(prefix) = text.strip_suffix('m') {
+        (prefix, 60_000)
+    } else if let Some(prefix) = text.strip_suffix('h') {
+        (prefix, 3_600_000)
+    } else if let Some(prefix) = text.strip_suffix('d') {
+        (prefix, 86_400_000)
+    } else {
+        return Err(compaction_invalid(format!(
+            "{name} must be a duration such as 30s, 5m, 1h or 1d"
+        )));
+    };
+    if digits.is_empty() || !digits.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err(compaction_invalid(format!(
+            "{name} must be a non-negative duration"
+        )));
+    }
+    let amount: i64 = digits
+        .parse()
+        .map_err(|_| compaction_invalid(format!("{name} is out of range")))?;
+    let millis = amount
+        .checked_mul(unit_ms)
+        .ok_or_else(|| compaction_invalid(format!("{name} is out of range")))?;
+    Duration::try_milliseconds(millis)
+        .ok_or_else(|| compaction_invalid(format!("{name} is out of range")))
+}
+
+fn duration_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: Duration,
+) -> Result<Duration, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => parse_compaction_duration(name, &raw),
+    }
+}
+
+fn i32_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: i32,
+) -> Result<i32, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| compaction_invalid(format!("{name} must be an integer"))),
+    }
+}
+
+fn u32_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: u32,
+) -> Result<u32, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| compaction_invalid(format!("{name} must be an unsigned integer"))),
+    }
+}
+
+fn usize_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: usize,
+) -> Result<usize, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| compaction_invalid(format!("{name} must be an unsigned integer"))),
+    }
+}
+
+fn f64_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: f64,
+) -> Result<f64, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| compaction_invalid(format!("{name} must be a decimal number"))),
+    }
+}
+
+/// Build compaction config from an environment lookup with strict validation.
+pub fn compaction_config_from<F: Fn(&str) -> Option<String>>(
+    get: F,
+) -> Result<CompactionConfig, EngineError> {
+    let defaults = CompactionConfig::default();
+    let config = CompactionConfig {
+        window_width: duration_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_WINDOW_WIDTH,
+            defaults.window_width,
+        )?,
+        seal_delay: duration_from_env(&get, OPENENGAGE_COMPACTION_SEAL_DELAY, defaults.seal_delay)?,
+        lease_ttl: duration_from_env(&get, OPENENGAGE_COMPACTION_LEASE_TTL, defaults.lease_ttl)?,
+        max_attempts: i32_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_ATTEMPTS,
+            defaults.max_attempts,
+        )?,
+        retry_backoff: duration_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_RETRY_BACKOFF,
+            defaults.retry_backoff,
+        )?,
+        defer_delay: duration_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_DEFER_DELAY,
+            defaults.defer_delay,
+        )?,
+        max_rows_per_block: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_ROWS_PER_BLOCK,
+            defaults.max_rows_per_block,
+        )?,
+        max_block_bytes: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_BLOCK_BYTES,
+            defaults.max_block_bytes,
+        )?,
+        max_uncompressed_bytes: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_UNCOMPRESSED_BYTES,
+            defaults.max_uncompressed_bytes,
+        )?,
+        cleanup_batch_rows: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_CLEANUP_BATCH_ROWS,
+            defaults.cleanup_batch_rows,
+        )?,
+        orphan_grace: duration_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_ORPHAN_GRACE,
+            defaults.orphan_grace,
+        )?,
+        sweep_limit: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_SWEEP_LIMIT,
+            defaults.sweep_limit,
+        )?,
+        headroom_reserve_fraction: f64_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_HEADROOM_FRACTION,
+            defaults.headroom_reserve_fraction,
+        )?,
+        headroom_path: get(OPENENGAGE_COMPACTION_HEADROOM_PATH).unwrap_or(defaults.headroom_path),
+        max_jobs_per_run: u32_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_JOBS_PER_RUN,
+            defaults.max_jobs_per_run,
+        )?,
+    };
+    config
+        .validate()
+        .map_err(|error| compaction_invalid(error.to_string()))?;
+    Ok(config)
+}
+
+/// Read compaction config from the process environment.
+pub fn compaction_config() -> Result<CompactionConfig, EngineError> {
+    compaction_config_from(|name| std::env::var(name).ok())
+}
+
+/// Parse the compaction feature flag; defaults off.
+pub fn compaction_enabled_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<bool, EngineError> {
+    match get(OPENENGAGE_COMPACTION_ENABLED) {
+        None => Ok(false),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => Err(compaction_invalid(format!(
+                "{OPENENGAGE_COMPACTION_ENABLED} must be true or false"
+            ))),
+        },
+    }
+}
+
+/// Read the compaction feature flag from the process environment.
+pub fn compaction_enabled() -> Result<bool, EngineError> {
+    compaction_enabled_from(|name| std::env::var(name).ok())
+}
+
+/// Run one bounded compaction pass when enabled by the caller.
+pub async fn maintain_compaction(pool: &PgPool) -> Result<CompactionRunReport, EngineError> {
+    let config = compaction_config()?;
+    let budget = CompactionBudget::new(config.max_jobs_per_run.min(1_000))?;
+    let compactor = Compactor::new(pool.clone(), config)?;
+    Ok(compactor.run_once(budget).await?)
 }
 
 #[cfg(test)]

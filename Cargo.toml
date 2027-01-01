@@ -47,6 +47,7 @@ sha1 = "0.10"
 crc32fast = "1.4"
 futures-util = "0.3"
 ring = "0.17"
+libc = "0.2"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

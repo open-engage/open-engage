@@ -14,15 +14,21 @@ pub(super) struct Readiness {
     migrations: bool,
     migration_detail: Option<String>,
     worker: bool,
+    compaction: bool,
 }
 
 impl Readiness {
-    fn checks(&self) -> [(&'static str, bool); 3] {
+    fn checks(&self) -> [(&'static str, bool); 4] {
         [
             ("postgres", self.postgres),
             ("migrations", self.migrations),
             ("worker", self.worker),
+            ("compaction", self.compaction),
         ]
+    }
+
+    fn ready(&self) -> bool {
+        self.checks().iter().all(|(_, ok)| *ok)
     }
 
     pub(super) fn snapshot(&self) -> serde_json::Value {
@@ -30,7 +36,7 @@ impl Readiness {
         for (key, ok) in self.checks() {
             checks[key] = if ok { "ok" } else { "error" }.into();
         }
-        json!({"status":if self.postgres && self.migrations && self.worker {"ready"}else{"not_ready"},"checks":checks})
+        json!({"status":if self.ready() {"ready"}else{"not_ready"},"checks":checks})
     }
 
     fn errors(&self) -> Vec<open_engage_contracts::FieldError> {
@@ -47,6 +53,9 @@ impl Readiness {
                             .migration_detail
                             .as_deref()
                             .unwrap_or("Required schema could not be verified."),
+                        "compaction" => {
+                            "The compaction loop has no successful pass in the last 60 seconds."
+                        }
                         _ => "At least one worker has no successful pass in the last 60 seconds.",
                     },
                 )
@@ -83,11 +92,14 @@ pub(super) async fn readiness() -> Readiness {
         }
         None => (false, false, None),
     };
+    let role = crate::config::role::Role::from_process_env()
+        .unwrap_or(crate::config::role::Role::AllInOne);
     Readiness {
         postgres,
         migrations,
         migration_detail,
         worker: crate::app::workers_ready(),
+        compaction: !role.runs_compaction() || crate::app::compaction_ready(),
     }
 }
 
@@ -113,6 +125,7 @@ fn readiness_reports_every_failed_check() {
         migrations: false,
         migration_detail: None,
         worker: false,
+        compaction: true,
     };
     assert_eq!(state.snapshot()["status"], "not_ready");
     assert_eq!(
@@ -132,6 +145,7 @@ fn readiness_exposes_migration_mismatch_detail() {
         migrations: false,
         migration_detail: Some("SchemaMismatch { expected: 15, applied: 14 }".to_string()),
         worker: true,
+        compaction: true,
     };
     assert_eq!(state.snapshot()["status"], "not_ready");
     assert_eq!(state.snapshot()["checks"]["migrations"], "error");
@@ -146,6 +160,22 @@ fn readiness_exposes_migration_mismatch_detail() {
         errors[0].message,
         "SchemaMismatch { expected: 15, applied: 14 }"
     );
+}
+
+#[test]
+fn readiness_reports_failed_compaction_loop() {
+    let state = Readiness {
+        postgres: true,
+        migrations: true,
+        migration_detail: None,
+        worker: true,
+        compaction: false,
+    };
+    assert_eq!(state.snapshot()["status"], "not_ready");
+    assert_eq!(state.snapshot()["checks"]["compaction"], "error");
+    let errors = state.errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].field, "compaction");
 }
 
 pub async fn openapi_json() -> Json<serde_json::Value> {

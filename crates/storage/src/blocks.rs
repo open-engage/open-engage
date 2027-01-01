@@ -450,12 +450,7 @@ impl BlockRepo for PgBlockRepo {
                 notes,
             } = transition;
 
-            sqlx::query(
-                "SELECT pg_advisory_xact_lock(hashtextextended('events.manifest:' || $1, 0))",
-            )
-            .bind(&scope)
-            .execute(&mut *tx)
-            .await?;
+            lock_manifest(&mut *tx, &scope).await?;
 
             let visible_set: HashSet<Uuid> = visible_blocks.iter().copied().collect();
             let mut all_ids: BTreeSet<Uuid> = visible_set.iter().copied().collect();
@@ -1048,6 +1043,15 @@ fn validate_block_meta(meta: &BlockMeta, bytes: &[u8]) -> Result<(), BlockError>
     Ok(())
 }
 
+/// Serialize manifest visibility transitions for one scope within `tx`.
+pub(crate) async fn lock_manifest(conn: &mut PgConnection, scope: &str) -> Result<(), BlockError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('events.manifest:' || $1, 0))")
+        .bind(scope)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 fn validate_transition(transition: &ManifestTransition) -> Result<(), BlockError> {
     validate_scope(&transition.scope)?;
     if transition.window_end <= transition.window_start {
@@ -1056,10 +1060,12 @@ fn validate_transition(transition: &ManifestTransition) -> Result<(), BlockError
             "window end must be after window start",
         ));
     }
-    if transition.cutoff < transition.window_start || transition.cutoff > transition.window_end {
+    // A conservative cutoff may lag the scored window start (unretired rows in
+    // older or sealed windows), but may never advance past the window end.
+    if transition.cutoff > transition.window_end {
         return Err(BlockError::validation(
             "manifest.invalid_cutoff",
-            "cutoff must lie within the manifest window",
+            "cutoff must not exceed the manifest window end",
         ));
     }
     if transition.visible_blocks.len() > MAX_VISIBLE_BLOCKS {

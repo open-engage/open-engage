@@ -326,7 +326,8 @@ fn map_engine_error(error: EngineError) -> ProblemDetails {
         | EngineError::Runtime(_)
         | EngineError::Database(_)
         | EngineError::Io(_)
-        | EngineError::Internal(_) => {
+        | EngineError::Internal(_)
+        | EngineError::Compaction(_) => {
             tracing::error!(%error, "console account operation failed");
             pd_internal()
         }

@@ -5,6 +5,7 @@ use sqlx::PgPool;
 
 use crate::Result;
 
+#[derive(Default)]
 pub struct DirtyBacklog {
     pub pending: i64,
     pub oldest_age_seconds: f64,
@@ -141,6 +142,7 @@ pub async fn import_job_counts(pool: &PgPool) -> Result<Vec<(String, String, boo
     Ok(rows)
 }
 
+#[derive(Default)]
 pub struct ImportSums {
     pub rows_ok: i64,
     pub rows_skipped: i64,
@@ -213,4 +215,127 @@ pub async fn import_active_jobs(pool: &PgPool) -> Result<i64> {
     .fetch_one(pool)
     .await?;
     Ok(n)
+}
+
+/// (kind, pending_count, dead_count) for compaction jobs.
+pub async fn compaction_job_counts(pool: &PgPool) -> Result<Vec<(String, i64, i64)>> {
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT kind, \
+                count(*) FILTER (WHERE status IN ('pending', 'claimed', 'building', \
+                                                  'verified', 'manifest_committed', \
+                                                  'cleanup_pending', 'failed'))::bigint, \
+                count(*) FILTER (WHERE status = 'dead')::bigint \
+           FROM ops.compaction_jobs GROUP BY kind ORDER BY kind",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// (kind, last_error, count) for failed/dead compaction jobs.
+pub async fn compaction_failed_counts(pool: &PgPool) -> Result<Vec<(String, String, i64)>> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT kind, COALESCE(NULLIF(last_error, ''), 'unknown'), count(*)::bigint \
+           FROM ops.compaction_jobs WHERE status IN ('failed', 'dead') \
+          GROUP BY kind, COALESCE(NULLIF(last_error, ''), 'unknown') \
+          ORDER BY kind, 2",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// (unsealed_closed_window_count, lag_seconds) for aligned windows of `width_seconds`.
+pub async fn compaction_window_stats(pool: &PgPool, width_seconds: i64) -> Result<(i64, f64)> {
+    let now = chrono::Utc::now();
+    let windows =
+        crate::compaction::collect_unsealed_windows(pool, width_seconds, now, 10_000, false)
+            .await?;
+    let count = windows.len() as i64;
+    let lag_seconds = windows
+        .iter()
+        .map(|(_, window_end)| *window_end)
+        .min()
+        .map(|earliest_end| {
+            let micros = (now - earliest_end).num_microseconds().unwrap_or(0);
+            (micros as f64 / 1_000_000.0).max(0.0)
+        })
+        .unwrap_or(0.0);
+    Ok((count, lag_seconds))
+}
+
+/// (level, ready_block_count) over ready compaction blocks.
+pub async fn compaction_block_counts_by_level(pool: &PgPool) -> Result<Vec<(i16, i64)>> {
+    let rows: Vec<(i16, i64)> = sqlx::query_as(
+        "SELECT level, count(*)::bigint FROM events.event_blocks \
+          WHERE state = 'ready' GROUP BY level ORDER BY level",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+#[derive(Default)]
+pub struct CompactionAmplification {
+    pub input_bytes: i64,
+    pub output_bytes: i64,
+    pub wal_bytes: i64,
+    pub temp_bytes_peak: i64,
+    pub read_amplification: f64,
+    pub write_amplification: f64,
+}
+
+/// Amplification counters summed over completed seal jobs.
+pub async fn compaction_amplification(pool: &PgPool) -> Result<CompactionAmplification> {
+    let (input, output, wal, temp, read_bytes): (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM((result->>'logical_input_bytes')::bigint), 0)::bigint, \
+                COALESCE(SUM((result->>'bytes_written')::bigint), 0)::bigint, \
+                COALESCE(SUM((result->>'wal_bytes')::bigint), 0)::bigint, \
+                COALESCE(SUM((result->>'temp_bytes_peak')::bigint), 0)::bigint, \
+                COALESCE(SUM((result->>'bytes_read')::bigint), 0)::bigint \
+           FROM ops.compaction_jobs \
+          WHERE kind = 'seal' AND status = 'completed' \
+            AND result->>'phase' = 'completed' \
+            AND result->>'logical_input_bytes' ~ '^[0-9]+$' \
+            AND result->>'bytes_written' ~ '^[0-9]+$' \
+            AND result->>'wal_bytes' ~ '^[0-9]+$' \
+            AND result->>'temp_bytes_peak' ~ '^[0-9]+$' \
+            AND result->>'bytes_read' ~ '^[0-9]+$'",
+    )
+    .fetch_one(pool)
+    .await?;
+    let denominator = input as f64;
+    let (read_amplification, write_amplification) = if input > 0 {
+        (
+            read_bytes as f64 / denominator,
+            (output + wal) as f64 / denominator,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    Ok(CompactionAmplification {
+        input_bytes: input,
+        output_bytes: output,
+        wal_bytes: wal,
+        temp_bytes_peak: temp,
+        read_amplification,
+        write_amplification,
+    })
+}
+
+/// (reason, count) summed from seal job deferral counters.
+pub async fn compaction_deferred_counts(pool: &PgPool) -> Result<Vec<(String, i64)>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT d.key, COALESCE(SUM(d.value::bigint), 0)::bigint \
+           FROM ops.compaction_jobs j \
+           CROSS JOIN LATERAL jsonb_each_text( \
+               CASE WHEN jsonb_typeof(j.result->'deferrals') = 'object' \
+                    THEN j.result->'deferrals' ELSE '{}'::jsonb END \
+           ) AS d(key, value) \
+          WHERE d.value ~ '^[0-9]+$' \
+          GROUP BY d.key ORDER BY d.key",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }

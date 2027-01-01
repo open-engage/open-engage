@@ -3250,10 +3250,12 @@ name = "open-engage-storage"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
+ "arrow-array",
  "chrono",
  "futures-util",
  "hex",
  "hmac 0.12.1",
+ "libc",
  "open-engage-domain",
  "open-engage-formats",
  "open-engage-migrators",

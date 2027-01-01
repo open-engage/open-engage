@@ -138,7 +138,16 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
             if compaction {
                 ticks
                     .every(60.seconds(), || async {
-                        maintain_partitions(services().await?).await;
+                        let svc = services().await?;
+                        maintain_compaction(svc).await;
+                        Ok(())
+                    })
+                    .name("compaction")
+                    .immediately();
+                ticks
+                    .every(60.seconds(), || async {
+                        let svc = services().await?;
+                        maintain_partitions(svc).await;
                         Ok(())
                     })
                     .name("event-partitions")
@@ -157,6 +166,7 @@ static PRIVACY: AtomicI64 = AtomicI64::new(0);
 static IMPORT: AtomicI64 = AtomicI64::new(0);
 static CONNECTORS: AtomicI64 = AtomicI64::new(0);
 static WORKFLOW: AtomicI64 = AtomicI64::new(0);
+static COMPACTION: AtomicI64 = AtomicI64::new(0);
 
 pub(crate) fn workers_ready() -> bool {
     let now = chrono::Utc::now().timestamp();
@@ -196,6 +206,19 @@ fn fresh(now: i64, beat: i64) -> bool {
     beat > 0 && (0..=60).contains(&now.saturating_sub(beat))
 }
 
+pub(crate) fn compaction_ready() -> bool {
+    let enabled = match open_engage_engine::maintenance::compaction_enabled() {
+        Ok(enabled) => enabled,
+        Err(_) => return false,
+    };
+    let now = chrono::Utc::now().timestamp();
+    compaction_ready_at(now, COMPACTION.load(Ordering::Relaxed), enabled)
+}
+
+fn compaction_ready_at(now: i64, beat: i64, enabled: bool) -> bool {
+    !enabled || fresh(now, beat)
+}
+
 #[test]
 fn worker_readiness_requires_a_recent_successful_pass() {
     assert!(!fresh(100, 0));
@@ -210,6 +233,34 @@ fn worker_readiness_requires_a_recent_successful_pass() {
 #[test]
 fn enabled_workflow_worker_disables_activity_dispatch_without_handlers() {
     assert!(!workflow_runtime_config().activity_dispatch);
+}
+
+#[test]
+fn compaction_readiness_requires_a_recent_beat_only_when_enabled() {
+    assert!(compaction_ready_at(100, 0, false));
+    assert!(compaction_ready_at(100, 40, true));
+    assert!(!compaction_ready_at(100, 39, true));
+    assert!(!compaction_ready_at(100, 0, true));
+}
+
+#[tokio::test]
+async fn compaction_alerts_run_even_after_failed_pass() {
+    let alerted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&alerted);
+    let alerts = async move {
+        flag.store(true, Ordering::Relaxed);
+    };
+    handle_compaction_result(
+        Err(open_engage_engine::EngineError::Internal(
+            "boom".to_string(),
+        )),
+        alerts,
+    )
+    .await;
+    assert!(
+        alerted.load(Ordering::Relaxed),
+        "alert checks must run outside the success branch"
+    );
 }
 
 /// Hourly events-partition maintenance cadence (idempotent lookahead).
@@ -247,6 +298,115 @@ async fn maintain_partitions(svc: &crate::services::Services) {
             LAST_PARTITION_MAINTENANCE.store(
                 now - PARTITION_MAINTENANCE_INTERVAL_SECS + 60,
                 Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+async fn maintain_compaction(svc: &crate::services::Services) {
+    match open_engage_engine::maintenance::compaction_enabled() {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(%error, "compaction disabled: invalid configuration");
+            return;
+        }
+    }
+    let result = open_engage_engine::maintenance::maintain_compaction(&svc.pool).await;
+    handle_compaction_result(result, emit_compaction_alerts(svc)).await;
+}
+
+async fn handle_compaction_result<F>(
+    result: Result<
+        open_engage_storage::compaction::CompactionRunReport,
+        open_engage_engine::EngineError,
+    >,
+    alerts: F,
+) where
+    F: std::future::Future<Output = ()>,
+{
+    match result {
+        Ok(report) => {
+            COMPACTION.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+            for (kind, phase, duration) in &report.job_durations {
+                crate::metrics::observe_compaction_job_duration(kind, phase, *duration);
+            }
+            if report.swept_orphans > 0 || report.enqueued > 0 || report.claimed > 0 {
+                tracing::info!(
+                    swept_orphans = report.swept_orphans,
+                    enqueued = report.enqueued,
+                    claimed = report.claimed,
+                    sealed = report.sealed,
+                    already_sealed = report.already_sealed,
+                    empty = report.empty,
+                    deferred = report.deferred,
+                    "compaction pass completed"
+                );
+            }
+        }
+        Err(error) => tracing::warn!(%error, "compaction maintenance failed"),
+    }
+    alerts.await;
+}
+
+async fn emit_compaction_alerts(svc: &crate::services::Services) {
+    let config = match open_engage_engine::maintenance::compaction_config() {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(%error, "compaction alerts skipped: invalid configuration");
+            return;
+        }
+    };
+    match open_engage_storage::metrics::compaction_job_counts(&svc.pool).await {
+        Ok(counts) => {
+            let dead: i64 = counts.iter().map(|(_, _, dead)| *dead).sum();
+            if dead > 0 {
+                tracing::warn!(
+                    dead_jobs = dead,
+                    "compaction dead-lettered jobs require attention"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "compaction alert query failed: job counts");
+        }
+    }
+    let width_seconds = config.window_width.num_seconds();
+    match open_engage_storage::metrics::compaction_window_stats(&svc.pool, width_seconds).await {
+        Ok((unsealed_windows, lag_seconds)) => {
+            // Alert when the oldest unsealed closed window is older than two windows.
+            if lag_seconds > 2.0 * width_seconds as f64 {
+                tracing::warn!(
+                    lag_seconds,
+                    unsealed_windows,
+                    window_width_seconds = width_seconds,
+                    "compaction lag exceeds two windows"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "compaction alert query failed: window stats");
+        }
+    }
+    match open_engage_storage::compaction::headroom(&config.headroom_path) {
+        Ok(headroom) => {
+            let reserve_bytes =
+                (headroom.usable_bytes as f64 * config.headroom_reserve_fraction) as u64;
+            if headroom.free_bytes < reserve_bytes {
+                tracing::warn!(
+                    free_bytes = headroom.free_bytes,
+                    reserve_bytes,
+                    usable_bytes = headroom.usable_bytes,
+                    headroom_path = %config.headroom_path,
+                    "compaction headroom below reserve"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                headroom_path = %config.headroom_path,
+                %error,
+                "compaction headroom unavailable"
             );
         }
     }

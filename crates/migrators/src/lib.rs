@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 23] = [
+static MIGRATIONS: [Migration; 24] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -184,6 +184,12 @@ static MIGRATIONS: [Migration; 23] = [
         version: 23,
         name: "workflow_runtime",
         sql: include_str!("../migrations/0023_workflow_runtime.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 24,
+        name: "compaction",
+        sql: include_str!("../migrations/0024_compaction.sql"),
         transactional: true,
     },
 ];

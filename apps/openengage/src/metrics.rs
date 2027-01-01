@@ -6,12 +6,13 @@
 //! scrape time (queues, dirty backlog, partitions, ledger/import outcomes).
 //! Aggregate only — no PII, no secrets, no tenant labels.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use sqlx::PgPool;
 
+use open_engage_storage::compaction::{CompactionConfig, headroom};
 use open_engage_storage::metrics as db;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -36,6 +37,7 @@ const JOB_KINDS: [&str; 11] = [
     "maintenance.cleanup",
 ];
 
+#[derive(Clone)]
 struct Histogram {
     bounds: &'static [f64],
     /// `buckets[i]` = observations <= `bounds[i]` (already cumulative).
@@ -68,6 +70,7 @@ impl Histogram {
 struct Registry {
     counters: Mutex<HashMap<(&'static str, String), u64>>,
     histograms: Mutex<HashMap<&'static str, Histogram>>,
+    compaction_job_durations: Mutex<BTreeMap<(String, String), Histogram>>,
 }
 
 static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::default);
@@ -177,6 +180,17 @@ pub fn observe_profile_read(duration: Duration) {
     );
 }
 
+pub fn observe_compaction_job_duration(kind: &str, phase: &str, duration: Duration) {
+    let mut guard = match REGISTRY.compaction_job_durations.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    guard
+        .entry((kind.to_string(), phase.to_string()))
+        .or_insert_with(|| Histogram::new(GENERIC_BUCKETS))
+        .observe(duration.as_secs_f64());
+}
+
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
@@ -252,6 +266,57 @@ fn write_registered_counters(
     }
 }
 
+const COMPACTION_DURATION_FAMILY: &str = "openengage_compaction_job_duration_seconds";
+
+fn write_compaction_job_histogram(out: &mut String, kind: &str, phase: &str, hist: &Histogram) {
+    for (i, bound) in hist.bounds.iter().enumerate() {
+        let bound = bound.to_string();
+        sample(
+            out,
+            "openengage_compaction_job_duration_seconds_bucket",
+            &[("kind", kind), ("le", &bound), ("phase", phase)],
+            hist.buckets[i] as f64,
+        );
+    }
+    sample(
+        out,
+        "openengage_compaction_job_duration_seconds_bucket",
+        &[("kind", kind), ("le", "+Inf"), ("phase", phase)],
+        hist.count as f64,
+    );
+    sample(
+        out,
+        "openengage_compaction_job_duration_seconds_sum",
+        &[("kind", kind), ("phase", phase)],
+        hist.sum,
+    );
+    sample(
+        out,
+        "openengage_compaction_job_duration_seconds_count",
+        &[("kind", kind), ("phase", phase)],
+        hist.count as f64,
+    );
+}
+
+fn write_compaction_job_durations(
+    out: &mut String,
+    durations: &BTreeMap<(String, String), Histogram>,
+) {
+    header(
+        out,
+        COMPACTION_DURATION_FAMILY,
+        "Compaction job phase durations",
+        "histogram",
+    );
+    if durations.is_empty() {
+        write_compaction_job_histogram(out, "seal", "total", &Histogram::new(GENERIC_BUCKETS));
+        return;
+    }
+    for ((kind, phase), hist) in durations {
+        write_compaction_job_histogram(out, kind, phase, hist);
+    }
+}
+
 fn empty_histogram_with_phase(out: &mut String, name: &str, help: &str, phases: &[&str]) {
     header(out, name, help, "histogram");
     for phase in phases {
@@ -271,6 +336,7 @@ fn empty_histogram_with_phase(out: &mut String, name: &str, help: &str, phases: 
 #[derive(Default)]
 struct DbSnapshot {
     db_up: bool,
+    compaction_metrics_up: bool,
     dirty_pending: i64,
     dirty_oldest_age: f64,
     jobs: Vec<(String, i64, i64)>,
@@ -286,25 +352,141 @@ struct DbSnapshot {
     import_errors: Vec<(String, i64)>,
     import_parity: Vec<(String, i64)>,
     import_active: i64,
+    compaction_jobs: Vec<(String, i64, i64)>,
+    compaction_failed: Vec<(String, String, i64)>,
+    compaction_unsealed: i64,
+    compaction_lag: f64,
+    blocks_by_level: Vec<(i16, i64)>,
+    compaction_input_bytes: i64,
+    compaction_output_bytes: i64,
+    compaction_wal_bytes: i64,
+    compaction_temp_bytes_peak: i64,
+    compaction_read_amp: f64,
+    compaction_write_amp: f64,
+    compaction_headroom_bytes: u64,
+    compaction_deferred: Vec<(String, i64)>,
 }
 
-async fn db_snapshot(pool: &PgPool) -> Option<DbSnapshot> {
-    let dirty = db::dirty_backlog(pool).await.ok()?;
-    let jobs = db::job_counts(pool).await.ok()?;
-    let outbox_lag = db::outbox_lag_seconds(pool).await.ok()?;
-    let partitions = db::event_partition_sizes(pool).await.ok()?;
-    let default_partition_rows = db::default_partition_rows(pool).await.ok()?;
-    let dead_tuples = db::dead_tuples(pool).await.ok()?;
-    let webhooks = db::webhook_outcomes(pool).await.ok()?;
-    let send_ledger = db::send_ledger_outcomes(pool).await.ok()?;
-    let provider_errors = db::provider_error_counts(pool).await.ok()?;
-    let import_jobs = db::import_job_counts(pool).await.ok()?;
-    let sums = db::import_sums(pool).await.ok()?;
-    let import_errors = db::import_error_counts(pool).await.ok()?;
-    let import_parity = db::import_parity_counts(pool).await.ok()?;
-    let import_active = db::import_active_jobs(pool).await.ok()?;
-    Some(DbSnapshot {
+struct QueryHealth {
+    db_up: bool,
+    compaction_up: bool,
+}
+
+impl QueryHealth {
+    async fn query_if_up<T, E, F>(&mut self, name: &'static str, future: F) -> T
+    where
+        T: Default,
+        E: std::fmt::Display,
+        F: std::future::Future<Output = Result<T, E>>,
+    {
+        if !self.db_up {
+            return T::default();
+        }
+        match future.await {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(query = name, %error, "metrics query failed");
+                self.db_up = false;
+                self.compaction_up = false;
+                T::default()
+            }
+        }
+    }
+}
+
+async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
+    let mut health = QueryHealth {
         db_up: true,
+        compaction_up: true,
+    };
+    let dirty = health
+        .query_if_up("dirty_backlog", db::dirty_backlog(pool))
+        .await;
+    let jobs = health.query_if_up("job_counts", db::job_counts(pool)).await;
+    let outbox_lag = health
+        .query_if_up("outbox_lag_seconds", db::outbox_lag_seconds(pool))
+        .await;
+    let partitions = health
+        .query_if_up("event_partition_sizes", db::event_partition_sizes(pool))
+        .await;
+    let default_partition_rows = health
+        .query_if_up("default_partition_rows", db::default_partition_rows(pool))
+        .await;
+    let dead_tuples = health
+        .query_if_up("dead_tuples", db::dead_tuples(pool))
+        .await;
+    let webhooks = health
+        .query_if_up("webhook_outcomes", db::webhook_outcomes(pool))
+        .await;
+    let send_ledger = health
+        .query_if_up("send_ledger_outcomes", db::send_ledger_outcomes(pool))
+        .await;
+    let provider_errors = health
+        .query_if_up("provider_error_counts", db::provider_error_counts(pool))
+        .await;
+    let import_jobs = health
+        .query_if_up("import_job_counts", db::import_job_counts(pool))
+        .await;
+    let sums = health
+        .query_if_up("import_sums", db::import_sums(pool))
+        .await;
+    let import_errors = health
+        .query_if_up("import_error_counts", db::import_error_counts(pool))
+        .await;
+    let import_parity = health
+        .query_if_up("import_parity_counts", db::import_parity_counts(pool))
+        .await;
+    let import_active = health
+        .query_if_up("import_active_jobs", db::import_active_jobs(pool))
+        .await;
+    let compaction_jobs = health
+        .query_if_up("compaction_job_counts", db::compaction_job_counts(pool))
+        .await;
+    let compaction_failed = health
+        .query_if_up(
+            "compaction_failed_counts",
+            db::compaction_failed_counts(pool),
+        )
+        .await;
+    let (compaction_unsealed, compaction_lag) = health
+        .query_if_up(
+            "compaction_window_stats",
+            db::compaction_window_stats(pool, config.window_width.num_seconds()),
+        )
+        .await;
+    let blocks_by_level = health
+        .query_if_up(
+            "compaction_block_counts_by_level",
+            db::compaction_block_counts_by_level(pool),
+        )
+        .await;
+    let amplification = health
+        .query_if_up(
+            "compaction_amplification",
+            db::compaction_amplification(pool),
+        )
+        .await;
+    let compaction_deferred = health
+        .query_if_up(
+            "compaction_deferred_counts",
+            db::compaction_deferred_counts(pool),
+        )
+        .await;
+    let compaction_headroom_bytes = match headroom(&config.headroom_path) {
+        Ok(h) => h.free_bytes,
+        Err(error) => {
+            tracing::warn!(
+                path = %config.headroom_path,
+                %error,
+                "compaction headroom unavailable for metrics"
+            );
+            health.compaction_up = false;
+            0
+        }
+    };
+    DbSnapshot {
+        db_up: health.db_up,
+        compaction_metrics_up: health.compaction_up,
         dirty_pending: dirty.pending,
         dirty_oldest_age: dirty.oldest_age_seconds,
         jobs,
@@ -332,13 +514,43 @@ async fn db_snapshot(pool: &PgPool) -> Option<DbSnapshot> {
         import_errors,
         import_parity,
         import_active,
-    })
+        compaction_jobs,
+        compaction_failed,
+        compaction_unsealed,
+        compaction_lag,
+        blocks_by_level,
+        compaction_input_bytes: amplification.input_bytes,
+        compaction_output_bytes: amplification.output_bytes,
+        compaction_wal_bytes: amplification.wal_bytes,
+        compaction_temp_bytes_peak: amplification.temp_bytes_peak,
+        compaction_read_amp: amplification.read_amplification,
+        compaction_write_amp: amplification.write_amplification,
+        compaction_headroom_bytes,
+        compaction_deferred,
+    }
 }
 
 /// Render the full Prometheus exposition text. DB failures degrade to
 /// zero DB gauges plus `openengage_db_up 0` (in-process metrics still served).
+/// Compaction metrics use the configured window width and headroom path; an
+/// invalid configuration degrades only the compaction families.
 pub async fn render(pool: &PgPool) -> String {
-    let snapshot = db_snapshot(pool).await.unwrap_or_default();
+    match open_engage_engine::maintenance::compaction_config() {
+        Ok(config) => render_with_compaction_config(pool, &config).await,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "compaction metrics degraded: invalid compaction configuration"
+            );
+            let mut snapshot = db_snapshot(pool, &CompactionConfig::default()).await;
+            snapshot.compaction_metrics_up = false;
+            render_with(&snapshot)
+        }
+    }
+}
+
+async fn render_with_compaction_config(pool: &PgPool, config: &CompactionConfig) -> String {
+    let snapshot = db_snapshot(pool, config).await;
     render_with(&snapshot)
 }
 
@@ -377,6 +589,17 @@ fn render_with(snapshot: &DbSnapshot) -> String {
                 )
             })
             .collect(),
+    };
+    let compaction_durations = match REGISTRY.compaction_job_durations.lock() {
+        Ok(g) => g
+            .iter()
+            .map(|(k, h)| (k.clone(), h.clone()))
+            .collect::<BTreeMap<_, _>>(),
+        Err(p) => p
+            .into_inner()
+            .iter()
+            .map(|(k, h)| (k.clone(), h.clone()))
+            .collect::<BTreeMap<_, _>>(),
     };
 
     let mut out = String::with_capacity(16 * 1024);
@@ -889,6 +1112,248 @@ fn render_with(snapshot: &DbSnapshot) -> String {
         );
     }
 
+    // ---- compaction (STO-003) ----
+    header(
+        &mut out,
+        "openengage_compaction_metrics_up",
+        "1 when compaction metrics queries and configuration succeeded",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_metrics_up",
+        &[],
+        if snapshot.compaction_metrics_up {
+            1.0
+        } else {
+            0.0
+        },
+    );
+    write_compaction_job_durations(&mut out, &compaction_durations);
+    const COMPACTION_JOB_KINDS: [&str; 4] = ["seal", "merge", "level", "reseal"];
+    let mut compaction_jobs: HashMap<&str, (i64, i64)> = HashMap::new();
+    for (kind, pending, dead) in &snapshot.compaction_jobs {
+        compaction_jobs.insert(kind.as_str(), (*pending, *dead));
+    }
+    header(
+        &mut out,
+        "openengage_compaction_jobs_pending",
+        "Active compaction jobs per kind",
+        "gauge",
+    );
+    for kind in COMPACTION_JOB_KINDS {
+        let pending = compaction_jobs.get(kind).map(|(p, _)| *p).unwrap_or(0);
+        sample(
+            &mut out,
+            "openengage_compaction_jobs_pending",
+            &[("kind", kind)],
+            pending as f64,
+        );
+    }
+    for (kind, (pending, _)) in &compaction_jobs {
+        if !COMPACTION_JOB_KINDS.contains(kind) {
+            sample(
+                &mut out,
+                "openengage_compaction_jobs_pending",
+                &[("kind", kind)],
+                *pending as f64,
+            );
+        }
+    }
+    header(
+        &mut out,
+        "openengage_compaction_jobs_dead",
+        "Dead-lettered compaction jobs per kind",
+        "gauge",
+    );
+    for kind in COMPACTION_JOB_KINDS {
+        let dead = compaction_jobs.get(kind).map(|(_, d)| *d).unwrap_or(0);
+        sample(
+            &mut out,
+            "openengage_compaction_jobs_dead",
+            &[("kind", kind)],
+            dead as f64,
+        );
+    }
+    for (kind, (_, dead)) in &compaction_jobs {
+        if !COMPACTION_JOB_KINDS.contains(kind) {
+            sample(
+                &mut out,
+                "openengage_compaction_jobs_dead",
+                &[("kind", kind)],
+                *dead as f64,
+            );
+        }
+    }
+    header(
+        &mut out,
+        "openengage_compaction_jobs_failed_total",
+        "Failed or dead compaction jobs by kind and reason",
+        "counter",
+    );
+    for (kind, reason, n) in &snapshot.compaction_failed {
+        sample(
+            &mut out,
+            "openengage_compaction_jobs_failed_total",
+            &[("kind", kind), ("reason", reason)],
+            *n as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_compaction_windows_unsealed",
+        "Closed event windows awaiting a seal",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_windows_unsealed",
+        &[],
+        snapshot.compaction_unsealed as f64,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_lag_seconds",
+        "Age of the oldest unsealed closed window",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_lag_seconds",
+        &[],
+        snapshot.compaction_lag,
+    );
+    header(
+        &mut out,
+        "openengage_blocks_by_level",
+        "Ready event blocks per compaction level",
+        "gauge",
+    );
+    let mut blocks_by_level: std::collections::BTreeMap<i16, i64> =
+        std::collections::BTreeMap::new();
+    blocks_by_level.insert(0, 0);
+    for (level, n) in &snapshot.blocks_by_level {
+        blocks_by_level.insert(*level, *n);
+    }
+    for (level, n) in &blocks_by_level {
+        sample(
+            &mut out,
+            "openengage_blocks_by_level",
+            &[("level", &level.to_string())],
+            *n as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_compaction_input_bytes_total",
+        "Logical input bytes read by completed compaction jobs",
+        "counter",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_input_bytes_total",
+        &[],
+        snapshot.compaction_input_bytes as f64,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_output_bytes_total",
+        "Compressed output bytes written by completed compaction jobs",
+        "counter",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_output_bytes_total",
+        &[],
+        snapshot.compaction_output_bytes as f64,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_wal_bytes_total",
+        "WAL bytes attributed to completed compaction jobs",
+        "counter",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_wal_bytes_total",
+        &[],
+        snapshot.compaction_wal_bytes as f64,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_temp_bytes_peak",
+        "Peak temporary bytes used by compaction jobs",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_temp_bytes_peak",
+        &[],
+        snapshot.compaction_temp_bytes_peak as f64,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_read_amplification",
+        "Compaction read amplification (bytes read / logical input)",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_read_amplification",
+        &[],
+        snapshot.compaction_read_amp,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_write_amplification",
+        "Compaction write amplification ((bytes written + WAL) / logical input)",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_write_amplification",
+        &[],
+        snapshot.compaction_write_amp,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_headroom_bytes",
+        "Free bytes on the compaction headroom filesystem",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_headroom_bytes",
+        &[],
+        snapshot.compaction_headroom_bytes as f64,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_deferred_total",
+        "Compaction job deferrals by reason",
+        "counter",
+    );
+    let mut deferred: HashMap<&str, i64> = HashMap::new();
+    for (reason, n) in &snapshot.compaction_deferred {
+        deferred.insert(reason.as_str(), *n);
+    }
+    sample(
+        &mut out,
+        "openengage_compaction_deferred_total",
+        &[("reason", "headroom")],
+        *deferred.get("headroom").unwrap_or(&0) as f64,
+    );
+    for (reason, n) in &deferred {
+        if *reason != "headroom" {
+            sample(
+                &mut out,
+                "openengage_compaction_deferred_total",
+                &[("reason", reason)],
+                *n as f64,
+            );
+        }
+    }
+
     out
 }
 
@@ -958,6 +1423,7 @@ mod tests {
             Duration::from_millis(80),
         );
         record_ingest_outbox_rows(3);
+        observe_compaction_job_duration("seal", "total", Duration::from_millis(120));
         let text = render_with(&DbSnapshot::default());
         assert!(
             text.contains("openengage_ingest_requests_total{endpoint=\"metrics-test-endpoint\",status=\"200\"} 1"),
@@ -977,6 +1443,12 @@ mod tests {
         ));
         assert!(text.contains("openengage_ingest_outbox_rows_total 3"));
         assert!(text.contains("openengage_ingest_commit_duration_seconds_count 2"));
+        assert!(text.contains(
+            "openengage_compaction_job_duration_seconds_bucket{kind=\"seal\",le=\"0.25\",phase=\"total\"} 1"
+        ));
+        assert!(text.contains(
+            "openengage_compaction_job_duration_seconds_count{kind=\"seal\",phase=\"total\"} 1"
+        ));
         assert!(text.contains("openengage_db_up 0"));
     }
 
@@ -987,6 +1459,111 @@ mod tests {
             "{k=\"a\\\"b\\\\c\\nd\"}"
         );
         assert!(label_string(&[]).is_empty());
+    }
+
+    #[test]
+    fn compaction_metrics_render_values_and_zero_fill() {
+        let mut snap = DbSnapshot {
+            db_up: true,
+            compaction_metrics_up: true,
+            compaction_jobs: vec![("seal".into(), 3, 1)],
+            compaction_failed: vec![("seal".into(), "compaction.reconciliation_failed".into(), 2)],
+            compaction_unsealed: 4,
+            compaction_lag: 90.5,
+            blocks_by_level: vec![(0, 7), (2, 3)],
+            compaction_input_bytes: 1000,
+            compaction_output_bytes: 400,
+            compaction_wal_bytes: 50,
+            compaction_temp_bytes_peak: 25,
+            compaction_read_amp: 1.4,
+            compaction_write_amp: 0.45,
+            compaction_headroom_bytes: 123456,
+            compaction_deferred: vec![("headroom".into(), 2)],
+            ..Default::default()
+        };
+        let text = render_with(&snap);
+        assert!(text.contains("openengage_compaction_metrics_up 1"));
+        assert!(text.contains("openengage_compaction_jobs_pending{kind=\"seal\"} 3"));
+        assert!(text.contains("openengage_compaction_jobs_pending{kind=\"merge\"} 0"));
+        assert!(text.contains("openengage_compaction_jobs_dead{kind=\"seal\"} 1"));
+        assert!(
+            text.contains("openengage_compaction_jobs_failed_total{kind=\"seal\",reason=\"compaction.reconciliation_failed\"} 2")
+        );
+        assert!(text.contains("openengage_compaction_windows_unsealed 4"));
+        assert!(text.contains("openengage_compaction_lag_seconds 90.5"));
+        assert!(text.contains("openengage_blocks_by_level{level=\"0\"} 7"));
+        assert!(text.contains("openengage_blocks_by_level{level=\"2\"} 3"));
+        assert!(text.contains("openengage_compaction_input_bytes_total 1000"));
+        assert!(text.contains("openengage_compaction_output_bytes_total 400"));
+        assert!(text.contains("openengage_compaction_wal_bytes_total 50"));
+        assert!(text.contains("openengage_compaction_temp_bytes_peak 25"));
+        assert!(text.contains("openengage_compaction_read_amplification 1.4"));
+        assert!(text.contains("openengage_compaction_write_amplification 0.45"));
+        assert!(text.contains("openengage_compaction_headroom_bytes 123456"));
+        assert!(text.contains("openengage_compaction_deferred_total{reason=\"headroom\"} 2"));
+
+        let defaulted = render_with(&DbSnapshot::default());
+        assert!(defaulted.contains("openengage_compaction_metrics_up 0"));
+        assert!(defaulted.contains(
+            "openengage_compaction_job_duration_seconds_count{kind=\"seal\",phase=\"total\"} 0"
+        ));
+        assert!(defaulted.contains("openengage_compaction_jobs_pending{kind=\"seal\"} 0"));
+        assert!(defaulted.contains("openengage_compaction_jobs_dead{kind=\"level\"} 0"));
+        assert!(defaulted.contains("openengage_blocks_by_level{level=\"0\"} 0"));
+        assert!(defaulted.contains("openengage_compaction_input_bytes_total 0"));
+        assert!(defaulted.contains("openengage_compaction_headroom_bytes 0"));
+        assert!(defaulted.contains("openengage_compaction_deferred_total{reason=\"headroom\"} 0"));
+        // Populated snapshots without a zero-filled label still emit it.
+        snap.compaction_deferred.clear();
+        let cleared = render_with(&snap);
+        assert!(cleared.contains("openengage_compaction_deferred_total{reason=\"headroom\"} 0"));
+    }
+
+    #[tokio::test]
+    async fn db_failure_reports_zero_up_gauges_and_keeps_build_info()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(500))
+            .connect_lazy("postgres://openengage:pass@127.0.0.1:9/postgres")?;
+        let config = open_engage_storage::compaction::CompactionConfig::default();
+        let text = render_with_compaction_config(&pool, &config).await;
+        assert!(text.contains("openengage_build_info{version=\""));
+        assert!(text.contains("openengage_db_up 0"));
+        assert!(text.contains("openengage_compaction_metrics_up 0"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn db_failure_short_circuits_remaining_snapshot_queries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(stream) => held.push(stream),
+                    Err(_) => break,
+                }
+            }
+        });
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy(&format!("postgres://openengage:pass@{addr}/postgres"))?;
+        let config = open_engage_storage::compaction::CompactionConfig::default();
+        let started = std::time::Instant::now();
+        let text = render_with_compaction_config(&pool, &config).await;
+        let elapsed = started.elapsed();
+        assert!(text.contains("openengage_build_info{version=\""));
+        assert!(text.contains("openengage_db_up 0"));
+        assert!(text.contains("openengage_compaction_metrics_up 0"));
+        assert!(text.contains("openengage_compaction_windows_unsealed 0"));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "snapshot queries must short-circuit after the first DB failure: {elapsed:?}"
+        );
+        Ok(())
     }
 
     #[test]

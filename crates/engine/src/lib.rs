@@ -36,6 +36,8 @@ pub enum EngineError {
     NotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("compaction: {0}")]
+    Compaction(#[from] open_engage_storage::compaction::CompactionError),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -66,7 +68,8 @@ impl From<EngineError> for open_engage_contracts::ProblemDetails {
             | EngineError::Runtime(_)
             | EngineError::Database(_)
             | EngineError::Io(_)
-            | EngineError::Internal(_) => {
+            | EngineError::Internal(_)
+            | EngineError::Compaction(_) => {
                 tracing::error!(%error, "engine operation failed");
                 open_engage_contracts::ProblemDetails::new(
                     500,

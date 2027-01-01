@@ -57,6 +57,7 @@ pub mod analytics;
 pub mod blocks;
 pub mod channels;
 pub mod checkpoint;
+pub mod compaction;
 pub mod dashboard;
 pub mod delivery;
 pub mod durable;

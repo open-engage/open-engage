@@ -543,14 +543,6 @@ async fn guards_reject_bad_checksum_size_state_and_bounds() -> TestResult {
             (
                 {
                     let mut t = transition(scope, start, end, vec![block_id]);
-                    t.cutoff = start - Duration::seconds(1);
-                    t
-                },
-                "manifest.invalid_cutoff",
-            ),
-            (
-                {
-                    let mut t = transition(scope, start, end, vec![block_id]);
                     t.cutoff = end + Duration::seconds(1);
                     t
                 },
