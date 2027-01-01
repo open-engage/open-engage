@@ -55,6 +55,20 @@ const ANALYTICS_QUERY_KINDS: [&str; 3] = ["event_volume", "query", "cache"];
 const SEARCH_SEGMENT_STATES: [&str; 3] = ["ready", "building", "failed"];
 const ERASURE_STATUSES: [&str; 3] = ["pending", "in_progress", "failed"];
 
+/// Canonical `integration.side_effects.status` vocabulary.
+const INTEGRATION_STATUSES: [&str; 10] = [
+    "pending",
+    "claimed",
+    "in_flight",
+    "accepted",
+    "processed",
+    "failed",
+    "unknown",
+    "needs_review",
+    "resolved",
+    "cancelled",
+];
+
 /// Canonical `delivery.jobs.kind` vocabulary (for zero-filled gauges).
 const JOB_KINDS: [&str; 11] = [
     "delivery.send",
@@ -660,6 +674,24 @@ struct DbSnapshot {
     import_sums: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64),
     import_errors: Vec<(String, i64)>,
     import_parity: Vec<(String, i64)>,
+    integration_side_effects: Vec<(String, i64)>,
+    integration_side_effects_by_kind_provider: Vec<(String, String, String, i64)>,
+    integration_attempts: Vec<(String, String, i64)>,
+    integration_retries: Vec<(String, i64)>,
+    integration_unknown_total: Vec<(String, i64)>,
+    integration_needs_review: i64,
+    integration_dlq_depth: i64,
+    integration_dispositions_pending: i64,
+    integration_disposition_lag_seconds: f64,
+    integration_due_lag_seconds: f64,
+    integration_lease_reclaims: i64,
+    integration_provider_error_rates: Vec<(String, f64)>,
+    integration_unknown_rate: f64,
+    integration_dispatch_attempts: Vec<db::ProviderDispatchHistogram>,
+    integration_recovery_queue: i64,
+    integration_stale_leases: i64,
+    integration_receipts: i64,
+    integration_open_attempts: i64,
     import_active: i64,
     compaction_jobs: Vec<(String, i64, i64)>,
     compaction_failed: Vec<(String, String, i64)>,
@@ -793,6 +825,9 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         .await;
     let import_active = health
         .query_if_up("import_active_jobs", db::import_active_jobs(pool))
+        .await;
+    let integration = health
+        .query_if_up("integration_ledger_metrics", db::integration_ledger_metrics(pool))
         .await;
     let compaction_jobs = health
         .query_if_up("compaction_job_counts", db::compaction_job_counts(pool))
@@ -928,6 +963,24 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         ),
         import_errors,
         import_parity,
+        integration_side_effects: integration.side_effects_by_status,
+        integration_side_effects_by_kind_provider: integration.side_effects_by_kind_provider_status,
+        integration_attempts: integration.attempts_by_provider_outcome,
+        integration_retries: integration.retries_by_provider,
+        integration_unknown_total: integration.unknown_total_by_provider,
+        integration_needs_review: integration.needs_review,
+        integration_dlq_depth: integration.dlq_depth,
+        integration_dispositions_pending: integration.dispositions_pending,
+        integration_disposition_lag_seconds: integration.disposition_lag_seconds,
+        integration_due_lag_seconds: integration.due_lag_seconds,
+        integration_lease_reclaims: integration.lease_reclaims,
+        integration_provider_error_rates: integration.provider_error_rates,
+        integration_unknown_rate: integration.unknown_outcome_rate,
+        integration_dispatch_attempts: integration.dispatch_attempts,
+        integration_recovery_queue: integration.recovery_queue,
+        integration_stale_leases: integration.stale_leases,
+        integration_receipts: integration.receipts,
+        integration_open_attempts: integration.open_attempts,
         import_active,
         compaction_jobs,
         compaction_failed,
@@ -1218,6 +1271,66 @@ fn render_with_snapshot(
             .iter()
             .map(|(k, h)| (k.clone(), h.clone()))
             .collect::<LabeledHists>(),
+    };
+
+    // Defensive provider-label guard for `/metrics`: normalize dirty legacy
+    // values and bound distinct provider labels across every provider-keyed
+    // family in this snapshot.
+    let mut raw_providers: Vec<String> = Vec::new();
+    raw_providers.extend(
+        snapshot
+            .integration_side_effects_by_kind_provider
+            .iter()
+            .map(|(_, provider, _, _)| provider.clone()),
+    );
+    raw_providers.extend(
+        snapshot
+            .integration_attempts
+            .iter()
+            .map(|(provider, _, _)| provider.clone()),
+    );
+    raw_providers.extend(
+        snapshot
+            .integration_retries
+            .iter()
+            .map(|(provider, _)| provider.clone()),
+    );
+    raw_providers.extend(
+        snapshot
+            .integration_unknown_total
+            .iter()
+            .map(|(provider, _)| provider.clone()),
+    );
+    raw_providers.extend(
+        snapshot
+            .integration_provider_error_rates
+            .iter()
+            .map(|(provider, _)| provider.clone()),
+    );
+    raw_providers.extend(
+        snapshot
+            .integration_dispatch_attempts
+            .iter()
+            .map(|histogram| histogram.provider_key.clone()),
+    );
+    raw_providers.extend(
+        snapshot
+            .provider_errors
+            .iter()
+            .map(|(provider, _, _)| provider.clone()),
+    );
+    raw_providers.extend(
+        snapshot
+            .import_jobs
+            .iter()
+            .map(|(_, provider, _, _, _)| provider.clone()),
+    );
+    let provider_labels = db::bounded_provider_label_map(raw_providers);
+    let provider_label = |provider: &str| {
+        provider_labels
+            .get(provider)
+            .cloned()
+            .unwrap_or_else(|| db::normalize_provider_metric_label(provider))
     };
 
     let mut out = String::with_capacity(16 * 1024);
@@ -1737,6 +1850,12 @@ fn render_with_snapshot(
         "Expired worker leases reclaimed by role",
         &zero_single("role", &["worker", "compaction"]),
     );
+    sample(
+        &mut out,
+        "openengage_leases_expired_total",
+        &[("role", "side_effect")],
+        snapshot.integration_lease_reclaims as f64,
+    );
     write_counter_zero_filled(
         &mut out,
         &counters,
@@ -2096,11 +2215,17 @@ fn render_with_snapshot(
         "Failed/bounced provider outcomes by provider and kind",
         "counter",
     );
+    let mut provider_errors: BTreeMap<(String, String), i64> = BTreeMap::new();
     for (provider, kind, n) in &snapshot.provider_errors {
+        *provider_errors
+            .entry((provider_label(provider), kind.clone()))
+            .or_insert(0) += *n;
+    }
+    for ((provider, kind), n) in &provider_errors {
         sample(
             &mut out,
             "openengage_provider_errors_total",
-            &[("provider", provider), ("kind", kind)],
+            &[("provider", provider.as_str()), ("kind", kind.as_str())],
             *n as f64,
         );
     }
@@ -2118,13 +2243,6 @@ fn render_with_snapshot(
             *n as f64,
         );
     }
-    write_counter_zero_filled(
-        &mut out,
-        &counters,
-        "openengage_side_effects_unknown_total",
-        "Side-effect outcomes that could not be determined by provider",
-        &[vec![("provider", "webhook")]],
-    );
     header(
         &mut out,
         "openengage_send_ledger_total",
@@ -2142,6 +2260,295 @@ fn render_with_snapshot(
             ],
             *n as f64,
         );
+    }
+
+    // ---- unified side-effect ledger (INT-001) ----
+    header(
+        &mut out,
+        "openengage_integration_side_effects",
+        "Side-effect intents by status",
+        "gauge",
+    );
+    let mut side_effect_statuses: HashMap<&str, i64> = HashMap::new();
+    for (status, n) in &snapshot.integration_side_effects {
+        side_effect_statuses.insert(status.as_str(), *n);
+    }
+    for status in INTEGRATION_STATUSES {
+        let n = side_effect_statuses.get(status).copied().unwrap_or(0);
+        sample(
+            &mut out,
+            "openengage_integration_side_effects",
+            &[("status", status)],
+            n as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_integration_recovery_queue",
+        "Side-effect intents awaiting ambiguity recovery/operator review",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_integration_recovery_queue",
+        &[],
+        snapshot.integration_recovery_queue as f64,
+    );
+    header(
+        &mut out,
+        "openengage_integration_stale_leases",
+        "Claimed or in-flight side-effect intents past lease expiry",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_integration_stale_leases",
+        &[],
+        snapshot.integration_stale_leases as f64,
+    );
+    header(
+        &mut out,
+        "openengage_integration_receipts",
+        "Persisted provider receipt evidence rows",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_integration_receipts",
+        &[],
+        snapshot.integration_receipts as f64,
+    );
+    header(
+        &mut out,
+        "openengage_integration_open_attempts",
+        "Provider attempts still open in dispatching state",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_integration_open_attempts",
+        &[],
+        snapshot.integration_open_attempts as f64,
+    );
+    header(
+        &mut out,
+        "openengage_side_effects_total",
+        "Side-effect intents by kind, provider and current status",
+        "gauge",
+    );
+    let mut side_effects_by_kind_provider: BTreeMap<(String, String, String), i64> =
+        BTreeMap::new();
+    for (kind, provider, status, n) in &snapshot.integration_side_effects_by_kind_provider {
+        *side_effects_by_kind_provider
+            .entry((kind.clone(), provider_label(provider), status.clone()))
+            .or_insert(0) += *n;
+    }
+    for ((kind, provider, status), n) in &side_effects_by_kind_provider {
+        sample(
+            &mut out,
+            "openengage_side_effects_total",
+            &[
+                ("kind", kind.as_str()),
+                ("provider", provider.as_str()),
+                ("status", status.as_str()),
+            ],
+            *n as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_side_effect_attempts_total",
+        "Provider dispatch attempts by provider and outcome",
+        "gauge",
+    );
+    let mut attempts_by_provider_outcome: BTreeMap<(String, String), i64> = BTreeMap::new();
+    for (provider, outcome, n) in &snapshot.integration_attempts {
+        *attempts_by_provider_outcome
+            .entry((provider_label(provider), outcome.clone()))
+            .or_insert(0) += *n;
+    }
+    for ((provider, outcome), n) in &attempts_by_provider_outcome {
+        sample(
+            &mut out,
+            "openengage_side_effect_attempts_total",
+            &[
+                ("provider", provider.as_str()),
+                ("outcome", outcome.as_str()),
+            ],
+            *n as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_side_effect_retries_total",
+        "Provider dispatch attempts beyond the first attempt by provider",
+        "gauge",
+    );
+    let mut retries_by_provider: BTreeMap<String, i64> = BTreeMap::new();
+    for (provider, n) in &snapshot.integration_retries {
+        *retries_by_provider.entry(provider_label(provider)).or_insert(0) += *n;
+    }
+    for (provider, n) in &retries_by_provider {
+        sample(
+            &mut out,
+            "openengage_side_effect_retries_total",
+            &[("provider", provider.as_str())],
+            *n as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_side_effects_unknown_total",
+        "Side-effect attempts with an ambiguous/unknown outcome by provider",
+        "counter",
+    );
+    let mut unknown_total_by_provider: BTreeMap<String, i64> = BTreeMap::new();
+    for (provider, n) in &snapshot.integration_unknown_total {
+        *unknown_total_by_provider
+            .entry(provider_label(provider))
+            .or_insert(0) += *n;
+    }
+    for (provider, n) in &unknown_total_by_provider {
+        sample(
+            &mut out,
+            "openengage_side_effects_unknown_total",
+            &[("provider", provider.as_str())],
+            *n as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_side_effects_needs_review",
+        "Side-effect intents awaiting operator review",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_side_effects_needs_review",
+        &[],
+        snapshot.integration_needs_review as f64,
+    );
+    header(
+        &mut out,
+        "openengage_side_effects_dlq_depth",
+        "Failed side-effect intents requiring disposition",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_side_effects_dlq_depth",
+        &[],
+        snapshot.integration_dlq_depth as f64,
+    );
+    header(
+        &mut out,
+        "openengage_side_effects_dispositions_pending",
+        "Unknown/needs_review/failed intents without an operator disposition",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_side_effects_dispositions_pending",
+        &[],
+        snapshot.integration_dispositions_pending as f64,
+    );
+    header(
+        &mut out,
+        "openengage_side_effects_disposition_lag_seconds",
+        "Age of the oldest undispositioned unknown/needs_review/failed intent",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_side_effects_disposition_lag_seconds",
+        &[],
+        snapshot.integration_disposition_lag_seconds,
+    );
+    header(
+        &mut out,
+        "openengage_side_effects_due_lag_seconds",
+        "Lag of overdue pending side-effect intents",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_side_effects_due_lag_seconds",
+        &[],
+        snapshot.integration_due_lag_seconds,
+    );
+    header(
+        &mut out,
+        "openengage_side_effect_provider_error_rate",
+        "Failed/ambiguous attempt share by provider",
+        "gauge",
+    );
+    let mut provider_error_rates: BTreeMap<String, f64> = BTreeMap::new();
+    for (provider, rate) in &snapshot.integration_provider_error_rates {
+        provider_error_rates
+            .entry(provider_label(provider))
+            .and_modify(|existing| {
+                if *rate > *existing {
+                    *existing = *rate;
+                }
+            })
+            .or_insert(*rate);
+    }
+    for (provider, rate) in &provider_error_rates {
+        sample(
+            &mut out,
+            "openengage_side_effect_provider_error_rate",
+            &[("provider", provider.as_str())],
+            *rate,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_side_effect_unknown_rate",
+        "Ambiguous/unknown attempt share across providers",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_side_effect_unknown_rate",
+        &[],
+        snapshot.integration_unknown_rate,
+    );
+    header(
+        &mut out,
+        "openengage_dispatch_attempt_duration_seconds",
+        "Provider dispatch attempt duration from attempt timestamps",
+        "histogram",
+    );
+    let mut dispatch_histograms: BTreeMap<String, (Vec<i64>, f64, i64)> = BTreeMap::new();
+    for histogram in &snapshot.integration_dispatch_attempts {
+        let entry = dispatch_histograms
+            .entry(provider_label(&histogram.provider_key))
+            .or_insert_with(|| (vec![0; db::DISPATCH_ATTEMPT_BUCKETS.len()], 0.0, 0));
+        for (index, count) in histogram.buckets.iter().enumerate() {
+            if let Some(bucket) = entry.0.get_mut(index) {
+                *bucket += *count;
+            }
+        }
+        entry.1 += histogram.sum_seconds;
+        entry.2 += histogram.count;
+    }
+    for (label, (buckets, sum_seconds, count)) in &dispatch_histograms {
+        let provider = escape_label(label);
+        for (index, bound) in db::DISPATCH_ATTEMPT_BUCKETS.iter().enumerate() {
+            let count = buckets.get(index).copied().unwrap_or(0);
+            out.push_str(&format!(
+                "openengage_dispatch_attempt_duration_seconds_bucket{{le=\"{bound}\",provider=\"{provider}\"}} {count}\n"
+            ));
+        }
+        out.push_str(&format!(
+            "openengage_dispatch_attempt_duration_seconds_bucket{{le=\"+Inf\",provider=\"{provider}\"}} {count}\n"
+        ));
+        out.push_str(&format!(
+            "openengage_dispatch_attempt_duration_seconds_sum{{provider=\"{provider}\"}} {sum_seconds}\n"
+        ));
+        out.push_str(&format!(
+            "openengage_dispatch_attempt_duration_seconds_count{{provider=\"{provider}\"}} {count}\n"
+        ));
     }
 
     empty_histogram_with_phase(
@@ -2223,15 +2630,26 @@ fn render_with_snapshot(
         "Terminal import jobs by source, provider, dry_run and result",
         "counter",
     );
+    let mut import_jobs: BTreeMap<(String, String, bool, String), i64> = BTreeMap::new();
     for (source_type, provider, dry_run, result, n) in &snapshot.import_jobs {
+        *import_jobs
+            .entry((
+                source_type.clone(),
+                provider_label(provider),
+                *dry_run,
+                result.clone(),
+            ))
+            .or_insert(0) += *n;
+    }
+    for ((source_type, provider, dry_run, result), n) in &import_jobs {
         sample(
             &mut out,
             "openengage_import_jobs_total",
             &[
-                ("source_type", source_type),
-                ("provider", provider),
+                ("source_type", source_type.as_str()),
+                ("provider", provider.as_str()),
                 ("dry_run", if *dry_run { "true" } else { "false" }),
-                ("result", result),
+                ("result", result.as_str()),
             ],
             *n as f64,
         );
@@ -3162,6 +3580,43 @@ mod tests {
         snap.default_partition_rows = 2;
         snap.send_ledger
             .push(("email".into(), "delivered".into(), String::new(), 5));
+        snap.integration_side_effects
+            .push(("needs_review".into(), 2));
+        snap.integration_side_effects_by_kind_provider.push((
+            "channel_send".into(),
+            "ses".into(),
+            "processed".into(),
+            4,
+        ));
+        snap.integration_attempts
+            .push(("ses".into(), "processed".into(), 4));
+        snap.integration_attempts
+            .push(("ses".into(), "failed_retryable".into(), 1));
+        snap.integration_retries.push(("ses".into(), 1));
+        snap.integration_unknown_total.push(("ses".into(), 1));
+        snap.integration_needs_review = 2;
+        snap.integration_dlq_depth = 1;
+        snap.integration_dispositions_pending = 3;
+        snap.integration_disposition_lag_seconds = 90.5;
+        snap.integration_due_lag_seconds = 12.25;
+        snap.integration_lease_reclaims = 4;
+        snap.integration_provider_error_rates
+            .push(("ses".into(), 0.2));
+        snap.integration_unknown_rate = 0.125;
+        let mut buckets = vec![0; db::DISPATCH_ATTEMPT_BUCKETS.len()];
+        buckets[2] = 3;
+        buckets[7] = 4;
+        snap.integration_dispatch_attempts
+            .push(db::ProviderDispatchHistogram {
+                provider_key: "ses".into(),
+                buckets,
+                sum_seconds: 2.4,
+                count: 4,
+            });
+        snap.integration_recovery_queue = 2;
+        snap.integration_stale_leases = 1;
+        snap.integration_receipts = 7;
+        snap.integration_open_attempts = 3;
 
         let strategy_counts = open_engage_engine::segments::plan_strategy_counts();
         let text = render_with(&snap);
@@ -3182,6 +3637,41 @@ mod tests {
         assert!(text.contains("openengage_send_ledger_total{channel=\"email\",status=\"delivered\",status_reason=\"\"} 5"));
         assert!(text.contains("openengage_erasure_duration_seconds_count{phase=\"full_saga\"} 0"));
         assert!(text.contains("openengage_import_active_jobs 0"));
+        assert!(text.contains("openengage_integration_side_effects{status=\"needs_review\"} 2"));
+        assert!(text.contains("openengage_integration_side_effects{status=\"pending\"} 0"));
+        assert!(text.contains("openengage_integration_recovery_queue 2"));
+        assert!(text.contains("openengage_integration_stale_leases 1"));
+        assert!(text.contains("openengage_integration_receipts 7"));
+        assert!(text.contains("openengage_integration_open_attempts 3"));
+        assert!(text.contains(
+            "openengage_side_effects_total{kind=\"channel_send\",provider=\"ses\",status=\"processed\"} 4"
+        ));
+        assert!(text.contains(
+            "openengage_side_effect_attempts_total{outcome=\"failed_retryable\",provider=\"ses\"} 1"
+        ));
+        assert!(text.contains("openengage_side_effect_retries_total{provider=\"ses\"} 1"));
+        assert!(text.contains("openengage_side_effects_unknown_total{provider=\"ses\"} 1"));
+        assert!(text.contains("openengage_side_effects_needs_review 2"));
+        assert!(text.contains("openengage_side_effects_dlq_depth 1"));
+        assert!(text.contains("openengage_side_effects_dispositions_pending 3"));
+        assert!(text.contains("openengage_side_effects_disposition_lag_seconds 90.5"));
+        assert!(text.contains("openengage_side_effects_due_lag_seconds 12.25"));
+        assert!(text.contains("openengage_leases_expired_total{role=\"side_effect\"} 4"));
+        assert!(text.contains("openengage_side_effect_provider_error_rate{provider=\"ses\"} 0.2"));
+        assert!(text.contains("openengage_side_effect_unknown_rate 0.125"));
+        assert!(text.contains(
+            "openengage_dispatch_attempt_duration_seconds_bucket{le=\"0.25\",provider=\"ses\"} 3"
+        ));
+        assert!(text.contains(
+            "openengage_dispatch_attempt_duration_seconds_bucket{le=\"+Inf\",provider=\"ses\"} 4"
+        ));
+        assert!(
+            text.contains("openengage_dispatch_attempt_duration_seconds_sum{provider=\"ses\"} 2.4")
+        );
+        assert!(
+            text.contains("openengage_dispatch_attempt_duration_seconds_count{provider=\"ses\"} 4")
+        );
+        assert!(text.contains("# TYPE openengage_dispatch_attempt_duration_seconds histogram"));
         assert!(text.contains("# HELP openengage_segment_plan_strategy_total "));
         assert!(text.contains("# TYPE openengage_segment_plan_strategy_total counter"));
         for strategy in ["pg_sql", "columnar_scan", "bitmap", "projection"] {
@@ -3248,6 +3738,133 @@ mod tests {
             "{k=\"a\\\"b\\\\c\\nd\"}"
         );
         assert!(label_string(&[]).is_empty());
+    }
+
+    #[test]
+    fn total_metrics_are_gauges_and_provider_labels_are_sanitized() {
+        let mut snap = DbSnapshot {
+            db_up: true,
+            integration_lease_reclaims: 2,
+            ..Default::default()
+        };
+        snap.integration_side_effects_by_kind_provider
+            .push(("channel_send".into(), "user@example.com".into(), "processed".into(), 1));
+        snap.integration_side_effects_by_kind_provider
+            .push(("channel_send".into(), "token=sk-secret".into(), "processed".into(), 2));
+        snap.integration_side_effects_by_kind_provider
+            .push(("channel_send".into(), "ses".into(), "processed".into(), 3));
+        snap.integration_attempts
+            .push(("user@example.com".into(), "processed".into(), 1));
+        snap.integration_attempts
+            .push(("ses".into(), "processed".into(), 3));
+        snap.integration_retries.push(("user@example.com".into(), 1));
+        snap.integration_retries
+            .push(("token=sk-secret".into(), 2));
+        snap.integration_unknown_total
+            .push(("token=sk-secret".into(), 1));
+        snap.integration_provider_error_rates
+            .push(("user@example.com".into(), 0.1));
+        snap.integration_provider_error_rates
+            .push(("token=sk-secret".into(), 0.7));
+        snap.provider_errors
+            .push(("user@example.com".into(), "bounce".into(), 2));
+        snap.provider_errors
+            .push(("ses".into(), "bounce".into(), 1));
+        snap.import_jobs.push((
+            "csv".into(),
+            "user@example.com".into(),
+            false,
+            "ok".into(),
+            4,
+        ));
+
+        let text = render_with(&snap);
+        for metric in [
+            "openengage_side_effect_attempts_total",
+            "openengage_side_effect_retries_total",
+        ] {
+            assert!(
+                text.contains(&format!("# TYPE {metric} gauge")),
+                "{metric} should be a gauge"
+            );
+        }
+        for metric in [
+            "openengage_side_effects_unknown_total",
+            "openengage_leases_expired_total",
+        ] {
+            assert!(
+                text.contains(&format!("# TYPE {metric} counter")),
+                "{metric} should be a counter"
+            );
+        }
+        for raw in ["user@example.com", "token=sk-secret"] {
+            assert!(!text.contains(raw), "raw provider leaked: {raw}");
+        }
+        assert!(text.contains(
+            "openengage_side_effects_total{kind=\"channel_send\",provider=\"redacted\",status=\"processed\"} 3"
+        ));
+        assert!(text.contains(
+            "openengage_side_effect_attempts_total{outcome=\"processed\",provider=\"redacted\"} 1"
+        ));
+        assert!(text.contains("openengage_side_effect_retries_total{provider=\"redacted\"} 3"));
+        assert!(text.contains(
+            "openengage_side_effect_provider_error_rate{provider=\"redacted\"} 0.7"
+        ));
+        assert!(text.contains(
+            "openengage_side_effects_total{kind=\"channel_send\",provider=\"ses\",status=\"processed\"} 3"
+        ));
+        assert!(text.contains(
+            "openengage_provider_errors_total{kind=\"bounce\",provider=\"redacted\"} 2"
+        ));
+        assert!(text.contains(
+            "openengage_import_jobs_total{dry_run=\"false\",provider=\"redacted\",result=\"ok\",source_type=\"csv\"} 4"
+        ));
+        assert!(text.contains("openengage_leases_expired_total{role=\"side_effect\"} 2"));
+    }
+
+    #[test]
+    fn provider_label_cardinality_is_bounded() {
+        let mut snap = DbSnapshot {
+            db_up: true,
+            ..Default::default()
+        };
+        for i in 0..150 {
+            let provider = format!("provider-{i:03}");
+            snap.integration_side_effects_by_kind_provider.push((
+                "channel_send".into(),
+                provider.clone(),
+                "processed".into(),
+                1,
+            ));
+            snap.integration_attempts
+                .push((provider, "processed".into(), 1));
+        }
+        let text = render_with(&snap);
+        let mut providers: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut sum = 0_i64;
+        for line in text
+            .lines()
+            .filter(|line| line.starts_with("openengage_side_effect_attempts_total{"))
+        {
+            let provider = line
+                .split("provider=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_string();
+            providers.insert(provider);
+            sum += line
+                .rsplit(' ')
+                .next()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap();
+        }
+        assert_eq!(providers.len(), db::MAX_PROVIDER_LABEL_CARDINALITY);
+        assert!(providers.contains(db::OTHER_PROVIDER_LABEL));
+        assert_eq!(sum, 150);
     }
 
     #[test]

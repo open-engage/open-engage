@@ -406,6 +406,42 @@ impl TaskQueue {
         validate_name("kind", "runtime.invalid_kind", kind)?;
         validate_batch(&self.config, limit)?;
         let lease_ms = validate_lease_ttl(lease_ttl, self.config.max_lease_ttl)?;
+        self.claim_inner(conn, kind, lease_ms, limit, None).await
+    }
+
+    /// Claim only the listed due tasks for `kind`. Used when an owning domain
+    /// row (such as a side effect) has already selected and locked its work.
+    pub async fn claim_selected(
+        &self,
+        conn: &mut PgConnection,
+        kind: &str,
+        lease_ttl: Duration,
+        task_ids: &[i64],
+    ) -> Result<Vec<ClaimedTask>, RuntimeError> {
+        validate_name("kind", "runtime.invalid_kind", kind)?;
+        if task_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        validate_batch(&self.config, task_ids.len())?;
+        let lease_ms = validate_lease_ttl(lease_ttl, self.config.max_lease_ttl)?;
+        self.claim_inner(
+            conn,
+            kind,
+            lease_ms,
+            task_ids.len(),
+            Some(task_ids.to_vec()),
+        )
+        .await
+    }
+
+    async fn claim_inner(
+        &self,
+        conn: &mut PgConnection,
+        kind: &str,
+        lease_ms: i64,
+        limit: usize,
+        selected_ids: Option<Vec<i64>>,
+    ) -> Result<Vec<ClaimedTask>, RuntimeError> {
         let limit = i64::try_from(limit).map_err(|_| {
             RuntimeError::invalid("limit", "runtime.invalid_batch_size", "overflow")
         })?;
@@ -414,6 +450,7 @@ impl TaskQueue {
             "WITH picked AS ( \
                  SELECT id FROM ops.tasks \
                  WHERE kind = $2 AND status = 'pending' AND due_at <= now() \
+                   AND ($5::bigint[] IS NULL OR id = ANY($5)) \
                  ORDER BY priority DESC, due_at, id \
                  FOR UPDATE SKIP LOCKED \
                  LIMIT $4 \
@@ -437,9 +474,29 @@ impl TaskQueue {
         .bind(kind)
         .bind(lease_ms)
         .bind(limit)
+        .bind(selected_ids)
         .fetch_all(&mut *conn)
         .await?;
         rows.iter().map(claimed_task_from_row).collect()
+    }
+
+    /// Cancel a pending or claimed task. Idempotent no-op for other or missing
+    /// tasks; the fencing token is left unchanged so existing frames stay
+    /// invalidated by the status change alone.
+    pub async fn cancel(
+        &self,
+        conn: &mut PgConnection,
+        task_id: i64,
+    ) -> Result<(), RuntimeError> {
+        sqlx::query(
+            "UPDATE ops.tasks \
+             SET status = 'cancelled', lease_id = NULL, lease_until = NULL, updated_at = now() \
+             WHERE id = $1 AND status IN ('pending', 'claimed')",
+        )
+        .bind(task_id)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     /// Mark a claimed task done and atomically write any downstream outbox

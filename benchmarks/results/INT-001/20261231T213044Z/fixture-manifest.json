@@ -1,0 +1,54 @@
+{
+  "counts_per_run": {
+    "attempt_batch_size": 25,
+    "attempt_phase_intents": 500,
+    "claim_batch_size": 100,
+    "claim_batches": 5,
+    "claim_phase_intents": 500,
+    "total_intents": 1000
+  },
+  "dedupe_key_scheme": "{scope}-r{run}-{phase}-{index}; phase in {claim, attempt}; index starts at 0",
+  "determinism": "same seed/run/config yields identical fixture entries and hash; fresh TestDb per run; fixture construction time reported separately as fixture_seed_ms",
+  "generator": "int-001-fixture-v1 (crates/engine/examples/side_effect_ledger_bench.rs payload())",
+  "hash_scope": "SHA-256 over ordered lines \"{run}|{phase}|{index}|{dedupe_key}|{canonical_rust_json_payload}\\n\" for claim then attempt entries",
+  "payload": "JSON object {bench:\"int-001\", seed, phase, idx, body}; body is 432 ASCII characters repeated from deterministic unit string with seed/run/phase/index; PostgreSQL jsonb text measured 506-510 bytes",
+  "payload_json_bytes": {
+    "max": 510,
+    "min": 506
+  },
+  "per_run_fixture_sha256": [
+    {
+      "run": 1,
+      "sha256": "de6ebd304aeeec210c17e7efd30d57ce1c8ab0c871239ffeae0fb76408e2fd33"
+    },
+    {
+      "run": 2,
+      "sha256": "7c4c912faca90341be7454c06f50ab05a206b9d944f0aecee34b35a9970fe8b0"
+    },
+    {
+      "run": 3,
+      "sha256": "2d80995dbce951e7421e3df4beb9c35cdae979da7ee5aff1adcb11bc3eadb82a"
+    },
+    {
+      "run": 4,
+      "sha256": "15c14b40ae4cf11397c98103c9156c27edf847c19768901f63acbd62b07c9ac9"
+    },
+    {
+      "run": 5,
+      "sha256": "277d33d21f1dc41cdfc5cd682510b86b7ebd79220ccac4ba9f4a4b578c92d6d9"
+    },
+    {
+      "run": 6,
+      "sha256": "ee353ecbbe29c1fcdbc011564db11717a560ed31748e0912030678248f5e3a5e"
+    },
+    {
+      "run": 7,
+      "sha256": "f45655a059861d0e0445ce76be12e51e6ace6ede207d0c34a7de6265cad98013"
+    }
+  ],
+  "provider": "bench_provider",
+  "run_id": "20261231T213044Z",
+  "scope": "int-001-benchmark",
+  "seed": 9001,
+  "task": "INT-001"
+}

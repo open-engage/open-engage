@@ -79,8 +79,11 @@ pub async fn append_audit(conn: &mut PgConnection, e: &NewAudit) -> Result<(i64,
     let (created_at,): (DateTime<Utc>,) = sqlx::query_as("SELECT clock_timestamp()")
         .fetch_one(&mut *conn)
         .await?;
+    // Audit payloads are part of the persistence boundary: redact PII/secrets
+    // before hashing so the chain commits to the redacted evidence.
+    let payload = crate::redaction::redact_json(&e.payload);
     let (payload_text,): (String,) = sqlx::query_as("SELECT ($1::jsonb)::text")
-        .bind(&e.payload)
+        .bind(&payload)
         .fetch_one(&mut *conn)
         .await?;
     let entry_hash = audit_entry_hash(
@@ -104,7 +107,7 @@ pub async fn append_audit(conn: &mut PgConnection, e: &NewAudit) -> Result<(i64,
     .bind(&e.actor_id)
     .bind(&e.subject_type)
     .bind(&e.subject_id)
-    .bind(&e.payload)
+    .bind(&payload)
     .bind(&prev_hash)
     .bind(&entry_hash)
     .bind(created_at)

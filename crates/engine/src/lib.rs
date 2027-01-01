@@ -11,6 +11,7 @@ pub mod delivery;
 pub mod identity;
 pub mod import_engine;
 pub mod ingestion;
+pub mod integration;
 pub mod journeys;
 pub mod maintenance;
 pub mod security;

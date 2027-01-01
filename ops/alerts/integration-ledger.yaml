@@ -1,0 +1,74 @@
+version: 1
+rules:
+  - alert: IntegrationNeedsReviewBacklog
+    expr: openengage_side_effects_needs_review > 0
+    for: 5m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: Side-effect intents are waiting for operator review.
+  - alert: IntegrationUnknownOutcomeRate
+    expr: openengage_side_effect_unknown_rate > 0.05
+    for: 5m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: Unknown/ambiguous provider outcomes exceed the configured share of attempts.
+  - alert: IntegrationProviderErrorRate
+    expr: max(openengage_side_effect_provider_error_rate) > 0.2
+    for: 5m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: A provider's failed/ambiguous attempt share is elevated.
+  - alert: IntegrationDispositionsPending
+    expr: openengage_side_effects_dispositions_pending > 0
+    for: 15m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: Unknown/needs_review/failed intents have no operator disposition.
+  - alert: IntegrationDispositionLag
+    expr: openengage_side_effects_disposition_lag_seconds > 3600
+    for: 5m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: The oldest undispositioned side-effect intent is older than one hour.
+  - alert: IntegrationDueBacklog
+    expr: openengage_side_effects_due_lag_seconds > 300
+    for: 5m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: Pending side-effect intents are overdue for dispatch.
+  - alert: IntegrationDlqDepth
+    expr: openengage_side_effects_dlq_depth > 0
+    for: 5m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: Failed side-effect intents require operator retry or disposition.
+  - alert: IntegrationStaleLeases
+    expr: openengage_integration_stale_leases > 0
+    for: 5m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: Claimed or in-flight side-effect intents are past lease expiry.
+  - alert: IntegrationLeaseReclaims
+    expr: openengage_leases_expired_total > 10
+    for: 5m
+    severity: warning
+    owner: integration-platform
+    spec: docs/engineering/specifications/integration-engine.md
+    runbook: docs/engineering/specifications/integration-engine.md#8-resource-limits-observability-testing
+    summary: Expired side-effect leases are being reclaimed repeatedly.

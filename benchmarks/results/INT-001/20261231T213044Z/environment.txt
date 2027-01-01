@@ -1,0 +1,31 @@
+# INT-001 benchmark environment
+run_id: 20261231T213044Z
+artifact_assembled_utc: 2026-12-31T21:33:02Z
+measured_window: single 7-run invocation; /usr/bin/time -l real 26.09 s (preceded by one untimed warm-up run excluded from raw)
+commit: fdfe7c7f0595ad167228bde7a8441e4128b00435
+branch: desxz/int-001-side-effect-ledger
+base_commit: 2ebe69db77a501ed0f3d8293fb0ed83ee380e7c2
+working_tree_dirty_at_run: false (harness meta working_tree_status=""; artifact files were untracked until follow-up docs commit)
+source_sha256:
+  crates/engine/examples/side_effect_ledger_bench.rs: c70d3d48770282758e4077431ebda80ea6fbaffa696508dd6e893dde16ade548
+  crates/storage/src/integration.rs: 8fbc31f0335998f27de546885ed0c5f7983e0786ef3f0167265c487830c5f531
+  crates/engine/src/integration.rs: ba42ea04227432f50c4c8343a8e46652172e38f9bd4856f9accdf9ea22437b05
+  crates/migrators/migrations/0022_side_effect_ledger.sql: 9d3e4c2cbd347b50fd2fe5d66aaf016990f0707dcd78836171163253e3d859de
+cargo_lock_sha256: 72b0b4724e76d5f7b92230425763ba9c2394dc4eda67b2d8316da616d7aae5a6
+source_copy: source/ contains verbatim copies of the four files above at commit fdfe7c7; implementation files are unchanged at run time.
+rust_toolchain: rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew); cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)
+build_profile: release
+build_command: CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_INCREMENTAL=0 cargo build -p open-engage-engine --example side_effect_ledger_bench --release --offline
+binary: target/release/examples/side_effect_ledger_bench size_bytes=5933856 sha256=007897ff77a7fd40e73c78279358d9a3624ae6ab4b51e30db763202867f7902b
+warmup_command: OPENENGAGE_TEST_DATABASE_URL=<disposable-admin-url> OPENENGAGE_LEDGER_BENCH_RUNS=1 target/release/examples/side_effect_ledger_bench > /dev/null (excluded from raw)
+run_command: /usr/bin/time -l sh -c 'OPENENGAGE_TEST_DATABASE_URL=<disposable-admin-url> OPENENGAGE_LEDGER_BENCH_RUNS=7 target/release/examples/side_effect_ledger_bench > raw/results.jsonl 2> raw/progress.log' 2> raw/time.txt (time -l output in raw/time.txt)
+client_host: macOS 26.6.2 (25G83), Darwin 25.6.0 arm64, Apple M1, 8 logical CPUs, 16 GiB RAM (17179869184 bytes)
+server: Docker container oe-pg18-int001-w, image postgres:18, port mapping 127.0.0.1:55482->5432, no CPU/memory limits set (NanoCpus=0 Memory=0), loopback IPC
+postgres_version: PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+postgres_settings: {"autovacuum": "on", "checkpoint_timeout": "300", "default_toast_compression": "pglz", "effective_cache_size": "524288", "fsync": "on", "maintenance_work_mem": "65536", "max_connections": "100", "max_wal_size": "1024", "random_page_cost": "4", "seq_page_cost": "1", "server_version": "18.7 (Debian 18.7-1.pgdg13+5)", "shared_buffers": "16384", "synchronous_commit": "on", "wal_compression": "off", "wal_level": "replica", "work_mem": "4096"}
+postgres_settings_source: defaults from postgres:18 container; no non-default tuning applied by the harness
+pool_max_connections: 20 (OPENENGAGE_DB_MAX_CONNECTIONS unset)
+concurrency: single sequential client; tokio current_thread; no background load from this harness (shared development host co-tenant noise disclosed in summary)
+filesystem: host SSD (APFS); artifact raw output copied from approved temp dir; disposable test databases created/dropped inside container during run; host free disk ~7.2 GiB after run
+process_time_l: real 26.09 s, user 0.61 s, sys 0.66 s, maximum resident set size 10715136 bytes, peak memory footprint 1229632 bytes
+notes: fresh TestDb::fresh database per measured run (7 total, each migrated to head 22 and dropped with DROP DATABASE ... WITH (FORCE)); one untimed warm-up run preceded the measured run. Fixture seeding and migration setup are excluded from timed claim/attempt samples and reported separately in raw/results.jsonl. Adapter is in-process immediate Accepted (no network/provider latency); only the accepted happy path is timed. No EXPLAIN plans were captured.

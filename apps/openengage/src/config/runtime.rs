@@ -95,6 +95,16 @@ pub fn journey_runtime_enabled() -> bool {
     journey_runtime_enabled_from(|name| std::env::var(name).ok())
 }
 
+/// Unified side-effect ledger runtime switch. Defaults to disabled unless
+/// explicitly `true`; legacy delivery remains authoritative until INT-002/003.
+pub fn integration_ledger_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    get("OPENENGAGE_INTEGRATION_LEDGER_ENABLED").is_some_and(|value| value.trim() == "true")
+}
+
+pub fn integration_ledger_enabled() -> bool {
+    integration_ledger_enabled_from(|name| std::env::var(name).ok())
+}
+
 /// Segment worker runtime switch. Defaults to legacy unless explicitly `true`.
 pub fn segment_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
     get("OPENENGAGE_SEGMENT_RUNTIME_ENABLED").is_some_and(|value| value.trim() == "true")
@@ -279,6 +289,23 @@ mod tests {
         assert!(journey_runtime_enabled_from(lookup(&[(
             "OPENENGAGE_JOURNEY_RUNTIME_ENABLED",
             "true",
+        )])));
+    }
+
+    #[test]
+    fn integration_ledger_flag_defaults_to_disabled_and_parses_true() {
+        assert!(!integration_ledger_enabled_from(lookup(&[])));
+        assert!(!integration_ledger_enabled_from(lookup(&[(
+            "OPENENGAGE_INTEGRATION_LEDGER_ENABLED",
+            "false",
+        )])));
+        assert!(!integration_ledger_enabled_from(lookup(&[(
+            "OPENENGAGE_INTEGRATION_LEDGER_ENABLED",
+            "1",
+        )])));
+        assert!(integration_ledger_enabled_from(lookup(&[(
+            "OPENENGAGE_INTEGRATION_LEDGER_ENABLED",
+            " true ",
         )])));
     }
 

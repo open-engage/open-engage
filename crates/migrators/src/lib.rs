@@ -528,6 +528,7 @@ pub async fn down(pool: &PgPool) -> Result<()> {
         "analytics",
         "ops",
         "workflow",
+        "integration",
     ] {
         sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
             .execute(&mut *tx)

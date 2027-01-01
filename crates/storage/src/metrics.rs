@@ -1,9 +1,56 @@
 //! Read-only aggregate queries backing `GET /metrics` (01 §12.3,
 //! 03 §7.6). Every query is bounded and PII-free (ids/counts only).
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
 use sqlx::PgPool;
 
 use crate::Result;
+
+pub use crate::integration::normalize_provider_metric_label;
+
+pub const MAX_PROVIDER_LABEL_CARDINALITY: usize = 100;
+pub const OTHER_PROVIDER_LABEL: &str = "__other__";
+
+/// Build a bounded raw-provider -> metric-label map. Durable provider keys are
+/// preserved verbatim; dirty legacy values collapse to `redacted`, and beyond
+/// 100 distinct labels the lexicographically last providers fold into
+/// `__other__` so `/metrics` cardinality stays bounded.
+pub fn bounded_provider_label_map(
+    providers: impl IntoIterator<Item = String>,
+) -> HashMap<String, String> {
+    let providers: Vec<String> = providers.into_iter().collect();
+    let normalized: BTreeSet<String> = providers
+        .iter()
+        .map(|provider| normalize_provider_metric_label(provider))
+        .collect();
+    let keep_labels: BTreeSet<String> = if normalized.len() <= MAX_PROVIDER_LABEL_CARDINALITY {
+        normalized
+    } else {
+        normalized
+            .into_iter()
+            .take(MAX_PROVIDER_LABEL_CARDINALITY.saturating_sub(1))
+            .collect()
+    };
+    providers
+        .into_iter()
+        .map(|provider| {
+            let label = normalize_provider_metric_label(&provider);
+            let bounded = if keep_labels.contains(&label) {
+                label
+            } else {
+                OTHER_PROVIDER_LABEL.to_string()
+            };
+            (provider, bounded)
+        })
+        .collect()
+}
+
+fn provider_label(map: &HashMap<String, String>, provider: &str) -> String {
+    map.get(provider)
+        .cloned()
+        .unwrap_or_else(|| normalize_provider_metric_label(provider))
+}
 
 #[derive(Default)]
 pub struct DirtyBacklog {
@@ -159,7 +206,7 @@ pub async fn default_partition_rows(pool: &PgPool) -> Result<i64> {
 pub async fn dead_tuples(pool: &PgPool) -> Result<Vec<(String, i64)>> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT relname, n_dead_tup::bigint FROM pg_stat_user_tables \
-          WHERE schemaname IN ('app', 'identity', 'events', 'segments', 'journeys', 'delivery', 'analytics') \
+          WHERE schemaname IN ('app', 'identity', 'events', 'segments', 'journeys', 'delivery', 'analytics', 'integration') \
             AND n_dead_tup > 0 \
           ORDER BY n_dead_tup DESC, relname LIMIT 50",
     )
@@ -190,6 +237,289 @@ pub async fn send_ledger_outcomes(pool: &PgPool) -> Result<Vec<(String, String, 
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+/// Buckets for `openengage_dispatch_attempt_duration_seconds`.
+pub const DISPATCH_ATTEMPT_BUCKETS: [f64; 10] =
+    [0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0];
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProviderDispatchHistogram {
+    pub provider_key: String,
+    /// Cumulative bucket counts, same order as [`DISPATCH_ATTEMPT_BUCKETS`].
+    pub buckets: Vec<i64>,
+    pub sum_seconds: f64,
+    pub count: i64,
+}
+
+/// Bounded, PII-free snapshot of the unified side-effect ledger for operational
+/// metrics and alerting.
+#[derive(Default)]
+pub struct IntegrationLedgerMetrics {
+    pub side_effects_by_status: Vec<(String, i64)>,
+    pub side_effects_by_kind_provider_status: Vec<(String, String, String, i64)>,
+    pub attempts_by_provider_outcome: Vec<(String, String, i64)>,
+    pub retries_by_provider: Vec<(String, i64)>,
+    pub unknown_total_by_provider: Vec<(String, i64)>,
+    pub needs_review: i64,
+    pub dlq_depth: i64,
+    pub dispositions_pending: i64,
+    pub disposition_lag_seconds: f64,
+    pub due_lag_seconds: f64,
+    pub lease_reclaims: i64,
+    pub provider_error_rates: Vec<(String, f64)>,
+    pub unknown_outcome_rate: f64,
+    pub dispatch_attempts: Vec<ProviderDispatchHistogram>,
+    pub recovery_queue: i64,
+    pub stale_leases: i64,
+    pub receipts: i64,
+    pub open_attempts: i64,
+}
+
+pub async fn integration_ledger_metrics(pool: &PgPool) -> Result<IntegrationLedgerMetrics> {
+    let side_effects_by_status: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status, count(*)::bigint FROM integration.side_effects \
+          GROUP BY status ORDER BY status",
+    )
+    .fetch_all(pool)
+    .await?;
+    let raw_side_effects: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT kind, provider_key, status, count(*)::bigint \
+           FROM integration.side_effects \
+          GROUP BY kind, provider_key, status \
+          ORDER BY kind, provider_key, status",
+    )
+    .fetch_all(pool)
+    .await?;
+    let raw_attempts: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT s.provider_key, a.outcome, count(*)::bigint \
+           FROM integration.attempts a \
+           JOIN integration.side_effects s ON s.side_effect_id = a.side_effect_id \
+          GROUP BY s.provider_key, a.outcome \
+          ORDER BY s.provider_key, a.outcome",
+    )
+    .fetch_all(pool)
+    .await?;
+    let raw_retries: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT s.provider_key, count(*)::bigint \
+           FROM integration.attempts a \
+           JOIN integration.side_effects s ON s.side_effect_id = a.side_effect_id \
+          WHERE a.attempt_no > 1 \
+          GROUP BY s.provider_key ORDER BY s.provider_key",
+    )
+    .fetch_all(pool)
+    .await?;
+    let raw_unknown: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT s.provider_key, count(*)::bigint \
+           FROM integration.attempts a \
+           JOIN integration.side_effects s ON s.side_effect_id = a.side_effect_id \
+          WHERE a.outcome = 'ambiguous' \
+          GROUP BY s.provider_key ORDER BY s.provider_key",
+    )
+    .fetch_all(pool)
+    .await?;
+    let raw_error_counts: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT s.provider_key, \
+                (count(*) FILTER (WHERE a.outcome IN \
+                    ('failed_retryable', 'failed_permanent', 'ambiguous')))::bigint, \
+                count(*)::bigint \
+           FROM integration.attempts a \
+           JOIN integration.side_effects s ON s.side_effect_id = a.side_effect_id \
+          GROUP BY s.provider_key ORDER BY s.provider_key",
+    )
+    .fetch_all(pool)
+    .await?;
+    let (
+        recovery_queue,
+        stale_leases,
+        receipts,
+        open_attempts,
+        needs_review,
+        dispositions_pending,
+        disposition_lag_seconds,
+        due_lag_seconds,
+        lease_reclaims,
+        dlq_depth,
+    ): (i64, i64, i64, i64, i64, i64, f64, f64, i64, i64) = sqlx::query_as(
+        "SELECT \
+            (SELECT count(*)::bigint FROM integration.side_effects \
+              WHERE status IN ('unknown', 'needs_review')), \
+            (SELECT count(*)::bigint FROM integration.side_effects \
+              WHERE status IN ('claimed', 'in_flight') AND lease_until < now()), \
+            (SELECT count(*)::bigint FROM integration.receipts), \
+            (SELECT count(*)::bigint FROM integration.attempts \
+              WHERE outcome = 'dispatching'), \
+            (SELECT count(*)::bigint FROM integration.side_effects \
+              WHERE status = 'needs_review'), \
+            (SELECT count(*)::bigint FROM integration.side_effects s \
+              WHERE s.status IN ('unknown', 'needs_review', 'failed') \
+                AND NOT EXISTS (SELECT 1 FROM integration.dispositions d \
+                                WHERE d.side_effect_id = s.side_effect_id)), \
+            (SELECT COALESCE(EXTRACT(EPOCH FROM max(now() - s.updated_at)), 0)::double precision \
+               FROM integration.side_effects s \
+              WHERE s.status IN ('unknown', 'needs_review', 'failed') \
+                AND NOT EXISTS (SELECT 1 FROM integration.dispositions d \
+                                WHERE d.side_effect_id = s.side_effect_id)), \
+            (SELECT COALESCE(EXTRACT(EPOCH FROM max(now() - due_at)), 0)::double precision \
+               FROM integration.side_effects \
+              WHERE status = 'pending' AND due_at < now()), \
+            (SELECT count(*)::bigint FROM integration.attempts \
+              WHERE error_code IN ('lease_expired_ambiguous', 'lease_expired_before_dispatch')), \
+            (SELECT count(*)::bigint FROM integration.side_effects \
+              WHERE status = 'failed')",
+    )
+    .fetch_one(pool)
+    .await?;
+    let unknown_outcome_rate: f64 = sqlx::query_scalar(
+        "SELECT COALESCE( \
+            (count(*) FILTER (WHERE outcome = 'ambiguous'))::double precision \
+                / NULLIF(count(*), 0), 0) \
+           FROM integration.attempts",
+    )
+    .fetch_one(pool)
+    .await?;
+    let bucket_rows: Vec<(String, f64, i64)> = sqlx::query_as(
+        "WITH durations AS ( \
+             SELECT s.provider_key, \
+                    EXTRACT(EPOCH FROM (a.finished_at - a.started_at))::double precision AS secs \
+               FROM integration.attempts a \
+               JOIN integration.side_effects s ON s.side_effect_id = a.side_effect_id \
+              WHERE a.finished_at IS NOT NULL \
+         ), bounds AS ( \
+             SELECT unnest($1::double precision[]) AS le \
+         ) \
+         SELECT d.provider_key, b.le, count(*)::bigint \
+           FROM durations d CROSS JOIN bounds b \
+          WHERE d.secs <= b.le \
+          GROUP BY d.provider_key, b.le \
+          ORDER BY d.provider_key, b.le",
+    )
+    .bind(DISPATCH_ATTEMPT_BUCKETS.to_vec())
+    .fetch_all(pool)
+    .await?;
+    let duration_totals: Vec<(String, f64, i64)> = sqlx::query_as(
+        "SELECT s.provider_key, \
+                COALESCE(sum(EXTRACT(EPOCH FROM (a.finished_at - a.started_at))), 0)::double precision, \
+                count(*)::bigint \
+           FROM integration.attempts a \
+           JOIN integration.side_effects s ON s.side_effect_id = a.side_effect_id \
+          WHERE a.finished_at IS NOT NULL \
+          GROUP BY s.provider_key ORDER BY s.provider_key",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut providers: Vec<String> = Vec::new();
+    providers.extend(raw_side_effects.iter().map(|(_, p, _, _)| p.clone()));
+    providers.extend(raw_attempts.iter().map(|(p, _, _)| p.clone()));
+    providers.extend(raw_retries.iter().map(|(p, _)| p.clone()));
+    providers.extend(raw_unknown.iter().map(|(p, _)| p.clone()));
+    providers.extend(raw_error_counts.iter().map(|(p, _, _)| p.clone()));
+    providers.extend(bucket_rows.iter().map(|(p, _, _)| p.clone()));
+    providers.extend(duration_totals.iter().map(|(p, _, _)| p.clone()));
+    let labels = bounded_provider_label_map(providers);
+
+    let mut side_effects_merged: BTreeMap<(String, String, String), i64> = BTreeMap::new();
+    for (kind, provider, status, count) in raw_side_effects {
+        *side_effects_merged
+            .entry((kind, provider_label(&labels, &provider), status))
+            .or_insert(0) += count;
+    }
+    let side_effects_by_kind_provider_status: Vec<(String, String, String, i64)> =
+        side_effects_merged
+            .into_iter()
+            .map(|((kind, provider, status), count)| (kind, provider, status, count))
+            .collect();
+    let mut attempts_merged: BTreeMap<(String, String), i64> = BTreeMap::new();
+    for (provider, outcome, count) in raw_attempts {
+        *attempts_merged
+            .entry((provider_label(&labels, &provider), outcome))
+            .or_insert(0) += count;
+    }
+    let attempts_by_provider_outcome: Vec<(String, String, i64)> = attempts_merged
+        .into_iter()
+        .map(|((provider, outcome), count)| (provider, outcome, count))
+        .collect();
+    let mut retries_merged: BTreeMap<String, i64> = BTreeMap::new();
+    for (provider, count) in raw_retries {
+        *retries_merged
+            .entry(provider_label(&labels, &provider))
+            .or_insert(0) += count;
+    }
+    let retries_by_provider: Vec<(String, i64)> = retries_merged.into_iter().collect();
+    let mut unknown_merged: BTreeMap<String, i64> = BTreeMap::new();
+    for (provider, count) in raw_unknown {
+        *unknown_merged
+            .entry(provider_label(&labels, &provider))
+            .or_insert(0) += count;
+    }
+    let unknown_total_by_provider: Vec<(String, i64)> = unknown_merged.into_iter().collect();
+    let mut errors_merged: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+    for (provider, error_count, total_count) in raw_error_counts {
+        let entry = errors_merged
+            .entry(provider_label(&labels, &provider))
+            .or_insert((0, 0));
+        entry.0 += error_count;
+        entry.1 += total_count;
+    }
+    let provider_error_rates: Vec<(String, f64)> = errors_merged
+        .into_iter()
+        .filter_map(|(provider, (errors, total))| {
+            (total > 0).then(|| (provider, errors as f64 / total as f64))
+        })
+        .collect();
+    let mut histograms: BTreeMap<String, ProviderDispatchHistogram> = BTreeMap::new();
+    for (provider, sum_seconds, count) in duration_totals {
+        let label = provider_label(&labels, &provider);
+        let entry = histograms
+            .entry(label.clone())
+            .or_insert_with(|| ProviderDispatchHistogram {
+                provider_key: label,
+                buckets: vec![0; DISPATCH_ATTEMPT_BUCKETS.len()],
+                sum_seconds: 0.0,
+                count: 0,
+            });
+        entry.sum_seconds += sum_seconds;
+        entry.count += count;
+    }
+    for (provider, le, count) in bucket_rows {
+        let label = provider_label(&labels, &provider);
+        let entry = histograms
+            .entry(label.clone())
+            .or_insert_with(|| ProviderDispatchHistogram {
+                provider_key: label,
+                buckets: vec![0; DISPATCH_ATTEMPT_BUCKETS.len()],
+                sum_seconds: 0.0,
+                count: 0,
+            });
+        if let Some(index) = DISPATCH_ATTEMPT_BUCKETS
+            .iter()
+            .position(|bound| (bound - le).abs() < 1e-9)
+        {
+            entry.buckets[index] += count;
+        }
+    }
+    let histograms: Vec<ProviderDispatchHistogram> = histograms.into_values().collect();
+    Ok(IntegrationLedgerMetrics {
+        side_effects_by_status,
+        side_effects_by_kind_provider_status,
+        attempts_by_provider_outcome,
+        retries_by_provider,
+        unknown_total_by_provider,
+        needs_review,
+        dlq_depth,
+        dispositions_pending,
+        disposition_lag_seconds,
+        due_lag_seconds,
+        lease_reclaims,
+        provider_error_rates,
+        unknown_outcome_rate,
+        dispatch_attempts: histograms,
+        recovery_queue,
+        stale_leases,
+        receipts,
+        open_attempts,
+    })
 }
 
 /// (provider, class, count) for failed/bounced provider outcomes.
@@ -624,4 +954,40 @@ pub async fn doctor_info(pool: &PgPool) -> Result<DoctorInfo> {
 pub async fn ping(pool: &PgPool) -> Result<()> {
     let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(pool).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_label_map_normalizes_dirty_values_and_bounds_cardinality() {
+        let map = bounded_provider_label_map([
+            "ses".to_string(),
+            "user@example.com".to_string(),
+            "token=sk_live_secret".to_string(),
+        ]);
+        assert_eq!(map.get("ses").map(String::as_str), Some("ses"));
+        assert_eq!(
+            map.get("user@example.com").map(String::as_str),
+            Some("redacted")
+        );
+        assert_eq!(
+            map.get("token=sk_live_secret").map(String::as_str),
+            Some("redacted")
+        );
+
+        let mut providers: Vec<String> = (0..150).map(|i| format!("provider-{i:03}")).collect();
+        providers.push("user@example.com".to_string());
+        let map = bounded_provider_label_map(providers);
+        let distinct: BTreeSet<&str> = map.values().map(String::as_str).collect();
+        assert_eq!(distinct.len(), MAX_PROVIDER_LABEL_CARDINALITY);
+        assert!(distinct.contains(OTHER_PROVIDER_LABEL));
+        assert!(
+            distinct
+                .iter()
+                .all(|label| !label.contains('@') && !label.contains("sk_live")),
+            "dirty provider values must not become labels"
+        );
+    }
 }
