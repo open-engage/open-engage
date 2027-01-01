@@ -241,12 +241,15 @@ pub(super) fn usage_counters_json(counters: &[secstore::UsageRow]) -> Vec<Value>
 }
 
 pub(super) async fn usage_value(svc: &Services) -> laravel::Result<Value> {
-    let projection = dashstore::usage_projection(&svc.pool)
+    let (projection, meta) = dashstore::usage_projection_with_meta(&svc.pool)
         .await
         .map_err(|error| {
             tracing::error!(%error, "dashboard usage read failed");
             laravel::abort(500)
         })?;
+    if let Some(reason) = &meta.unavailable {
+        tracing::warn!(source = meta.source, reason = %reason, "dashboard usage projection metadata unavailable");
+    }
     Ok(json!({
         "counters": usage_counters_json(&projection.counters),
         "profiles_total": projection.profiles_total,

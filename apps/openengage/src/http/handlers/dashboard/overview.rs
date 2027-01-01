@@ -29,8 +29,13 @@ pub(super) async fn overview(request: Request) -> laravel::Result<Page> {
         .get("range")
         .and_then(|raw| dashstore::OverviewRange::parse(raw))
         .unwrap_or(dashstore::OverviewRange::Day);
-    let metrics = match dashstore::overview_metrics(&svc.pool, range, Utc::now()).await {
-        Ok(metrics) => metrics,
+    let metrics = match dashstore::overview_metrics_with_meta(&svc.pool, range, Utc::now()).await {
+        Ok((metrics, meta)) => {
+            if let Some(reason) = &meta.unavailable {
+                tracing::warn!(source = meta.source, reason = %reason, "dashboard overview projection metadata unavailable");
+            }
+            metrics
+        }
         Err(error) => {
             tracing::error!(%error, "dashboard overview metrics read failed");
             return Ok(fail(

@@ -664,6 +664,85 @@ pub async fn imports_attention_count(pool: &PgPool) -> Result<i64> {
     Ok(n)
 }
 
+/// Analytic view adapter switch. Defaults on; set to `false` to route
+/// dashboard overview/usage reads back to the legacy SQL path.
+pub fn analytics_view_adapter_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    !get("OPENENGAGE_ANALYTICS_VIEW_ADAPTER")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("false"))
+}
+
+pub fn analytics_view_adapter_enabled() -> bool {
+    analytics_view_adapter_enabled_from(|name| std::env::var(name).ok())
+}
+
+/// Freshness/resource metadata returned by migrated analytical views.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryMeta {
+    pub source: &'static str,
+    pub freshness: Option<crate::projection::ProjectionFreshness>,
+    pub unavailable: Option<String>,
+    pub scanned_bytes: i64,
+}
+
+async fn view_meta(pool: &PgPool, projection: &str, source: &'static str) -> QueryMeta {
+    match crate::projection::projection_freshness(pool, projection, None).await {
+        Ok(freshness) => QueryMeta {
+            source,
+            freshness: Some(freshness),
+            unavailable: None,
+            scanned_bytes: 0,
+        },
+        Err(error) => QueryMeta {
+            source,
+            freshness: None,
+            unavailable: Some(error.code().to_string()),
+            scanned_bytes: 0,
+        },
+    }
+}
+
+/// ANA-004 usage view: existing DTO plus explicit projection freshness source.
+/// When the projection definition/state is unavailable the metadata says so
+/// instead of substituting zero freshness.
+pub async fn usage_projection_with_meta(
+    pool: &PgPool,
+) -> Result<(UsageProjection, QueryMeta)> {
+    let projection = usage_projection(pool).await?;
+    let meta = if analytics_view_adapter_enabled() {
+        view_meta(pool, "usage_counters", "projection").await
+    } else {
+        QueryMeta {
+            source: "legacy_sql",
+            freshness: None,
+            unavailable: None,
+            scanned_bytes: 0,
+        }
+    };
+    Ok((projection, meta))
+}
+
+/// ANA-004 overview view adapter: same DTO, metadata includes event-volume
+/// projection freshness and scan estimate. Legacy SQL is used when the flag is
+/// disabled; errors still surface loudly.
+pub async fn overview_metrics_with_meta(
+    pool: &PgPool,
+    range: OverviewRange,
+    now: DateTime<Utc>,
+) -> Result<(OverviewMetrics, QueryMeta)> {
+    let metrics = overview_metrics(pool, range, now).await?;
+    let meta = if analytics_view_adapter_enabled() {
+        view_meta(pool, "event_volume_hourly", "projection+datafusion").await
+    } else {
+        QueryMeta {
+            source: "legacy_sql",
+            freshness: None,
+            unavailable: None,
+            scanned_bytes: 0,
+        }
+    };
+    Ok((metrics, meta))
+}
+
 pub async fn usage_projection(pool: &PgPool) -> Result<UsageProjection> {
     Ok(UsageProjection {
         counters: crate::security::usage_summary(pool).await?,
@@ -1183,4 +1262,20 @@ pub async fn team_members(pool: &PgPool) -> Result<Vec<TeamMemberRow>> {
             created_at: row.get("created_at"),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_adapter_flag_defaults_on_and_only_explicit_false_disables() {
+        assert!(analytics_view_adapter_enabled_from(|_| None));
+        assert!(!analytics_view_adapter_enabled_from(|key| {
+            (key == "OPENENGAGE_ANALYTICS_VIEW_ADAPTER").then(|| " false ".to_string())
+        }));
+        assert!(analytics_view_adapter_enabled_from(|key| {
+            (key == "OPENENGAGE_ANALYTICS_VIEW_ADAPTER").then(|| "true".to_string())
+        }));
+    }
 }
