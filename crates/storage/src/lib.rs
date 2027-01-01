@@ -78,6 +78,7 @@ pub mod imports;
 pub mod ingestion;
 pub mod integration;
 pub mod journeys;
+pub mod legacy_drain;
 pub mod lifecycle;
 pub mod maintenance;
 pub mod metrics;
