@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 open-engage-domain = { path = "../domain" }
+open-engage-analytics = { path = "../analytics" }
 open-engage-contracts = { path = "../contracts" }
 open-engage-storage = { path = "../storage" }
 open-engage-connectors = { path = "../connectors" }

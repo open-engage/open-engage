@@ -1,9 +1,9 @@
 //! Explicit segmentation plan contracts and deterministic strategy selection.
 //!
 //! The rule AST is compiled once into a logical plan; the planner chooses a
-//! physical strategy per node from the supplied statistics. Only the
-//! PostgreSQL strategy is executable today; the columnar, projection and
-//! bitmap strategies are explicit hooks gated on later experiments/cutover.
+//! physical strategy per node from the supplied statistics. PostgreSQL and
+//! columnar scan strategies are executable; projection and bitmap remain
+//! explicit hooks gated on later experiments/cutover.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -143,8 +143,9 @@ pub struct PhysicalPlan {
 }
 
 impl PhysicalPlan {
-    /// Guard production execution: every step must be executable by the
-    /// PostgreSQL strategy. Optional acceleration hooks never run silently.
+    /// Guard production execution: steps must use an implemented execution
+    /// strategy (PostgreSQL or columnar scan). Optional acceleration hooks
+    /// (bitmap/projection) never run silently.
     pub fn ensure_executable(&self) -> Result<(), PlanError> {
         if self.steps.is_empty() {
             return Err(PlanError::InvalidRule(
@@ -152,7 +153,10 @@ impl PhysicalPlan {
             ));
         }
         for step in &self.steps {
-            if step.strategy != PhysicalStrategy::PgSql {
+            if !matches!(
+                step.strategy,
+                PhysicalStrategy::PgSql | PhysicalStrategy::ColumnarScan
+            ) {
                 return Err(PlanError::UnsupportedStrategy(step.strategy));
             }
         }

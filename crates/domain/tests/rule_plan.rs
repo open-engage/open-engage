@@ -242,12 +242,7 @@ fn planner_selects_columnar_projection_and_sql_fallback_for_event_windows() {
     let columnar = Planner::physical_plan(&historical, &large_bounded);
     assert_eq!(columnar.strategy, PhysicalStrategy::ColumnarScan);
     assert_eq!(columnar.steps[0].fallback_from, None);
-    assert_eq!(
-        columnar.ensure_executable(),
-        Err(PlanError::UnsupportedStrategy(
-            PhysicalStrategy::ColumnarScan
-        ))
-    );
+    assert_eq!(columnar.ensure_executable(), Ok(()));
 
     let stats = PlanStats {
         candidate_estimate: 50,

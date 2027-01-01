@@ -13,6 +13,10 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::blocks::{BlockError, BlockMeta, BlockRecord, BlockRepo, PgBlockRepo, ReadSnapshot};
+use crate::segments::columnar::{
+    ColumnarCandidateRow, ColumnarEventRow, ColumnarGroupMember, ColumnarLogQuery,
+};
+use crate::segments::Candidates;
 
 /// Typed, sanitized read error surfaced to the analytics engine.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -41,7 +45,7 @@ impl AnalyticsReadError {
         }
     }
 
-    fn validation(code: &'static str, detail: impl Into<String>) -> Self {
+    pub(crate) fn validation(code: &'static str, detail: impl Into<String>) -> Self {
         Self::Validation {
             code,
             detail: detail.into(),
@@ -68,7 +72,7 @@ impl From<BlockError> for AnalyticsReadError {
     }
 }
 
-fn map_sqlx(error: sqlx::Error) -> AnalyticsReadError {
+pub(crate) fn map_sqlx(error: sqlx::Error) -> AnalyticsReadError {
     match error {
         sqlx::Error::Database(db_error) => {
             let sqlstate = db_error.code().map(|code| code.into_owned());
@@ -634,6 +638,65 @@ impl AnalyticsSnapshot {
             .load_block_in(conn, block_id)
             .await
             .map_err(AnalyticsReadError::from)
+    }
+
+    /// Statement timestamp of the snapshot transaction; window predicates and
+    /// counts are anchored to this single instant.
+    pub async fn transaction_timestamp(&self) -> Result<DateTime<Utc>, AnalyticsReadError> {
+        let mut guard = self.inner.tx.lock().await;
+        let conn: &mut PgConnection = &mut **guard;
+        crate::segments::columnar::fetch_transaction_timestamp(conn).await
+    }
+
+    /// Bounded candidates with current profile attributes, consent statuses,
+    /// input epoch and preview reachability inputs.
+    pub async fn columnar_candidates(
+        &self,
+        candidates: Candidates<'_>,
+        consent_keys: &[(String, String)],
+        max_rows: usize,
+        statement_timeout_ms: u64,
+    ) -> Result<Vec<ColumnarCandidateRow>, AnalyticsReadError> {
+        let mut guard = self.inner.tx.lock().await;
+        let conn: &mut PgConnection = &mut **guard;
+        crate::segments::columnar::fetch_columnar_candidates(
+            conn,
+            candidates,
+            consent_keys,
+            max_rows,
+            statement_timeout_ms,
+        )
+        .await
+    }
+
+    /// Bounded root-to-member edges of the merged-profile groups.
+    pub async fn columnar_group_members(
+        &self,
+        candidates: Candidates<'_>,
+        max_rows: usize,
+        statement_timeout_ms: u64,
+    ) -> Result<Vec<ColumnarGroupMember>, AnalyticsReadError> {
+        let mut guard = self.inner.tx.lock().await;
+        let conn: &mut PgConnection = &mut **guard;
+        crate::segments::columnar::fetch_columnar_group_members(
+            conn,
+            candidates,
+            max_rows,
+            statement_timeout_ms,
+        )
+        .await
+    }
+
+    /// One keyset page of uncompacted event-log rows matching the query.
+    pub async fn columnar_log_page(
+        &self,
+        query: &ColumnarLogQuery<'_>,
+        statement_timeout_ms: u64,
+    ) -> Result<Vec<ColumnarEventRow>, AnalyticsReadError> {
+        let mut guard = self.inner.tx.lock().await;
+        let conn: &mut PgConnection = &mut **guard;
+        crate::segments::columnar::fetch_columnar_log_page(conn, query, statement_timeout_ms)
+            .await
     }
 
     /// Execute a bounded, parameterized read of a whitelisted relation.

@@ -278,8 +278,12 @@ async fn process_dirty_user_prepared(
     }
     if !prepared.planned.is_empty() {
         let plans: Vec<&LogicalPlan> = prepared.planned.iter().map(|(_, plan)| plan).collect();
-        let rows =
-            store::evaluate_plans(pool, store::Candidates::User(&dirty.user_id), &plans).await?;
+        let rows = super::planned::evaluate_planned(
+            pool,
+            store::Candidates::User(&dirty.user_id),
+            &plans,
+        )
+        .await?;
         let row = rows
             .first()
             .ok_or_else(|| EngineError::NotFound("evaluation input missing".into()))?;
@@ -316,10 +320,7 @@ async fn process_ordinary_dirty_chunk(
     }
     let (preds, consent_preds) = predicate_plan(&prepared.legacy);
     let users: Vec<String> = chunk.iter().map(|j| j.dirty.user_id.clone()).collect();
-    let batch: std::result::Result<
-        (Vec<store::EvaluationInput>, Vec<store::PlannedEvaluation>),
-        open_engage_storage::StorageError,
-    > = async {
+    let batch: Result<(Vec<store::EvaluationInput>, Vec<store::PlannedEvaluation>)> = async {
         let legacy = if prepared.legacy.is_empty() {
             Vec::new()
         } else {
@@ -335,7 +336,8 @@ async fn process_ordinary_dirty_chunk(
             Vec::new()
         } else {
             let plans: Vec<&LogicalPlan> = prepared.planned.iter().map(|(_, plan)| plan).collect();
-            store::evaluate_plans(pool, store::Candidates::Users(&users), &plans).await?
+            super::planned::evaluate_planned(pool, store::Candidates::Users(&users), &plans)
+                .await?
         };
         Ok((legacy, planned))
     }
@@ -471,7 +473,7 @@ async fn fetch_reconcile_page(
     after: Option<&str>,
 ) -> Result<Vec<(String, i64, bool)>> {
     match planned {
-        Some(plan) => Ok(store::evaluate_plans(
+        Some(plan) => Ok(super::planned::evaluate_planned(
             pool,
             store::Candidates::Reconcile {
                 segment: segment_id,

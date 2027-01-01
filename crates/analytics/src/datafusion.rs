@@ -186,7 +186,7 @@ fn validate_query(plan: &AnalyticsQuery) -> Result<(), AnalyticsError> {
     Ok(())
 }
 
-fn validate_config(config: &DataFusionEngineConfig) -> Result<(), AnalyticsError> {
+pub(crate) fn validate_config(config: &DataFusionEngineConfig) -> Result<(), AnalyticsError> {
     if config.max_pg_scan_rows == 0 {
         return Err(AnalyticsError::validation(
             "analytics.invalid_config",
@@ -208,7 +208,7 @@ fn validate_config(config: &DataFusionEngineConfig) -> Result<(), AnalyticsError
     Ok(())
 }
 
-fn validate_context(ctx: &QueryContext) -> Result<(), AnalyticsError> {
+pub(crate) fn validate_context(ctx: &QueryContext) -> Result<(), AnalyticsError> {
     if ctx.memory_limit_bytes == 0 {
         return Err(AnalyticsError::validation(
             "analytics.invalid_context",
@@ -230,7 +230,7 @@ fn validate_context(ctx: &QueryContext) -> Result<(), AnalyticsError> {
     Ok(())
 }
 
-fn check_freshness(
+pub(crate) fn check_freshness(
     snapshot: &AnalyticsSnapshot,
     ctx: &QueryContext,
 ) -> Result<(), AnalyticsError> {
@@ -256,7 +256,7 @@ fn sql_options() -> SQLOptions {
         .with_allow_statements(false)
 }
 
-fn build_session(
+pub(crate) fn build_session(
     config: &DataFusionEngineConfig,
     ctx: &QueryContext,
     snapshot: AnalyticsSnapshot,
@@ -341,7 +341,7 @@ fn result_too_large() -> AnalyticsError {
     }
 }
 
-async fn next_batch_with_cancel(
+pub(crate) async fn next_batch_with_cancel(
     stream: &mut SendableRecordBatchStream,
     cancel: &CancellationToken,
 ) -> Result<Option<RecordBatch>, AnalyticsError> {

@@ -2,6 +2,7 @@
 //! plus the generic delivery.jobs helpers used by the segment worker.
 
 mod capture;
+pub(crate) mod columnar;
 mod definitions;
 mod dirty;
 mod durable;
@@ -16,6 +17,9 @@ mod planner;
 mod runs;
 
 pub use capture::*;
+pub use columnar::{
+    ColumnarCandidateRow, ColumnarEventRow, ColumnarGroupMember, ColumnarLogQuery,
+};
 pub use definitions::*;
 pub use dirty::*;
 pub use durable::*;

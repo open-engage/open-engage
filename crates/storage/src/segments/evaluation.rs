@@ -62,6 +62,7 @@ pub struct EvaluationInput {
     pub epoch: i64,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub enum Candidates<'a> {
     User(&'a str),
     /// Bounded dirty users read with one shared predicate set.

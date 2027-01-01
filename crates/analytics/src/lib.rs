@@ -9,6 +9,7 @@ mod error;
 mod metrics;
 pub mod pg;
 mod predicate;
+pub mod segments;
 
 use std::time::Duration;
 
@@ -19,6 +20,10 @@ use chrono::{DateTime, Utc};
 pub use datafusion::{DataFusionEngine, DataFusionEngineConfig};
 pub use error::AnalyticsError;
 pub use open_engage_formats::CancellationToken;
+pub use segments::{
+    ColumnarEvaluation, ColumnarPredicateEvaluator, ColumnarPreviewRow, HitSet, SequenceEvent,
+    SequencePredicate, SequenceStep,
+};
 
 #[async_trait]
 pub trait AnalyticsEngine: Send + Sync {

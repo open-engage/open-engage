@@ -105,6 +105,9 @@ async fn capture_rule_in_tx(
     let mut after: Option<String> = None;
     let mut evaluated = 0i64;
     loop {
+        // Capture evaluates inside its own REPEATABLE READ transaction on this
+        // connection; the columnar evaluator opens a separate snapshot, so
+        // planned capture stays on the SQL executor.
         let (batch_len, last, next_after, matched) = if let Some(plan) = &plan {
             let rows = store::evaluate_plans(
                 &mut *tx,

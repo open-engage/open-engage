@@ -158,7 +158,12 @@ pub async fn evaluate_profile_with_mode(
         }
         super::EvaluatorMode::Planned => {
             let plan = super::planned::logical_plan_for_rule(rule)?;
-            let rows = store::evaluate_plans(pool, store::Candidates::User(user), &[&plan]).await?;
+            let rows = super::planned::evaluate_planned(
+                pool,
+                store::Candidates::User(user),
+                &[&plan],
+            )
+            .await?;
             Ok(rows
                 .first()
                 .and_then(|row| row.matched.first().copied())
@@ -340,7 +345,7 @@ async fn preview_rule_planned(
 ) -> Result<Value> {
     let plan = super::planned::logical_plan_for_rule(rule)?;
     let mut rows =
-        store::preview_plan_inputs(pool, &plan, (MAX_PREVIEW_PROFILES + 1) as i64).await?;
+        super::planned::preview_planned(pool, &plan, (MAX_PREVIEW_PROFILES + 1) as i64).await?;
     let exact = rows.len() <= MAX_PREVIEW_PROFILES;
     rows.truncate(MAX_PREVIEW_PROFILES);
     let evaluated = rows.len();
