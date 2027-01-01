@@ -116,6 +116,7 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
         commands.add::<crate::console::FreshCli>();
         commands.add::<crate::console::MakeMigrationCli>();
         commands.add::<crate::console::SchemaDumpCli>();
+        commands.add::<crate::console::CompactionCli>();
     });
     let builder = if role.runs_api() {
         builder
@@ -602,7 +603,8 @@ async fn maintain_compaction(svc: &crate::services::Services) {
             return;
         }
     };
-    let result = open_engage_engine::maintenance::maintain_compaction(&svc.pool).await;
+    let result =
+        open_engage_engine::maintenance::maintain_compaction(svc.compaction_pool()).await;
     handle_compaction_result(result, emit_compaction_alerts(svc)).await;
 }
 
@@ -680,7 +682,8 @@ async fn emit_compaction_alerts(svc: &crate::services::Services) {
             return;
         }
     };
-    match open_engage_storage::metrics::compaction_job_counts(&svc.pool).await {
+    let pool = svc.compaction_pool();
+    match open_engage_storage::metrics::compaction_job_counts(pool).await {
         Ok(counts) => {
             let dead: i64 = counts.iter().map(|(_, _, dead)| *dead).sum();
             if dead > 0 {
@@ -694,8 +697,40 @@ async fn emit_compaction_alerts(svc: &crate::services::Services) {
             tracing::warn!(%error, "compaction alert query failed: job counts");
         }
     }
+    match open_engage_storage::metrics::compaction_task_counts(pool).await {
+        Ok(counts) => {
+            let dead: i64 = counts
+                .iter()
+                .filter(|(status, _)| status == "dead")
+                .map(|(_, count)| *count)
+                .sum();
+            if dead > 0 {
+                tracing::warn!(
+                    dead_tasks = dead,
+                    "compaction dead-lettered scheduler tasks require attention"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "compaction alert query failed: task counts");
+        }
+    }
+    match open_engage_storage::lifecycle::effective_pause_snapshot(pool, config.paused).await {
+        Ok(pause) => {
+            if pause.paused {
+                tracing::warn!(
+                    reason = pause.reason.map(|value| value.as_str()).unwrap_or("unknown"),
+                    paused_by = pause.actor.as_deref().unwrap_or("unknown"),
+                    "compaction scheduler is paused"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "compaction pause state unavailable");
+        }
+    }
     let width_seconds = config.window_width.num_seconds();
-    match open_engage_storage::metrics::compaction_window_stats(&svc.pool, width_seconds).await {
+    match open_engage_storage::metrics::compaction_window_stats(pool, width_seconds).await {
         Ok((unsealed_windows, lag_seconds)) => {
             // Alert when the oldest unsealed closed window is older than two windows.
             if lag_seconds > 2.0 * width_seconds as f64 {
@@ -713,8 +748,11 @@ async fn emit_compaction_alerts(svc: &crate::services::Services) {
     }
     match open_engage_storage::compaction::headroom(&config.headroom_path) {
         Ok(headroom) => {
-            let reserve_bytes =
-                (headroom.usable_bytes as f64 * config.headroom_reserve_fraction) as u64;
+            let reserve_bytes = open_engage_storage::compaction::effective_reserve_bytes(
+                headroom,
+                config.headroom_reserve_fraction,
+                config.headroom_reserve_bytes,
+            );
             if headroom.free_bytes < reserve_bytes {
                 tracing::warn!(
                     free_bytes = headroom.free_bytes,

@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use open_engage_storage::compaction::{CompactionConfig, headroom};
+use open_engage_storage::compaction::{effective_reserve_bytes, headroom, CompactionConfig};
+use open_engage_storage::lifecycle::{self, PauseSnapshot, SchedulerMetricsSnapshot};
 use open_engage_storage::metrics as db;
 use open_engage_storage::query::{
     QueryMetricsSnapshot, QueryRole, query_metrics_snapshot,
@@ -234,6 +235,11 @@ fn sample(out: &mut String, name: &str, labels: &[(&str, &str)], value: f64) {
     out.push('\n');
 }
 
+fn write_gauge(out: &mut String, name: &str, help: &str, value: f64) {
+    header(out, name, help, "gauge");
+    sample(out, name, &[], value);
+}
+
 fn write_histogram(out: &mut String, name: &str, help: &str, hist: &Histogram) {
     header(out, name, help, "histogram");
     for (i, bound) in hist.bounds.iter().enumerate() {
@@ -387,9 +393,20 @@ struct DbSnapshot {
     compaction_read_amp: f64,
     compaction_write_amp: f64,
     compaction_headroom_bytes: u64,
+    compaction_usable_bytes: u64,
+    compaction_effective_reserve_bytes: u64,
     compaction_deferred: Vec<(String, i64)>,
     compaction_reseal_total: i64,
     compaction_late_rows_uncompacted: i64,
+    compaction_tasks: Vec<(String, i64)>,
+    compaction_pause: PauseSnapshot,
+    compaction_pause_duration_seconds: f64,
+    compaction_scheduler_metrics: SchedulerMetricsSnapshot,
+    compaction_fairness: Vec<(String, u64)>,
+    compaction_max_bytes_per_sec: u64,
+    compaction_max_concurrent_jobs: u32,
+    compaction_max_blocks_per_task: usize,
+    compaction_headroom_reserve_bytes: u64,
 }
 
 struct QueryHealth {
@@ -509,18 +526,44 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
             db::compaction_reseal_metrics(pool),
         )
         .await;
-    let compaction_headroom_bytes = match headroom(&config.headroom_path) {
-        Ok(h) => h.free_bytes,
-        Err(error) => {
-            tracing::warn!(
-                path = %config.headroom_path,
-                %error,
-                "compaction headroom unavailable for metrics"
-            );
-            health.compaction_up = false;
-            0
-        }
+    let compaction_tasks = health
+        .query_if_up("compaction_task_counts", db::compaction_task_counts(pool))
+        .await;
+    let compaction_pause = health
+        .query_if_up(
+            "compaction_pause",
+            lifecycle::effective_pause_snapshot(pool, config.paused),
+        )
+        .await;
+    let compaction_pause_duration_seconds = match (compaction_pause.paused, compaction_pause.paused_at)
+    {
+        (true, Some(paused_at)) => (chrono::Utc::now() - paused_at)
+            .num_milliseconds()
+            .max(0) as f64
+            / 1000.0,
+        _ => 0.0,
     };
+    let (compaction_headroom_bytes, compaction_usable_bytes, compaction_effective_reserve_bytes) =
+        match headroom(&config.headroom_path) {
+            Ok(h) => (
+                h.free_bytes,
+                h.usable_bytes,
+                effective_reserve_bytes(
+                    h,
+                    config.headroom_reserve_fraction,
+                    config.headroom_reserve_bytes,
+                ),
+            ),
+            Err(error) => {
+                tracing::warn!(
+                    path = %config.headroom_path,
+                    %error,
+                    "compaction headroom unavailable for metrics"
+                );
+                health.compaction_up = false;
+                (0, 0, config.headroom_reserve_bytes)
+            }
+        };
     DbSnapshot {
         db_up: health.db_up,
         compaction_metrics_up: health.compaction_up,
@@ -570,9 +613,20 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         compaction_read_amp: amplification.read_amplification,
         compaction_write_amp: amplification.write_amplification,
         compaction_headroom_bytes,
+        compaction_usable_bytes,
+        compaction_effective_reserve_bytes,
         compaction_deferred,
         compaction_reseal_total: compaction_reseal.reseal_total,
         compaction_late_rows_uncompacted: compaction_reseal.late_rows_uncompacted,
+        compaction_tasks,
+        compaction_pause,
+        compaction_pause_duration_seconds,
+        compaction_scheduler_metrics: lifecycle::scheduler_metrics(),
+        compaction_fairness: lifecycle::scheduler_fairness_counts(),
+        compaction_max_bytes_per_sec: config.max_bytes_per_sec,
+        compaction_max_concurrent_jobs: config.max_concurrent_jobs,
+        compaction_max_blocks_per_task: config.max_blocks_per_task,
+        compaction_headroom_reserve_bytes: config.headroom_reserve_bytes,
     }
 }
 
@@ -1821,6 +1875,207 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
         &[],
         snapshot.compaction_late_rows_uncompacted as f64,
     );
+
+    // ---- compaction scheduler (LIFE-001) ----
+    const COMPACTION_TASK_STATUSES: [&str; 5] =
+        ["pending", "claimed", "done", "cancelled", "dead"];
+    let mut task_counts: HashMap<&str, i64> = HashMap::new();
+    for (status, n) in &snapshot.compaction_tasks {
+        task_counts.insert(status.as_str(), *n);
+    }
+    header(
+        &mut out,
+        "openengage_compaction_tasks",
+        "Compaction scheduler task rows by status",
+        "gauge",
+    );
+    for status in COMPACTION_TASK_STATUSES {
+        sample(
+            &mut out,
+            "openengage_compaction_tasks",
+            &[("status", status)],
+            *task_counts.get(status).unwrap_or(&0) as f64,
+        );
+    }
+    for (status, n) in &task_counts {
+        if !COMPACTION_TASK_STATUSES.contains(status) {
+            sample(
+                &mut out,
+                "openengage_compaction_tasks",
+                &[("status", status)],
+                *n as f64,
+            );
+        }
+    }
+    header(
+        &mut out,
+        "openengage_compaction_scheduler_paused",
+        "1 when the compaction scheduler is paused",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_scheduler_paused",
+        &[],
+        if snapshot.compaction_pause.paused {
+            1.0
+        } else {
+            0.0
+        },
+    );
+    header(
+        &mut out,
+        "openengage_compaction_paused",
+        "Compaction scheduler pause reason (one-hot)",
+        "gauge",
+    );
+    for reason in ["operator", "headroom", "probe_failure", "backpressure"] {
+        let active = snapshot.compaction_pause.paused
+            && snapshot
+                .compaction_pause
+                .reason
+                .map(|value| value.as_str() == reason)
+                .unwrap_or(false);
+        sample(
+            &mut out,
+            "openengage_compaction_paused",
+            &[("reason", reason)],
+            if active { 1.0 } else { 0.0 },
+        );
+    }
+    header(
+        &mut out,
+        "openengage_compaction_pause_duration_seconds",
+        "Seconds the compaction scheduler has been paused",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_pause_duration_seconds",
+        &[],
+        snapshot.compaction_pause_duration_seconds,
+    );
+    const SCHEDULER_MODES: [&str; 2] = ["operator", "automatic"];
+    let scheduler_metrics = &snapshot.compaction_scheduler_metrics;
+    header(
+        &mut out,
+        "openengage_compaction_scheduler_paused_total",
+        "Compaction scheduler pause events by mode",
+        "counter",
+    );
+    for mode in SCHEDULER_MODES {
+        let value = match mode {
+            "operator" => scheduler_metrics.paused_operator,
+            _ => scheduler_metrics.paused_automatic,
+        };
+        sample(
+            &mut out,
+            "openengage_compaction_scheduler_paused_total",
+            &[("mode", mode)],
+            value as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_compaction_scheduler_resumed_total",
+        "Compaction scheduler resume events by mode",
+        "counter",
+    );
+    for mode in SCHEDULER_MODES {
+        let value = match mode {
+            "operator" => scheduler_metrics.resumed_operator,
+            _ => scheduler_metrics.resumed_automatic,
+        };
+        sample(
+            &mut out,
+            "openengage_compaction_scheduler_resumed_total",
+            &[("mode", mode)],
+            value as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_compaction_scheduler_tasks_total",
+        "Compaction scheduler task lifecycle events",
+        "counter",
+    );
+    for (outcome, value) in [
+        ("scheduled", scheduler_metrics.scheduled),
+        ("claimed", scheduler_metrics.claimed),
+        ("completed", scheduler_metrics.completed),
+        ("failed", scheduler_metrics.failed),
+        ("deferred", scheduler_metrics.deferred),
+        ("rate_limited", scheduler_metrics.rate_limited),
+    ] {
+        sample(
+            &mut out,
+            "openengage_compaction_scheduler_tasks_total",
+            &[("outcome", outcome)],
+            value as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_compaction_scheduler_bytes_admitted_total",
+        "Bytes admitted by the compaction scheduler rate limiter",
+        "counter",
+    );
+    sample(
+        &mut out,
+        "openengage_compaction_scheduler_bytes_admitted_total",
+        &[],
+        scheduler_metrics.bytes_admitted as f64,
+    );
+    write_gauge(
+        &mut out,
+        "openengage_compaction_rate_limit_bytes_per_sec",
+        "Configured compaction bytes/second rate limit",
+        snapshot.compaction_max_bytes_per_sec as f64,
+    );
+    write_gauge(
+        &mut out,
+        "openengage_compaction_max_concurrent_jobs",
+        "Configured maximum concurrent compaction jobs",
+        snapshot.compaction_max_concurrent_jobs as f64,
+    );
+    write_gauge(
+        &mut out,
+        "openengage_compaction_max_blocks_per_task",
+        "Configured maximum source blocks per compaction task",
+        snapshot.compaction_max_blocks_per_task as f64,
+    );
+    write_gauge(
+        &mut out,
+        "openengage_compaction_headroom_reserve_bytes",
+        "Configured absolute compaction headroom reserve floor in bytes",
+        snapshot.compaction_headroom_reserve_bytes as f64,
+    );
+    write_gauge(
+        &mut out,
+        "openengage_compaction_headroom_effective_reserve_bytes",
+        "Effective compaction headroom reserve (floor combined with fraction)",
+        snapshot.compaction_effective_reserve_bytes as f64,
+    );
+    write_gauge(
+        &mut out,
+        "openengage_compaction_headroom_usable_bytes",
+        "Usable bytes on the compaction headroom filesystem",
+        snapshot.compaction_usable_bytes as f64,
+    );
+    header(
+        &mut out,
+        "openengage_compaction_fairness_picks_total",
+        "Compaction scheduler picks per fairness bucket (window/level/kind)",
+        "counter",
+    );
+    for (bucket, n) in &snapshot.compaction_fairness {
+        sample(
+            &mut out,
+            "openengage_compaction_fairness_picks_total",
+            &[("bucket", bucket)],
+            *n as f64,
+        );
+    }
 
     out
 }

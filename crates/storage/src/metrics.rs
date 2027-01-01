@@ -424,6 +424,18 @@ pub async fn compaction_reseal_metrics(pool: &PgPool) -> Result<ResealMetrics> {
     })
 }
 
+/// (status, count) for compaction scheduler task rows in `ops.tasks`.
+pub async fn compaction_task_counts(pool: &PgPool) -> Result<Vec<(String, i64)>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status, count(*)::bigint FROM ops.tasks \
+          WHERE kind = $1 GROUP BY status ORDER BY status",
+    )
+    .bind(crate::lifecycle::COMPACTION_TASK_KIND)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 /// (reason, count) summed from seal job deferral counters.
 pub async fn compaction_deferred_counts(pool: &PgPool) -> Result<Vec<(String, i64)>> {
     let rows: Vec<(String, i64)> = sqlx::query_as(

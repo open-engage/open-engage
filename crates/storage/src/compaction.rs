@@ -47,7 +47,7 @@ pub(crate) const MANIFEST_SCOPE: &str = "dataset";
 const LOGICAL_CHECKSUM_PREFIX: &[u8] = b"openengage.compaction.logical.v1\0";
 const STALE_LEASE_CODE: &str = "compaction.stale_lease";
 const RECONCILIATION_CODE: &str = "compaction.reconciliation_failed";
-const HEADROOM_ERROR_CODE: &str = "compaction.headroom_reserve";
+pub const HEADROOM_ERROR_CODE: &str = "compaction.headroom_reserve";
 const MANIFEST_FULL_CODE: &str = "compaction.manifest_full";
 
 const MAX_WINDOW_WIDTH: Duration = Duration::days(366);
@@ -144,6 +144,14 @@ pub struct CompactionConfig {
     pub reseal_backoff_base: Duration,
     pub reseal_backoff_cap: Duration,
     pub max_concurrent_jobs: u32,
+    /// Absolute headroom reserve floor in bytes (combined with the fraction).
+    pub headroom_reserve_bytes: u64,
+    /// Global compaction write rate limit in bytes per second (finite).
+    pub max_bytes_per_sec: u64,
+    /// Maximum source blocks admitted into one compaction task.
+    pub max_blocks_per_task: usize,
+    /// Startup pause flag; operator pause state is persisted in `app.settings`.
+    pub paused: bool,
 }
 
 impl Default for CompactionConfig {
@@ -174,6 +182,10 @@ impl Default for CompactionConfig {
             reseal_backoff_base: Duration::minutes(1),
             reseal_backoff_cap: Duration::hours(1),
             max_concurrent_jobs: 1,
+            headroom_reserve_bytes: 0,
+            max_bytes_per_sec: 64 * 1024 * 1024,
+            max_blocks_per_task: 64,
+            paused: false,
         }
     }
 }
@@ -317,7 +329,35 @@ impl CompactionConfig {
         if self.max_concurrent_jobs == 0 || self.max_concurrent_jobs > 1_000 {
             return Err(invalid("max_concurrent_jobs must be between 1 and 1000"));
         }
+        if self.headroom_reserve_bytes > 1_099_511_627_776 {
+            return Err(invalid("headroom_reserve_bytes must not exceed 1 TiB"));
+        }
+        if self.max_bytes_per_sec == 0 || self.max_bytes_per_sec > 1_000_000_000_000 {
+            return Err(invalid(
+                "max_bytes_per_sec must be between 1 and 1000000000000",
+            ));
+        }
+        if self.max_blocks_per_task == 0 || self.max_blocks_per_task > MAX_VISIBLE_BLOCKS {
+            return Err(invalid("max_blocks_per_task must be between 1 and 4096"));
+        }
         Ok(())
+    }
+
+    fn effective_headroom_reserve(&self, headroom: Headroom) -> u64 {
+        effective_reserve_bytes(
+            headroom,
+            self.headroom_reserve_fraction,
+            self.headroom_reserve_bytes,
+        )
+    }
+
+    fn should_defer_headroom(&self, headroom: Headroom, peak_extra: u64) -> bool {
+        should_defer_with_reserve(
+            headroom,
+            peak_extra,
+            self.headroom_reserve_fraction,
+            self.headroom_reserve_bytes,
+        )
     }
 
     pub(crate) fn lease_seconds(&self) -> f64 {
@@ -651,6 +691,23 @@ fn reserve_bytes(headroom: Headroom, fraction: f64) -> u64 {
 /// True when free space is below `peak_extra + ceil(usable * fraction)`.
 pub fn should_defer(headroom: Headroom, peak_extra: u64, fraction: f64) -> bool {
     let reserve = reserve_bytes(headroom, fraction);
+    headroom.free_bytes < peak_extra.saturating_add(reserve)
+}
+
+/// Effective reserve: the larger of the configured byte floor and the
+/// usable-capacity fraction.
+pub fn effective_reserve_bytes(headroom: Headroom, fraction: f64, floor_bytes: u64) -> u64 {
+    floor_bytes.max(reserve_bytes(headroom, fraction))
+}
+
+/// True when free space cannot cover `peak_extra` plus the effective reserve.
+pub fn should_defer_with_reserve(
+    headroom: Headroom,
+    peak_extra: u64,
+    fraction: f64,
+    floor_bytes: u64,
+) -> bool {
+    let reserve = effective_reserve_bytes(headroom, fraction, floor_bytes);
     headroom.free_bytes < peak_extra.saturating_add(reserve)
 }
 
@@ -1661,30 +1718,40 @@ impl Compactor {
         Ok(EnqueueOutcome::Enqueued(job_id))
     }
 
-    pub async fn claim_next(&self) -> Result<Option<CompactionLease>, CompactionError> {
-        self.claim_matching(None).await
+    pub async fn prepare_jobs(
+        &self,
+        budget: CompactionBudget,
+    ) -> Result<CompactionRunReport, CompactionError> {
+        let mut report = CompactionRunReport {
+            swept_orphans: self.sweep_orphans().await?,
+            ..Default::default()
+        };
+        let limit = budget.value().min(self.config.max_jobs_per_run);
+        for window in self.closed_windows(limit).await? {
+            match self.enqueue_window(window).await? {
+                EnqueueOutcome::Enqueued(_) => report.enqueued += 1,
+                EnqueueOutcome::Deduplicated(_) => {}
+            }
+        }
+        let planner = CompactionPlanner::new(self.pool.clone(), self.config.clone())?;
+        report.enqueued += planner.next_jobs(budget).await?.len() as u64;
+        Ok(report)
     }
 
-    /// Claim the seal job for one specific window, used by backfill so normal
-    /// compaction and backfill share the same fenced sealer.
-    pub(crate) async fn claim_window(
+    pub async fn reap_expired_jobs_in_tx(
         &self,
-        window: CompactionWindow,
-    ) -> Result<Option<CompactionLease>, CompactionError> {
-        window.validate()?;
-        self.claim_matching(Some(window)).await
+        conn: &mut PgConnection,
+    ) -> Result<(), CompactionError> {
+        self.reap_expired_jobs_for_target_in_tx(conn, None, None)
+            .await
     }
 
-    async fn claim_matching(
+    async fn reap_expired_jobs_for_target_in_tx(
         &self,
-        target: Option<CompactionWindow>,
-    ) -> Result<Option<CompactionLease>, CompactionError> {
-        let target_start = target.map(|window| window.window_start);
-        let target_end = target.map(|window| window.window_end);
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('events.compaction.claim', 0))")
-            .execute(&mut *tx)
-            .await?;
+        conn: &mut PgConnection,
+        target_start: Option<DateTime<Utc>>,
+        target_end: Option<DateTime<Utc>>,
+    ) -> Result<(), CompactionError> {
         sqlx::query(
             "WITH due AS ( \
                  SELECT job_id, kind, window_start, window_end, \
@@ -1720,8 +1787,15 @@ impl Compactor {
         )
         .bind(target_start)
         .bind(target_end)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
+        Ok(())
+    }
+
+    pub async fn active_job_count_in_tx(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<i64, CompactionError> {
         let active: i64 = sqlx::query_scalar(
             "SELECT count(*)::bigint FROM ops.compaction_jobs \
               WHERE tenant_id IS NULL \
@@ -1729,49 +1803,32 @@ impl Compactor {
                                'manifest_committed', 'cleanup_pending') \
                 AND lease_until > clock_timestamp()",
         )
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
-        let max_concurrent = i64::from(self.config.max_concurrent_jobs);
-        if active >= max_concurrent {
-            tx.commit().await?;
-            return Ok(None);
-        }
-        let candidate: Option<(Uuid, String, DateTime<Utc>, DateTime<Utc>, i16, bool)> =
-            sqlx::query_as(
-                "SELECT job_id, kind, window_start, window_end, level, \
-                        (output_block_id IS NOT NULL) AS committed \
-                   FROM ops.compaction_jobs \
-                  WHERE tenant_id IS NULL \
-                    AND ($1::timestamptz IS NULL \
-                         OR (window_start = $1 AND window_end = $2)) \
-                    AND ( \
-                        (status IN ('pending', 'failed') AND due_at <= clock_timestamp()) \
-                        OR (status IN ('claimed', 'building', 'verified', \
-                                       'manifest_committed', 'cleanup_pending') \
-                            AND lease_until <= clock_timestamp() \
-                            AND attempt < max_attempts) \
-                        OR (status = 'dead' AND due_at <= clock_timestamp() \
-                            AND output_block_id IS NOT NULL \
-                            AND result->>'terminal' IS DISTINCT FROM 'corrupt') \
-                    ) \
-                  ORDER BY CASE WHEN status IN ('claimed', 'building', 'verified', \
-                                                'manifest_committed', 'cleanup_pending') \
-                                THEN 0 ELSE 1 END, \
-                           due_at ASC, job_id ASC \
-                  LIMIT 1 \
-                  FOR UPDATE SKIP LOCKED",
-            )
-            .bind(target_start)
-            .bind(target_end)
-            .fetch_optional(&mut *tx)
+        Ok(active)
+    }
+
+    pub async fn activate_job_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        job_id: Uuid,
+    ) -> Result<CompactionLease, CompactionError> {
+        let row: Option<(String, DateTime<Utc>, DateTime<Utc>, i16, bool)> = sqlx::query_as(
+            "SELECT kind, window_start, window_end, level, \
+                    (output_block_id IS NOT NULL) AS committed \
+               FROM ops.compaction_jobs \
+              WHERE job_id = $1 AND tenant_id IS NULL \
+              FOR UPDATE",
+        )
+        .bind(job_id)
+        .fetch_optional(&mut *conn)
         .await?;
-        let Some((job_id, kind_text, window_start, window_end, level, committed)) = candidate
-        else {
-            tx.commit().await?;
-            return Ok(None);
+        let Some((kind_text, window_start, window_end, level, committed)) = row else {
+            return Err(CompactionError::stale_lease());
         };
-        let kind = CompactionJobKind::parse(&kind_text)
-            .ok_or_else(|| CompactionError::reconciliation("compaction job has an unknown kind"))?;
+        let kind = CompactionJobKind::parse(&kind_text).ok_or_else(|| {
+            CompactionError::reconciliation("compaction job has an unknown kind")
+        })?;
         let lease_id = Uuid::now_v7();
         let lease_secs = self.config.lease_seconds();
         let fencing_token: i64 = sqlx::query_scalar(
@@ -1787,7 +1844,7 @@ impl Compactor {
         .bind(job_id)
         .bind(lease_id)
         .bind(lease_secs)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
         match kind {
             CompactionJobKind::Seal => {
@@ -1807,7 +1864,7 @@ impl Compactor {
                 .bind(window_start)
                 .bind(window_end)
                 .bind(fencing_token)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
             }
             CompactionJobKind::Reseal if !committed => {
@@ -1821,7 +1878,7 @@ impl Compactor {
                 .bind(window_start)
                 .bind(window_end)
                 .bind(fencing_token)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
                 if updated.rows_affected() != 1 {
                     return Err(CompactionError::reconciliation(
@@ -1831,8 +1888,7 @@ impl Compactor {
             }
             _ => {}
         }
-        tx.commit().await?;
-        Ok(Some(CompactionLease {
+        Ok(CompactionLease {
             job_id,
             kind,
             level,
@@ -1842,7 +1898,75 @@ impl Compactor {
             },
             fencing_token,
             lease_id,
-        }))
+        })
+    }
+
+    pub async fn claim_next(&self) -> Result<Option<CompactionLease>, CompactionError> {
+        self.claim_matching(None).await
+    }
+
+    /// Claim the seal job for one specific window, used by backfill so normal
+    /// compaction and backfill share the same fenced sealer.
+    pub(crate) async fn claim_window(
+        &self,
+        window: CompactionWindow,
+    ) -> Result<Option<CompactionLease>, CompactionError> {
+        window.validate()?;
+        self.claim_matching(Some(window)).await
+    }
+
+    async fn claim_matching(
+        &self,
+        target: Option<CompactionWindow>,
+    ) -> Result<Option<CompactionLease>, CompactionError> {
+        let target_start = target.map(|window| window.window_start);
+        let target_end = target.map(|window| window.window_end);
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('events.compaction.claim', 0))")
+            .execute(&mut *tx)
+            .await?;
+        self.reap_expired_jobs_for_target_in_tx(&mut tx, target_start, target_end)
+            .await?;
+        let active = self.active_job_count_in_tx(&mut tx).await?;
+        let max_concurrent = i64::from(self.config.max_concurrent_jobs);
+        if active >= max_concurrent {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        let candidate: Option<Uuid> = sqlx::query_scalar(
+            "SELECT job_id \
+               FROM ops.compaction_jobs \
+              WHERE tenant_id IS NULL \
+                AND ($1::timestamptz IS NULL \
+                     OR (window_start = $1 AND window_end = $2)) \
+                AND ( \
+                    (status IN ('pending', 'failed') AND due_at <= clock_timestamp()) \
+                    OR (status IN ('claimed', 'building', 'verified', \
+                                   'manifest_committed', 'cleanup_pending') \
+                        AND lease_until <= clock_timestamp() \
+                        AND attempt < max_attempts) \
+                    OR (status = 'dead' AND due_at <= clock_timestamp() \
+                        AND output_block_id IS NOT NULL \
+                        AND result->>'terminal' IS DISTINCT FROM 'corrupt') \
+                ) \
+              ORDER BY CASE WHEN status IN ('claimed', 'building', 'verified', \
+                                            'manifest_committed', 'cleanup_pending') \
+                            THEN 0 ELSE 1 END, \
+                       due_at ASC, job_id ASC \
+              LIMIT 1 \
+              FOR UPDATE SKIP LOCKED",
+        )
+        .bind(target_start)
+        .bind(target_end)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(job_id) = candidate else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let lease = self.activate_job_in_tx(&mut tx, job_id).await?;
+        tx.commit().await?;
+        Ok(Some(lease))
     }
 
     pub async fn sweep_orphans(&self) -> Result<u64, CompactionError> {
@@ -1909,19 +2033,7 @@ impl Compactor {
         &self,
         budget: CompactionBudget,
     ) -> Result<CompactionRunReport, CompactionError> {
-        let mut report = CompactionRunReport {
-            swept_orphans: self.sweep_orphans().await?,
-            ..Default::default()
-        };
-        let limit = budget.value().min(self.config.max_jobs_per_run);
-        for window in self.closed_windows(limit).await? {
-            match self.enqueue_window(window).await? {
-                EnqueueOutcome::Enqueued(_) => report.enqueued += 1,
-                EnqueueOutcome::Deduplicated(_) => {}
-            }
-        }
-        let planner = CompactionPlanner::new(self.pool.clone(), self.config.clone())?;
-        report.enqueued += planner.next_jobs(budget).await?.len() as u64;
+        let mut report = self.prepare_jobs(budget).await?;
         let sealer = Sealer::new(self.pool.clone(), self.config.clone())?;
         let mut remaining = budget.value();
         while remaining > 0 {
@@ -2188,11 +2300,7 @@ impl Sealer {
         let peak_extra = u64::try_from(estimated_bytes)
             .unwrap_or(0)
             .saturating_mul(2);
-        if should_defer(
-            headroom_snapshot,
-            peak_extra,
-            self.config.headroom_reserve_fraction,
-        ) {
+        if self.config.should_defer_headroom(headroom_snapshot, peak_extra) {
             return self
                 .defer_headroom(window, lease, headroom_snapshot, peak_extra)
                 .await;
@@ -2252,6 +2360,13 @@ impl Sealer {
                 return Err(CompactionError::manifest_full(
                     "sealed blocks exceed the visible manifest cap",
                 ));
+            }
+            let headroom_snapshot = headroom(&self.config.headroom_path)?;
+            if self.config.should_defer_headroom(headroom_snapshot, 0) {
+                self.discard_staged_blocks(&staged_ids).await?;
+                return self
+                    .defer_headroom(window, lease, headroom_snapshot, 0)
+                    .await;
             }
             cursor = Some((last_event.occurred_at, last_event.event_id.as_uuid()));
             let chunk_len = events.len();
@@ -2547,6 +2662,20 @@ impl Sealer {
             return Err(CompactionError::stale_lease());
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    async fn discard_staged_blocks(&self, block_ids: &[Uuid]) -> Result<(), CompactionError> {
+        if block_ids.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "DELETE FROM events.event_blocks \
+              WHERE block_id = ANY($1::uuid[]) AND state = 'building'",
+        )
+        .bind(block_ids)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -3051,7 +3180,7 @@ impl Sealer {
         headroom_snapshot: Headroom,
         peak_extra: u64,
     ) -> Result<SealOutcome, CompactionError> {
-        let reserve = reserve_bytes(headroom_snapshot, self.config.headroom_reserve_fraction);
+        let reserve = self.config.effective_headroom_reserve(headroom_snapshot);
         let mut tx = self.pool.begin().await?;
         let job = fetch_job_row(&mut tx, lease.job_id, true)
             .await?
@@ -3573,7 +3702,7 @@ impl Sealer {
             .saturating_mul(2);
         let snapshot = headroom(&self.config.headroom_path)?;
         self.renew_lease_fenced(window, lease).await?;
-        if should_defer(snapshot, peak_extra, self.config.headroom_reserve_fraction) {
+        if self.config.should_defer_headroom(snapshot, peak_extra) {
             return self
                 .defer_merge_family(window, lease, snapshot, peak_extra)
                 .await;
@@ -3646,6 +3775,17 @@ impl Sealer {
         let mut bytes_written: i64 = 0;
         let mut output_rows: i64 = 0;
         for output in &outputs {
+            let headroom_snapshot = headroom(&self.config.headroom_path)?;
+            let output_peak = u64::try_from(output.meta.compressed_bytes.max(0))
+                .unwrap_or(0)
+                .saturating_mul(2);
+            self.renew_lease_fenced(window, lease).await?;
+            if self.config.should_defer_headroom(headroom_snapshot, output_peak) {
+                self.discard_staged_blocks(&staged_ids).await?;
+                return self
+                    .defer_merge_family(window, lease, headroom_snapshot, output_peak)
+                    .await;
+            }
             bytes_written = bytes_written
                 .checked_add(output.meta.compressed_bytes)
                 .ok_or_else(|| {
@@ -4160,7 +4300,7 @@ impl Sealer {
         headroom_snapshot: Headroom,
         peak_extra: u64,
     ) -> Result<SealOutcome, CompactionError> {
-        let reserve = reserve_bytes(headroom_snapshot, self.config.headroom_reserve_fraction);
+        let reserve = self.config.effective_headroom_reserve(headroom_snapshot);
         let mut tx = self.pool.begin().await?;
         let job = fetch_job_row(&mut tx, lease.job_id, true)
             .await?
@@ -4664,7 +4804,7 @@ impl CompactionPlanner {
     ) -> Result<Vec<PlannedCompactionJob>, CompactionError> {
         refresh_late_marks(&self.pool).await?;
         let snapshot = headroom(&self.config.headroom_path)?;
-        if should_defer(snapshot, 0, self.config.headroom_reserve_fraction) {
+        if self.config.should_defer_headroom(snapshot, 0) {
             tracing::warn!(
                 free_bytes = snapshot.free_bytes,
                 usable_bytes = snapshot.usable_bytes,
@@ -4722,6 +4862,7 @@ impl CompactionPlanner {
                     block.window.window_start < window.window_end
                         && block.window.window_end > window.window_start
                 })
+                .take(self.config.max_blocks_per_task)
                 .map(|block| block.block_id)
                 .collect();
             if let Some(job) = self
@@ -4734,6 +4875,10 @@ impl CompactionPlanner {
         }
 
         // 2. Same-window size-tiered merges.
+        let merge_block_cap = self
+            .config
+            .max_merge_blocks
+            .min(self.config.max_blocks_per_task);
         if remaining > 0 {
             let mut by_window: HashMap<(DateTime<Utc>, DateTime<Utc>), Vec<&BlockInfo>> =
                 HashMap::new();
@@ -4775,7 +4920,7 @@ impl CompactionPlanner {
                 }
                 let selected = select_bounded_blocks(
                     &group,
-                    self.config.max_merge_blocks,
+                    merge_block_cap,
                     self.config.max_merge_bytes as i64,
                 );
                 if selected.len() < 2 {
@@ -4839,7 +4984,7 @@ impl CompactionPlanner {
                 group.sort_by_key(|block| (block.window.window_start, block.block_id));
                 let mut selected = select_bounded_blocks(
                     &group,
-                    self.config.max_merge_blocks,
+                    merge_block_cap,
                     self.config.max_merge_bytes as i64,
                 );
                 if selected.len() < 2 {
@@ -4862,7 +5007,7 @@ impl CompactionPlanner {
                         .fold(0_i64, i64::saturating_add);
                     let mut used_bytes = used_bytes;
                     for block in next {
-                        if selected.len() >= self.config.max_merge_blocks {
+                        if selected.len() >= merge_block_cap {
                             break;
                         }
                         if block.window.window_start >= span_end

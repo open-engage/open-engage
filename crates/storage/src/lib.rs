@@ -76,6 +76,7 @@ pub mod identity_projection;
 pub mod imports;
 pub mod ingestion;
 pub mod journeys;
+pub mod lifecycle;
 pub mod maintenance;
 pub mod metrics;
 pub mod promoted;

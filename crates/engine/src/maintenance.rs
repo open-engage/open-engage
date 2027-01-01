@@ -7,7 +7,10 @@ use sqlx::PgPool;
 
 use open_engage_storage::backfill::{BackfillConfig, BackfillJob, BackfillMode, BackfillProgress};
 use open_engage_storage::compaction::{
-    CompactionBudget, CompactionConfig, CompactionRunReport, Compactor,
+    CompactionConfig, CompactionJobKind, CompactionRunReport, SealOutcome,
+};
+use open_engage_storage::lifecycle::{
+    LifecycleError, PgCompactionScheduler, ScheduleBudget,
 };
 use open_engage_storage::maintenance as store;
 use open_engage_storage::maintenance::{
@@ -164,6 +167,12 @@ const OPENENGAGE_COMPACTION_MAX_RESEALS_PER_HOUR: &str =
 const OPENENGAGE_COMPACTION_RESEAL_BACKOFF_BASE: &str = "OPENENGAGE_COMPACTION_RESEAL_BACKOFF_BASE";
 const OPENENGAGE_COMPACTION_RESEAL_BACKOFF_CAP: &str = "OPENENGAGE_COMPACTION_RESEAL_BACKOFF_CAP";
 const OPENENGAGE_COMPACTION_MAX_CONCURRENT_JOBS: &str = "OPENENGAGE_COMPACTION_MAX_CONCURRENT_JOBS";
+const OPENENGAGE_COMPACTION_MAX_BYTES_PER_SEC: &str = "OPENENGAGE_COMPACTION_MAX_BYTES_PER_SEC";
+const OPENENGAGE_COMPACTION_HEADROOM_RESERVE_BYTES: &str =
+    "OPENENGAGE_COMPACTION_HEADROOM_RESERVE_BYTES";
+const OPENENGAGE_COMPACTION_MAX_BLOCKS_PER_TASK: &str =
+    "OPENENGAGE_COMPACTION_MAX_BLOCKS_PER_TASK";
+const OPENENGAGE_COMPACTION_PAUSED: &str = "OPENENGAGE_COMPACTION_PAUSED";
 
 fn compaction_invalid(detail: impl AsRef<str>) -> EngineError {
     EngineError::InvalidInput(format!("compaction_config_invalid: {}", detail.as_ref()))
@@ -268,6 +277,35 @@ fn f64_from_env<F: Fn(&str) -> Option<String>>(
             .trim()
             .parse::<f64>()
             .map_err(|_| compaction_invalid(format!("{name} must be a decimal number"))),
+    }
+}
+
+fn u64_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: u64,
+) -> Result<u64, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| compaction_invalid(format!("{name} must be an unsigned integer"))),
+    }
+}
+
+fn bool_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: bool,
+) -> Result<bool, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => Err(compaction_invalid(format!("{name} must be true or false"))),
+        },
     }
 }
 
@@ -390,6 +428,22 @@ pub fn compaction_config_from<F: Fn(&str) -> Option<String>>(
             OPENENGAGE_COMPACTION_MAX_CONCURRENT_JOBS,
             defaults.max_concurrent_jobs,
         )?,
+        headroom_reserve_bytes: u64_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_HEADROOM_RESERVE_BYTES,
+            defaults.headroom_reserve_bytes,
+        )?,
+        max_bytes_per_sec: u64_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_BYTES_PER_SEC,
+            defaults.max_bytes_per_sec,
+        )?,
+        max_blocks_per_task: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_BLOCKS_PER_TASK,
+            defaults.max_blocks_per_task,
+        )?,
+        paused: bool_from_env(&get, OPENENGAGE_COMPACTION_PAUSED, defaults.paused)?,
     };
     config
         .validate()
@@ -424,9 +478,57 @@ pub fn compaction_enabled() -> Result<bool, EngineError> {
 /// Run one bounded compaction pass when enabled by the caller.
 pub async fn maintain_compaction(pool: &PgPool) -> Result<CompactionRunReport, EngineError> {
     let config = compaction_config()?;
-    let budget = CompactionBudget::new(config.max_jobs_per_run.min(1_000))?;
-    let compactor = Compactor::new(pool.clone(), config)?;
-    Ok(compactor.run_once(budget).await?)
+    let max_tasks = config.max_jobs_per_run.min(1_000) as usize;
+    let scheduler = PgCompactionScheduler::new(pool.clone(), config)?;
+    let budget = ScheduleBudget::new(max_tasks)?;
+    let (tasks, mut report) = scheduler
+        .schedule_with_report(Utc::now(), budget)
+        .await?;
+    let mut first_error: Option<EngineError> = None;
+    for task in tasks {
+        let kind = task.kind.as_str();
+        let started = std::time::Instant::now();
+        let outcome = scheduler.execute_task(&task).await;
+        report
+            .job_durations
+            .push((kind.to_string(), "total".to_string(), started.elapsed()));
+        match outcome {
+            Ok(outcome) => {
+                if let SealOutcome::Sealed(job_report) = &outcome {
+                    for (phase, duration) in &job_report.phase_durations {
+                        report
+                            .job_durations
+                            .push((kind.to_string(), phase.clone(), *duration));
+                    }
+                }
+                match &outcome {
+                    SealOutcome::Sealed(_) => match task.kind {
+                        CompactionJobKind::Seal => report.sealed += 1,
+                        CompactionJobKind::Merge => report.merged += 1,
+                        CompactionJobKind::Level => report.leveled += 1,
+                        CompactionJobKind::Reseal => report.resealed += 1,
+                    },
+                    SealOutcome::AlreadySealed { .. } => report.already_sealed += 1,
+                    SealOutcome::Deferred { .. } => report.deferred += 1,
+                    SealOutcome::Empty { .. } => report.empty += 1,
+                }
+                report.outcomes.push(outcome);
+            }
+            Err(LifecycleError::Paused(reason)) => {
+                tracing::info!(%reason, "compaction task released while paused");
+                report.deferred += 1;
+            }
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(EngineError::Lifecycle(error));
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(report),
+    }
 }
 
 const OPENENGAGE_BACKFILL_ENABLED: &str = "OPENENGAGE_BACKFILL_ENABLED";

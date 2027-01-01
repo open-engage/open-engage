@@ -34,7 +34,8 @@ fn friendly(e: &EngineError) -> String {
         EngineError::Io(_)
         | EngineError::Internal(_)
         | EngineError::Compaction(_)
-        | EngineError::Backfill(_) => "internal error".to_string(),
+        | EngineError::Backfill(_)
+        | EngineError::Lifecycle(_) => "internal error".to_string(),
     }
 }
 
@@ -562,5 +563,95 @@ impl SchemaDumpCli {
             console,
             "schema:dump is disabled; the schema is defined by immutable SQL files under crates/migrators/migrations",
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// compaction pause | resume | status
+// ---------------------------------------------------------------------------
+
+#[derive(clap::Parser)]
+#[command(
+    name = "compaction",
+    about = "Compaction scheduler pause/resume and status (persisted, audited)"
+)]
+pub struct CompactionCli {
+    #[command(subcommand)]
+    command: CompactionCommand,
+}
+
+#[derive(clap::Subcommand)]
+enum CompactionCommand {
+    /// Pause compaction scheduling.
+    Pause {
+        /// operator | headroom | probe_failure | backpressure
+        #[arg(long, default_value = "operator")]
+        reason: String,
+    },
+    /// Resume compaction scheduling (audited operator action).
+    Resume,
+    /// Print scheduler status as JSON.
+    Status,
+}
+
+#[laravel::console::command]
+impl CompactionCli {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let pool = match database_pool().await {
+            Ok(pool) => pool,
+            Err(error) => return fail(console, error.to_string()),
+        };
+        let config = match open_engage_engine::maintenance::compaction_config() {
+            Ok(config) => config,
+            Err(error) => return fail(console, error.to_string()),
+        };
+        let scheduler = match open_engage_storage::lifecycle::PgCompactionScheduler::new(
+            pool,
+            config,
+        ) {
+            Ok(scheduler) => scheduler,
+            Err(error) => return fail(console, error.to_string()),
+        };
+        let actor = match open_engage_storage::lifecycle::ActorId::new("user:cli") {
+            Ok(actor) => actor,
+            Err(error) => return fail(console, error.to_string()),
+        };
+        match self.command {
+            CompactionCommand::Pause { reason } => {
+                let Some(reason) = open_engage_storage::lifecycle::PauseReason::parse(&reason)
+                else {
+                    return fail(
+                        console,
+                        format!(
+                            "invalid reason '{reason}' (expected operator, headroom, probe_failure or backpressure)"
+                        ),
+                    );
+                };
+                match scheduler.pause_with_actor(reason, Some(actor)).await {
+                    Ok(()) => {
+                        console.success(format!("compaction scheduler paused ({reason})"));
+                        Ok(EXIT_OK)
+                    }
+                    Err(error) => fail(console, format!("compaction pause failed: {error}")),
+                }
+            }
+            CompactionCommand::Resume => match scheduler.resume_with_actor(Some(actor)).await {
+                Ok(()) => {
+                    console.success("compaction scheduler resumed");
+                    Ok(EXIT_OK)
+                }
+                Err(error) => fail(console, format!("compaction resume failed: {error}")),
+            },
+            CompactionCommand::Status => match scheduler.status().await {
+                Ok(status) => {
+                    console.line(
+                        serde_json::to_string_pretty(&status)
+                            .unwrap_or_else(|_| "{\"error\":\"status serialization failed\"}".into()),
+                    );
+                    Ok(EXIT_OK)
+                }
+                Err(error) => fail(console, format!("compaction status failed: {error}")),
+            },
+        }
     }
 }
