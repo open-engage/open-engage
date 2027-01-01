@@ -16,9 +16,8 @@ use sqlx::{Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use open_engage_domain::{canonicalize, EventType};
-use open_engage_formats::{
-    CancellationToken, ColumnProjection, PromotedType, PROMOTED_EVENT_TYPE_ANY,
-};
+use open_engage_formats::{ColumnProjection, PromotedType, PROMOTED_EVENT_TYPE_ANY};
+pub use open_engage_formats::CancellationToken;
 
 use crate::durable::{
     Failure, Outbox, RuntimeConfig, RuntimeError, MAX_BATCH_SIZE, MAX_LEASE_TTL,
