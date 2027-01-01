@@ -99,24 +99,45 @@ pub(crate) fn map_plan_error(error: PlanError) -> EngineError {
     }
 }
 
-/// Legacy raw evaluation treats an explicit `filters: null` as no filters
-/// and a missing attribute `value` as null. Normalize only for engine
-/// compilation; the frozen AST contract and HTTP validation stay strict.
+/// Legacy raw evaluation treats an explicit `filters: null` on an event rule
+/// node as no filters and a missing attribute `value` as null. Normalize only
+/// that event-node field for engine compilation; never rewrite attribute
+/// literals or payloads, and leave the frozen AST contract and HTTP validation
+/// strict.
 fn normalize_planned_compat(rule: &Value) -> Value {
-    match rule {
-        Value::Object(map) => {
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (key, value) in map {
-                if key == "filters" && value.is_null() {
-                    continue;
-                }
-                out.insert(key.clone(), normalize_planned_compat(value));
+    let Value::Object(map) = rule else {
+        return rule.clone();
+    };
+    let mut out = map.clone();
+    match out.get("type").and_then(Value::as_str) {
+        Some("event") => {
+            if out.get("filters").is_some_and(Value::is_null) {
+                out.remove("filters");
             }
-            Value::Object(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(normalize_planned_compat).collect()),
-        other => other.clone(),
+        Some("and" | "or") => {
+            let children = match out.get("children") {
+                Some(Value::Array(items)) => Some(
+                    items
+                        .iter()
+                        .map(normalize_planned_compat)
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            };
+            if let Some(children) = children {
+                out.insert("children".to_string(), Value::Array(children));
+            }
+        }
+        Some("not") => {
+            let child = out.get("child").map(normalize_planned_compat);
+            if let Some(child) = child {
+                out.insert("child".to_string(), child);
+            }
+        }
+        _ => {}
     }
+    Value::Object(out)
 }
 
 fn compile_rule_ast(rule: &Value) -> Result<RuleAst> {

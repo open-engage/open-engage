@@ -1638,19 +1638,37 @@ async fn planned_large_numeric_text_classification_matches_legacy() {
             "usr_big_f64",
             r#"{"u":18446744073709551616,"neg":-9223372036854775809}"#,
         ),
+        (
+            "usr_max",
+            r#"{"u":18446744073709551615,"neg":9223372036854775807}"#,
+        ),
     ];
     for (user, raw) in users {
         seed_raw_profile(pool, user, raw).await;
     }
     let literal = |raw: &str| serde_json::from_str::<Value>(raw).unwrap();
-    let attr = |attribute: &str, value: Value| json!({"type":"attribute","attribute":attribute,"op":"eq","value":value});
-    let cases = [
-        (attr("u", literal("9223372036854775808")), "usr_big_u64"),
-        (attr("u", literal("18446744073709551616")), "usr_big_f64"),
-        (attr("neg", literal("-9223372036854775808")), "usr_big_u64"),
-        (attr("neg", literal("-9223372036854775809")), "usr_big_f64"),
+    let attr = |attribute: &str, op: &str, value: Value| json!({"type":"attribute","attribute":attribute,"op":op,"value":value});
+    let eq_cases = [
+        (
+            attr("u", "eq", literal("9223372036854775808")),
+            "usr_big_u64",
+        ),
+        (attr("u", "eq", literal("18446744073709551615")), "usr_max"),
+        (
+            attr("u", "eq", literal("18446744073709551616")),
+            "usr_big_f64",
+        ),
+        (
+            attr("neg", "eq", literal("-9223372036854775808")),
+            "usr_big_u64",
+        ),
+        (attr("neg", "eq", literal("9223372036854775807")), "usr_max"),
+        (
+            attr("neg", "eq", literal("-9223372036854775809")),
+            "usr_big_f64",
+        ),
     ];
-    for (rule, expected) in &cases {
+    for (rule, expected) in &eq_cases {
         for (user, _) in users {
             let legacy = eval_mode(pool, user, rule, EvaluatorMode::Legacy).await;
             let planned = eval_mode(pool, user, rule, EvaluatorMode::Planned).await;
@@ -1662,17 +1680,39 @@ async fn planned_large_numeric_text_classification_matches_legacy() {
             );
         }
     }
-    let neq = json!({
-        "type":"attribute",
-        "attribute":"u",
-        "op":"neq",
-        "value":literal("18446744073709551616")
-    });
-    for (user, _) in users {
-        let legacy = eval_mode(pool, user, &neq, EvaluatorMode::Legacy).await;
-        let planned = eval_mode(pool, user, &neq, EvaluatorMode::Planned).await;
-        assert_eq!(legacy, planned, "neq diverged for {user}");
-        assert_eq!(planned, user == "usr_big_u64", "neq wrong match for {user}");
+    let neq_cases = [
+        (
+            attr("u", "neq", literal("18446744073709551616")),
+            vec!["usr_big_u64", "usr_max"],
+        ),
+        (
+            attr("u", "neq", literal("18446744073709551615")),
+            vec!["usr_big_u64", "usr_big_f64"],
+        ),
+        (
+            attr("u", "neq", literal("9223372036854775808")),
+            vec!["usr_big_f64", "usr_max"],
+        ),
+        (
+            attr("neg", "neq", literal("9223372036854775807")),
+            vec!["usr_big_u64", "usr_big_f64"],
+        ),
+        (
+            attr("neg", "neq", literal("-9223372036854775808")),
+            vec!["usr_big_f64", "usr_max"],
+        ),
+    ];
+    for (rule, expected) in &neq_cases {
+        for (user, _) in users {
+            let legacy = eval_mode(pool, user, rule, EvaluatorMode::Legacy).await;
+            let planned = eval_mode(pool, user, rule, EvaluatorMode::Planned).await;
+            assert_eq!(legacy, planned, "neq diverged for {user}: {rule}");
+            assert_eq!(
+                planned,
+                expected.contains(&user),
+                "neq wrong match for {user}: {rule}"
+            );
+        }
     }
     db.teardown().await.unwrap();
 }
@@ -1710,6 +1750,190 @@ async fn planned_filters_null_and_missing_attribute_value_match_legacy() {
     ]});
     assert!(eval_mode(pool, user, &nested, EvaluatorMode::Legacy).await);
     assert!(eval_mode(pool, user, &nested, EvaluatorMode::Planned).await);
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn planned_attribute_literals_containing_filters_null_match_legacy() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let profiles = [
+        ("usr_lit_obj", json!({"meta":{"filters":null,"a":1}})),
+        ("usr_lit_without", json!({"meta":{"a":1}})),
+        ("usr_lit_arr", json!({"meta":[{"filters":null}]})),
+        (
+            "usr_lit_nested",
+            json!({"meta":{"inner":{"filters":null,"b":2}}}),
+        ),
+        (
+            "usr_lit_objarr",
+            json!({"meta":{"deep":[{"filters":null}]}}),
+        ),
+        ("usr_lit_other", json!({"meta":{"filters":"x"}})),
+    ];
+    for (user, attrs) in profiles {
+        seed_profile(pool, user, attrs).await;
+    }
+    let attr = |op: &str, value: Value| json!({"type":"attribute","attribute":"meta","op":op,"value":value});
+    let all = [
+        "usr_lit_obj",
+        "usr_lit_without",
+        "usr_lit_arr",
+        "usr_lit_nested",
+        "usr_lit_objarr",
+        "usr_lit_other",
+    ];
+    let cases: Vec<(&str, Value, Vec<&str>)> = vec![
+        (
+            "obj_eq",
+            attr("eq", json!({"filters":null,"a":1})),
+            vec!["usr_lit_obj"],
+        ),
+        (
+            "obj_neq",
+            attr("neq", json!({"filters":null,"a":1})),
+            vec![
+                "usr_lit_without",
+                "usr_lit_arr",
+                "usr_lit_nested",
+                "usr_lit_objarr",
+                "usr_lit_other",
+            ],
+        ),
+        (
+            "arr_eq",
+            attr("eq", json!([{"filters":null}])),
+            vec!["usr_lit_arr"],
+        ),
+        (
+            "arr_neq",
+            attr("neq", json!([{"filters":null}])),
+            vec![
+                "usr_lit_obj",
+                "usr_lit_without",
+                "usr_lit_nested",
+                "usr_lit_objarr",
+                "usr_lit_other",
+            ],
+        ),
+        (
+            "nested_eq",
+            attr("eq", json!({"inner":{"filters":null,"b":2}})),
+            vec!["usr_lit_nested"],
+        ),
+        (
+            "nested_neq",
+            attr("neq", json!({"inner":{"filters":null,"b":2}})),
+            vec![
+                "usr_lit_obj",
+                "usr_lit_without",
+                "usr_lit_arr",
+                "usr_lit_objarr",
+                "usr_lit_other",
+            ],
+        ),
+        (
+            "objarr_eq",
+            attr("eq", json!({"deep":[{"filters":null}]})),
+            vec!["usr_lit_objarr"],
+        ),
+        (
+            "obj_without_null_eq",
+            attr("eq", json!({"a":1})),
+            vec!["usr_lit_without"],
+        ),
+        (
+            "obj_without_null_neq",
+            attr("neq", json!({"a":1})),
+            vec![
+                "usr_lit_obj",
+                "usr_lit_arr",
+                "usr_lit_nested",
+                "usr_lit_objarr",
+                "usr_lit_other",
+            ],
+        ),
+    ];
+    for (id, rule, expected) in &cases {
+        assert!(
+            segments::validate_rule(rule).is_empty(),
+            "validate_rule must accept literal {id}: {rule}"
+        );
+        for user in all {
+            let legacy = eval_mode(pool, user, rule, EvaluatorMode::Legacy).await;
+            let planned = eval_mode(pool, user, rule, EvaluatorMode::Planned).await;
+            assert_eq!(legacy, planned, "case {id} user {user} diverged: {rule}");
+            assert_eq!(
+                planned,
+                expected.contains(&user),
+                "case {id} user {user} wrong match: {rule}"
+            );
+        }
+    }
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn planned_compile_rejects_filters_null_outside_event_nodes() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let user = "usr_strict_filters";
+    seed_profile(pool, user, json!({"country":"TR"})).await;
+    let good_event = json!({
+        "type":"event","event":"order_paid","window":"P30D","op":"gte","count":1
+    });
+    let bad_rules = [
+        json!({"type":"attribute","attribute":"country","op":"eq","value":"TR","filters":null}),
+        json!({
+            "type":"consent","channel":"email","purpose":"marketing","status":"granted",
+            "filters":null
+        }),
+        json!({"type":"and","children":[good_event.clone()],"filters":null}),
+        json!({"type":"or","children":[good_event.clone()],"filters":null}),
+        json!({"type":"not","child":good_event.clone(),"filters":null}),
+        json!({"type":"unknown","filters":null}),
+    ];
+    for rule in &bad_rules {
+        assert!(
+            !segments::validate_rule(rule).is_empty(),
+            "HTTP validation must reject non-event filters:null: {rule}"
+        );
+        let explain_error = segments::explain_rule(rule)
+            .expect_err("filters:null outside an event node must reject");
+        assert!(
+            matches!(
+                &explain_error,
+                EngineError::InvalidInput(message)
+                    if message.contains("segment_plan.invalid_rule")
+            ),
+            "unexpected explain error: {explain_error}"
+        );
+        let eval_error =
+            segments::evaluate_profile_with_mode(pool, user, rule, EvaluatorMode::Planned)
+                .await
+                .expect_err("planned evaluation must reject non-event filters:null");
+        assert!(
+            matches!(
+                &eval_error,
+                EngineError::InvalidInput(message)
+                    if message.contains("segment_plan.invalid_rule")
+            ),
+            "unexpected eval error: {eval_error}"
+        );
+    }
+    let event_filters_null = json!({
+        "type":"event","event":"order_paid","window":"P30D","op":"gte","count":0,
+        "filters":null
+    });
+    segments::explain_rule(&event_filters_null).expect("event-node filters:null still normalizes");
+    let nested_event = json!({
+        "type":"or",
+        "children":[
+            {"type":"and","children":[event_filters_null]},
+            {"type":"not","child":{"type":"event","event":"order_paid","window":"P7D","op":"gte","count":1,"filters":null}}
+        ]
+    });
+    segments::explain_rule(&nested_event).expect("nested event-node filters:null still normalizes");
     db.teardown().await.unwrap();
 }
 
