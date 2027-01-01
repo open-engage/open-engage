@@ -21,5 +21,6 @@ pub fn routes(route: &mut Router) {
         handlers::connectors::register(route);
         handlers::channels::register(route);
         handlers::analytics::register(route);
+        handlers::search::register(route);
     });
 }

@@ -12,6 +12,7 @@ pub mod journeys;
 pub mod ops;
 pub mod privacy;
 pub mod profiles;
+pub mod search;
 pub mod segments;
 pub mod workflows;
 
