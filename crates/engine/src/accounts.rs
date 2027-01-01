@@ -37,6 +37,7 @@ fn map_storage(e: StorageError) -> EngineError {
         StorageError::NotFound(m) => EngineError::NotFound(m),
         StorageError::Invalid(m) => EngineError::InvalidInput(m),
         StorageError::Db(e) => EngineError::Database(e),
+        StorageError::Runtime(e) => EngineError::Runtime(e),
     }
 }
 

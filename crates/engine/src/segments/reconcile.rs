@@ -7,6 +7,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{EngineError, Result};
+use open_engage_storage::StorageError;
+use open_engage_storage::durable::{Failure, RuntimeError};
 use open_engage_storage::segments as store;
 
 use super::planned::logical_plan_for_rule;
@@ -14,6 +16,40 @@ use super::*;
 
 use super::evaluation::{consents_for, counts_for, load_input};
 use super::exports::process_export_jobs;
+
+enum DirtyLease {
+    Legacy(Uuid),
+    Durable(store::ClaimedDirtyUser),
+}
+
+struct DirtyJob {
+    dirty: store::DirtyUser,
+    lease: DirtyLease,
+}
+
+impl DirtyJob {
+    /// Durable evaluations fence on the epoch captured with the claim, so an
+    /// input written after the claim forces a replay. Legacy keeps its
+    /// absence-sweep `NULL` epoch behavior.
+    fn expected_epoch(&self, row_epoch: i64) -> Option<i64> {
+        match &self.lease {
+            DirtyLease::Legacy(_) => (self.dirty.reason != "absence_sweep").then_some(row_epoch),
+            DirtyLease::Durable(claim) => Some(claim.epoch),
+        }
+    }
+}
+
+fn settle_durable<T>(result: std::result::Result<T, StorageError>) -> Result<()> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(StorageError::Runtime(RuntimeError::StaleLease { task_id })) => {
+            tracing::warn!(task_id, "dirty task lease lost before settlement");
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn affected_segments<'a>(
     dirty: &store::DirtyUser,
     segments: &'a [store::Segment],
@@ -50,6 +86,7 @@ fn legacy_evaluations<'a>(
     row: &store::EvaluationInput,
     preds: &[store::EventPredicate],
     consent_preds: &[(String, String, String)],
+    expected_epoch: Option<i64>,
 ) -> Vec<store::Evaluation<'a>> {
     let counts = counts_for(preds, row.counts.clone());
     let consents = consents_for(consent_preds, &row.consents);
@@ -63,7 +100,7 @@ fn legacy_evaluations<'a>(
                 .attributes
                 .as_ref()
                 .is_some_and(|attrs| eval_rule(rule, attrs, &counts, &consents)),
-            expected_epoch: (dirty.reason != "absence_sweep").then_some(row.epoch),
+            expected_epoch,
         })
         .collect()
 }
@@ -114,7 +151,7 @@ fn planned_evaluations<'a>(
     dirty: &'a store::DirtyUser,
     planned: &[(&store::Segment, LogicalPlan)],
     matched: &[bool],
-    epoch: i64,
+    expected_epoch: Option<i64>,
 ) -> Vec<store::Evaluation<'a>> {
     planned
         .iter()
@@ -124,50 +161,102 @@ fn planned_evaluations<'a>(
             user_id: &dirty.user_id,
             rule_version: segment.rule_version,
             matched: matched.get(index).copied().unwrap_or(false),
-            expected_epoch: (dirty.reason != "absence_sweep").then_some(epoch),
+            expected_epoch,
         })
         .collect()
 }
 
+async fn release_dirty_job(
+    pool: &PgPool,
+    adapter: &store::DirtyUsers,
+    job: &DirtyJob,
+    error: &str,
+) -> Result<()> {
+    match &job.lease {
+        DirtyLease::Legacy(lease) => {
+            store::release_dirty(pool, &job.dirty.user_id, *lease, error).await?;
+        }
+        DirtyLease::Durable(claim) => {
+            let message = if error.trim().is_empty() {
+                "segment evaluation failed"
+            } else {
+                error
+            };
+            settle_durable(
+                adapter
+                    .fail_claimed(pool, claim, Failure::transient(message))
+                    .await,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 async fn apply_prepared_result(
     pool: &PgPool,
-    dirty: &store::DirtyUser,
+    adapter: &store::DirtyUsers,
+    job: &DirtyJob,
     evaluations: &[store::Evaluation<'_>],
     prepared: &PreparedSegments<'_>,
-    lease: Uuid,
 ) -> Result<()> {
+    let dirty = &job.dirty;
     if prepared.errors.is_empty() {
-        store::apply_evaluations(pool, evaluations, Some((&dirty.user_id, lease))).await?;
+        match &job.lease {
+            DirtyLease::Legacy(lease) => {
+                store::apply_evaluations(pool, evaluations, Some((&dirty.user_id, *lease)))
+                    .await?;
+            }
+            DirtyLease::Durable(claim) => {
+                settle_durable(adapter.apply_claimed(pool, claim, evaluations).await)?;
+            }
+        }
         return Ok(());
     }
-    let applied = store::apply_evaluations_and_release_dirty(
-        pool,
-        evaluations,
-        &dirty.user_id,
-        lease,
-        &prepared.error_message(),
-    )
-    .await?;
-    if applied.is_none() {
-        tracing::warn!(
-            user_id = %dirty.user_id,
-            "dirty lease lost before partial compile-error apply"
-        );
+    match &job.lease {
+        DirtyLease::Legacy(lease) => {
+            let applied = store::apply_evaluations_and_release_dirty(
+                pool,
+                evaluations,
+                &dirty.user_id,
+                *lease,
+                &prepared.error_message(),
+            )
+            .await?;
+            if applied.is_none() {
+                tracing::warn!(
+                    user_id = %dirty.user_id,
+                    "dirty lease lost before partial compile-error apply"
+                );
+            }
+        }
+        DirtyLease::Durable(claim) => {
+            settle_durable(
+                adapter
+                    .apply_claimed_and_fail(
+                        pool,
+                        claim,
+                        evaluations,
+                        &prepared.error_message(),
+                    )
+                    .await,
+            )?;
+        }
     }
     Ok(())
 }
 
 async fn process_dirty_user_prepared(
     pool: &PgPool,
-    dirty: &store::DirtyUser,
+    adapter: &store::DirtyUsers,
+    job: &DirtyJob,
     prepared: &PreparedSegments<'_>,
-    lease: Uuid,
 ) -> Result<()> {
+    let dirty = &job.dirty;
     if !prepared.has_work() {
         if prepared.errors.is_empty() {
-            store::apply_evaluations(pool, &[], Some((&dirty.user_id, lease))).await?;
+            apply_prepared_result(pool, adapter, job, &[], prepared).await?;
         } else {
-            store::release_dirty(pool, &dirty.user_id, lease, &prepared.error_message()).await?;
+            release_dirty_job(pool, adapter, job, &prepared.error_message()).await?;
         }
         return Ok(());
     }
@@ -181,6 +270,7 @@ async fn process_dirty_user_prepared(
             &row,
             &preds,
             &consent_preds,
+            job.expected_epoch(row.epoch),
         ));
     }
     if !prepared.planned.is_empty() {
@@ -194,38 +284,35 @@ async fn process_dirty_user_prepared(
             dirty,
             &prepared.planned,
             &row.matched,
-            row.epoch,
+            job.expected_epoch(row.epoch),
         ));
     }
-    apply_prepared_result(pool, dirty, &evaluations, prepared, lease).await
+    apply_prepared_result(pool, adapter, job, &evaluations, prepared).await
 }
 
 const DIRTY_EVAL_CHUNK: usize = 100;
 
 async fn process_ordinary_dirty_chunk(
     pool: &PgPool,
-    chunk: &[store::DirtyUser],
+    adapter: &store::DirtyUsers,
+    chunk: &[DirtyJob],
     prepared: &PreparedSegments<'_>,
-    lease: Uuid,
 ) -> Result<()> {
     if !prepared.has_work() {
-        for dirty in chunk {
+        for job in chunk {
             if prepared.errors.is_empty() {
-                if let Err(error) =
-                    store::apply_evaluations(pool, &[], Some((&dirty.user_id, lease))).await
-                {
+                if let Err(error) = apply_prepared_result(pool, adapter, job, &[], prepared).await {
                     tracing::warn!(%error, "segment evaluation failed");
-                    store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+                    release_dirty_job(pool, adapter, job, &error.to_string()).await?;
                 }
             } else {
-                store::release_dirty(pool, &dirty.user_id, lease, &prepared.error_message())
-                    .await?;
+                release_dirty_job(pool, adapter, job, &prepared.error_message()).await?;
             }
         }
         return Ok(());
     }
     let (preds, consent_preds) = predicate_plan(&prepared.legacy);
-    let users: Vec<String> = chunk.iter().map(|d| d.user_id.clone()).collect();
+    let users: Vec<String> = chunk.iter().map(|j| j.dirty.user_id.clone()).collect();
     let batch: std::result::Result<
         (Vec<store::EvaluationInput>, Vec<store::PlannedEvaluation>),
         open_engage_storage::StorageError,
@@ -254,11 +341,11 @@ async fn process_ordinary_dirty_chunk(
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, "segment batch evaluation input failed");
-            for dirty in chunk {
-                if let Err(error) = process_dirty_user_prepared(pool, dirty, prepared, lease).await
+            for job in chunk {
+                if let Err(error) = process_dirty_user_prepared(pool, adapter, job, prepared).await
                 {
                     tracing::warn!(%error, "segment evaluation failed");
-                    store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+                    release_dirty_job(pool, adapter, job, &error.to_string()).await?;
                 }
             }
             return Ok(());
@@ -272,7 +359,8 @@ async fn process_ordinary_dirty_chunk(
         .into_iter()
         .map(|row| (row.user_id.clone(), row))
         .collect();
-    for dirty in chunk {
+    for job in chunk {
+        let dirty = &job.dirty;
         let legacy_row = if prepared.legacy.is_empty() {
             None
         } else {
@@ -280,8 +368,7 @@ async fn process_ordinary_dirty_chunk(
                 Some(row) => Some(row),
                 None => {
                     tracing::warn!(user_id=%dirty.user_id, "segment evaluation input missing");
-                    store::release_dirty(pool, &dirty.user_id, lease, "evaluation input missing")
-                        .await?;
+                    release_dirty_job(pool, adapter, job, "evaluation input missing").await?;
                     continue;
                 }
             }
@@ -293,8 +380,7 @@ async fn process_ordinary_dirty_chunk(
                 Some(row) => Some(row),
                 None => {
                     tracing::warn!(user_id=%dirty.user_id, "segment evaluation input missing");
-                    store::release_dirty(pool, &dirty.user_id, lease, "evaluation input missing")
-                        .await?;
+                    release_dirty_job(pool, adapter, job, "evaluation input missing").await?;
                     continue;
                 }
             }
@@ -307,6 +393,7 @@ async fn process_ordinary_dirty_chunk(
                 row,
                 &preds,
                 &consent_preds,
+                job.expected_epoch(row.epoch),
             ));
         }
         if let Some(row) = &planned_row {
@@ -314,13 +401,14 @@ async fn process_ordinary_dirty_chunk(
                 dirty,
                 &prepared.planned,
                 &row.matched,
-                row.epoch,
+                job.expected_epoch(row.epoch),
             ));
         }
-        if let Err(error) = apply_prepared_result(pool, dirty, &evaluations, prepared, lease).await
+        if let Err(error) =
+            apply_prepared_result(pool, adapter, job, &evaluations, prepared).await
         {
             tracing::warn!(%error, "segment evaluation failed");
-            store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+            release_dirty_job(pool, adapter, job, &error.to_string()).await?;
         }
     }
     Ok(())
@@ -328,9 +416,9 @@ async fn process_ordinary_dirty_chunk(
 
 async fn process_dirty_batch(
     pool: &PgPool,
-    dirty_batch: &[store::DirtyUser],
+    adapter: &store::DirtyUsers,
+    dirty_batch: &[DirtyJob],
     segments: &[store::Segment],
-    lease: Uuid,
     mode: EvaluatorMode,
 ) -> Result<()> {
     if dirty_batch.is_empty() {
@@ -344,13 +432,13 @@ async fn process_dirty_batch(
     let prepared_all = prepare_segments(&all_affected, mode);
     let mut i = 0;
     while i < dirty_batch.len() {
-        if !dirty_batch[i].segment_ids.is_empty() {
-            let dirty = &dirty_batch[i];
-            let affected = affected_segments(dirty, segments);
+        if !dirty_batch[i].dirty.segment_ids.is_empty() {
+            let job = &dirty_batch[i];
+            let affected = affected_segments(&job.dirty, segments);
             let prepared = prepare_segments(&affected, mode);
-            if let Err(error) = process_dirty_user_prepared(pool, dirty, &prepared, lease).await {
+            if let Err(error) = process_dirty_user_prepared(pool, adapter, job, &prepared).await {
                 tracing::warn!(%error, "segment evaluation failed");
-                store::release_dirty(pool, &dirty.user_id, lease, &error.to_string()).await?;
+                release_dirty_job(pool, adapter, job, &error.to_string()).await?;
             }
             i += 1;
             continue;
@@ -358,11 +446,11 @@ async fn process_dirty_batch(
         let mut end = i;
         while end < dirty_batch.len()
             && end - i < DIRTY_EVAL_CHUNK
-            && dirty_batch[end].segment_ids.is_empty()
+            && dirty_batch[end].dirty.segment_ids.is_empty()
         {
             end += 1;
         }
-        process_ordinary_dirty_chunk(pool, &dirty_batch[i..end], &prepared_all, lease).await?;
+        process_ordinary_dirty_chunk(pool, adapter, &dirty_batch[i..end], &prepared_all).await?;
         i = end;
     }
     Ok(())
@@ -669,7 +757,7 @@ pub async fn tick_with_batch(pool: &PgPool, cfg: &Config, batch: usize) -> Resul
 }
 
 pub async fn tick_with_mode(pool: &PgPool, cfg: &Config, mode: EvaluatorMode) -> Result<()> {
-    tick_with_mode_batch(pool, cfg, mode, 100).await
+    tick_with_runtime(pool, cfg, mode, store::SegmentRuntime::Legacy).await
 }
 
 pub async fn tick_with_mode_batch(
@@ -678,18 +766,106 @@ pub async fn tick_with_mode_batch(
     mode: EvaluatorMode,
     batch: usize,
 ) -> Result<()> {
+    tick_with_runtime_batch(
+        pool,
+        cfg,
+        mode,
+        store::SegmentRuntime::Legacy,
+        batch,
+    )
+    .await
+}
+
+pub async fn tick_with_runtime(
+    pool: &PgPool,
+    cfg: &Config,
+    mode: EvaluatorMode,
+    runtime: store::SegmentRuntime,
+) -> Result<()> {
+    tick_with_runtime_batch(pool, cfg, mode, runtime, 100).await
+}
+
+pub async fn tick_with_runtime_batch(
+    pool: &PgPool,
+    cfg: &Config,
+    mode: EvaluatorMode,
+    runtime: store::SegmentRuntime,
+    batch: usize,
+) -> Result<()> {
     let batch = batch.max(1);
-    let segments = store::list_dynamic_segments(pool).await?;
-    if segments
+    let config = store::DirtyUsersConfig {
+        claim_batch: batch,
+        bridge_batch: batch,
+        ..Default::default()
+    };
+    let adapter = store::DirtyUsers::new(config)?;
+    match runtime {
+        store::SegmentRuntime::Legacy => tick_legacy(pool, cfg, mode, &adapter, batch).await,
+        store::SegmentRuntime::Durable => tick_durable(pool, cfg, mode, &adapter, batch).await,
+    }
+}
+
+fn has_event_predicates(segments: &[store::Segment]) -> bool {
+    segments
         .iter()
         .filter_map(|s| s.rule.as_ref())
         .any(|r| !collect_event_preds(r).is_empty())
-    {
+}
+
+async fn tick_legacy(
+    pool: &PgPool,
+    cfg: &Config,
+    mode: EvaluatorMode,
+    adapter: &store::DirtyUsers,
+    batch: usize,
+) -> Result<()> {
+    let segments = store::list_dynamic_segments(pool).await?;
+    if has_event_predicates(&segments) {
         store::enqueue_absence_sweep(pool, 50).await?;
     }
     let lease = Uuid::now_v7();
     let dirty_batch = store::claim_dirty_batch(pool, lease, batch as i64).await?;
-    process_dirty_batch(pool, &dirty_batch, &segments, lease, mode).await?;
+    let jobs: Vec<DirtyJob> = dirty_batch
+        .into_iter()
+        .map(|dirty| DirtyJob {
+            dirty,
+            lease: DirtyLease::Legacy(lease),
+        })
+        .collect();
+    process_dirty_batch(pool, adapter, &jobs, &segments, mode).await?;
+    process_reconcile_jobs(pool, mode, batch).await?;
+    super::capture::process_snapshot_jobs(pool, mode, batch).await?;
+    process_export_jobs(pool, cfg, batch).await?;
+    Ok(())
+}
+
+async fn tick_durable(
+    pool: &PgPool,
+    cfg: &Config,
+    mode: EvaluatorMode,
+    adapter: &store::DirtyUsers,
+    batch: usize,
+) -> Result<()> {
+    let segments = store::list_dynamic_segments(pool).await?;
+    adapter.reclaim_expired(pool).await?;
+    adapter.bridge_legacy_rows(pool).await?;
+    if has_event_predicates(&segments) {
+        adapter.enqueue_absence_sweep(pool, 50).await?;
+    }
+    let claimed = adapter.claim_due(pool).await?;
+    let jobs: Vec<DirtyJob> = claimed
+        .into_iter()
+        .map(|claim| DirtyJob {
+            dirty: store::DirtyUser {
+                user_id: claim.user_id.clone(),
+                segment_ids: claim.segment_ids.clone(),
+                reason: claim.reason.clone(),
+                attempts: claim.task.attempts,
+            },
+            lease: DirtyLease::Durable(claim),
+        })
+        .collect();
+    process_dirty_batch(pool, adapter, &jobs, &segments, mode).await?;
     process_reconcile_jobs(pool, mode, batch).await?;
     super::capture::process_snapshot_jobs(pool, mode, batch).await?;
     process_export_jobs(pool, cfg, batch).await?;

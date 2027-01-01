@@ -4,6 +4,7 @@
 mod capture;
 mod definitions;
 mod dirty;
+mod durable;
 mod evaluation;
 mod exports;
 mod jobs;
@@ -15,6 +16,7 @@ mod runs;
 pub use capture::*;
 pub use definitions::*;
 pub use dirty::*;
+pub use durable::*;
 pub use evaluation::*;
 pub use exports::*;
 pub use jobs::*;

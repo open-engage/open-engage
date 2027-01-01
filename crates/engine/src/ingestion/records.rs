@@ -386,10 +386,10 @@ pub(super) async fn process_record(
             &payload,
         )
         .await?;
-        open_engage_storage::segments::upsert_dirty(&mut *conn, &resolution.user_id, &[], "event")
+        open_engage_storage::segments::mark_dirty(&mut *conn, &resolution.user_id, &[], "event")
             .await?;
     } else {
-        open_engage_storage::segments::upsert_dirty(
+        open_engage_storage::segments::mark_dirty(
             &mut *conn,
             &resolution.user_id,
             &[],
@@ -521,7 +521,7 @@ pub(super) async fn process_record_via_repo(
         }
         let (resolution, _props_clean) =
             resolve_identity_and_properties(conn, keys, parsed, &evaluated.pre_strip).await?;
-        open_engage_storage::segments::upsert_dirty(
+        open_engage_storage::segments::mark_dirty(
             &mut *conn,
             &resolution.user_id,
             &[],

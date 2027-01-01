@@ -206,7 +206,7 @@ pub(super) async fn execute_merge(
     }
     // Invalidate both leases atomically. The inactive source must leave
     // dynamic audiences even if it never receives another event.
-    open_engage_storage::segments::upsert_dirty_batch(
+    open_engage_storage::segments::mark_dirty_batch(
         &mut *conn,
         &[source, target],
         &[],

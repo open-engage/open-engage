@@ -95,6 +95,15 @@ pub fn journey_runtime_enabled() -> bool {
     journey_runtime_enabled_from(|name| std::env::var(name).ok())
 }
 
+/// Segment worker runtime switch. Defaults to legacy unless explicitly `true`.
+pub fn segment_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    get("OPENENGAGE_SEGMENT_RUNTIME_ENABLED").is_some_and(|value| value.trim() == "true")
+}
+
+pub fn segment_runtime_enabled() -> bool {
+    segment_runtime_enabled_from(|name| std::env::var(name).ok())
+}
+
 /// WF-001 workflow runtime switch. Defaults to disabled; only exact `true` enables the loop.
 pub fn workflow_runtime_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
     get("OPENENGAGE_WORKFLOW_RUNTIME_ENABLED").is_some_and(|value| value.trim() == "true")
@@ -200,6 +209,21 @@ mod tests {
         assert!(journey_runtime_enabled_from(lookup(&[(
             "OPENENGAGE_JOURNEY_RUNTIME_ENABLED",
             "true",
+        )])));
+    }
+
+    #[test]
+    fn segment_runtime_flag_defaults_to_legacy_and_parses_true() {
+        assert!(!segment_runtime_enabled_from(lookup(&[])));
+        for value in ["false", "1", "TRUE", "yes", ""] {
+            assert!(!segment_runtime_enabled_from(lookup(&[(
+                "OPENENGAGE_SEGMENT_RUNTIME_ENABLED",
+                value,
+            )])));
+        }
+        assert!(segment_runtime_enabled_from(lookup(&[(
+            "OPENENGAGE_SEGMENT_RUNTIME_ENABLED",
+            " true ",
         )])));
     }
 

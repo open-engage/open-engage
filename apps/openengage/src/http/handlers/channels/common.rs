@@ -498,6 +498,10 @@ pub fn storage_error_response(
             tracing::warn!(%error, "channel storage error");
             internal()
         }
+        open_engage_storage::StorageError::Runtime(error) => {
+            tracing::warn!(%error, "channel storage error");
+            internal()
+        }
     }
 }
 

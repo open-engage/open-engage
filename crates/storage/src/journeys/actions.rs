@@ -50,7 +50,7 @@ pub async fn update_attribute(pool: &PgPool, user_id: &str, attrs: Value) -> Res
     .bind(attrs)
     .execute(&mut *tx)
     .await?;
-    crate::segments::upsert_dirty(&mut *tx, user_id, &[], "profile").await?;
+    crate::segments::mark_dirty(&mut *tx, user_id, &[], "profile").await?;
     tx.commit().await?;
     Ok(())
 }

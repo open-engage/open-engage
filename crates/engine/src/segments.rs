@@ -17,9 +17,10 @@ pub use planned::{
     evaluator_mode, evaluator_mode_for_segment, evaluator_mode_from, explain_rule,
     explain_rule_with_stats, plan_strategy_counts, resolve_evaluator_mode, EvaluatorMode,
 };
+pub use open_engage_storage::segments::SegmentRuntime;
 pub use reconcile::{
     reconcile_segment, reconcile_segment_with_mode, tick, tick_with_batch, tick_with_mode,
-    tick_with_mode_batch,
+    tick_with_mode_batch, tick_with_runtime, tick_with_runtime_batch,
 };
 pub use rules::*;
 pub use static_csv::*;

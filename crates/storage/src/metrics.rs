@@ -13,9 +13,15 @@ pub struct DirtyBacklog {
 
 pub async fn dirty_backlog(pool: &PgPool) -> Result<DirtyBacklog> {
     let row: (i64, f64) = sqlx::query_as(
-        "SELECT count(*)::bigint, \
-                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(due_at))), 0), 0)::float8 \
-           FROM segments.segment_dirty_users",
+        "SELECT (legacy.n + tasks.n)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() \
+                  - LEAST(legacy.min_due, tasks.min_due))), 0), 0)::float8 \
+           FROM (SELECT count(*) AS n, min(due_at) AS min_due \
+                   FROM segments.segment_dirty_users) legacy, \
+                (SELECT count(*) AS n, min(due_at) AS min_due \
+                   FROM ops.tasks \
+                  WHERE kind = 'segment.dirty_user' \
+                    AND status IN ('pending', 'claimed')) tasks",
     )
     .fetch_one(pool)
     .await?;

@@ -1,9 +1,79 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use open_engage_domain::CustomerId;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::Result;
+use crate::{Result, StorageError};
 
 use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentRuntime {
+    Legacy,
+    Durable,
+}
+
+static SEGMENT_RUNTIME: AtomicBool = AtomicBool::new(false);
+
+/// Select the process-global dirty-user runtime mode (defaults to legacy).
+pub fn set_segment_runtime(runtime: SegmentRuntime) {
+    SEGMENT_RUNTIME.store(matches!(runtime, SegmentRuntime::Durable), Ordering::SeqCst);
+}
+
+pub fn segment_runtime() -> SegmentRuntime {
+    if SEGMENT_RUNTIME.load(Ordering::SeqCst) {
+        SegmentRuntime::Durable
+    } else {
+        SegmentRuntime::Legacy
+    }
+}
+
+/// Mark one user dirty in whichever runtime mode the process configured.
+/// Callers must pass a connection inside the triggering transaction.
+pub async fn mark_dirty(
+    conn: &mut sqlx::PgConnection,
+    user_id: &str,
+    segment_ids: &[Uuid],
+    reason: &str,
+) -> Result<()> {
+    match segment_runtime() {
+        SegmentRuntime::Legacy => {
+            upsert_dirty_batch(&mut *conn, &[user_id], segment_ids, reason).await
+        }
+        SegmentRuntime::Durable => {
+            let adapter = DirtyUsers::new(DirtyUsersConfig::default())?;
+            let user = CustomerId::try_new(user_id)
+                .map_err(|_| StorageError::Invalid("invalid customer id".to_string()))?;
+            adapter
+                .enqueue_with_reason(&mut *conn, user, SegmentIds(segment_ids.to_vec()), reason)
+                .await
+        }
+    }
+}
+
+/// Mark a micro-batch of users dirty in the configured runtime mode.
+pub async fn mark_dirty_batch(
+    conn: &mut sqlx::PgConnection,
+    users: &[&str],
+    segment_ids: &[Uuid],
+    reason: &str,
+) -> Result<()> {
+    match segment_runtime() {
+        SegmentRuntime::Legacy => {
+            upsert_dirty_batch(&mut *conn, users, segment_ids, reason).await
+        }
+        SegmentRuntime::Durable => {
+            if users.is_empty() {
+                return Ok(());
+            }
+            let adapter = DirtyUsers::new(DirtyUsersConfig::default())?;
+            adapter
+                .enqueue_users(&mut *conn, users, segment_ids, reason)
+                .await
+        }
+    }
+}
 
 /// New input invalidates any in-flight result, including a narrower targeted claim.
 pub async fn upsert_dirty<'e>(
@@ -180,9 +250,28 @@ pub async fn release_dirty(
 /// primary key in bounded pages and advance only when the enqueue commits.
 pub async fn enqueue_absence_sweep(pool: &PgPool, limit: i64) -> Result<u64> {
     let mut tx = pool.begin().await?;
+    let candidates = absence_sweep_page(&mut tx, limit).await?;
+    let inserted = sqlx::query(
+        "INSERT INTO segments.segment_dirty_users (user_id, reason)
+         SELECT unnest($1::text[]), 'absence_sweep'
+         ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(&candidates)
+    .execute(&mut *tx)
+    .await?;
+    advance_absence_sweep_cursor(&mut tx, &candidates, limit).await?;
+    tx.commit().await?;
+    Ok(inserted.rows_affected())
+}
+
+/// Lock the sweep cursor and read the next bounded profile page.
+pub(super) async fn absence_sweep_page(
+    conn: &mut sqlx::PgConnection,
+    limit: i64,
+) -> Result<Vec<String>> {
     let after: Option<String> =
         sqlx::query_scalar("SELECT after_user_id FROM segments.sweep_cursor FOR UPDATE")
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *conn)
             .await?
             .flatten();
     let candidates: Vec<String> = sqlx::query_scalar(
@@ -192,16 +281,17 @@ pub async fn enqueue_absence_sweep(pool: &PgPool, limit: i64) -> Result<u64> {
     )
     .bind(after.as_deref().unwrap_or_default())
     .bind(limit)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?;
-    let inserted = sqlx::query(
-        "INSERT INTO segments.segment_dirty_users (user_id, reason)
-         SELECT unnest($1::text[]), 'absence_sweep'
-         ON CONFLICT (user_id) DO NOTHING",
-    )
-    .bind(&candidates)
-    .execute(&mut *tx)
-    .await?;
+    Ok(candidates)
+}
+
+/// Advance the sweep cursor to the last processed profile page boundary.
+pub(super) async fn advance_absence_sweep_cursor(
+    conn: &mut sqlx::PgConnection,
+    candidates: &[String],
+    limit: i64,
+) -> Result<()> {
     let next = candidates
         .last()
         .filter(|_| candidates.len() as i64 == limit);
@@ -211,8 +301,7 @@ pub async fn enqueue_absence_sweep(pool: &PgPool, limit: i64) -> Result<u64> {
          WHERE segments.sweep_cursor.after_user_id IS DISTINCT FROM EXCLUDED.after_user_id",
     )
     .bind(next)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    tx.commit().await?;
-    Ok(inserted.rows_affected())
+    Ok(())
 }

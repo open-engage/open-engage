@@ -75,7 +75,10 @@ impl From<StorageError> for EntitySearchError {
     fn from(error: StorageError) -> Self {
         match error {
             StorageError::Db(error) => EntitySearchError::from(error),
-            StorageError::Invalid(_) | StorageError::NotFound(_) | StorageError::Conflict(_) => {
+            StorageError::Invalid(_)
+            | StorageError::NotFound(_)
+            | StorageError::Conflict(_)
+            | StorageError::Runtime(_) => {
                 EntitySearchError::invalid(
                     "query",
                     "entity_search.invalid_input",

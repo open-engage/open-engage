@@ -688,12 +688,20 @@ pub async fn delete_identity_rows(
     .bind(related)
     .execute(&mut *conn)
     .await?;
-    let dirty_users = delete_where(
+    let legacy_dirty = delete_where(
         conn,
         "DELETE FROM segments.segment_dirty_users WHERE user_id = ANY($1::text[])",
         related,
     )
     .await?;
+    let durable_dirty = delete_where(
+        conn,
+        "DELETE FROM ops.tasks \
+         WHERE kind = 'segment.dirty_user' AND payload ->> 'user_id' = ANY($1::text[])",
+        related,
+    )
+    .await?;
+    let dirty_users = legacy_dirty + durable_dirty;
     Ok(IdentityDeleteCounts {
         identifiers,
         consents,
@@ -899,7 +907,7 @@ pub async fn canary_counts(
          UNION ALL SELECT 'merge_log', count(*) FROM identity.merge_log WHERE source_user_id = ANY($1::text[]) OR target_user_id = ANY($1::text[]) \
          UNION ALL SELECT 'events', count(*) FROM events.events WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'segment_membership', count(*) FROM segments.segment_membership WHERE user_id = ANY($1::text[]) \
-         UNION ALL SELECT 'segment_dirty_users', count(*) FROM segments.segment_dirty_users WHERE user_id = ANY($1::text[]) \
+         UNION ALL SELECT 'segment_dirty_users', (SELECT count(*) FROM segments.segment_dirty_users WHERE user_id = ANY($1::text[])) + (SELECT count(*) FROM ops.tasks WHERE kind = 'segment.dirty_user' AND payload ->> 'user_id' = ANY($1::text[])) \
          UNION ALL SELECT 'journey_runs', count(*) FROM journeys.journey_runs WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'journey_waiters', count(*) FROM journeys.journey_waiters WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'journey_signals', count(*) FROM journeys.journey_signals WHERE user_id = ANY($1::text[]) \

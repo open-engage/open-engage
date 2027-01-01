@@ -193,7 +193,7 @@ pub async fn unmerge_api(
         )
         .await?;
     }
-    open_engage_storage::segments::upsert_dirty_batch(
+    open_engage_storage::segments::mark_dirty_batch(
         &mut *tx,
         &[&original.source_user_id, &original.target_user_id],
         &[],

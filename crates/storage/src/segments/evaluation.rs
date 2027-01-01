@@ -362,18 +362,19 @@ async fn apply_evaluations_in_tx(
             // Time-window outcomes must invalidate reconcile pages read before
             // the sweep evaluated. Advance the durable epoch in the same write
             // transaction that consumes the sweep.
-            sqlx::query(
-                "UPDATE segments.segment_user_epochs \
-                 SET generation = generation + 1 \
-                 WHERE user_key = sha256(convert_to($1, 'UTF8'))",
-            )
-            .bind(user)
-            .execute(&mut **tx)
-            .await?;
+            advance_user_epoch(&mut **tx, user).await?;
         }
     }
+    Ok(Some(apply_evaluation_rows(&mut **tx, rows).await?))
+}
+
+/// Apply membership changes/outbox signals for already epoch-locked rows.
+pub(super) async fn apply_evaluation_rows(
+    tx: &mut sqlx::PgConnection,
+    rows: &[Evaluation<'_>],
+) -> Result<(i32, i32)> {
     if rows.is_empty() {
-        return Ok(Some((0, 0)));
+        return Ok((0, 0));
     }
     // Lock definitions in a consistent order. Changes to an old rule cannot
     // overwrite the new version, whose backfill is already durable.
@@ -425,7 +426,7 @@ async fn apply_evaluations_in_tx(
              jsonb_build_object('segment_id',segment_id,'rule_version',rule_version) FROM changes
          )
          SELECT *,statement_timestamp() FROM changes"
-    ).bind(sqlx::types::Json(rows)).fetch_all(&mut **tx).await?;
+    ).bind(sqlx::types::Json(rows)).fetch_all(&mut *tx).await?;
     let (mut added, mut removed) = (0, 0);
     let mut events = Vec::with_capacity(transitions.len());
     for (segment_id, user_id, rule_version, entered, at) in transitions {
@@ -449,7 +450,39 @@ async fn apply_evaluations_in_tx(
     if !events.is_empty() {
         crate::delivery::enqueue_events(tx, "segment.membership.changed", &events, None).await?;
     }
-    Ok(Some((added, removed)))
+    Ok((added, removed))
+}
+
+pub(super) async fn advance_user_epoch(tx: &mut sqlx::PgConnection, user: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE segments.segment_user_epochs \
+         SET generation = generation + 1 \
+         WHERE user_key = sha256(convert_to($1, 'UTF8'))",
+    )
+    .bind(user)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn current_user_epoch_conn(
+    conn: &mut sqlx::PgConnection,
+    user: &str,
+) -> Result<i64> {
+    let epoch: Option<i64> = sqlx::query_scalar(
+        "SELECT generation FROM segments.segment_user_epochs \
+         WHERE user_key = sha256(convert_to($1, 'UTF8'))",
+    )
+    .bind(user)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(epoch.unwrap_or(0))
+}
+
+/// Current durable input epoch for one user (0 before any write).
+pub async fn current_user_epoch(pool: &PgPool, user: &str) -> Result<i64> {
+    let mut conn = pool.acquire().await?;
+    current_user_epoch_conn(&mut conn, user).await
 }
 
 /// Publish one user's evaluations or one reconciliation page atomically.

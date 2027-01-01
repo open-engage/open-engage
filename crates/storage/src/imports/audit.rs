@@ -73,7 +73,7 @@ pub async fn purge_import(pool: &PgPool, import_id: Uuid) -> Result<u64> {
         }
         let ids: Vec<_> = removed.iter().map(|(id, _)| *id).collect();
         let users: Vec<_> = removed.iter().map(|(_, user)| user.as_str()).collect();
-        crate::segments::upsert_dirty_batch(&mut *tx, &users, &[], "event").await?;
+        crate::segments::mark_dirty_batch(&mut *tx, &users, &[], "event").await?;
         sqlx::query("DELETE FROM events.ingest_dedupe WHERE event_id = ANY($1)")
             .bind(&ids)
             .execute(&mut *tx)

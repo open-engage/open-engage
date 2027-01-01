@@ -284,7 +284,7 @@ async fn fast_chunk_body(
         gdb::insert_event_outbox_batch(tx, &outbox).await?;
     }
     let dirty_users: Vec<&str> = profile_ids.iter().map(String::as_str).collect();
-    open_engage_storage::segments::upsert_dirty_batch(&mut **tx, &dirty_users, &[], "event")
+    open_engage_storage::segments::mark_dirty_batch(&mut **tx, &dirty_users, &[], "event")
         .await?;
     record_committed_events_at(tx, stamped_at, rows.len() as i64).await?;
     Ok(FastChunkOutcome::Committed(ids))

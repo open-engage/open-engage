@@ -439,7 +439,7 @@ async fn append_rows(
         .await
         .map_err(AppendError::from_storage)?;
     if !accepted_users.is_empty() {
-        segments::upsert_dirty_batch(tx, &accepted_users, &[], "event")
+        segments::mark_dirty_batch(&mut *tx, &accepted_users, &[], "event")
             .await
             .map_err(AppendError::from_storage)?;
     }

@@ -90,7 +90,7 @@ async fn insert_consent_in_tx(
     .await?;
     // Consent changes can flip consent predicates; enqueue segment reevaluation
     // in the same transaction (imports also mark affected users dirty).
-    open_engage_storage::segments::upsert_dirty(&mut *conn, user_id, &[], "profile").await?;
+    open_engage_storage::segments::mark_dirty(&mut *conn, user_id, &[], "profile").await?;
     if let Some(a) = consent.actor {
         let payload = serde_json::json!({
             "user_id": user_id,

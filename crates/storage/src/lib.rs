@@ -16,6 +16,9 @@ pub enum StorageError {
     /// Domain conflict (erasure already running, duplicate enqueue).
     #[error("conflict: {0}")]
     Conflict(String),
+    /// Durable runtime primitive error (stable problem code).
+    #[error("runtime: {0}")]
+    Runtime(#[from] crate::durable::RuntimeError),
 }
 
 pub type Result<T> = std::result::Result<T, StorageError>;

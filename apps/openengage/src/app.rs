@@ -101,6 +101,12 @@ fn relaunch(args: &[OsString], role: Role) -> ExitCode {
 /// registration order of the original single-process entry point.
 pub fn configure_for_role(role: Role) -> ApplicationBuilder {
     Role::set_process_role(role);
+    let segment_runtime = if crate::config::runtime::segment_runtime_enabled() {
+        open_engage_engine::segments::SegmentRuntime::Durable
+    } else {
+        open_engage_engine::segments::SegmentRuntime::Legacy
+    };
+    open_engage_storage::segments::set_segment_runtime(segment_runtime);
     let builder = Application::configure().with_commands(|commands, _| {
         commands.add::<crate::console::UserCli>();
         commands.add::<crate::console::ApiKeyCli>();
@@ -162,13 +168,15 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                 // Each domain gets its own cadence. A slow provider or import must
                 // not delay timers, privacy work or segment freshness.
                 ticks
-                    .every(1.seconds(), || async {
+                    .every(1.seconds(), move || async move {
                         let svc = services().await?;
-                        run_worker_tick(svc, &SEGMENTS, "segments", |svc| async move {
+                        run_worker_tick(svc, &SEGMENTS, "segments", move |svc| async move {
                             let batch = svc.resources.claim_batch_size;
-                            open_engage_engine::segments::tick_with_batch(
+                            open_engage_engine::segments::tick_with_runtime_batch(
                                 svc.worker_pool(),
                                 &svc.config,
+                                open_engage_engine::segments::evaluator_mode(),
+                                segment_runtime,
                                 batch,
                             )
                             .await
