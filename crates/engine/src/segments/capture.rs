@@ -7,7 +7,9 @@ use open_engage_storage::segments as store;
 
 use super::evaluation::{consents_for, counts_for};
 use super::planned::logical_plan_for_rule;
-use super::{collect_consent_preds, collect_event_preds, eval_rule, EvaluatorMode};
+use super::{
+    collect_consent_preds, collect_event_preds, eval_rule, resolve_evaluator_mode, EvaluatorMode,
+};
 
 const CAPTURE_PAGE: i64 = 500;
 const PRIVACY_LOCK_KEY: &str = "segments:membership_privacy";
@@ -51,7 +53,7 @@ async fn capture_rule_in_tx(
         }
     }
     let row = store::lock_capture_target(&mut tx, target_id).await?;
-    let Some((kind, origin, status)) = row else {
+    let Some((kind, origin, status, planner_mode)) = row else {
         return Err(EngineError::NotFound("segment not found".into()));
     };
     if kind != "static" || origin != "snapshot" {
@@ -78,6 +80,13 @@ async fn capture_rule_in_tx(
     }
     let rule = source_rule
         .ok_or_else(|| EngineError::InvalidInput("snapshot rule provenance missing".into()))?;
+    let mode = match resolve_evaluator_mode(&planner_mode, mode) {
+        Ok(mode) => mode,
+        Err(error) => {
+            tx.rollback().await?;
+            return Err(error);
+        }
+    };
     let plan = match mode {
         EvaluatorMode::Legacy => None,
         EvaluatorMode::Planned => match logical_plan_for_rule(&rule) {

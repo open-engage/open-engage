@@ -13,6 +13,7 @@ pub fn segment_to_json(s: &store::Segment) -> Value {
         "rule": s.rule,
         "rule_version": s.rule_version,
         "mode": s.mode,
+        "planner_mode": s.planner_mode,
         "freshness_slo": format!("{}s", s.freshness_slo_secs),
         "status": s.status,
         "membership_origin": s.membership_origin,

@@ -61,6 +61,19 @@ fn validate_rule(rule: &Value) -> ApiResult<()> {
     .with_errors(errors))
 }
 
+fn preview_engine_error(error: open_engage_engine::EngineError) -> ProblemDetails {
+    match error {
+        open_engage_engine::EngineError::InvalidInput(message) => pd_problem(
+            422,
+            codes::INVALID_RULE,
+            "Invalid Segment Rule",
+            "segment rule failed validation",
+        )
+        .with_errors(vec![field_error("rule", codes::INVALID_RULE, &message)]),
+        other => ProblemDetails::from(other),
+    }
+}
+
 fn validate_description(value: Option<&Value>) -> ApiResult<Option<Option<String>>> {
     match value {
         None => Ok(None),
@@ -72,6 +85,25 @@ fn validate_description(value: Option<&Value>) -> ApiResult<Option<Option<String
             "description must be null or a string of at most 1000 characters",
         )])),
     }
+}
+
+const PLANNER_MODES: [&str; 3] = ["inherit", "legacy", "planned"];
+
+fn parse_planner_mode(value: Option<&Value>) -> ApiResult<Option<&'static str>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .and_then(|text| PLANNER_MODES.iter().copied().find(|mode| *mode == text))
+        .map(Some)
+        .ok_or_else(|| {
+            pd_invalid_payload(vec![field_error(
+                "planner_mode",
+                codes::INVALID_PAYLOAD,
+                "planner_mode must be inherit, legacy or planned",
+            )])
+        })
 }
 
 fn write_error(error: open_engage_storage::StorageError) -> ProblemDetails {
@@ -106,7 +138,14 @@ async fn create_segment(request: Request) -> Response {
         let body = parse_json_body(bytes)?;
         reject_unknown(
             &body,
-            &["name", "description", "kind", "rule", "idempotency_key"],
+            &[
+                "name",
+                "description",
+                "kind",
+                "rule",
+                "idempotency_key",
+                "planner_mode",
+            ],
         )?;
         let obj = body.as_object().ok_or_else(pd_internal)?;
         let mut errors = Vec::new();
@@ -132,6 +171,7 @@ async fn create_segment(request: Request) -> Response {
         if !errors.is_empty() {
             return Err(pd_invalid_payload(errors));
         }
+        let planner_mode = parse_planner_mode(obj.get("planner_mode"))?;
         let rule = obj.get("rule").cloned().filter(|v| !v.is_null());
         if kind == "dynamic" {
             let rule = rule.as_ref().ok_or_else(|| {
@@ -148,12 +188,13 @@ async fn create_segment(request: Request) -> Response {
         }
         let created_by = principal.actor.clone();
         let svc = services().await.map_err(|_| pd_internal())?;
-        let seg = store::create_segment(
+        let seg = store::create_segment_with_planner_mode(
             &svc.pool,
             name,
             description.as_deref(),
             kind,
             rule,
+            planner_mode,
             Some(&created_by),
         )
         .await
@@ -234,7 +275,7 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
             ));
         }
         let body = parse_json_body(bytes)?;
-        reject_unknown(&body, &["name", "description", "rule"])?;
+        reject_unknown(&body, &["name", "description", "rule", "planner_mode"])?;
         let id = params.segment_id;
         let svc = services().await.map_err(|_| pd_internal())?;
         let seg = load_segment(&svc.pool, id).await?;
@@ -257,6 +298,7 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
             )]));
         }
         let description = validate_description(obj.get("description"))?;
+        let planner_mode = parse_planner_mode(obj.get("planner_mode"))?;
         if seg.kind == "dynamic" && obj.get("rule").is_some_and(Value::is_null) {
             return Err(pd_invalid_payload(vec![field_error(
                 "rule",
@@ -275,12 +317,13 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
             }
             validate_rule(rule)?;
         }
-        let updated = store::update_segment(
+        let updated = store::update_segment_with_planner_mode(
             &svc.pool,
             id,
             name,
             description,
             rule_to_set.cloned(),
+            planner_mode,
             Some(&principal.actor),
         )
         .await
@@ -373,10 +416,16 @@ async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
                     "estimate requires a saved audience without a rule override",
                 )]));
             }
+            let mode = match &segment {
+                Some(seg) => eng::resolve_evaluator_mode(&seg.planner_mode, eng::evaluator_mode())
+                    .map_err(preview_engine_error)?,
+                None => eng::evaluator_mode(),
+            };
             let keys = crate::http::handlers::common::identity_keys(svc).await;
-            let mut result = eng::preview_rule(&svc.pool, &keys, rule, limit as usize)
-                .await
-                .map_err(|_| pd_internal())?;
+            let mut result =
+                eng::preview_rule_with_mode(&svc.pool, &keys, rule, limit as usize, mode)
+                    .await
+                    .map_err(preview_engine_error)?;
             if let Some(seg) = segment {
                 result["segment_id"] = serde_json::json!(seg.segment_id);
                 result["rule_version"] = seg.rule_version.into();
@@ -772,4 +821,35 @@ pub fn register(route: &mut Router) {
     route.post("/segments/{segment_id}/reconcile", reconcile_segment);
     route.post("/segments/{segment_id}/export", create_export);
     route.get("/segments/{segment_id}/export/{export_id}", poll_export);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open_engage_engine::EngineError;
+
+    #[test]
+    fn preview_engine_error_maps_invalid_input_to_invalid_rule_problem() {
+        let problem = preview_engine_error(EngineError::InvalidInput(
+            "segment_plan.invalid_rule: invalid rule: boom".to_string(),
+        ));
+        assert_eq!(problem.status, 422);
+        assert_eq!(problem.code, codes::INVALID_RULE);
+        assert_eq!(problem.title, "Invalid Segment Rule");
+        assert_eq!(problem.errors.len(), 1);
+        assert_eq!(problem.errors[0].field, "rule");
+        assert_eq!(problem.errors[0].code, codes::INVALID_RULE);
+        assert!(
+            problem.errors[0]
+                .message
+                .contains("segment_plan.invalid_rule")
+        );
+    }
+
+    #[test]
+    fn preview_engine_error_keeps_not_found_mapping() {
+        let problem = preview_engine_error(EngineError::NotFound("missing".to_string()));
+        assert_eq!(problem.status, 404);
+        assert_eq!(problem.code, codes::NOT_FOUND);
+    }
 }

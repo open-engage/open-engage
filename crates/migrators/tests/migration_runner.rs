@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 21;
+const HEAD: i64 = 22;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1605,7 +1605,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![18, 19, 20, 21]);
+        assert_eq!(status.applied_now, vec![18, 19, 20, 21, 22]);
 
         for table in [
             "identity.profile_attributes",
@@ -1746,7 +1746,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
             .execute(&pool)
             .await?;
         let rerun = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21]);
+        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21, 22]);
         let attribute_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_upgrade_search'",
         )
@@ -1855,7 +1855,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![19, 20, 21]);
+        assert_eq!(status.applied_now, vec![19, 20, 21, 22]);
 
         let checkpoint_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -1982,7 +1982,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![19, 20, 21]);
+        assert_eq!(reapplied.applied_now, vec![19, 20, 21, 22]);
         let preserved: (i64, i64) = sqlx::query_as(
             "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 's1'",
         )
@@ -2034,7 +2034,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![20, 21]);
+        assert_eq!(status.applied_now, vec![20, 21, 22]);
 
         let block_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2308,7 +2308,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![20, 21]);
+        assert_eq!(reapplied.applied_now, vec![20, 21, 22]);
         let block_count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.event_blocks WHERE block_id = $1")
                 .bind(block_id)
@@ -2350,7 +2350,7 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![21]);
+        assert_eq!(status.applied_now, vec![21, 22]);
 
         let columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2558,12 +2558,12 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
         .await?;
         assert_eq!(preserved_schemas, 1);
 
-        // Re-running 0021 after a ledger-row delete is idempotent and keeps rows.
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 21")
+        // Re-running 0021/0022 after a ledger rollback is idempotent and keeps rows.
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 21")
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![21]);
+        assert_eq!(reapplied.applied_now, vec![21, 22]);
         let registry_rows: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.promoted_properties")
                 .fetch_one(&pool)
@@ -2576,6 +2576,140 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
         .fetch_one(&pool)
         .await?;
         assert_eq!(preserved_plan, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_0022_adds_segment_planner_mode_and_preserves_existing_state() -> TestResult {
+    exercise(|pool| async move {
+        let chain = migrations();
+        let pre_0022 = chain
+            .iter()
+            .position(|migration| migration.version == 22)
+            .ok_or("migration 22 must exist")?;
+        migrate_with_chain(&pool, &chain[..pre_0022]).await?;
+
+        let before: Option<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns \
+             WHERE table_schema = 'segments' AND table_name = 'segment_defs' \
+               AND column_name = 'planner_mode'",
+        )
+        .fetch_optional(&pool)
+        .await?;
+        assert_eq!(before, None, "planner_mode must not exist before 0022");
+
+        let existing_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO segments.segment_defs (name, kind, rule)
+             VALUES ('legacy planner segment', 'dynamic',
+                     '{"type":"attribute","attribute":"plan","op":"eq","value":"pro"}'::jsonb)
+             RETURNING segment_id"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+
+        let status = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(status.state, MigrationState::Ready { version: HEAD });
+        assert_eq!(status.applied_now, vec![22]);
+
+        let meta: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
+             WHERE table_schema = 'segments' AND table_name = 'segment_defs' \
+               AND column_name = 'planner_mode'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(meta.0, "text");
+        assert_eq!(meta.1, "NO");
+        assert!(
+            meta.2
+                .as_deref()
+                .is_some_and(|default| default.contains("inherit")),
+            "planner_mode default missing: {meta:?}"
+        );
+
+        let (planner_mode, attribute, rule_version): (String, String, i32) = sqlx::query_as(
+            "SELECT planner_mode, rule->>'attribute', rule_version \
+             FROM segments.segment_defs WHERE segment_id = $1",
+        )
+        .bind(existing_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(planner_mode, "inherit");
+        assert_eq!(attribute, "plan");
+        assert_eq!(rule_version, 1);
+
+        let convalidated: Option<bool> = sqlx::query_scalar(
+            "SELECT convalidated FROM pg_constraint \
+             WHERE conrelid = 'segments.segment_defs'::regclass \
+               AND conname = 'segment_defs_planner_mode_check'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(convalidated, Some(true));
+        for mode in ["legacy", "planned", "inherit"] {
+            sqlx::query("UPDATE segments.segment_defs SET planner_mode = $2 WHERE segment_id = $1")
+                .bind(existing_id)
+                .bind(mode)
+                .execute(&pool)
+                .await?;
+        }
+        let rejected = sqlx::query(
+            "UPDATE segments.segment_defs SET planner_mode = 'bogus' WHERE segment_id = $1",
+        )
+        .bind(existing_id)
+        .execute(&pool)
+        .await
+        .is_err();
+        assert!(rejected, "invalid planner_mode must be rejected");
+        let rejected_insert = sqlx::query(
+            "INSERT INTO segments.segment_defs (name, kind, planner_mode) \
+             VALUES ('bad planner', 'dynamic', 'bogus')",
+        )
+        .execute(&pool)
+        .await
+        .is_err();
+        assert!(
+            rejected_insert,
+            "invalid planner_mode insert must be rejected"
+        );
+
+        sqlx::query(
+            "UPDATE segments.segment_defs SET planner_mode = 'planned' WHERE segment_id = $1",
+        )
+        .bind(existing_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 22")
+            .execute(&pool)
+            .await?;
+        let reapplied = MigrationRunner::migrate(&pool).await?;
+        assert_eq!(reapplied.applied_now, vec![22]);
+        let preserved: String = sqlx::query_scalar(
+            "SELECT planner_mode FROM segments.segment_defs WHERE segment_id = $1",
+        )
+        .bind(existing_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(preserved, "planned");
+        let constraints: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_constraint \
+             WHERE conrelid = 'segments.segment_defs'::regclass \
+               AND conname = 'segment_defs_planner_mode_check'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(constraints, 1);
+        let rejected_again = sqlx::query(
+            "UPDATE segments.segment_defs SET planner_mode = 'bogus' WHERE segment_id = $1",
+        )
+        .bind(existing_id)
+        .execute(&pool)
+        .await
+        .is_err();
+        assert!(rejected_again, "constraint must remain active after rerun");
         Ok(())
     })
     .await

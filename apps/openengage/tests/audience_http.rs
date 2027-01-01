@@ -437,3 +437,323 @@ async fn upgrade_backfills_snapshot_immutability_and_survives_source_delete() ->
     db.teardown().await?;
     result
 }
+
+#[tokio::test]
+async fn segment_planner_mode_crud_is_validated_and_additive() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: anyhow::Result<()> = async {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let origin = format!("http://127.0.0.1:{port}");
+        let owner = accounts::create_user(
+            &db.pool,
+            "owner@example.invalid",
+            None,
+            "local-only-fixture",
+            "owner",
+        )
+        .await?;
+        let admin = accounts::create_api_key(
+            &db.pool,
+            "admin",
+            &["admin".into(), "read".into()],
+            owner,
+            None,
+        )
+        .await?;
+        sqlx::query(
+            "INSERT INTO identity.profiles(user_id,attributes) \
+             VALUES ('usr_pm_1','{\"country\":\"TR\"}'::jsonb)",
+        )
+        .execute(&db.pool)
+        .await?;
+        let mut server = command(&db, &origin)
+            .args(["serve", "--host=127.0.0.1", &format!("--port={port}")])
+            .spawn()?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(r) = client.get(format!("{origin}/readyz")).send().await
+                    && r.status() == 200
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await?;
+        let rule = json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"});
+
+        let default: Value = client
+            .post(format!("{origin}/v1/segments"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({"name":"pm default","kind":"dynamic","rule":rule}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(default["planner_mode"], "inherit");
+        let default_id = default["segment_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("default segment_id missing"))?
+            .to_string();
+
+        let planned: Value = client
+            .post(format!("{origin}/v1/segments"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({
+                "name":"pm planned","kind":"dynamic","rule":rule,"planner_mode":"planned"
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let planned_id = planned["segment_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("planned segment_id missing"))?
+            .to_string();
+        assert_eq!(planned["planner_mode"], "planned");
+        assert_eq!(planned["rule_version"], 1);
+
+        let fetched: Value = client
+            .get(format!("{origin}/v1/segments/{planned_id}"))
+            .bearer_auth(&admin.raw_key)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(fetched["planner_mode"], "planned");
+        let listed: Value = client
+            .get(format!("{origin}/v1/segments"))
+            .bearer_auth(&admin.raw_key)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let rows = listed["data"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("segment list data missing"))?;
+        assert!(rows.iter().all(|row| row.get("planner_mode").is_some()));
+        assert!(rows
+            .iter()
+            .any(|row| row["segment_id"] == json!(planned_id) && row["planner_mode"] == "planned"));
+
+        let patched: Value = client
+            .patch(format!("{origin}/v1/segments/{planned_id}"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({"planner_mode":"legacy"}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(patched["planner_mode"], "legacy");
+        assert_eq!(
+            patched["rule_version"], 1,
+            "planner_mode change must not bump rule_version"
+        );
+
+        let patched_rule: Value = client
+            .patch(format!("{origin}/v1/segments/{planned_id}"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({
+                "rule":{"type":"attribute","attribute":"country","op":"eq","value":"US"}
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(patched_rule["planner_mode"], "legacy");
+        assert_eq!(patched_rule["rule_version"], 2);
+
+        let bad_create = client
+            .post(format!("{origin}/v1/segments"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({
+                "name":"pm bad","kind":"dynamic","rule":rule,"planner_mode":"bogus"
+            }))
+            .send()
+            .await?;
+        let bad_status = bad_create.status();
+        let bad_body: Value = bad_create.json().await?;
+        anyhow::ensure!(
+            bad_status == 422
+                && bad_body["code"] == "invalid_payload"
+                && bad_body["errors"]
+                    .as_array()
+                    .is_some_and(|errors| errors
+                        .iter()
+                        .any(|error| error["field"] == "planner_mode")),
+            "invalid create planner_mode expected 422 field error, got {bad_status} {bad_body}"
+        );
+
+        let bad_patch = client
+            .patch(format!("{origin}/v1/segments/{planned_id}"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({"planner_mode":"bogus"}))
+            .send()
+            .await?;
+        let bad_patch_status = bad_patch.status();
+        let bad_patch_body: Value = bad_patch.json().await?;
+        anyhow::ensure!(
+            bad_patch_status == 422
+                && bad_patch_body["code"] == "invalid_payload"
+                && bad_patch_body["errors"]
+                    .as_array()
+                    .is_some_and(|errors| errors
+                        .iter()
+                        .any(|error| error["field"] == "planner_mode")),
+            "invalid patch planner_mode expected 422 field error, got {bad_patch_status} {bad_patch_body}"
+        );
+
+        let preview: Value = client
+            .post(format!("{origin}/v1/segments/{planned_id}/preview"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({"rule":rule,"limit":2}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(preview["count"], 1);
+
+        let inherited: Value = client
+            .patch(format!("{origin}/v1/segments/{default_id}"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({"planner_mode":"inherit"}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(inherited["planner_mode"], "inherit");
+        server.kill().await?;
+        Ok(())
+    }
+    .await;
+    db.teardown().await?;
+    result
+}
+
+#[tokio::test]
+async fn preview_maps_engine_invalid_input_to_validation_problem() -> TestResult {
+    let db = TestDb::fresh().await?;
+    let result: anyhow::Result<()> = async {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let origin = format!("http://127.0.0.1:{port}");
+        let owner = accounts::create_user(
+            &db.pool,
+            "owner@example.invalid",
+            None,
+            "local-only-fixture",
+            "owner",
+        )
+        .await?;
+        let admin = accounts::create_api_key(
+            &db.pool,
+            "admin",
+            &["admin".into(), "read".into()],
+            owner,
+            None,
+        )
+        .await?;
+        sqlx::query(
+            "INSERT INTO identity.profiles(user_id,attributes) \
+             VALUES ('usr_pv_err','{\"country\":\"TR\"}'::jsonb)",
+        )
+        .execute(&db.pool)
+        .await?;
+        let mut server = command(&db, &origin)
+            .env("OPENENGAGE_SEGMENT_PLANNER", "1")
+            .args(["serve", "--host=127.0.0.1", &format!("--port={port}")])
+            .spawn()?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(r) = client.get(format!("{origin}/readyz")).send().await
+                    && r.status() == 200
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await?;
+        let rule = json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"});
+
+        let malformed = client
+            .post(format!("{origin}/v1/segments/preview"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({"rule":{"type":"and","children":[]}}))
+            .send()
+            .await?;
+        let malformed_status = malformed.status();
+        let malformed_body: Value = malformed.json().await?;
+        anyhow::ensure!(
+            malformed_status == 422
+                && malformed_body["code"] == "invalid_rule"
+                && malformed_body["errors"]
+                    .as_array()
+                    .is_some_and(|errors| !errors.is_empty()),
+            "malformed preview expected 422 invalid_rule, got {malformed_status} {malformed_body}"
+        );
+
+        let segment: Value = client
+            .post(format!("{origin}/v1/segments"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({"name":"preview error mapping","kind":"dynamic","rule":rule}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let segment_id = segment["segment_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("segment_id missing"))?
+            .to_string();
+        sqlx::query(
+            "ALTER TABLE segments.segment_defs DROP CONSTRAINT segment_defs_planner_mode_check",
+        )
+        .execute(&db.pool)
+        .await?;
+        sqlx::query("UPDATE segments.segment_defs SET planner_mode='bogus' WHERE segment_id=$1::uuid")
+            .bind(&segment_id)
+            .execute(&db.pool)
+            .await?;
+
+        let preview = client
+            .post(format!("{origin}/v1/segments/{segment_id}/preview"))
+            .bearer_auth(&admin.raw_key)
+            .json(&json!({"rule":rule,"limit":2}))
+            .send()
+            .await?;
+        let preview_status = preview.status();
+        let preview_body: Value = preview.json().await?;
+        anyhow::ensure!(
+            preview_status == 422
+                && preview_body["code"] == "invalid_rule"
+                && preview_body["title"] == "Invalid Segment Rule"
+                && preview_body["errors"].as_array().is_some_and(|errors| errors
+                    .iter()
+                    .any(|error| error["field"] == "rule" && error["code"] == "invalid_rule")),
+            "planned preview invalid mode expected 422 invalid_rule, got {preview_status} {preview_body}"
+        );
+        server.kill().await?;
+        Ok(())
+    }
+    .await;
+    db.teardown().await?;
+    result
+}

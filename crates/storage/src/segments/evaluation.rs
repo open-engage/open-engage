@@ -474,6 +474,45 @@ pub async fn apply_evaluations(
     }
 }
 
+/// Apply evaluations for a still-live dirty claim and schedule a retry with the
+/// error instead of consuming the row. Rolls back all writes if the lease is
+/// no longer owned or has expired.
+pub async fn apply_evaluations_and_release_dirty(
+    pool: &PgPool,
+    rows: &[Evaluation<'_>],
+    user_id: &str,
+    lease_id: Uuid,
+    error: &str,
+) -> Result<Option<(i32, i32)>> {
+    let mut tx = pool.begin().await?;
+    let mut users: Vec<String> = rows.iter().map(|r| r.user_id.to_string()).collect();
+    users.push(user_id.to_string());
+    users.sort();
+    users.dedup();
+    lock_user_epochs(&mut tx, &users).await?;
+    let released = sqlx::query(
+        "UPDATE segments.segment_dirty_users \
+         SET lease_id = NULL, lease_until = NULL, last_error = $3, \
+             due_at = clock_timestamp() + interval '5 seconds' \
+         WHERE user_id = $1 AND lease_id = $2 AND lease_until > clock_timestamp()",
+    )
+    .bind(user_id)
+    .bind(lease_id)
+    .bind(error)
+    .execute(&mut *tx)
+    .await?;
+    if released.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let Some(result) = apply_evaluations_in_tx(&mut tx, rows, None).await? else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    tx.commit().await?;
+    Ok(Some(result))
+}
+
 /// Reconciliation page write guarded by the owning job claim. Returns None
 /// without writes if the job was reclaimed or its lease expired.
 pub async fn apply_evaluations_for_job(

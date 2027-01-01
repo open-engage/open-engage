@@ -10,7 +10,7 @@ use super::jobs::enqueue_reconcile;
 use super::*;
 
 const SEGMENT_SELECT: &str = "SELECT s.segment_id, s.name, s.description, s.kind, s.rule, \
-    s.rule_version, s.mode, EXTRACT(EPOCH FROM s.freshness_slo)::bigint AS slo_secs, \
+    s.rule_version, s.mode, s.planner_mode, EXTRACT(EPOCH FROM s.freshness_slo)::bigint AS slo_secs, \
     s.status, s.membership_origin, s.membership_status, s.captured_at, \
     s.capture_error AS membership_error, s.member_count, s.evaluated_at, s.reconciled_at, \
     s.created_by, s.created_at, s.updated_at \
@@ -42,6 +42,7 @@ fn segment_from_row(row: &sqlx::postgres::PgRow) -> Segment {
         rule: row.get("rule"),
         rule_version: row.get("rule_version"),
         mode: row.get("mode"),
+        planner_mode: row.get("planner_mode"),
         freshness_slo_secs: row.get("slo_secs"),
         status: row.get("status"),
         membership_origin: row.get("membership_origin"),
@@ -230,6 +231,17 @@ async fn record_change(
     Ok(())
 }
 
+const PLANNER_MODES: [&str; 3] = ["inherit", "legacy", "planned"];
+
+fn validate_planner_mode(planner_mode: &str) -> Result<()> {
+    if PLANNER_MODES.contains(&planner_mode) {
+        return Ok(());
+    }
+    Err(crate::StorageError::Invalid(
+        "segment_planner_mode.invalid: planner_mode must be inherit, legacy or planned".into(),
+    ))
+}
+
 pub async fn create_segment(
     pool: &PgPool,
     name: &str,
@@ -238,6 +250,20 @@ pub async fn create_segment(
     rule: Option<Value>,
     created_by: Option<&str>,
 ) -> Result<Segment> {
+    create_segment_with_planner_mode(pool, name, description, kind, rule, None, created_by).await
+}
+
+pub async fn create_segment_with_planner_mode(
+    pool: &PgPool,
+    name: &str,
+    description: Option<&str>,
+    kind: &str,
+    rule: Option<Value>,
+    planner_mode: Option<&str>,
+    created_by: Option<&str>,
+) -> Result<Segment> {
+    let planner_mode = planner_mode.unwrap_or("inherit");
+    validate_planner_mode(planner_mode)?;
     let mut tx = pool.begin().await?;
     let is_rule_capture = kind == "static" && rule.is_some();
     let mode = if kind == "static" {
@@ -263,8 +289,9 @@ pub async fn create_segment(
     };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO segments.segment_defs \
-           (name, description, kind, rule, mode, membership_origin, membership_status, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING segment_id",
+           (name, description, kind, rule, mode, membership_origin, membership_status, created_by, \
+            planner_mode) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING segment_id",
     )
     .bind(name)
     .bind(description)
@@ -274,6 +301,7 @@ pub async fn create_segment(
     .bind(origin)
     .bind(status)
     .bind(created_by)
+    .bind(planner_mode)
     .fetch_one(&mut *tx)
     .await?;
     if is_rule_capture {
@@ -314,11 +342,27 @@ pub async fn update_segment(
     rule: Option<Value>,
     actor: Option<&str>,
 ) -> Result<Segment> {
+    update_segment_with_planner_mode(pool, segment_id, name, description, rule, None, actor).await
+}
+
+pub async fn update_segment_with_planner_mode(
+    pool: &PgPool,
+    segment_id: Uuid,
+    name: Option<&str>,
+    description: Option<Option<String>>,
+    rule: Option<Value>,
+    planner_mode: Option<&str>,
+    actor: Option<&str>,
+) -> Result<Segment> {
+    if let Some(mode) = planner_mode {
+        validate_planner_mode(mode)?;
+    }
     let mut tx = pool.begin().await?;
     let (version, changed): (i32, bool) = sqlx::query_as(
         "UPDATE segments.segment_defs SET
            name=COALESCE($2,name),description=CASE WHEN $3 THEN $4 ELSE description END,
            rule=COALESCE($5::jsonb,rule),
+           planner_mode=COALESCE($6,planner_mode),
            rule_version=rule_version + (rule IS DISTINCT FROM COALESCE($5::jsonb,rule))::int,
            membership_status=CASE
              WHEN kind='dynamic' AND rule IS DISTINCT FROM COALESCE($5::jsonb,rule)
@@ -336,6 +380,7 @@ pub async fn update_segment(
     .bind(description.is_some())
     .bind(description.flatten())
     .bind(rule)
+    .bind(planner_mode)
     .fetch_one(&mut *tx)
     .await?;
     record_change(

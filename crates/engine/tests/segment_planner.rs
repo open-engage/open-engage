@@ -61,6 +61,18 @@ where
     .unwrap();
 }
 
+async fn seed_raw_profile(pool: &PgPool, user: &str, raw: &str) {
+    sqlx::query(
+        "INSERT INTO identity.profiles (user_id, attributes) VALUES ($1, $2::jsonb) \
+         ON CONFLICT (user_id) DO UPDATE SET attributes = EXCLUDED.attributes",
+    )
+    .bind(user)
+    .bind(raw)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn seed_profile_contacts(
     pool: &PgPool,
     user: &str,
@@ -111,6 +123,29 @@ where
     .bind(ty)
     .bind(properties)
     .execute(exec)
+    .await
+    .unwrap();
+    event_id
+}
+
+async fn seed_event_with_raw_properties(
+    pool: &PgPool,
+    user: &str,
+    ty: &str,
+    occurred_at: DateTime<Utc>,
+    raw: &str,
+) -> Uuid {
+    let event_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO events.events (occurred_at, event_id, user_id, type, properties) \
+         VALUES ($1, $2, $3, $4, $5::jsonb)",
+    )
+    .bind(occurred_at)
+    .bind(event_id)
+    .bind(user)
+    .bind(ty)
+    .bind(raw)
+    .execute(pool)
     .await
     .unwrap();
     event_id
@@ -579,19 +614,20 @@ async fn differential_oracle_matches_legacy_and_golden_on_rule_corpus() {
     let mut invalid = Vec::new();
     for case in eval_cases {
         let rule = case.input.get("rule").cloned().unwrap_or(Value::Null);
-        if serde_json::from_value::<RuleAst>(rule).is_ok() {
+        // Compat normalization accepts legacy `filters: null`, so classify by
+        // the planned compile path rather than the strict RuleAst surface.
+        if segments::explain_rule(&rule).is_ok() {
             valid.push(case);
         } else {
             invalid.push(case);
         }
     }
-    assert_eq!(valid.len(), 33, "valid eval corpus cases");
+    assert_eq!(valid.len(), 34, "compat-valid eval corpus cases");
     let invalid_ids: BTreeSet<String> = invalid.iter().map(|c| c.id.clone()).collect();
     assert_eq!(
         invalid_ids,
         BTreeSet::from([
             "rule.events.eval.and_empty_false".to_string(),
-            "rule.events.eval.event_eq".to_string(),
             "rule.events.eval.non_object_false".to_string(),
             "rule.events.eval.not_missing_child".to_string(),
             "rule.events.eval.or_empty_false".to_string(),
@@ -689,6 +725,1165 @@ async fn differential_oracle_matches_legacy_and_golden_on_rule_corpus() {
             other => panic!("unexpected error kind: {other}"),
         }
     }
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn expanded_differential_oracle_covers_operators_edges_events_and_limits() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let users = [
+        "usr_x_a", "usr_x_b", "usr_x_c", "usr_x_d", "usr_x_e", "usr_x_f", "usr_x_g", "usr_x_h",
+    ];
+    let [ua, ub, uc, ud, ue, uf, ug, uh] = users;
+    let profiles = [
+        (
+            ua,
+            r#"{"n":1,"f":1.0,"s":"1","b":true,"tags":["a","b",1],"nums":[1,2,3],"nested":{"tier":"gold","depth":{"x":2}},"none":null,"obj":{"k":"1"}}"#,
+        ),
+        (
+            ub,
+            r#"{"n":1.00,"f":1.00,"s":"1.0","b":false,"tags":["b",2],"nums":[1.00,2.0],"nested":{"tier":"silver"},"none":null,"obj":{"k":1}}"#,
+        ),
+        (
+            uc,
+            r#"{"n":1.0,"f":1.5,"s":"alpha","b":"true","tags":"ab","nums":[1.0],"nested":{"tier":null},"arr":[]}"#,
+        ),
+        (
+            ud,
+            r#"{"n":2,"f":2,"s":"alphabet","b":false,"tags":[null,"a"],"nums":[],"nested":{"tier":"gold"},"arr":[1,2]}"#,
+        ),
+        (
+            ue,
+            r#"{"n":"2","f":null,"s":null,"tags":null,"nums":[2,2],"nested":[],"obj":{"a":1}}"#,
+        ),
+        (uf, r#"{}"#),
+        (
+            ug,
+            r#"{"n":-1.5,"f":0,"tags":["a","b"],"nums":[1,2,3],"nested":{"tier":"gold"},"obj":{"a":"1"}}"#,
+        ),
+        (
+            uh,
+            r#"{"n":10,"f":10.0,"s":"x","tags":["b"],"nums":[3],"nested":{"tier":"gold"},"arr":{"not":"array"}}"#,
+        ),
+    ];
+    for (user, raw) in profiles {
+        seed_raw_profile(pool, user, raw).await;
+    }
+
+    let now = Utc::now();
+    // Duplicate event id rows both count; future and out-of-window rows do not.
+    let shared_event_id = Uuid::now_v7();
+    for offset in [2, 3] {
+        sqlx::query(
+            "INSERT INTO events.events (occurred_at, event_id, user_id, type, properties) \
+             VALUES ($1, $2, $3, 'order_paid', $4)",
+        )
+        .bind(now - Duration::hours(offset))
+        .bind(shared_event_id)
+        .bind(ua)
+        .bind(json!({"amount":10,"country":"TR","tier":"gold"}))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    seed_event_with_properties(
+        pool,
+        ua,
+        "order_paid",
+        now - Duration::days(8),
+        json!({"amount":5,"country":"US","tier":"gold"}),
+    )
+    .await;
+    seed_event_with_properties(
+        pool,
+        ua,
+        "order_paid",
+        now - Duration::days(31),
+        json!({"amount":10,"country":"TR","tier":"gold"}),
+    )
+    .await;
+    seed_event_with_properties(
+        pool,
+        ua,
+        "order_paid",
+        now + Duration::hours(1),
+        json!({"amount":10,"country":"TR","tier":"gold"}),
+    )
+    .await;
+    seed_event_with_properties(
+        pool,
+        ua,
+        "backdated",
+        now - Duration::days(1),
+        json!({"country":"TR"}),
+    )
+    .await;
+    for minutes in [55, 65] {
+        seed_event_with_properties(
+            pool,
+            ua,
+            "window_probe",
+            now - Duration::minutes(minutes),
+            json!({"kind":"edge"}),
+        )
+        .await;
+    }
+    // Raw JSONB numeric scale on event properties shares SQL filter semantics.
+    seed_event_with_raw_properties(
+        pool,
+        ub,
+        "order_paid",
+        now - Duration::hours(2),
+        r#"{"amount":10.00,"country":"TR","tier":"silver"}"#,
+    )
+    .await;
+    seed_event_with_properties(
+        pool,
+        ud,
+        "order_paid",
+        now - Duration::hours(1),
+        json!({"amount":3,"country":"TR","tier":"gold"}),
+    )
+    .await;
+    seed_event_with_properties(
+        pool,
+        ud,
+        "filter_probe",
+        now - Duration::minutes(30),
+        json!({"p":"alpha","num":2,"flag":true,"none":null,"nested":{"v":5}}),
+    )
+    .await;
+    seed_event_with_properties(
+        pool,
+        ug,
+        "filter_probe",
+        now - Duration::minutes(30),
+        json!({"p":"beta","num":2.0,"flag":false}),
+    )
+    .await;
+    seed_event_with_properties(
+        pool,
+        uh,
+        "filter_probe",
+        now - Duration::minutes(30),
+        json!({"p":"","num":"2","flag":true}),
+    )
+    .await;
+    // Merged subtree contributes events to the active root only.
+    seed_profile(pool, "usr_x_m1", json!({})).await;
+    seed_profile(pool, "usr_x_m2", json!({})).await;
+    sqlx::query("UPDATE identity.profiles SET status='merged', merged_into=$2 WHERE user_id=$1")
+        .bind("usr_x_m1")
+        .bind(ua)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE identity.profiles SET status='merged', merged_into=$2 WHERE user_id=$1")
+        .bind("usr_x_m2")
+        .bind("usr_x_m1")
+        .execute(pool)
+        .await
+        .unwrap();
+    for (user, offset) in [("usr_x_m1", 4), ("usr_x_m2", 5)] {
+        seed_event_with_properties(
+            pool,
+            user,
+            "order_paid",
+            now - Duration::hours(offset),
+            json!({"amount":10,"country":"TR","tier":"gold"}),
+        )
+        .await;
+    }
+
+    // Latest occurrence wins per (channel, purpose).
+    for (user, status, offset) in [(ua, "denied", 2), (ua, "granted", 1)] {
+        seed_consent(
+            pool,
+            user,
+            "email",
+            "marketing",
+            status,
+            now - Duration::hours(offset),
+        )
+        .await;
+    }
+    for (user, channel, status, offset) in [
+        (ub, "email", "revoked", 3),
+        (ub, "email", "denied", 1),
+        (ub, "sms", "granted", 1),
+        (uc, "email", "revoked", 1),
+        (uc, "sms", "granted", 2),
+        (ud, "email", "granted", 1),
+        (ud, "sms", "revoked", 1),
+        (uf, "email", "granted", 2),
+        (uf, "email", "denied", 1),
+        (ug, "email", "granted", 1),
+        (uh, "sms", "granted", 1),
+    ] {
+        seed_consent(
+            pool,
+            user,
+            channel,
+            "marketing",
+            status,
+            now - Duration::hours(offset),
+        )
+        .await;
+    }
+
+    let attr = |attribute: &str, op: &str, value: Value| -> Value {
+        json!({"type":"attribute","attribute":attribute,"op":op,"value":value})
+    };
+    let event = |ty: &str, window: &str, op: &str, count: i64| -> Value {
+        json!({"type":"event","event":ty,"window":window,"op":op,"count":count})
+    };
+    let event_filters = |ty: &str, window: &str, op: &str, count: i64, filters: Value| -> Value {
+        json!({"type":"event","event":ty,"window":window,"op":op,"count":count,"filters":filters})
+    };
+    let consent = |channel: &str, status: &str| -> Value {
+        json!({"type":"consent","channel":channel,"purpose":"marketing","status":status})
+    };
+    let in_100: Vec<Value> = (0..100).map(|n| json!(n)).collect();
+    let mut and_children = vec![
+        attr("n", "eq", json!(1)),
+        attr("n", "in", json!([1, 2, 3])),
+        attr("n", "gte", json!(1)),
+        attr("n", "lte", json!(1)),
+        attr("n", "gt", json!(0)),
+        attr("n", "lt", json!(2)),
+        attr("n", "neq", json!(2)),
+        attr("n", "exists", json!(true)),
+        attr("f", "eq", json!(1.0)),
+        attr("f", "gte", json!(1.0)),
+        attr("f", "lt", json!(1.5)),
+        attr("s", "eq", json!("1")),
+        attr("s", "contains", json!("1")),
+        attr("b", "eq", json!(true)),
+        attr("tags", "contains", json!("a")),
+        attr("tags", "contains", json!("b")),
+        attr("nums", "contains", json!(1)),
+        attr("nested.tier", "eq", json!("gold")),
+        attr("nested.depth.x", "eq", json!(2)),
+        attr("none", "eq", Value::Null),
+    ];
+    assert_eq!(and_children.len(), 20);
+    let and_20 = json!({"type":"and","children": std::mem::take(&mut and_children)});
+    let mut or_children: Vec<Value> = (100..110).map(|n| attr("n", "eq", json!(n))).collect();
+    or_children.extend([
+        attr("n", "eq", json!(1)),
+        attr("n", "eq", json!(1.0)),
+        attr("n", "eq", json!(2)),
+        attr("tags", "contains", json!("a")),
+        attr("s", "contains", json!("ph")),
+        attr("nested.tier", "eq", json!("gold")),
+        consent("sms", "granted"),
+        event("order_paid", "P7D", "gte", 4),
+        attr("n", "eq", json!("2")),
+        attr("n", "lt", json!(1)),
+    ]);
+    assert_eq!(or_children.len(), 20);
+    let or_20 = json!({"type":"or","children": or_children});
+
+    let specs: Vec<(&str, Value, Vec<&str>)> = vec![
+        ("attr_eq_int1", attr("n", "eq", json!(1)), vec![ua]),
+        ("attr_eq_float1", attr("n", "eq", json!(1.0)), vec![ub, uc]),
+        (
+            "attr_eq_string_alpha",
+            attr("s", "eq", json!("alpha")),
+            vec![uc],
+        ),
+        (
+            "attr_eq_null_none",
+            attr("none", "eq", Value::Null),
+            users.to_vec(),
+        ),
+        (
+            "attr_eq_missing_nonnull",
+            attr("n", "eq", json!(2)),
+            vec![ud],
+        ),
+        (
+            "attr_eq_array_tags",
+            attr("tags", "eq", json!(["a", "b", 1])),
+            vec![ua],
+        ),
+        (
+            "attr_eq_object_obj",
+            attr("obj", "eq", json!({"a": 1})),
+            vec![ue],
+        ),
+        (
+            "attr_eq_object_nested_numeric_type",
+            attr("obj", "eq", json!({"k": 1.0})),
+            vec![],
+        ),
+        (
+            "attr_eq_object_nested_string",
+            attr("obj", "eq", json!({"k": "1"})),
+            vec![ua],
+        ),
+        (
+            "attr_eq_object_nested_other_key",
+            attr("obj", "eq", json!({"a": "1"})),
+            vec![ug],
+        ),
+        (
+            "attr_neq_object_nested_numeric_type",
+            attr("obj", "neq", json!({"k": 1})),
+            vec![ua, ue, ug],
+        ),
+        (
+            "attr_eq_array_nested_numeric_type",
+            attr("nums", "eq", json!([1.0, 2.0, 3.0])),
+            vec![],
+        ),
+        (
+            "attr_eq_array_nested_float_scale",
+            attr("nums", "eq", json!([1.0, 2.0])),
+            vec![ub],
+        ),
+        (
+            "attr_eq_array_nested_int_type",
+            attr("nums", "eq", json!([2, 2])),
+            vec![ue],
+        ),
+        (
+            "attr_eq_array_nested_int_vs_float",
+            attr("nums", "eq", json!([2.0, 2.0])),
+            vec![],
+        ),
+        (
+            "attr_eq_string_number_mismatch",
+            attr("n", "eq", json!("2")),
+            vec![ue],
+        ),
+        (
+            "attr_neq_int1",
+            attr("n", "neq", json!(1)),
+            vec![ub, uc, ud, ue, ug, uh],
+        ),
+        (
+            "attr_neq_float1",
+            attr("n", "neq", json!(1.0)),
+            vec![ua, ud, ue, ug, uh],
+        ),
+        (
+            "attr_in_int_and_string",
+            attr("n", "in", json!([1, "2"])),
+            vec![ua, ue],
+        ),
+        (
+            "attr_in_float_scale",
+            attr("n", "in", json!([1.0, "x"])),
+            vec![ub, uc],
+        ),
+        (
+            "attr_in_max_100",
+            attr("n", "in", Value::Array(in_100)),
+            vec![ua, ud, uh],
+        ),
+        ("attr_gt_2", attr("n", "gt", json!(2)), vec![uh]),
+        ("attr_gte_2", attr("n", "gte", json!(2)), vec![ud, uh]),
+        ("attr_lt_1", attr("n", "lt", json!(1)), vec![ug]),
+        (
+            "attr_lte_1",
+            attr("n", "lte", json!(1)),
+            vec![ua, ub, uc, ug],
+        ),
+        (
+            "attr_exists_true_f",
+            attr("f", "exists", json!(true)),
+            vec![ua, ub, uc, ud, ug, uh],
+        ),
+        (
+            "attr_exists_false_f",
+            attr("f", "exists", json!(false)),
+            vec![ue, uf],
+        ),
+        (
+            "attr_contains_string_alpha",
+            attr("s", "contains", json!("alpha")),
+            vec![uc, ud],
+        ),
+        (
+            "attr_contains_string_empty",
+            attr("s", "contains", json!("")),
+            vec![ua, ub, uc, ud, uh],
+        ),
+        (
+            "attr_contains_array_string_a",
+            attr("tags", "contains", json!("a")),
+            vec![ua, uc, ud, ug],
+        ),
+        (
+            "attr_contains_array_int1",
+            attr("nums", "contains", json!(1)),
+            vec![ua, ug],
+        ),
+        (
+            "attr_contains_array_float1",
+            attr("nums", "contains", json!(1.0)),
+            vec![ub, uc],
+        ),
+        (
+            "attr_contains_nested_tier_gold",
+            attr("nested.tier", "contains", json!("gold")),
+            vec![ua, ud, ug, uh],
+        ),
+        (
+            "attr_eq_nested_depth",
+            attr("nested.depth.x", "eq", json!(2)),
+            vec![ua],
+        ),
+        (
+            "attr_exists_true_nested_tier",
+            attr("nested.tier", "exists", json!(true)),
+            vec![ua, ub, ud, ug, uh],
+        ),
+        (
+            "attr_contains_bool_string_coercion",
+            attr("b", "contains", json!("true")),
+            vec![uc],
+        ),
+        (
+            "attr_contains_bool_array_mismatch",
+            attr("tags", "contains", json!(true)),
+            vec![],
+        ),
+        ("attr_eq_bool_true", attr("b", "eq", json!(true)), vec![ua]),
+        (
+            "attr_missing_value_defaults_null",
+            json!({"type":"attribute","attribute":"none","op":"eq"}),
+            users.to_vec(),
+        ),
+        (
+            "event_order_paid_p7d_eq4",
+            event("order_paid", "P7D", "eq", 4),
+            vec![ua],
+        ),
+        (
+            "event_order_paid_p7d_gte4",
+            event("order_paid", "P7D", "gte", 4),
+            vec![ua],
+        ),
+        (
+            "event_order_paid_p7d_lte0",
+            event("order_paid", "P7D", "lte", 0),
+            vec![uc, ue, uf, ug, uh],
+        ),
+        (
+            "event_order_paid_p7d_eq0",
+            event("order_paid", "P7D", "eq", 0),
+            vec![uc, ue, uf, ug, uh],
+        ),
+        (
+            "event_order_paid_p7d_lte1",
+            event("order_paid", "P7D", "lte", 1),
+            vec![ub, uc, ud, ue, uf, ug, uh],
+        ),
+        (
+            "event_order_paid_p30d_eq5",
+            event("order_paid", "P30D", "eq", 5),
+            vec![ua],
+        ),
+        (
+            "event_order_paid_p90d_gte6",
+            event("order_paid", "P90D", "gte", 6),
+            vec![ua],
+        ),
+        (
+            "event_order_paid_p30d_eq1",
+            event("order_paid", "P30D", "eq", 1),
+            vec![ub, ud],
+        ),
+        (
+            "event_order_paid_p90d_gte1",
+            event("order_paid", "P90D", "gte", 1),
+            vec![ua, ub, ud],
+        ),
+        (
+            "event_order_paid_p7d_filter_country_tr_gte4",
+            event_filters(
+                "order_paid",
+                "P7D",
+                "gte",
+                4,
+                json!([{"property":"country","op":"eq","value":"TR"}]),
+            ),
+            vec![ua],
+        ),
+        (
+            "event_order_paid_p30d_filter_tier_gold_eq5",
+            event_filters(
+                "order_paid",
+                "P30D",
+                "eq",
+                5,
+                json!([{"property":"tier","op":"eq","value":"gold"}]),
+            ),
+            vec![ua],
+        ),
+        (
+            "event_order_paid_p30d_filter_country_us_eq1",
+            event_filters(
+                "order_paid",
+                "P30D",
+                "eq",
+                1,
+                json!([{"property":"country","op":"eq","value":"US"}]),
+            ),
+            vec![ua],
+        ),
+        (
+            "event_order_paid_p7d_filter_country_us_gte1",
+            event_filters(
+                "order_paid",
+                "P7D",
+                "gte",
+                1,
+                json!([{"property":"country","op":"eq","value":"US"}]),
+            ),
+            vec![],
+        ),
+        (
+            "event_order_paid_p90d_filter_country_tr_gte5",
+            event_filters(
+                "order_paid",
+                "P90D",
+                "gte",
+                5,
+                json!([{"property":"country","op":"eq","value":"TR"}]),
+            ),
+            vec![ua],
+        ),
+        (
+            "event_order_paid_p7d_filter_amount_eq10_gte1",
+            event_filters(
+                "order_paid",
+                "P7D",
+                "gte",
+                1,
+                json!([{"property":"amount","op":"eq","value":10}]),
+            ),
+            vec![ua, ub],
+        ),
+        (
+            "event_order_paid_p7d_filter_amount_gte10_gte1",
+            event_filters(
+                "order_paid",
+                "P7D",
+                "gte",
+                1,
+                json!([{"property":"amount","op":"gte","value":10}]),
+            ),
+            vec![ua, ub],
+        ),
+        (
+            "event_order_paid_p7d_filters_null_compat",
+            event_filters("order_paid", "P7D", "gte", 4, Value::Null),
+            vec![ua],
+        ),
+        (
+            "event_backdated_p7d_gte1",
+            event("backdated", "P7D", "gte", 1),
+            vec![ua],
+        ),
+        (
+            "event_window_probe_pt1h_eq1",
+            event("window_probe", "PT1H", "eq", 1),
+            vec![ua],
+        ),
+        (
+            "event_window_probe_pt1h_gte2",
+            event("window_probe", "PT1H", "gte", 2),
+            vec![],
+        ),
+        (
+            "event_window_probe_pt2h_eq2",
+            event("window_probe", "PT2H", "eq", 2),
+            vec![ua],
+        ),
+        (
+            "event_filter_probe_p_eq_alpha",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"p","op":"eq","value":"alpha"}]),
+            ),
+            vec![ud],
+        ),
+        (
+            "event_filter_probe_p_neq_alpha",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"p","op":"neq","value":"alpha"}]),
+            ),
+            vec![ug, uh],
+        ),
+        (
+            "event_filter_probe_num_gt_2",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"num","op":"gt","value":2}]),
+            ),
+            vec![],
+        ),
+        (
+            "event_filter_probe_num_gte_2",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"num","op":"gte","value":2}]),
+            ),
+            vec![ud, ug],
+        ),
+        (
+            "event_filter_probe_num_lt_3",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"num","op":"lt","value":3}]),
+            ),
+            vec![ud, ug],
+        ),
+        (
+            "event_filter_probe_num_lte_2",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"num","op":"lte","value":2}]),
+            ),
+            vec![ud, ug],
+        ),
+        (
+            "event_filter_probe_nested_v_exists_true",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"nested.v","op":"exists","value":true}]),
+            ),
+            vec![ud],
+        ),
+        (
+            "event_filter_probe_none_exists_false",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"none","op":"exists","value":false}]),
+            ),
+            vec![ud, ug, uh],
+        ),
+        (
+            "event_filter_probe_flag_eq_true",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"flag","op":"eq","value":true}]),
+            ),
+            vec![ud, uh],
+        ),
+        (
+            "event_filter_probe_flag_neq_false",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([{"property":"flag","op":"neq","value":false}]),
+            ),
+            vec![ud, uh],
+        ),
+        (
+            "event_filter_probe_max_5_filters",
+            event_filters(
+                "filter_probe",
+                "P30D",
+                "gte",
+                1,
+                json!([
+                    {"property":"p","op":"eq","value":"alpha"},
+                    {"property":"num","op":"gte","value":2},
+                    {"property":"flag","op":"eq","value":true},
+                    {"property":"none","op":"exists","value":false},
+                    {"property":"nested.v","op":"eq","value":5}
+                ]),
+            ),
+            vec![ud],
+        ),
+        (
+            "consent_email_granted",
+            consent("email", "granted"),
+            vec![ua, ud, ug],
+        ),
+        (
+            "consent_email_denied",
+            consent("email", "denied"),
+            vec![ub, uf],
+        ),
+        (
+            "consent_email_revoked",
+            consent("email", "revoked"),
+            vec![uc],
+        ),
+        (
+            "consent_sms_granted",
+            consent("sms", "granted"),
+            vec![ub, uc, uh],
+        ),
+        ("consent_sms_revoked", consent("sms", "revoked"), vec![ud]),
+        (
+            "consent_webhook_granted",
+            consent("webhook", "granted"),
+            vec![],
+        ),
+        (
+            "not_consent_email_granted",
+            json!({"type":"not","child":consent("email","granted")}),
+            vec![ub, uc, ue, uf, uh],
+        ),
+        (
+            "and_nested_gold_email_granted",
+            json!({"type":"and","children":[
+                attr("nested.tier","eq",json!("gold")),
+                consent("email","granted")
+            ]}),
+            vec![ua, ud, ug],
+        ),
+        (
+            "or_float1_sms_granted_order_paid4",
+            json!({"type":"or","children":[
+                attr("n","eq",json!(1.0)),
+                consent("sms","granted"),
+                event("order_paid","P7D","gte",4)
+            ]}),
+            vec![ua, ub, uc, uh],
+        ),
+        (
+            "not_attr_b_true",
+            json!({"type":"not","child":attr("b","eq",json!(true))}),
+            vec![ub, uc, ud, ue, uf, ug, uh],
+        ),
+        ("and_max_20_children", and_20, vec![ua]),
+        (
+            "or_max_20_children",
+            or_20,
+            vec![ua, ub, uc, ud, ue, ug, uh],
+        ),
+    ];
+
+    let cases: Vec<ParityCase> = specs
+        .iter()
+        .map(|(id, rule, expected)| ParityCase {
+            id: (*id).to_string(),
+            input: json!({"rule": rule}),
+            expected: json!({"matches": expected}),
+        })
+        .collect();
+    let mut legacy_map: HashMap<String, Value> = HashMap::new();
+    let mut planned_map: HashMap<String, Value> = HashMap::new();
+    for (id, rule, _) in &specs {
+        let mut legacy_matches = Vec::new();
+        let mut planned_matches = Vec::new();
+        for user in users {
+            if eval_mode(pool, user, rule, EvaluatorMode::Legacy).await {
+                legacy_matches.push(user.to_string());
+            }
+            if eval_mode(pool, user, rule, EvaluatorMode::Planned).await {
+                planned_matches.push(user.to_string());
+            }
+        }
+        legacy_map.insert((*id).to_string(), json!({"matches": legacy_matches}));
+        planned_map.insert((*id).to_string(), json!({"matches": planned_matches}));
+    }
+    let report = DifferentialOracle::new(&cases).compare(
+        |case: &ParityCase| {
+            legacy_map
+                .get(&case.id)
+                .cloned()
+                .ok_or_else(|| format!("missing legacy result for {}", case.id))
+        },
+        |case: &ParityCase| {
+            planned_map
+                .get(&case.id)
+                .cloned()
+                .ok_or_else(|| format!("missing planned result for {}", case.id))
+        },
+    );
+    report.assert_ok();
+    assert_eq!(report.compared, specs.len());
+    assert_eq!(report.passed, specs.len());
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn planned_numeric_scale_and_type_attribute_parity() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let users = [
+        ("usr_num_int", r#"{"n":1,"m":100,"nums":[1,2]}"#),
+        ("usr_num_scale", r#"{"n":1.00,"m":100.00,"nums":[1.00,2]}"#),
+        ("usr_num_float", r#"{"n":1.0,"nums":[1.50]}"#),
+        ("usr_num_missing", r#"{}"#),
+        ("usr_num_null", r#"{"n":null,"nums":[null]}"#),
+    ];
+    for (user, raw) in users {
+        seed_raw_profile(pool, user, raw).await;
+    }
+    let attr = |a: &str, op: &str, value: Value| json!({"type":"attribute","attribute":a,"op":op,"value":value});
+    let set = |users: &[&str]| users.iter().map(|u| u.to_string()).collect::<BTreeSet<_>>();
+    let all = set(&[
+        "usr_num_int",
+        "usr_num_scale",
+        "usr_num_float",
+        "usr_num_missing",
+        "usr_num_null",
+    ]);
+    let cases: Vec<(Value, BTreeSet<String>)> = vec![
+        (
+            attr("n", "eq", json!(1.0)),
+            set(&["usr_num_scale", "usr_num_float"]),
+        ),
+        (attr("n", "eq", json!(1)), set(&["usr_num_int"])),
+        (attr("n", "neq", json!(1.0)), set(&["usr_num_int"])),
+        (
+            attr("n", "neq", json!(1)),
+            set(&["usr_num_scale", "usr_num_float"]),
+        ),
+        (
+            attr("n", "in", json!([1.0, "x"])),
+            set(&["usr_num_scale", "usr_num_float"]),
+        ),
+        (attr("n", "in", json!([1, "x"])), set(&["usr_num_int"])),
+        (
+            attr("nums", "contains", json!(1.0)),
+            set(&["usr_num_scale"]),
+        ),
+        (attr("nums", "contains", json!(1)), set(&["usr_num_int"])),
+        (
+            attr("nums", "contains", json!(1.5)),
+            set(&["usr_num_float"]),
+        ),
+        (
+            json!({"type":"not","child":attr("n","eq",json!(1.0))}),
+            set(&["usr_num_int", "usr_num_missing", "usr_num_null"]),
+        ),
+        (
+            attr("n", "eq", Value::Null),
+            set(&["usr_num_missing", "usr_num_null"]),
+        ),
+        (
+            attr("n", "neq", Value::Null),
+            set(&["usr_num_int", "usr_num_scale", "usr_num_float"]),
+        ),
+        (attr("m", "eq", json!(100)), set(&["usr_num_int"])),
+        (attr("m", "eq", json!(100.0)), set(&["usr_num_scale"])),
+        (attr("m", "neq", json!(100)), set(&["usr_num_scale"])),
+        (attr("n", "eq", json!("1")), set(&[])),
+        (
+            attr("n", "neq", json!("1")),
+            set(&["usr_num_int", "usr_num_scale", "usr_num_float"]),
+        ),
+        (attr("n", "eq", json!(true)), set(&[])),
+        (
+            json!({"type":"not","child":attr("n","eq",json!("1"))}),
+            all.clone(),
+        ),
+    ];
+    for (idx, (rule, expected)) in cases.iter().enumerate() {
+        for (user, _) in users {
+            let legacy = eval_mode(pool, user, rule, EvaluatorMode::Legacy).await;
+            let planned = eval_mode(pool, user, rule, EvaluatorMode::Planned).await;
+            assert_eq!(legacy, planned, "rule {idx} user {user} diverged: {rule}");
+            assert_eq!(
+                planned,
+                expected.contains(user),
+                "rule {idx} user {user} wrong match: {rule}"
+            );
+        }
+    }
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn planned_large_numeric_text_classification_matches_legacy() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let users = [
+        (
+            "usr_big_u64",
+            r#"{"u":9223372036854775808,"neg":-9223372036854775808}"#,
+        ),
+        (
+            "usr_big_f64",
+            r#"{"u":18446744073709551616,"neg":-9223372036854775809}"#,
+        ),
+    ];
+    for (user, raw) in users {
+        seed_raw_profile(pool, user, raw).await;
+    }
+    let literal = |raw: &str| serde_json::from_str::<Value>(raw).unwrap();
+    let attr = |attribute: &str, value: Value| json!({"type":"attribute","attribute":attribute,"op":"eq","value":value});
+    let cases = [
+        (attr("u", literal("9223372036854775808")), "usr_big_u64"),
+        (attr("u", literal("18446744073709551616")), "usr_big_f64"),
+        (attr("neg", literal("-9223372036854775808")), "usr_big_u64"),
+        (attr("neg", literal("-9223372036854775809")), "usr_big_f64"),
+    ];
+    for (rule, expected) in &cases {
+        for (user, _) in users {
+            let legacy = eval_mode(pool, user, rule, EvaluatorMode::Legacy).await;
+            let planned = eval_mode(pool, user, rule, EvaluatorMode::Planned).await;
+            assert_eq!(legacy, planned, "user {user} diverged: {rule}");
+            assert_eq!(
+                planned,
+                user == *expected,
+                "user {user} wrong match: {rule}"
+            );
+        }
+    }
+    let neq = json!({
+        "type":"attribute",
+        "attribute":"u",
+        "op":"neq",
+        "value":literal("18446744073709551616")
+    });
+    for (user, _) in users {
+        let legacy = eval_mode(pool, user, &neq, EvaluatorMode::Legacy).await;
+        let planned = eval_mode(pool, user, &neq, EvaluatorMode::Planned).await;
+        assert_eq!(legacy, planned, "neq diverged for {user}");
+        assert_eq!(planned, user == "usr_big_u64", "neq wrong match for {user}");
+    }
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn planned_filters_null_and_missing_attribute_value_match_legacy() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let user = "usr_compat_01";
+    seed_profile(pool, user, json!({"country":"TR"})).await;
+    let now = Utc::now();
+    for offset in [2, 1] {
+        seed_event(pool, user, "order_paid", now - Duration::hours(offset)).await;
+    }
+    let filters_null = json!({
+        "type":"event","event":"order_paid","window":"P30D","op":"eq","count":2,
+        "filters":null
+    });
+    assert!(
+        !segments::validate_rule(&filters_null).is_empty(),
+        "HTTP validation stays strict for explicit null filters"
+    );
+    assert!(eval_mode(pool, user, &filters_null, EvaluatorMode::Legacy).await);
+    assert!(
+        eval_mode(pool, user, &filters_null, EvaluatorMode::Planned).await,
+        "planned engine compatibility normalizes filters:null"
+    );
+    let missing_value = json!({"type":"attribute","attribute":"missing","op":"eq"});
+    assert!(eval_mode(pool, user, &missing_value, EvaluatorMode::Legacy).await);
+    assert!(eval_mode(pool, user, &missing_value, EvaluatorMode::Planned).await);
+    let nested = json!({"type":"and","children":[
+        filters_null.clone(),
+        {"type":"attribute","attribute":"country","op":"eq","value":"TR"},
+        missing_value
+    ]});
+    assert!(eval_mode(pool, user, &nested, EvaluatorMode::Legacy).await);
+    assert!(eval_mode(pool, user, &nested, EvaluatorMode::Planned).await);
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn planned_dirty_isolates_invalid_dynamic_segment_and_applies_valid_ones() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let u1 = "usr_iso_01";
+    let u2 = "usr_iso_02";
+    seed_profile(pool, u1, json!({"country":"TR"})).await;
+    seed_profile(pool, u2, json!({"country":"TR"})).await;
+    let good_rule = json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"});
+    let bad_rule = json!({"type":"or","children":[]});
+    let good = store::create_segment(
+        pool,
+        "iso_good",
+        None,
+        "dynamic",
+        Some(good_rule.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    let bad = store::create_segment(pool, "iso_bad", None, "dynamic", Some(bad_rule), None)
+        .await
+        .unwrap();
+    store::upsert_dirty(pool, u1, &[], "event").await.unwrap();
+    store::upsert_dirty(pool, u2, &[good.segment_id, bad.segment_id], "event")
+        .await
+        .unwrap();
+    segments::tick_with_mode(pool, &cfg(), EvaluatorMode::Planned)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        members(pool, good.segment_id).await,
+        vec![u1.to_string(), u2.to_string()],
+        "valid dynamic segment must still apply while another segment fails to compile"
+    );
+    assert!(members(pool, bad.segment_id).await.is_empty());
+    for user in [u1, u2] {
+        let (last_error, attempts): (Option<String>, i32) = sqlx::query_as(
+            "SELECT last_error, attempts FROM segments.segment_dirty_users WHERE user_id=$1",
+        )
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let error = last_error.expect("bad segment error recorded");
+        assert!(
+            error.contains(&bad.segment_id.to_string()),
+            "segment id missing: {error}"
+        );
+        assert!(
+            error.contains("segment_plan.invalid_rule"),
+            "code missing: {error}"
+        );
+        assert_eq!(attempts, 1);
+    }
+    let signals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM journeys.journey_signals \
+         WHERE signal_type='segment_enter' AND payload->>'segment_id'=$1",
+    )
+    .bind(good.segment_id.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        signals, 2,
+        "good segment membership transition emits signals"
+    );
+
+    // Fixing the invalid segment lets the released dirty rows retry and succeed.
+    store::update_segment(pool, bad.segment_id, None, None, Some(good_rule), None)
+        .await
+        .unwrap();
+    for user in [u1, u2] {
+        store::upsert_dirty(pool, user, &[], "segment_rule_changed")
+            .await
+            .unwrap();
+    }
+    segments::tick_with_mode(pool, &cfg(), EvaluatorMode::Planned)
+        .await
+        .unwrap();
+    assert_eq!(
+        members(pool, bad.segment_id).await,
+        vec![u1.to_string(), u2.to_string()]
+    );
+    let dirty_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM segments.segment_dirty_users WHERE user_id = ANY($1)",
+    )
+    .bind(vec![u1, u2])
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(dirty_count, 0);
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn partial_compile_error_apply_requires_live_dirty_lease() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let user = "usr_partial_lease";
+    seed_profile(pool, user, json!({"country":"TR"})).await;
+    let rule = json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"});
+    let seg = store::create_segment(pool, "partial_lease", None, "dynamic", Some(rule), None)
+        .await
+        .unwrap();
+    store::upsert_dirty(pool, user, &[], "event").await.unwrap();
+    let live_lease = Uuid::now_v7();
+    let claimed = store::claim_dirty_batch(pool, live_lease, 1).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    let evaluation = store::Evaluation {
+        segment_id: seg.segment_id,
+        user_id: user,
+        rule_version: seg.rule_version,
+        matched: true,
+        expected_epoch: Some(1),
+    };
+
+    let lost = store::apply_evaluations_and_release_dirty(
+        pool,
+        &[evaluation],
+        user,
+        Uuid::now_v7(),
+        "segment_plan.invalid_rule: boom",
+    )
+    .await
+    .unwrap();
+    assert!(
+        lost.is_none(),
+        "lost lease must not apply partial evaluations"
+    );
+    assert!(members(pool, seg.segment_id).await.is_empty());
+    let (lease_id, last_error): (Option<Uuid>, Option<String>) = sqlx::query_as(
+        "SELECT lease_id, last_error FROM segments.segment_dirty_users WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(lease_id, Some(live_lease), "live claim must remain intact");
+    assert!(last_error.is_none());
+
+    let applied = store::apply_evaluations_and_release_dirty(
+        pool,
+        &[store::Evaluation {
+            segment_id: seg.segment_id,
+            user_id: user,
+            rule_version: seg.rule_version,
+            matched: true,
+            expected_epoch: Some(1),
+        }],
+        user,
+        live_lease,
+        "segment_plan.invalid_rule: boom",
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied, Some((1, 0)));
+    assert_eq!(members(pool, seg.segment_id).await, vec![user.to_string()]);
+    let (lease_id, last_error): (Option<Uuid>, Option<String>) = sqlx::query_as(
+        "SELECT lease_id, last_error FROM segments.segment_dirty_users WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(lease_id.is_none());
+    assert_eq!(
+        last_error.as_deref(),
+        Some("segment_plan.invalid_rule: boom")
+    );
     db.teardown().await.unwrap();
 }
 
@@ -1519,5 +2714,517 @@ async fn planned_capture_snapshot_parity_freeze_and_invalid_rule() {
     .unwrap();
     assert_eq!(legacy_bad, (4, 0));
     assert!(members(pool, bad_target.segment_id).await.is_empty());
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn planner_mode_is_stored_validated_and_preserves_rule_version_on_change() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let rule = json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"});
+    let default = store::create_segment(
+        pool,
+        "mode_default",
+        None,
+        "dynamic",
+        Some(rule.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(default.planner_mode, "inherit");
+    let raw: String =
+        sqlx::query_scalar("SELECT planner_mode FROM segments.segment_defs WHERE segment_id=$1")
+            .bind(default.segment_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(raw, "inherit");
+
+    let planned = store::create_segment_with_planner_mode(
+        pool,
+        "mode_planned",
+        None,
+        "dynamic",
+        Some(rule.clone()),
+        Some("planned"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(planned.planner_mode, "planned");
+    let legacy = store::create_segment_with_planner_mode(
+        pool,
+        "mode_legacy",
+        None,
+        "dynamic",
+        Some(rule.clone()),
+        Some("legacy"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(legacy.planner_mode, "legacy");
+
+    let invalid = store::create_segment_with_planner_mode(
+        pool,
+        "mode_bad",
+        None,
+        "dynamic",
+        Some(rule.clone()),
+        Some("bogus"),
+        None,
+    )
+    .await;
+    let error = invalid.expect_err("invalid planner_mode must be rejected");
+    assert!(
+        matches!(
+            &error,
+            open_engage_storage::StorageError::Invalid(message)
+                if message.contains("segment_planner_mode.invalid")
+        ),
+        "unexpected error: {error}"
+    );
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM segments.segment_defs WHERE name='mode_bad'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 0, "invalid create must not insert a segment");
+
+    let runs_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM segments.segment_runs WHERE segment_id=$1")
+            .bind(planned.segment_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let jobs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM delivery.jobs")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let updated = store::update_segment_with_planner_mode(
+        pool,
+        planned.segment_id,
+        None,
+        None,
+        None,
+        Some("legacy"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.planner_mode, "legacy");
+    assert_eq!(
+        updated.rule_version, planned.rule_version,
+        "planner_mode change must not bump rule_version"
+    );
+    let runs_after: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM segments.segment_runs WHERE segment_id=$1")
+            .bind(planned.segment_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let jobs_after: i64 = sqlx::query_scalar("SELECT count(*) FROM delivery.jobs")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (runs_before, jobs_before),
+        (runs_after, jobs_after),
+        "planner_mode change must not enqueue backfill"
+    );
+
+    let invalid_update = store::update_segment_with_planner_mode(
+        pool,
+        planned.segment_id,
+        None,
+        None,
+        None,
+        Some("bogus"),
+        None,
+    )
+    .await;
+    let error = invalid_update.expect_err("invalid planner_mode update must be rejected");
+    assert!(
+        matches!(
+            &error,
+            open_engage_storage::StorageError::Invalid(message)
+                if message.contains("segment_planner_mode.invalid")
+        ),
+        "unexpected error: {error}"
+    );
+    let unchanged = store::get_segment(pool, planned.segment_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.planner_mode, "legacy");
+
+    let updated_rule = store::update_segment(
+        pool,
+        planned.segment_id,
+        None,
+        None,
+        Some(json!({"type":"attribute","attribute":"country","op":"eq","value":"US"})),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated_rule.rule_version, planned.rule_version + 1);
+    assert_eq!(
+        updated_rule.planner_mode, "legacy",
+        "rule update must preserve planner_mode"
+    );
+    let untouched = store::update_segment(
+        pool,
+        planned.segment_id,
+        Some("renamed mode segment"),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(untouched.planner_mode, "legacy");
+
+    assert_eq!(
+        segments::resolve_evaluator_mode("inherit", EvaluatorMode::Planned).unwrap(),
+        EvaluatorMode::Planned
+    );
+    assert_eq!(
+        segments::resolve_evaluator_mode("inherit", EvaluatorMode::Legacy).unwrap(),
+        EvaluatorMode::Legacy
+    );
+    assert_eq!(
+        segments::resolve_evaluator_mode("legacy", EvaluatorMode::Planned).unwrap(),
+        EvaluatorMode::Legacy
+    );
+    assert_eq!(
+        segments::resolve_evaluator_mode("planned", EvaluatorMode::Legacy).unwrap(),
+        EvaluatorMode::Planned
+    );
+    let err = segments::resolve_evaluator_mode("bogus", EvaluatorMode::Legacy)
+        .expect_err("invalid planner_mode must fail resolution");
+    assert!(
+        matches!(
+            &err,
+            EngineError::InvalidInput(message)
+                if message.contains("segment_planner_mode.invalid")
+        ),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        segments::evaluator_mode_for_segment(&default, EvaluatorMode::Planned).unwrap(),
+        EvaluatorMode::Planned
+    );
+    assert_eq!(
+        segments::evaluator_mode_for_segment(&legacy, EvaluatorMode::Planned).unwrap(),
+        EvaluatorMode::Legacy
+    );
+    assert_eq!(
+        segments::evaluator_mode_for_segment(&planned, EvaluatorMode::Legacy).unwrap(),
+        EvaluatorMode::Planned
+    );
+    db.teardown().await.unwrap();
+}
+
+#[tokio::test]
+async fn planner_mode_overrides_global_default_in_dirty_reconcile_and_capture() {
+    let db = TestDb::fresh().await.unwrap();
+    let pool = &db.pool;
+    let u1 = "usr_mode_01";
+    let u2 = "usr_mode_02";
+    let u3 = "usr_mode_03";
+    seed_profile(pool, u1, json!({"country":"TR"})).await;
+    seed_profile(pool, u2, json!({"country":"TR"})).await;
+
+    let good_rule = json!({"type":"attribute","attribute":"country","op":"eq","value":"TR"});
+    let bad_rule = json!({"type":"or","children":[]});
+    let legacy_good = store::create_segment_with_planner_mode(
+        pool,
+        "mode_dirty_legacy",
+        None,
+        "dynamic",
+        Some(good_rule.clone()),
+        Some("legacy"),
+        None,
+    )
+    .await
+    .unwrap();
+    let planned_good = store::create_segment_with_planner_mode(
+        pool,
+        "mode_dirty_planned",
+        None,
+        "dynamic",
+        Some(good_rule.clone()),
+        Some("planned"),
+        None,
+    )
+    .await
+    .unwrap();
+    // Default global mode is Legacy: explicit planned segments still use the
+    // planned evaluator while explicit legacy segments use legacy evaluation,
+    // combined atomically per user in the ordinary dirty chunk path.
+    for user in [u1, u2] {
+        store::upsert_dirty(pool, user, &[], "event").await.unwrap();
+    }
+    segments::tick_with_mode(pool, &cfg(), EvaluatorMode::Legacy)
+        .await
+        .unwrap();
+    let expected = vec![u1.to_string(), u2.to_string()];
+    assert_eq!(members(pool, legacy_good.segment_id).await, expected);
+    assert_eq!(members(pool, planned_good.segment_id).await, expected);
+    let consumed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM segments.segment_dirty_users WHERE user_id = ANY($1)",
+    )
+    .bind(vec![u1, u2])
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        consumed, 0,
+        "successful mixed legacy+planned dirty rows consume"
+    );
+
+    let planned_bad = store::create_segment_with_planner_mode(
+        pool,
+        "mode_dirty_planned_bad",
+        None,
+        "dynamic",
+        Some(bad_rule.clone()),
+        Some("planned"),
+        None,
+    )
+    .await
+    .unwrap();
+    let legacy_bad = store::create_segment_with_planner_mode(
+        pool,
+        "mode_dirty_legacy_bad",
+        None,
+        "dynamic",
+        Some(bad_rule.clone()),
+        Some("legacy"),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // A targeted dirty row sees per-segment errors (invalid planned rule and
+    // invalid planner_mode) while still applying the good legacy+planned segments.
+    seed_profile(pool, u3, json!({"country":"TR"})).await;
+    sqlx::query(
+        "ALTER TABLE segments.segment_defs DROP CONSTRAINT segment_defs_planner_mode_check",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let bad_mode = store::create_segment_with_planner_mode(
+        pool,
+        "mode_dirty_bogus",
+        None,
+        "dynamic",
+        Some(good_rule.clone()),
+        Some("inherit"),
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE segments.segment_defs SET planner_mode='bogus' WHERE segment_id=$1")
+        .bind(bad_mode.segment_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    store::upsert_dirty(
+        pool,
+        u3,
+        &[
+            legacy_good.segment_id,
+            planned_good.segment_id,
+            planned_bad.segment_id,
+            legacy_bad.segment_id,
+            bad_mode.segment_id,
+        ],
+        "event",
+    )
+    .await
+    .unwrap();
+    segments::tick_with_mode(pool, &cfg(), EvaluatorMode::Legacy)
+        .await
+        .unwrap();
+    assert_eq!(
+        members(pool, legacy_good.segment_id).await,
+        vec![u1.to_string(), u2.to_string(), u3.to_string()]
+    );
+    assert_eq!(
+        members(pool, planned_good.segment_id).await,
+        vec![u1.to_string(), u2.to_string(), u3.to_string()]
+    );
+    assert!(members(pool, planned_bad.segment_id).await.is_empty());
+    assert!(members(pool, bad_mode.segment_id).await.is_empty());
+    assert!(members(pool, legacy_bad.segment_id).await.is_empty());
+    let (last_error, attempts): (Option<String>, i32) = sqlx::query_as(
+        "SELECT last_error, attempts FROM segments.segment_dirty_users WHERE user_id=$1",
+    )
+    .bind(u3)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let error = last_error.expect("mixed dirty errors recorded");
+    assert!(
+        error.contains(&planned_bad.segment_id.to_string())
+            && error.contains("segment_plan.invalid_rule"),
+        "planned compile error missing: {error}"
+    );
+    assert!(
+        error.contains(&bad_mode.segment_id.to_string())
+            && error.contains("segment_planner_mode.invalid"),
+        "mode resolution error missing: {error}"
+    );
+    assert!(
+        !error.contains(&legacy_bad.segment_id.to_string()),
+        "{error}"
+    );
+    assert_eq!(attempts, 1);
+
+    // Default global Planned still honors explicit legacy override: the same
+    // malformed rule that errors under planned is evaluated as false under legacy.
+    let u4 = "usr_mode_04";
+    seed_profile(pool, u4, json!({"country":"TR"})).await;
+    store::upsert_dirty(pool, u4, &[legacy_bad.segment_id], "event")
+        .await
+        .unwrap();
+    segments::tick_with_mode(pool, &cfg(), EvaluatorMode::Planned)
+        .await
+        .unwrap();
+    let u4_dirty: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM segments.segment_dirty_users WHERE user_id=$1")
+            .bind(u4)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(u4_dirty, 0, "legacy override must not fail planned compile");
+
+    // Reconcile resolves the segment mode after loading the definition.
+    let rec_planned_bad = store::create_segment_with_planner_mode(
+        pool,
+        "mode_rec_planned_bad",
+        None,
+        "dynamic",
+        Some(bad_rule.clone()),
+        Some("planned"),
+        None,
+    )
+    .await
+    .unwrap();
+    let rec_legacy_bad = store::create_segment_with_planner_mode(
+        pool,
+        "mode_rec_legacy_bad",
+        None,
+        "dynamic",
+        Some(bad_rule.clone()),
+        Some("legacy"),
+        None,
+    )
+    .await
+    .unwrap();
+    let rec_error = segments::reconcile_segment_with_mode(
+        pool,
+        rec_planned_bad.segment_id,
+        None,
+        EvaluatorMode::Legacy,
+    )
+    .await
+    .expect_err("planned override must reject malformed rule during reconcile");
+    assert!(
+        matches!(
+            &rec_error,
+            EngineError::InvalidInput(message) if message.contains("segment_plan.invalid_rule")
+        ),
+        "unexpected reconcile error: {rec_error}"
+    );
+    let rec_legacy = segments::reconcile_segment_with_mode(
+        pool,
+        rec_legacy_bad.segment_id,
+        None,
+        EvaluatorMode::Planned,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec_legacy, (4, 0, 0, 0));
+    assert!(members(pool, rec_legacy_bad.segment_id).await.is_empty());
+
+    // Capture resolves the target mode after locking the definition.
+    let cap_planned_bad = store::create_segment_with_planner_mode(
+        pool,
+        "mode_cap_planned_bad",
+        None,
+        "static",
+        Some(bad_rule.clone()),
+        Some("planned"),
+        None,
+    )
+    .await
+    .unwrap();
+    let cap_error = segments::capture_rule_snapshot_with_mode(
+        pool,
+        cap_planned_bad.segment_id,
+        EvaluatorMode::Legacy,
+    )
+    .await
+    .expect_err("planned override must reject malformed snapshot rule");
+    assert!(
+        matches!(
+            &cap_error,
+            EngineError::InvalidInput(message) if message.contains("segment_plan.invalid_rule")
+        ),
+        "unexpected capture error: {cap_error}"
+    );
+    let cap_legacy_bad = store::create_segment_with_planner_mode(
+        pool,
+        "mode_cap_legacy_bad",
+        None,
+        "static",
+        Some(bad_rule),
+        Some("legacy"),
+        None,
+    )
+    .await
+    .unwrap();
+    let cap_legacy = segments::capture_rule_snapshot_with_mode(
+        pool,
+        cap_legacy_bad.segment_id,
+        EvaluatorMode::Planned,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cap_legacy, (4, 0));
+    assert!(members(pool, cap_legacy_bad.segment_id).await.is_empty());
+    let cap_planned_good = store::create_segment_with_planner_mode(
+        pool,
+        "mode_cap_planned_good",
+        None,
+        "static",
+        Some(good_rule),
+        Some("planned"),
+        None,
+    )
+    .await
+    .unwrap();
+    let cap_good = segments::capture_rule_snapshot_with_mode(
+        pool,
+        cap_planned_good.segment_id,
+        EvaluatorMode::Legacy,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cap_good, (4, 4));
+    assert_eq!(
+        members(pool, cap_planned_good.segment_id).await,
+        vec![
+            u1.to_string(),
+            u2.to_string(),
+            u3.to_string(),
+            u4.to_string()
+        ]
+    );
     db.teardown().await.unwrap();
 }

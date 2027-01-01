@@ -206,6 +206,7 @@ enum RuleAstWire {
     Attribute {
         attribute: AttributePath,
         op: AttributeOp,
+        #[serde(default)]
         value: Value,
     },
     Event {

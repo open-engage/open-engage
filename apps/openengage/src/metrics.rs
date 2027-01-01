@@ -500,6 +500,21 @@ fn render_with(snapshot: &DbSnapshot) -> String {
         "openengage_segment_sweep_duration_seconds",
         "Absence/window sweep duration",
     );
+    header(
+        &mut out,
+        "openengage_segment_plan_strategy_total",
+        "Segment planned physical strategy selection per plan step",
+        "counter",
+    );
+    let strategy_counts = open_engage_engine::segments::plan_strategy_counts();
+    for strategy in ["pg_sql", "columnar_scan", "bitmap", "projection"] {
+        sample(
+            &mut out,
+            "openengage_segment_plan_strategy_total",
+            &[("strategy", strategy)],
+            strategy_counts.get(strategy).copied().unwrap_or(0) as f64,
+        );
+    }
 
     // ---- journeys / delivery timers (not yet instrumented -> zero) ----
     empty_histogram(
@@ -896,6 +911,7 @@ mod tests {
         snap.send_ledger
             .push(("email".into(), "delivered".into(), String::new(), 5));
 
+        let strategy_counts = open_engage_engine::segments::plan_strategy_counts();
         let text = render_with(&snap);
         assert!(text.contains("openengage_build_info{version=\""));
         assert!(text.contains("openengage_db_up 1"));
@@ -912,6 +928,17 @@ mod tests {
         assert!(text.contains("openengage_send_ledger_total{channel=\"email\",status=\"delivered\",status_reason=\"\"} 5"));
         assert!(text.contains("openengage_erasure_duration_seconds_count{phase=\"full_saga\"} 0"));
         assert!(text.contains("openengage_import_active_jobs 0"));
+        assert!(text.contains("# HELP openengage_segment_plan_strategy_total "));
+        assert!(text.contains("# TYPE openengage_segment_plan_strategy_total counter"));
+        for strategy in ["pg_sql", "columnar_scan", "bitmap", "projection"] {
+            assert!(
+                text.contains(&format!(
+                    "openengage_segment_plan_strategy_total{{strategy=\"{strategy}\"}} {}",
+                    strategy_counts.get(strategy).copied().unwrap_or(0)
+                )),
+                "missing strategy metric {strategy}: {text}"
+            );
+        }
         // Every family is preceded by HELP and TYPE.
         for line in text.lines().filter(|l| l.starts_with("# HELP ")) {
             assert!(line.len() > 8);

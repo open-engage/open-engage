@@ -13,7 +13,10 @@ mod views;
 
 pub use capture::{capture_rule_snapshot, capture_rule_snapshot_with_mode};
 pub use evaluation::*;
-pub use planned::{evaluator_mode, evaluator_mode_from, EvaluatorMode};
+pub use planned::{
+    evaluator_mode, evaluator_mode_for_segment, evaluator_mode_from, explain_rule,
+    explain_rule_with_stats, plan_strategy_counts, resolve_evaluator_mode, EvaluatorMode,
+};
 pub use reconcile::{reconcile_segment, reconcile_segment_with_mode, tick, tick_with_mode};
 pub use rules::*;
 pub use static_csv::*;

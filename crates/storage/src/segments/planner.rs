@@ -89,24 +89,138 @@ fn storage_predicates(preds: &[DomainEventPredicate]) -> Vec<EventPredicate> {
         .collect()
 }
 
-fn push_resolved(q: &mut QueryBuilder<Postgres>, path: &[String]) {
-    q.push("(p.attributes #> ")
-        .push_bind(path.to_vec())
-        .push(")");
+#[derive(Clone)]
+enum StoredRef {
+    Attribute(Vec<String>),
+    ArrayElement,
+    Key(Box<StoredRef>, String),
+    Index(Box<StoredRef>, usize),
 }
 
-fn push_present(q: &mut QueryBuilder<Postgres>, path: &[String]) {
+fn push_ref(q: &mut QueryBuilder<Postgres>, stored: &StoredRef) {
+    match stored {
+        StoredRef::Attribute(path) => {
+            q.push("(p.attributes #> ")
+                .push_bind(path.clone())
+                .push(")");
+        }
+        StoredRef::ArrayElement => {
+            q.push("elem.v");
+        }
+        StoredRef::Key(parent, key) => {
+            q.push("(");
+            push_ref(q, parent);
+            q.push(" -> ").push_bind(key.clone()).push(")");
+        }
+        StoredRef::Index(parent, index) => {
+            q.push("(");
+            push_ref(q, parent);
+            q.push(" -> ").push_bind(*index as i32).push(")");
+        }
+    }
+}
+
+fn push_present(q: &mut QueryBuilder<Postgres>, stored: &StoredRef) {
     q.push("(");
-    push_resolved(q, path);
+    push_ref(q, stored);
     q.push(" IS NOT NULL AND ");
-    push_resolved(q, path);
+    push_ref(q, stored);
     q.push(" <> 'null'::jsonb)");
 }
 
-fn push_json_text_cast(q: &mut QueryBuilder<Postgres>, value: &Value) {
-    q.push("((")
+fn push_null_or_missing(q: &mut QueryBuilder<Postgres>, stored: &StoredRef) {
+    q.push("(");
+    push_ref(q, stored);
+    q.push(" IS NULL OR ");
+    push_ref(q, stored);
+    q.push(" = 'null'::jsonb)");
+}
+
+/// JSON value equality matching legacy serde decoding: PostgreSQL JSONB
+/// preserves numeric scale, so stored text identifies float vs int; legacy
+/// `serde_json::Value` equality keeps int and float variants distinct even
+/// when numerically equal (`1 != 1.0`, `1.00 == 1.0`). Arrays and objects
+/// recurse so nested numeric types and scales match serde too.
+fn push_eq_value(q: &mut QueryBuilder<Postgres>, stored: &StoredRef, value: &Value) {
+    if value.is_null() {
+        q.push("COALESCE(");
+        push_ref(q, stored);
+        q.push(" = 'null'::jsonb, false)");
+        return;
+    }
+    if value.is_number() && value.is_f64() {
+        let Some(rhs) = value.as_f64() else {
+            q.push("false");
+            return;
+        };
+        q.push("(CASE WHEN jsonb_typeof(");
+        push_ref(q, stored);
+        q.push(") = 'number' THEN CASE WHEN (");
+        push_ref(q, stored);
+        q.push(" #>> '{}') ~ '[.eE]' OR (");
+        push_ref(q, stored);
+        q.push(
+            " #>> '{}')::numeric NOT BETWEEN -9223372036854775808 \
+             AND 18446744073709551615 THEN (",
+        );
+        push_ref(q, stored);
+        q.push(" #>> '{}')::double precision = ")
+            .push_bind(rhs)
+            .push("::double precision ELSE false END ELSE false END)");
+        return;
+    }
+    if value.is_number() {
+        q.push("(CASE WHEN jsonb_typeof(");
+        push_ref(q, stored);
+        q.push(") = 'number' THEN CASE WHEN (");
+        push_ref(q, stored);
+        q.push(" #>> '{}') !~ '[.eE]' AND (");
+        push_ref(q, stored);
+        q.push(
+            " #>> '{}')::numeric BETWEEN -9223372036854775808 \
+             AND 18446744073709551615 THEN ",
+        );
+        push_ref(q, stored);
+        q.push(" = ")
+            .push_bind(Json(value.clone()))
+            .push(" ELSE false END ELSE false END)");
+        return;
+    }
+    if let Some(items) = value.as_array() {
+        q.push("(CASE WHEN jsonb_typeof(");
+        push_ref(q, stored);
+        q.push(") = 'array' THEN (jsonb_array_length(");
+        push_ref(q, stored);
+        q.push(") = ").push_bind(items.len() as i32);
+        for (index, item) in items.iter().enumerate() {
+            q.push(" AND ");
+            let child = StoredRef::Index(Box::new(stored.clone()), index);
+            push_eq_value(q, &child, item);
+        }
+        q.push(") ELSE false END)");
+        return;
+    }
+    if let Some(map) = value.as_object() {
+        q.push("(CASE WHEN jsonb_typeof(");
+        push_ref(q, stored);
+        q.push(") = 'object' THEN ((SELECT count(*) FROM jsonb_object_keys(");
+        push_ref(q, stored);
+        q.push(")) = ").push_bind(map.len() as i64);
+        for (key, item) in map {
+            q.push(" AND jsonb_exists(");
+            push_ref(q, stored);
+            q.push(", ").push_bind(key.clone()).push(") AND ");
+            let child = StoredRef::Key(Box::new(stored.clone()), key.clone());
+            push_eq_value(q, &child, item);
+        }
+        q.push(") ELSE false END)");
+        return;
+    }
+    q.push("COALESCE(");
+    push_ref(q, stored);
+    q.push(" = ")
         .push_bind(Json(value.clone()))
-        .push("::jsonb)::text)");
+        .push(", false)");
 }
 
 fn push_attribute_expr(q: &mut QueryBuilder<Postgres>, path: &str, op: AttributeOp, value: &Value) {
@@ -115,45 +229,43 @@ fn push_attribute_expr(q: &mut QueryBuilder<Postgres>, path: &str, op: Attribute
         q.push("false");
         return;
     }
+    let stored = StoredRef::Attribute(segments);
     match op {
         AttributeOp::Eq => {
             q.push("(");
             if value.is_null() {
-                push_resolved(q, &segments);
-                q.push(" IS NULL OR ");
-                push_resolved(q, &segments);
-                q.push(" = 'null'::jsonb");
+                push_null_or_missing(q, &stored);
             } else {
-                push_present(q, &segments);
+                q.push("(");
+                push_present(q, &stored);
                 q.push(" AND ");
-                push_resolved(q, &segments);
-                q.push("::text = ");
-                push_json_text_cast(q, value);
+                push_eq_value(q, &stored, value);
+                q.push(")");
             }
             q.push(")");
         }
         AttributeOp::Neq => {
             q.push("(");
-            push_present(q, &segments);
-            q.push(" AND ");
-            push_resolved(q, &segments);
-            q.push("::text <> ");
-            push_json_text_cast(q, value);
-            q.push(")");
+            push_present(q, &stored);
+            q.push(" AND NOT (");
+            if value.is_null() {
+                q.push("false");
+            } else {
+                push_eq_value(q, &stored, value);
+            }
+            q.push("))");
         }
         AttributeOp::In => {
             q.push("(");
             match value.as_array() {
                 Some(items) if !items.is_empty() => {
-                    push_present(q, &segments);
+                    push_present(q, &stored);
                     q.push(" AND (");
                     for (index, item) in items.iter().enumerate() {
                         if index > 0 {
                             q.push(" OR ");
                         }
-                        push_resolved(q, &segments);
-                        q.push("::text = ");
-                        push_json_text_cast(q, item);
+                        push_eq_value(q, &stored, item);
                     }
                     q.push(")");
                 }
@@ -179,9 +291,9 @@ fn push_attribute_expr(q: &mut QueryBuilder<Postgres>, path: &str, op: Attribute
                 return;
             };
             q.push("(CASE WHEN jsonb_typeof(");
-            push_resolved(q, &segments);
+            push_ref(q, &stored);
             q.push(") = 'number' THEN ((");
-            push_resolved(q, &segments);
+            push_ref(q, &stored);
             q.push(" #>> '{}')::double precision ")
                 .push(sql_op)
                 .push(" ")
@@ -190,36 +302,33 @@ fn push_attribute_expr(q: &mut QueryBuilder<Postgres>, path: &str, op: Attribute
         }
         AttributeOp::Exists => {
             if value.as_bool().unwrap_or(true) {
-                push_present(q, &segments);
+                push_present(q, &stored);
             } else {
-                q.push("(");
-                push_resolved(q, &segments);
-                q.push(" IS NULL OR ");
-                push_resolved(q, &segments);
-                q.push(" = 'null'::jsonb)");
+                push_null_or_missing(q, &stored);
             }
         }
         AttributeOp::Contains => {
             q.push("(CASE WHEN jsonb_typeof(");
-            push_resolved(q, &segments);
+            push_ref(q, &stored);
             q.push(") = 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements(");
-            push_resolved(q, &segments);
-            q.push(") AS elem(v) WHERE elem.v::text = ");
-            push_json_text_cast(q, value);
-            q.push(")");
+            push_ref(q, &stored);
+            q.push(") AS elem(v) WHERE ");
+            push_eq_value(q, &StoredRef::ArrayElement, value);
+            q.push(") WHEN jsonb_typeof(");
+            push_ref(q, &stored);
+            q.push(") = 'string' THEN ");
             if let Some(sub) = value.as_str() {
-                q.push(" WHEN jsonb_typeof(");
-                push_resolved(q, &segments);
-                q.push(") = 'string' THEN ");
                 if sub.is_empty() {
                     q.push("true");
                 } else {
                     q.push("strpos(");
-                    push_resolved(q, &segments);
+                    push_ref(q, &stored);
                     q.push(" #>> '{}', ")
                         .push_bind(sub.to_string())
                         .push(") > 0");
                 }
+            } else {
+                q.push("false");
             }
             q.push(" ELSE false END)");
         }

@@ -49,6 +49,34 @@ fn rule_ast_omits_absent_event_filters_and_preserves_empty_filter_list_rejection
 }
 
 #[test]
+fn attribute_missing_value_defaults_to_null_and_keeps_ast_validation() {
+    let ast = parse(json!({"type":"attribute","attribute":"plan","op":"eq"}));
+    assert_eq!(
+        ast,
+        RuleAst::Attribute {
+            attribute: "plan".parse().unwrap(),
+            op: AttributeOp::Eq,
+            value: Value::Null,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&ast).unwrap(),
+        json!({"type":"attribute","attribute":"plan","op":"eq","value":null})
+    );
+    assert!(
+        parse(json!({"type":"attribute","attribute":"plan","op":"neq"})).eq(&RuleAst::Attribute {
+            attribute: "plan".parse().unwrap(),
+            op: AttributeOp::Neq,
+            value: Value::Null,
+        })
+    );
+    assert!(serde_json::from_value::<RuleAst>(
+        json!({"type":"attribute","attribute":"plan","op":"in"})
+    )
+    .is_err());
+}
+
+#[test]
 fn compiler_lowers_each_into_logical_plan_shape_in_order() {
     let ast = parse(json!({
         "type": "and",
