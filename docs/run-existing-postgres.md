@@ -108,3 +108,19 @@ For each update while unreleased, recreate the database from the current baselin
 3. Run `docker compose -p open-engage-external -f compose.external.yml run --rm app migrate --force` before starting the new app version.
 4. Recreate the app with `docker compose -p open-engage-external -f compose.external.yml up -d app`, then check `ps` and `http://localhost:<port>/readyz`; the `migrations` check must be `ok`.
 5. Keep the same keys across updates; restore the backup to roll back.
+
+## Operational readiness notes (OPS-001)
+
+- Runbooks: `docs/operations/` upgrade/rollback, compaction pressure, queue
+  backlog, security incident, backup/restore, retention, erasure completion,
+  segmentation cutover.
+- SLO/alert/dashboard validation map: `ops/observability/ops001-validation.json`
+  (objectives remain `pending_measurement` until PERF-001/PERF-002 runs; no
+  fabricated guarantees).
+- Least-privilege DB guidance: application roles need DML + migration role owns
+  DDL; KDL database credentials separate from primary; never grant superuser to
+  app roles. Role-separated deployment via RES-001 flags; all-in-one bounded
+  defaults remain supported.
+- Drill cadence: restore drill workflow `restore-drill.yml`; fault-injection
+  subset `fault-injection.yml` (scheduled + dispatch); upgrade rehearsal per
+  release using populated fixture procedure.

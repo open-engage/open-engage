@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "owner": "sre",
+  "note": "OPS-001 validation map: SLO/alert/dashboard evidence links; objectives remain pending_measurement until PERF-001/PERF-002 measured points are published (no fabricated guarantees).",
+  "slos": [
+    {"id": "ingest-availability", "metric_family": "openengage_ingest_requests_total", "objective_status": "pending_measurement", "evidence": ["docs/engineering/benchmarks/experimental-results.md", "benchmarks/results/PERF-001/"], "alert_ids": ["Ingest availability"]},
+    {"id": "ingest-ack-latency", "metric_family": "openengage_ingest_ack_duration_seconds", "objective_status": "pending_measurement", "evidence": ["benchmarks/results/PERF-001/"], "alert_ids": ["Ingest ack latency"]},
+    {"id": "consumer-freshness", "metric_family": "openengage_worker_freshness_seconds", "objective_status": "pending_measurement", "evidence": ["benchmarks/results/PERF-001/"], "alert_ids": ["Worker freshness"]},
+    {"id": "query-availability", "metric_family": "openengage_query_cancellations_total", "objective_status": "pending_measurement", "evidence": ["benchmarks/results/PERF-001/"], "alert_ids": ["Query latency"]},
+    {"id": "erasure-completion", "metric_family": "openengage_erasure_requests_open", "objective_status": "parametric_oq18", "evidence": ["docs/operations/erasure-completion-boundary.md"], "alert_ids": ["Erasure"]},
+    {"id": "backup-restore-success", "metric_family": "restore drill harness", "objective_status": "provisional_drill", "evidence": ["benchmarks/results/LIFE-004/20270101T102152Z/README.md", "docs/operations/backup-restore-runbook.md"], "alert_ids": ["Restore drill"]}
+  ],
+  "runbooks": [
+    "docs/operations/upgrade-rollback-runbook.md",
+    "docs/operations/compaction-pressure-runbook.md",
+    "docs/operations/queue-backlog-runbook.md",
+    "docs/operations/security-incident-runbook.md",
+    "docs/operations/backup-restore-runbook.md",
+    "docs/operations/retention-runbook.md",
+    "docs/operations/erasure-completion-boundary.md",
+    "docs/operations/segmentation-cutover.md",
+    "docs/operations/upgrade-notes-validation.md"
+  ],
+  "dashboards": ["ops/observability/dashboards.json"],
+  "alerts": ["ops/observability/alerts.json", "ops/alerts/integration-ledger.yaml"],
+  "ownership": {"on_call": "sre", "security": "security-engineer", "database": "database-engineer", "drill_cadence": "restore drill scheduled workflow (restore-drill.yml); fault subset scheduled (fault-injection.yml); upgrade rehearsal per release"},
+  "unresolved_risks": ["PERF-001 measurements pending (SLO objectives null/pending_measurement)", "populated-installation upgrade/rollback rehearsal deferred to final verification", "production topology restore drill out of scope (EXP-008 single-host baseline)"]
+}
