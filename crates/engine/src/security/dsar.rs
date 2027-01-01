@@ -279,13 +279,6 @@ pub(super) async fn generate_dsar_export(
         .and_then(Value::as_str)
         .unwrap_or("json")
         .to_string();
-    {
-        let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-        store::mark_export_running(&mut tx, job.export_id)
-            .await
-            .map_err(SecurityError::from)?;
-        tx.commit().await.map_err(SecurityError::from)?;
-    }
     let result = async {
         let bundle = build_dsar_bundle(pool, kdl, cfg, &user_id).await?;
         let row_count = bundle_row_count(&bundle);

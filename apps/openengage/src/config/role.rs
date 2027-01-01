@@ -7,8 +7,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-const VALID_ROLES: &str = "all-in-one, serve-api, worker, compaction, analytics";
+const VALID_ROLES: &str =
+    "all-in-one (all), serve-api (api), worker, compaction, analytics";
+
+const ROLE_ALIASES: [(&str, Role); 2] = [("all", Role::AllInOne), ("api", Role::ServeApi)];
+
+static PROCESS_ROLE: AtomicU8 = AtomicU8::new(0);
 
 /// Process role selected at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,10 +76,33 @@ impl Role {
 
     pub fn parse(value: &str) -> Result<Self, RoleError> {
         let value = value.trim();
+        if let Some(role) = Self::ALL.into_iter().find(|role| role.as_str() == value) {
+            return Ok(role);
+        }
+        if let Some((_, role)) = ROLE_ALIASES.iter().find(|(alias, _)| *alias == value) {
+            return Ok(*role);
+        }
+        Err(RoleError::Unknown(value.to_string()))
+    }
+
+    fn index(self) -> u8 {
         Self::ALL
-            .into_iter()
-            .find(|role| role.as_str() == value)
-            .ok_or_else(|| RoleError::Unknown(value.to_string()))
+            .iter()
+            .position(|role| *role == self)
+            .unwrap_or_default() as u8
+    }
+
+    /// Record the role of the process being configured; readiness and
+    /// metrics use it to report role health even before services initialize.
+    pub fn set_process_role(role: Self) {
+        PROCESS_ROLE.store(role.index(), Ordering::Relaxed);
+    }
+
+    pub fn process_role() -> Self {
+        Self::ALL
+            .get(usize::from(PROCESS_ROLE.load(Ordering::Relaxed)))
+            .copied()
+            .unwrap_or(Self::DEFAULT)
     }
 
     pub const fn runs_api(self) -> bool {
@@ -139,8 +168,9 @@ impl Role {
         Ok((cli_role, kept, stripped))
     }
 
-    /// Resolve the role from an optional environment value.
-    pub fn from_env(env: Option<&OsStr>) -> Result<Self, RoleError> {
+    /// Resolve an optional environment value. Missing or blank values return
+    /// `None` so a binary-specific default can apply.
+    pub fn from_env_opt(env: Option<&OsStr>) -> Result<Option<Self>, RoleError> {
         match env {
             Some(value) => {
                 let value = value
@@ -148,25 +178,36 @@ impl Role {
                     .ok_or(RoleError::InvalidUtf8("OPENENGAGE_ROLE"))?
                     .trim();
                 if value.is_empty() {
-                    Ok(Self::DEFAULT)
+                    Ok(None)
                 } else {
-                    Self::parse(value)
+                    Self::parse(value).map(Some)
                 }
             }
-            None => Ok(Self::DEFAULT),
+            None => Ok(None),
         }
+    }
+
+    /// Resolve the role from an optional environment value.
+    pub fn from_env(env: Option<&OsStr>) -> Result<Self, RoleError> {
+        Ok(Self::from_env_opt(env)?.unwrap_or(Self::DEFAULT))
     }
 
     /// Resolve the role from the process environment plus `.env`, matching the
     /// framework's environment precedence. Non-UTF-8 `OPENENGAGE_ROLE` is rejected.
-    pub fn from_process_env() -> Result<Self, RoleError> {
+    pub fn from_process_env_opt() -> Result<Option<Self>, RoleError> {
         let env = match std::env::var_os("OPENENGAGE_ROLE") {
             Some(value) => Some(value),
             None => laravel::config::Env::from_process()
                 .get::<String>("OPENENGAGE_ROLE")
                 .map(OsString::from),
         };
-        Self::from_env(env.as_deref())
+        Self::from_env_opt(env.as_deref())
+    }
+
+    /// Resolve the role from the process environment plus `.env`, defaulting
+    /// to the original all-in-one process.
+    pub fn from_process_env() -> Result<Self, RoleError> {
+        Ok(Self::from_process_env_opt()?.unwrap_or(Self::DEFAULT))
     }
 
     /// Resolve the role from CLI arguments (without argv[0]) and an optional

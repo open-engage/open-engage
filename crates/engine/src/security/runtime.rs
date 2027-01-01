@@ -50,16 +50,16 @@ pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<TickReport> {
         dsar_export_processed: false,
         retention_ran: false,
     };
-    if let Some((request_id, step_name)) = store::next_pending_step(pool)
+    if let Some(claim) = store::claim_next_step(pool)
         .await
         .map_err(SecurityError::from)?
     {
         // Step failures are recorded on the request/step (04 §5.2); tick
         // still reports progress rather than failing the whole loop.
-        let _ = run_one_step(pool, &kdl, cfg, request_id, &step_name).await;
-        report.erasure_step = Some(step_name);
+        let _ = run_one_step(pool, &kdl, cfg, &claim).await;
+        report.erasure_step = Some(claim.step_name);
     }
-    if let Some(job) = store::next_pending_export(pool)
+    if let Some(job) = store::claim_next_export(pool)
         .await
         .map_err(SecurityError::from)?
     {

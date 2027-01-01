@@ -3,6 +3,7 @@
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::config::role::Role;
 use crate::services::services;
 
 pub async fn healthz() -> Json<serde_json::Value> {
@@ -10,6 +11,7 @@ pub async fn healthz() -> Json<serde_json::Value> {
 }
 
 pub(super) struct Readiness {
+    role: Role,
     postgres: bool,
     migrations: bool,
     migration_detail: Option<String>,
@@ -18,25 +20,29 @@ pub(super) struct Readiness {
 }
 
 impl Readiness {
-    fn checks(&self) -> [(&'static str, bool); 4] {
-        [
-            ("postgres", self.postgres),
-            ("migrations", self.migrations),
-            ("worker", self.worker),
-            ("compaction", self.compaction),
-        ]
-    }
-
-    fn ready(&self) -> bool {
-        self.checks().iter().all(|(_, ok)| *ok)
+    fn checks(&self) -> Vec<(&'static str, bool)> {
+        let mut checks = vec![("postgres", self.postgres), ("migrations", self.migrations)];
+        if self.role.runs_workers() {
+            checks.push(("worker", self.worker));
+        }
+        if self.role.runs_compaction() {
+            checks.push(("compaction", self.compaction));
+        }
+        checks
     }
 
     pub(super) fn snapshot(&self) -> serde_json::Value {
         let mut checks = json!({});
+        let mut ready = true;
         for (key, ok) in self.checks() {
             checks[key] = if ok { "ok" } else { "error" }.into();
+            ready &= ok;
         }
-        json!({"status":if self.ready() {"ready"}else{"not_ready"},"checks":checks})
+        json!({
+            "status": if ready { "ready" } else { "not_ready" },
+            "role": self.role.as_str(),
+            "checks": checks,
+        })
     }
 
     fn errors(&self) -> Vec<open_engage_contracts::FieldError> {
@@ -92,14 +98,14 @@ pub(super) async fn readiness() -> Readiness {
         }
         None => (false, false, None),
     };
-    let role = crate::config::role::Role::from_process_env()
-        .unwrap_or(crate::config::role::Role::AllInOne);
+    let role = Role::process_role();
     Readiness {
+        role,
         postgres,
         migrations,
         migration_detail,
-        worker: crate::app::workers_ready(),
-        compaction: !role.runs_compaction() || crate::app::compaction_ready(),
+        worker: role.runs_workers() && crate::app::workers_ready(),
+        compaction: role.runs_compaction() && crate::app::compaction_ready(),
     }
 }
 
@@ -121,6 +127,7 @@ pub async fn readyz() -> Response {
 #[test]
 fn readiness_reports_every_failed_check() {
     let state = Readiness {
+        role: Role::AllInOne,
         postgres: true,
         migrations: false,
         migration_detail: None,
@@ -141,6 +148,7 @@ fn readiness_reports_every_failed_check() {
 #[test]
 fn readiness_exposes_migration_mismatch_detail() {
     let state = Readiness {
+        role: Role::AllInOne,
         postgres: true,
         migrations: false,
         migration_detail: Some("SchemaMismatch { expected: 15, applied: 14 }".to_string()),
@@ -165,6 +173,7 @@ fn readiness_exposes_migration_mismatch_detail() {
 #[test]
 fn readiness_reports_failed_compaction_loop() {
     let state = Readiness {
+        role: Role::AllInOne,
         postgres: true,
         migrations: true,
         migration_detail: None,
@@ -176,6 +185,33 @@ fn readiness_reports_failed_compaction_loop() {
     let errors = state.errors();
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].field, "compaction");
+}
+
+#[test]
+fn readiness_checks_follow_the_process_role() {
+    let api = Readiness {
+        role: Role::ServeApi,
+        postgres: true,
+        migrations: true,
+        migration_detail: None,
+        worker: false,
+        compaction: false,
+    };
+    assert_eq!(api.snapshot()["status"], "ready");
+    assert_eq!(api.snapshot()["role"], "serve-api");
+    assert_eq!(api.checks().len(), 2);
+
+    let compaction = Readiness {
+        role: Role::Compaction,
+        postgres: true,
+        migrations: true,
+        migration_detail: None,
+        worker: false,
+        compaction: false,
+    };
+    assert_eq!(compaction.snapshot()["status"], "not_ready");
+    assert_eq!(compaction.errors().len(), 1);
+    assert_eq!(compaction.errors()[0].field, "compaction");
 }
 
 pub async fn openapi_json() -> Json<serde_json::Value> {
@@ -197,7 +233,7 @@ pub async fn metrics(request: Request) -> Response {
     {
         return crate::http::handlers::common::auth_problem(err);
     }
-    let body = crate::metrics::render(&svc.pool).await;
+    let body = crate::metrics::render_for(svc).await;
     Response::new(body).with_header("content-type", "text/plain; version=0.0.4; charset=utf-8")
 }
 

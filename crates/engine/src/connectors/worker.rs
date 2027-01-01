@@ -149,10 +149,18 @@ async fn handle_processing_error(
 }
 
 pub async fn tick(pool: &PgPool, cfg: &Config) -> crate::Result<()> {
+    tick_with_batch(pool, cfg, MAX_JOBS_PER_TICK).await
+}
+
+pub async fn tick_with_batch(
+    pool: &PgPool,
+    cfg: &Config,
+    max_jobs: usize,
+) -> crate::Result<()> {
     store::recover_connector_work(pool).await?;
     let client = http_client();
 
-    for _ in 0..MAX_JOBS_PER_TICK {
+    for _ in 0..max_jobs {
         let job_lease = Uuid::now_v7();
         let claimed_job = {
             let mut tx = pool.begin().await?;

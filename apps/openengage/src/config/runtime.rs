@@ -11,6 +11,10 @@ pub enum ConfigError {
     MissingVariable(&'static str),
     InvalidKeyEncoding(&'static str),
     InvalidKeyLength(&'static str),
+    InvalidValue {
+        key: &'static str,
+        detail: String,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -25,6 +29,9 @@ impl fmt::Display for ConfigError {
             }
             ConfigError::InvalidKeyLength(name) => {
                 write!(f, "{name} must decode to exactly 32 bytes")
+            }
+            ConfigError::InvalidValue { key, detail } => {
+                write!(f, "invalid value for {key}: {detail}")
             }
         }
     }

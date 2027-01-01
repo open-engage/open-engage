@@ -94,6 +94,22 @@ pub async fn next_pending_export(pool: &PgPool) -> Result<Option<ExportJobRow>> 
     Ok(row.map(|r| export_row_from(&r)))
 }
 
+/// Atomically claim the oldest pending DSAR export and mark it running.
+/// Concurrent workers cannot claim the same row (`SKIP LOCKED`).
+pub async fn claim_next_export(pool: &PgPool) -> Result<Option<ExportJobRow>> {
+    let row = sqlx::query(&format!(
+        "UPDATE analytics.export_jobs SET status='running', started_at=clock_timestamp() \
+         WHERE export_id = ( \
+           SELECT export_id FROM analytics.export_jobs \
+           WHERE kind='dsar_access' AND status='pending' \
+           ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED) \
+         RETURNING {EXPORT_COLS}"
+    ))
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| export_row_from(&r)))
+}
+
 pub async fn mark_export_running(conn: &mut PgConnection, export_id: uuid::Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE analytics.export_jobs SET status='running', started_at=clock_timestamp() \

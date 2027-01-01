@@ -442,6 +442,118 @@ pub async fn fail_step(
     Ok(())
 }
 
+/// A saga step atomically claimed by one worker. `attempt` fences later
+/// completion/failure writes so a worker that lost its lease cannot overwrite
+/// the next attempt's state.
+#[derive(Debug, Clone)]
+pub struct ClaimedStep {
+    pub request_id: uuid::Uuid,
+    pub step_name: String,
+    pub attempt: i32,
+}
+
+/// Atomically claim the next uncompleted saga step in step order for the
+/// oldest open request. Steps claimed more than 60s ago are reclaimable.
+/// `FOR UPDATE OF s SKIP LOCKED` lets concurrent workers take distinct work.
+pub async fn claim_next_step(pool: &PgPool) -> Result<Option<ClaimedStep>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(uuid::Uuid, String)> = sqlx::query_as(
+        "SELECT s.request_id, s.step_name \
+         FROM identity.deletion_request_steps s \
+         JOIN identity.deletion_requests r ON r.request_id = s.request_id \
+         WHERE r.status IN ('pending','in_progress') AND (\
+           s.status = 'pending' OR (s.status = 'in_progress' \
+             AND s.started_at < clock_timestamp() - interval '60 seconds')) \
+           AND NOT EXISTS (\
+             SELECT 1 FROM identity.deletion_request_steps p \
+             WHERE p.request_id = s.request_id AND p.step_order < s.step_order \
+               AND p.status <> 'completed') \
+         ORDER BY s.step_order ASC, r.requested_at ASC LIMIT 1 \
+         FOR UPDATE OF s SKIP LOCKED",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((request_id, step_name)) = row else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let (attempt,): (i32,) = sqlx::query_as(
+        "UPDATE identity.deletion_request_steps SET status='in_progress', \
+         attempts=attempts+1, started_at=clock_timestamp(), updated_at=clock_timestamp() \
+         WHERE request_id=$1 AND step_name=$2 RETURNING attempts",
+    )
+    .bind(request_id)
+    .bind(&step_name)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE identity.deletion_requests SET status='in_progress', \
+         started_at=COALESCE(started_at, clock_timestamp()), updated_at=clock_timestamp() \
+         WHERE request_id=$1 AND status='pending'",
+    )
+    .bind(request_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(ClaimedStep {
+        request_id,
+        step_name,
+        attempt,
+    }))
+}
+
+/// Complete a claimed step only if this attempt still owns the lease.
+pub async fn complete_step_claimed(
+    conn: &mut PgConnection,
+    claim: &ClaimedStep,
+    result: &Value,
+) -> Result<bool> {
+    let updated = sqlx::query(
+        "UPDATE identity.deletion_request_steps SET status='completed', result=$3, \
+         error=NULL, completed_at=clock_timestamp(), updated_at=clock_timestamp() \
+         WHERE request_id=$1 AND step_name=$2 AND status='in_progress' AND attempts=$4",
+    )
+    .bind(claim.request_id)
+    .bind(&claim.step_name)
+    .bind(result)
+    .bind(claim.attempt)
+    .execute(&mut *conn)
+    .await?;
+    Ok(updated.rows_affected() == 1)
+}
+
+/// Fail a claimed step only if this attempt still owns the lease.
+pub async fn fail_step_claimed(
+    conn: &mut PgConnection,
+    claim: &ClaimedStep,
+    error: &str,
+) -> Result<bool> {
+    let updated = sqlx::query(
+        "UPDATE identity.deletion_request_steps SET status='failed', error=$3, \
+         completed_at=clock_timestamp(), updated_at=clock_timestamp() \
+         WHERE request_id=$1 AND step_name=$2 AND status='in_progress' AND attempts=$4",
+    )
+    .bind(claim.request_id)
+    .bind(&claim.step_name)
+    .bind(error)
+    .bind(claim.attempt)
+    .execute(&mut *conn)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE identity.deletion_requests SET status='failed', error=$2, \
+         updated_at=clock_timestamp() WHERE request_id=$1 \
+         AND status IN ('pending','in_progress')",
+    )
+    .bind(claim.request_id)
+    .bind(error)
+    .execute(&mut *conn)
+    .await?;
+    Ok(true)
+}
+
 pub async fn set_key_destroyed(conn: &mut PgConnection, request_id: uuid::Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE identity.deletion_requests SET key_destroyed_at=clock_timestamp(), \

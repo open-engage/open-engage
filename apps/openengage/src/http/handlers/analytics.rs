@@ -9,15 +9,12 @@ use open_engage_domain::Scope;
 use open_engage_storage::analytics::VolumeBucket;
 use open_engage_storage::{EventVolumeProjectionStore, ProjectionStore};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
 
 use super::common::{auth_problem, field_err, json_resp, query_param, service_unavailable};
 use crate::analytics::{
     HOUR_SECONDS, QUERY_TIMEOUT_MS, REPORT_CONCURRENCY, dense_buckets, parse_hour_range,
 };
 use crate::http::auth::authorize;
-
-static REPORT_LIMIT: Semaphore = Semaphore::const_new(REPORT_CONCURRENCY);
 
 fn parse_hours(request: &Request) -> Result<i64, Response> {
     parse_hour_range(query_param(request, "hours").as_deref()).ok_or_else(invalid_hours)
@@ -70,7 +67,17 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
             ));
         }
     };
-    let projections = EventVolumeProjectionStore::new(svc.pool.clone());
+    let estimate_bytes = (hours as usize).saturating_mul(256);
+    let Ok(_queue_permit) = svc.analytics_queue.try_acquire(1, estimate_bytes) else {
+        crate::metrics::record_queue_rejected("analytics", "queue_full");
+        return Ok(temporary_busy());
+    };
+    let memory_reserve = (svc.resources.analytics_memory_limit_bytes / REPORT_CONCURRENCY).max(1);
+    let Ok(_memory_permit) = svc.analytics_memory.try_acquire(memory_reserve) else {
+        crate::metrics::record_queue_rejected("analytics", "memory_full");
+        return Ok(temporary_busy());
+    };
+    let projections = EventVolumeProjectionStore::new(svc.analytics_pool().clone());
     let end = match projections.report_anchor_hour().await {
         Ok(anchor) => anchor,
         Err(_) => {
@@ -89,11 +96,6 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
             "The event-volume report is unavailable.",
         ));
     }
-    let Ok(_permit) = REPORT_LIMIT.try_acquire() else {
-        return Ok(service_unavailable(
-            "The event-volume report is temporarily busy.",
-        ));
-    };
     let wait = Duration::from_millis(QUERY_TIMEOUT_MS as u64 + 1000);
     let outcome = tokio::time::timeout(
         wait,
@@ -114,6 +116,11 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
         hours,
         &dense_buckets(start, end, rows),
     ))
+}
+
+fn temporary_busy() -> Response {
+    service_unavailable("The event-volume report is temporarily busy.")
+        .with_header("retry-after", "1")
 }
 
 pub fn register(route: &mut Router) {

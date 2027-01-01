@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -14,9 +16,91 @@ pub fn configure() -> ApplicationBuilder {
     configure_for_role(Role::AllInOne)
 }
 
+/// Resolve the process role (CLI > env/dotenv > binary default), validate
+/// resource config eagerly for serving processes, then run the framework.
+pub fn run_with_default_role(default_role: Role) -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let rest = args.get(1..).unwrap_or_default();
+    let (cli_role, clean_rest, stripped) = match Role::split_cli_role(rest) {
+        Ok(parts) => parts,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let role = match cli_role {
+        Some(role) => role,
+        None => match Role::from_process_env_opt() {
+            Ok(Some(role)) => role,
+            Ok(None) => default_role,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    if stripped {
+        // The framework reads process argv itself; restart cleanly without
+        // leading `--role` options and carry the resolved role through env.
+        return relaunch(&clean_rest, role);
+    }
+    Role::set_process_role(role);
+    if serve_invocation(&clean_rest)
+        && let Err(error) = crate::config::resources::ResourceConfig::from_process(role)
+    {
+        eprintln!("error: {error}");
+        return ExitCode::from(2);
+    }
+    configure_for_role(role).run()
+}
+
+fn serve_invocation(args: &[OsString]) -> bool {
+    match args.first() {
+        None => true,
+        Some(first) => first.to_str() == Some("serve"),
+    }
+}
+
+#[cfg(unix)]
+fn relaunch(args: &[OsString], role: Role) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+
+    let program =
+        std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("openengage"));
+    let mut command = Command::new(program);
+    command.args(args).env("OPENENGAGE_ROLE", role.as_str());
+    let error = command.exec();
+    eprintln!(
+        "error: failed to restart with role '{}': {error}",
+        role.as_str()
+    );
+    ExitCode::from(1)
+}
+
+#[cfg(not(unix))]
+fn relaunch(args: &[OsString], role: Role) -> ExitCode {
+    let program =
+        std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("openengage"));
+    match Command::new(program)
+        .args(args)
+        .env("OPENENGAGE_ROLE", role.as_str())
+        .status()
+    {
+        Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
+        Err(error) => {
+            eprintln!(
+                "error: failed to restart with role '{}': {error}",
+                role.as_str()
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// Build the application for a selected role. All-in-one keeps the exact
 /// registration order of the original single-process entry point.
 pub fn configure_for_role(role: Role) -> ApplicationBuilder {
+    Role::set_process_role(role);
     let builder = Application::configure().with_commands(|commands, _| {
         commands.add::<crate::console::UserCli>();
         commands.add::<crate::console::ApiKeyCli>();
@@ -46,7 +130,11 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                 });
             })
     } else {
-        builder
+        builder.with_routing(|routing, _| {
+            routing
+                .routes(routes::plain::health_routes)
+                .health("/up");
+        })
     };
     if role.runs_workers() || role.runs_compaction() {
         let workers = role.runs_workers();
@@ -73,61 +161,124 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
             if workers {
                 // Each domain gets its own cadence. A slow provider or import must
                 // not delay timers, privacy work or segment freshness.
-                macro_rules! register_worker {
-                    ($module:ident,$beat:ident) => {
-                        ticks
-                            .every(1.seconds(), || async {
-                                let svc = services().await?;
-                                match open_engage_engine::$module::tick(&svc.pool, &svc.config).await {
-                                    Ok(_) => $beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
-                                    Err(error) => tracing::warn!(worker = stringify!($module), %error, "worker tick failed"),
-                                }
-                                Ok(())
-                            })
-                            .name(stringify!($module))
-                            .immediately();
-                    };
-                }
-                register_worker!(segments, SEGMENTS);
+                ticks
+                    .every(1.seconds(), || async {
+                        let svc = services().await?;
+                        run_worker_tick(svc, &SEGMENTS, "segments", |svc| async move {
+                            let batch = svc.resources.claim_batch_size;
+                            open_engage_engine::segments::tick_with_batch(
+                                svc.worker_pool(),
+                                &svc.config,
+                                batch,
+                            )
+                            .await
+                        })
+                        .await;
+                        Ok(())
+                    })
+                    .name("segments")
+                    .immediately();
                 ticks
                     .every(1.seconds(), move || async move {
                         let svc = services().await?;
-                        match open_engage_engine::journeys::tick_with_mode(
-                            &svc.pool,
-                            &svc.config,
-                            journey_runtime,
-                        )
-                        .await
-                        {
-                            Ok(_) => JOURNEYS
-                                .store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
-                            Err(error) => {
-                                tracing::warn!(worker = "journeys", %error, "worker tick failed")
-                            }
-                        }
+                        run_worker_tick(svc, &JOURNEYS, "journeys", |svc| async move {
+                            let batch = svc.resources.claim_batch_size;
+                            open_engage_engine::journeys::tick_with_mode_batch(
+                                svc.worker_pool(),
+                                &svc.config,
+                                journey_runtime,
+                                batch,
+                            )
+                            .await
+                        })
+                        .await;
                         Ok(())
                     })
                     .name("journeys")
                     .immediately();
-                register_worker!(delivery, DELIVERY);
-                register_worker!(security, PRIVACY);
-                register_worker!(import_engine, IMPORT);
-                register_worker!(connectors, CONNECTORS);
+                ticks
+                    .every(1.seconds(), || async {
+                        let svc = services().await?;
+                        run_worker_tick(svc, &DELIVERY, "delivery", |svc| async move {
+                            let batch = svc.resources.claim_batch_size;
+                            open_engage_engine::delivery::tick_with_batch(
+                                svc.worker_pool(),
+                                &svc.config,
+                                batch,
+                            )
+                            .await
+                        })
+                        .await;
+                        Ok(())
+                    })
+                    .name("delivery")
+                    .immediately();
+                ticks
+                    .every(1.seconds(), || async {
+                        let svc = services().await?;
+                        run_worker_tick(svc, &PRIVACY, "security", |svc| async move {
+                            open_engage_engine::security::tick(
+                                svc.worker_pool(),
+                                &svc.config,
+                            )
+                            .await
+                            .map(|_| ())
+                        })
+                        .await;
+                        Ok(())
+                    })
+                    .name("security")
+                    .immediately();
+                ticks
+                    .every(1.seconds(), || async {
+                        let svc = services().await?;
+                        run_worker_tick(svc, &IMPORT, "import_engine", |svc| async move {
+                            open_engage_engine::import_engine::tick(
+                                svc.worker_pool(),
+                                &svc.config,
+                            )
+                            .await
+                            .map(|_| ())
+                        })
+                        .await;
+                        Ok(())
+                    })
+                    .name("import_engine")
+                    .immediately();
+                ticks
+                    .every(1.seconds(), || async {
+                        let svc = services().await?;
+                        run_worker_tick(svc, &CONNECTORS, "connectors", |svc| async move {
+                            let batch = svc.resources.claim_batch_size;
+                            open_engage_engine::connectors::tick_with_batch(
+                                svc.worker_pool(),
+                                &svc.config,
+                                batch,
+                            )
+                            .await
+                        })
+                        .await;
+                        Ok(())
+                    })
+                    .name("connectors")
+                    .immediately();
                 if let Some(runtime) = workflow_runtime.clone() {
                     ticks
                         .every(1.seconds(), move || {
                             let runtime = Arc::clone(&runtime);
                             async move {
                                 let svc = services().await?;
-                                match runtime.tick(&svc.pool).await {
-                                    Ok(_) => WORKFLOW
-                                        .store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
-                                    Err(error) => tracing::warn!(
-                                        worker = "workflow",
-                                        %error,
-                                        "worker tick failed"
-                                    ),
-                                }
+                                run_worker_tick(svc, &WORKFLOW, "workflow", |svc| {
+                                    let runtime = Arc::clone(&runtime);
+                                    async move {
+                                        let batch = svc.resources.claim_batch_size;
+                                        runtime
+                                            .tick_with_budget(svc.worker_pool(), batch)
+                                            .await
+                                            .map(|_| ())
+                                    }
+                                })
+                                .await;
                                 Ok(())
                             }
                         })
@@ -156,6 +307,45 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
         })
     } else {
         builder
+    }
+}
+
+/// Reserve the configured claim batch from the worker queue budget for one
+/// tick. Exhaustion defers the tick (transient backpressure keeps readiness).
+fn admit_worker(
+    svc: &'static crate::services::Services,
+) -> Option<open_engage_storage::resources::QueuePermit> {
+    let batch = svc.resources.claim_batch_size;
+    let bytes = batch.saturating_mul(open_engage_storage::durable::MAX_PAYLOAD_BYTES);
+    match svc.worker_queue.try_acquire(batch, bytes) {
+        Ok(permit) => Some(permit),
+        Err(error) => {
+            crate::metrics::record_queue_rejected("worker", "queue_full");
+            tracing::warn!(worker = "admission", batch, %error, "worker tick deferred");
+            None
+        }
+    }
+}
+
+async fn run_worker_tick<F, Fut, E>(
+    svc: &'static crate::services::Services,
+    beat: &'static AtomicI64,
+    worker: &'static str,
+    run: F,
+) where
+    F: FnOnce(&'static crate::services::Services) -> Fut,
+    Fut: std::future::Future<Output = Result<(), E>>,
+    E: std::fmt::Display,
+{
+    let Some(_permit) = admit_worker(svc) else {
+        beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+        return;
+    };
+    match run(svc).await {
+        Ok(()) => {
+            beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+        }
+        Err(error) => tracing::warn!(worker, %error, "worker tick failed"),
     }
 }
 
@@ -203,7 +393,11 @@ pub(crate) fn workflow_runtime_config()
 }
 
 fn fresh(now: i64, beat: i64) -> bool {
-    beat > 0 && (0..=60).contains(&now.saturating_sub(beat))
+    fresh_within(now, beat, 60)
+}
+
+fn fresh_within(now: i64, beat: i64, horizon: i64) -> bool {
+    beat > 0 && (0..=horizon).contains(&now.saturating_sub(beat))
 }
 
 pub(crate) fn compaction_ready() -> bool {
@@ -225,6 +419,8 @@ fn worker_readiness_requires_a_recent_successful_pass() {
     assert!(!fresh(100, 101));
     assert!(fresh(100, 40));
     assert!(!fresh(100, 39));
+    assert!(fresh_within(100, 40, 120));
+    assert!(!fresh_within(100, 100 - 121, 120));
     assert!(workflow_ready(100, false, 0));
     assert!(!workflow_ready(100, true, 0));
     assert!(workflow_ready(100, true, 40));
@@ -275,7 +471,8 @@ async fn maintain_partitions(svc: &crate::services::Services) {
         return;
     }
     LAST_PARTITION_MAINTENANCE.store(now, Ordering::Relaxed);
-    match open_engage_engine::maintenance::maintain_event_partitions(&svc.pool).await {
+    match open_engage_engine::maintenance::maintain_event_partitions(svc.compaction_pool()).await
+    {
         Ok(report) => {
             if let Some(alert) = report.default_alert {
                 tracing::warn!(

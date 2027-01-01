@@ -1,6 +1,7 @@
-//! Shared services handle: the sqlx pool + validated config used by every
-//! engine call. Initialized lazily from the environment on first use
-//! (framework `run()` owns process lifecycle and CLI dispatch).
+//! Shared services handle: the role-scoped sqlx pools, resource budgets and
+//! validated config used by every engine call. Initialized lazily from the
+//! environment on first use (framework `run()` owns process lifecycle and CLI
+//! dispatch).
 //!
 //! Only a successful initialization is cached: if the database or config is
 //! temporarily unavailable at startup, the next request retries instead of
@@ -9,14 +10,68 @@
 use std::fmt;
 
 use open_engage_contracts::Config;
+use open_engage_storage::resources::{
+    MemBudget, QueueBudget, connect_with_budget, server_available_connections,
+};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 
+use crate::config::resources::{self, ResourceConfig};
+use crate::config::role::Role;
 use crate::config::runtime::{self, ConfigError};
 
 pub struct Services {
+    pub role: Role,
+    pub resources: ResourceConfig,
     pub pool: PgPool,
     pub config: Config,
+    api_pool: Option<PgPool>,
+    worker_pool: Option<PgPool>,
+    analytics_pool: Option<PgPool>,
+    compaction_pool: Option<PgPool>,
+    pub analytics_memory: MemBudget,
+    pub analytics_queue: QueueBudget,
+    pub worker_queue: QueueBudget,
+}
+
+impl Services {
+    pub fn api_pool(&self) -> &PgPool {
+        self.api_pool.as_ref().unwrap_or(&self.pool)
+    }
+
+    pub fn worker_pool(&self) -> &PgPool {
+        self.worker_pool.as_ref().unwrap_or(&self.pool)
+    }
+
+    pub fn analytics_pool(&self) -> &PgPool {
+        self.analytics_pool.as_ref().unwrap_or(&self.pool)
+    }
+
+    pub fn compaction_pool(&self) -> &PgPool {
+        self.compaction_pool.as_ref().unwrap_or(&self.pool)
+    }
+
+    /// Pools owned by this process with their configured connection budget.
+    pub fn active_pools(&self) -> Vec<(&'static str, &PgPool, u32)> {
+        let mut pools = Vec::with_capacity(4);
+        if let Some(pool) = &self.api_pool {
+            pools.push(("api", pool, self.resources.pools.api.max_conns));
+        }
+        if let Some(pool) = &self.worker_pool {
+            pools.push(("worker", pool, self.resources.pools.worker.max_conns));
+        }
+        if let Some(pool) = &self.analytics_pool {
+            pools.push(("analytics", pool, self.resources.pools.analytics.max_conns));
+        }
+        if let Some(pool) = &self.compaction_pool {
+            pools.push((
+                "compaction",
+                pool,
+                self.resources.pools.compaction.max_conns,
+            ));
+        }
+        pools
+    }
 }
 
 #[derive(Debug)]
@@ -60,13 +115,115 @@ impl From<open_engage_storage::StorageError> for ServicesError {
 static SERVICES: OnceCell<Services> = OnceCell::const_new();
 
 pub async fn services() -> Result<&'static Services, ServicesError> {
-    SERVICES
-        .get_or_try_init(|| async {
-            let config = runtime::from_env()?;
-            let pool = open_engage_storage::connect(&config.database_url).await?;
-            Ok(Services { pool, config })
+    SERVICES.get_or_try_init(init_services).await
+}
+
+async fn init_services() -> Result<Services, ServicesError> {
+    let role = Role::process_role();
+    let config = runtime::from_env()?;
+    let resources = ResourceConfig::from_process(role)?;
+    let primary_role = if role == Role::AllInOne {
+        Role::ServeApi
+    } else {
+        role
+    };
+    let primary_budget = resources.pool_budget(primary_role).ok_or_else(|| {
+        ConfigError::InvalidValue {
+            key: "OPENENGAGE_ROLE",
+            detail: format!("role '{}' has no pool budget", role.as_str()),
+        }
+    })?;
+    if resources.pools_autoscaled {
+        tracing::warn!(
+            role = role.as_str(),
+            max_connections = resources.max_connections,
+            api = resources.pools.api.max_conns,
+            worker = resources.pools.worker.max_conns,
+            analytics = resources.pools.analytics.max_conns,
+            compaction = resources.pools.compaction.max_conns,
+            "all-in-one role pools auto-scaled to fit OPENENGAGE_DB_MAX_CONNECTIONS"
+        );
+    }
+
+    let pool = connect_with_budget(&config.database_url, &primary_budget).await?;
+    let analytics_memory = MemBudget::new(resources.analytics_memory_limit_bytes);
+    let analytics_queue = QueueBudget::new(resources.queue_max_items, resources.queue_max_bytes);
+    let worker_queue = QueueBudget::new(resources.queue_max_items, resources.queue_max_bytes);
+
+    if role == Role::AllInOne {
+        let worker_budget =
+            resources
+                .pool_budget(Role::Worker)
+                .ok_or_else(|| ConfigError::InvalidValue {
+                    key: "OPENENGAGE_ROLE",
+                    detail: "missing worker pool budget".to_string(),
+                })?;
+        let analytics_budget = resources.pool_budget(Role::Analytics).ok_or_else(|| {
+            ConfigError::InvalidValue {
+                key: "OPENENGAGE_ROLE",
+                detail: "missing analytics pool budget".to_string(),
+            }
+        })?;
+        let compaction_budget =
+            resources
+                .pool_budget(Role::Compaction)
+                .ok_or_else(|| ConfigError::InvalidValue {
+                    key: "OPENENGAGE_ROLE",
+                    detail: "missing compaction pool budget".to_string(),
+                })?;
+        let api_pool = pool.clone();
+        let worker_pool = connect_with_budget(&config.database_url, &worker_budget).await?;
+        let analytics_pool = connect_with_budget(&config.database_url, &analytics_budget).await?;
+        let compaction_pool: PgPool =
+            connect_with_budget(&config.database_url, &compaction_budget).await?;
+        Ok(Services {
+            role,
+            resources,
+            config,
+            pool,
+            api_pool: Some(api_pool),
+            worker_pool: Some(worker_pool),
+            analytics_pool: Some(analytics_pool),
+            compaction_pool: Some(compaction_pool),
+            analytics_memory,
+            analytics_queue,
+            worker_queue,
         })
-        .await
+    } else {
+        let available = server_available_connections(&pool).await?;
+        if primary_budget.max_conns > available {
+            let key = resources::pool_env_key(role).unwrap_or("OPENENGAGE_DB_POOL");
+            return Err(ServicesError::Configuration(ConfigError::InvalidValue {
+                key,
+                detail: format!(
+                    "pool max connections {} exceeds PostgreSQL available slots {available} \
+                     (max_connections - superuser_reserved_connections)",
+                    primary_budget.max_conns
+                ),
+            }));
+        }
+        let mut services = Services {
+            role,
+            resources,
+            config,
+            pool: pool.clone(),
+            api_pool: None,
+            worker_pool: None,
+            analytics_pool: None,
+            compaction_pool: None,
+            analytics_memory,
+            analytics_queue,
+            worker_queue,
+        };
+        match role {
+            Role::ServeApi => services.api_pool = Some(pool),
+            Role::Worker => services.worker_pool = Some(pool),
+            Role::Analytics => services.analytics_pool = Some(pool),
+            Role::Compaction => services.compaction_pool = Some(pool),
+            Role::AllInOne => {}
+        }
+        Ok(services)
+    }
 }
 
 /// Pool-only handle for CLI management commands that do not need secrets

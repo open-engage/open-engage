@@ -231,9 +231,14 @@ pub async fn capture_rule_snapshot_with_mode(
     }
 }
 
-pub(crate) async fn process_snapshot_jobs(pool: &PgPool, mode: EvaluatorMode) -> Result<()> {
+pub(crate) async fn process_snapshot_jobs(
+    pool: &PgPool,
+    mode: EvaluatorMode,
+    batch: usize,
+) -> Result<()> {
     let lease = Uuid::now_v7();
-    let jobs = store::claim_jobs(pool, "segment.snapshot", lease, 5).await?;
+    let limit = batch.clamp(1, 5) as i64;
+    let jobs = store::claim_jobs(pool, "segment.snapshot", lease, limit).await?;
     for job in jobs {
         let claim = store::JobClaim {
             job_id: job.job_id,

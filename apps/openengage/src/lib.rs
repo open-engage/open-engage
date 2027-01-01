@@ -8,4 +8,4 @@ pub mod models;
 pub mod routes;
 pub mod services;
 
-pub use app::{configure, configure_for_role, create};
+pub use app::{configure, configure_for_role, create, run_with_default_role};

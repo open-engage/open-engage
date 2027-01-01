@@ -40,9 +40,13 @@ const JOB_KINDS: &[&str] = &[
 ];
 
 pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
+    tick_with_batch(pool, cfg, TICK_MAX_JOBS).await
+}
+
+pub async fn tick_with_batch(pool: &PgPool, cfg: &Config, max_jobs: usize) -> Result<()> {
     let registry = crate::channels::build_registry(pool).await?;
     let (email, sms) = default_adapters();
-    tick_inner(pool, cfg, &registry, email, sms).await
+    tick_inner(pool, cfg, &registry, email, sms, max_jobs).await
 }
 
 pub async fn tick_with_adapters(
@@ -52,7 +56,15 @@ pub async fn tick_with_adapters(
     sms_adapter: &dyn ChannelAdapter,
 ) -> Result<()> {
     let registry = crate::channels::build_registry(pool).await?;
-    tick_inner(pool, cfg, &registry, email_adapter, sms_adapter).await
+    tick_inner(
+        pool,
+        cfg,
+        &registry,
+        email_adapter,
+        sms_adapter,
+        TICK_MAX_JOBS,
+    )
+    .await
 }
 
 /// Tick with a caller-supplied provider registry (tests/embedded runners).
@@ -64,7 +76,7 @@ pub async fn tick_with_registry(
     registry: &ProviderRegistry,
 ) -> Result<()> {
     let (email, sms) = default_adapters();
-    tick_inner(pool, cfg, registry, email, sms).await
+    tick_inner(pool, cfg, registry, email, sms, TICK_MAX_JOBS).await
 }
 
 async fn tick_inner(
@@ -73,6 +85,7 @@ async fn tick_inner(
     registry: &ProviderRegistry,
     email_adapter: &dyn ChannelAdapter,
     sms_adapter: &dyn ChannelAdapter,
+    max_jobs: usize,
 ) -> Result<()> {
     // Reconciler: stale `sending` rows with no scheduled job retry.
     store::reconcile_stale_sending(pool).await?;
@@ -80,7 +93,7 @@ async fn tick_inner(
     if let Err(error) = crate::channels::refresh::enqueue_due_refreshes(pool, Utc::now()).await {
         tracing::warn!(%error, "token refresh enqueue failed");
     }
-    for _ in 0..TICK_MAX_JOBS {
+    for _ in 0..max_jobs {
         // Claim one job per short transaction (provider calls happen
         // outside any transaction).
         let job_lease = Uuid::now_v7();

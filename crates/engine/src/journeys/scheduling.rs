@@ -23,21 +23,31 @@ pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
 }
 
 pub async fn tick_with_mode(pool: &PgPool, _cfg: &Config, runtime: JourneyRuntime) -> Result<()> {
+    tick_with_mode_batch(pool, _cfg, runtime, 100).await
+}
+
+pub async fn tick_with_mode_batch(
+    pool: &PgPool,
+    _cfg: &Config,
+    runtime: JourneyRuntime,
+    batch: usize,
+) -> Result<()> {
     // 0) Materialize due cron occurrences for scheduled journeys.
     if let Err(error) = materialize_scheduled(pool).await {
         tracing::warn!(%error, "scheduled journey materialization failed");
     }
     match runtime {
-        JourneyRuntime::Legacy => tick_legacy(pool).await?,
-        JourneyRuntime::Durable => tick_durable(pool).await?,
+        JourneyRuntime::Legacy => tick_legacy(pool, batch).await?,
+        JourneyRuntime::Durable => tick_durable(pool, batch).await?,
     }
     Ok(())
 }
 
-async fn tick_legacy(pool: &PgPool) -> Result<()> {
+async fn tick_legacy(pool: &PgPool, batch: usize) -> Result<()> {
+    let batch = batch.max(1) as i64;
     // 1) Signals (event waits/exits/triggers, segment enters).
     let lease = Uuid::now_v7();
-    let signals = store::claim_signals(pool, lease, 100).await?;
+    let signals = store::claim_signals(pool, lease, batch).await?;
     for signal in &signals {
         let outcome = match signal.signal_type.as_str() {
             "event" => process_event_signal(pool, signal, lease, None).await,
@@ -70,15 +80,24 @@ async fn tick_legacy(pool: &PgPool) -> Result<()> {
     }
 
     // 2) Due waiters (duration timers + event-wait timeouts).
-    let due = store::claim_due_waiters(pool, lease, 100).await?;
+    let due = store::claim_due_waiters(pool, lease, batch).await?;
     for w in &due {
         advance_due_waiter(pool, w, lease).await?;
     }
-    run_running_and_sweep(pool, lease).await
+    run_running_and_sweep(pool, lease, batch).await
 }
 
-async fn tick_durable(pool: &PgPool) -> Result<()> {
-    let adapter = JourneyRuntimeAdapter::new(JourneyRuntimeConfig::default())?;
+async fn tick_durable(pool: &PgPool, batch: usize) -> Result<()> {
+    let claim_batch = batch.max(1);
+    let config = JourneyRuntimeConfig {
+        runtime: open_engage_storage::durable::RuntimeConfig {
+            max_batch: claim_batch,
+            ..open_engage_storage::durable::RuntimeConfig::default()
+        },
+        claim_batch,
+        ..JourneyRuntimeConfig::default()
+    };
+    let adapter = JourneyRuntimeAdapter::new(config)?;
     adapter.reclaim_expired(pool).await?;
     adapter.bridge_legacy_rows(pool).await?;
 
@@ -160,7 +179,7 @@ async fn tick_durable(pool: &PgPool) -> Result<()> {
         settle_waiter_task(pool, &adapter, &claimed.task.lease, w.run_id, &w.node_id).await?;
     }
     let lease = Uuid::now_v7();
-    run_running_and_sweep(pool, lease).await
+    run_running_and_sweep(pool, lease, i64::try_from(claim_batch).unwrap_or(i64::MAX)).await
 }
 
 async fn settle_signal_task(
@@ -310,9 +329,9 @@ async fn advance_due_waiter(pool: &PgPool, w: &store::Waiter, lease: Uuid) -> Re
     Ok(())
 }
 
-async fn run_running_and_sweep(pool: &PgPool, lease: Uuid) -> Result<()> {
+async fn run_running_and_sweep(pool: &PgPool, lease: Uuid, batch: i64) -> Result<()> {
     // 3) Running runs (fresh triggers and resumed runs).
-    let running = store::claim_running_runs(pool, lease, 100).await?;
+    let running = store::claim_running_runs(pool, lease, batch).await?;
     for run in &running {
         if let Err(error) = execute_run(pool, run, lease, None).await {
             tracing::warn!(run_id=%run.run_id, %error,"journey execution failed");
@@ -320,7 +339,7 @@ async fn run_running_and_sweep(pool: &PgPool, lease: Uuid) -> Result<()> {
     }
 
     // 4) Exit-while-waiting scan for remaining waiting runs.
-    let waiting = store::next_waiting_runs_page(pool, 100).await?;
+    let waiting = store::next_waiting_runs_page(pool, batch).await?;
     for run in &waiting {
         let _ = exit_waiting_run(pool, run, lease).await;
     }

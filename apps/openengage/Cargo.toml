@@ -13,6 +13,22 @@ path = "src/lib.rs"
 name = "openengage"
 path = "src/main.rs"
 
+[[bin]]
+name = "openengage-api"
+path = "src/bin/openengage-api.rs"
+
+[[bin]]
+name = "openengage-worker"
+path = "src/bin/openengage-worker.rs"
+
+[[bin]]
+name = "openengage-compaction"
+path = "src/bin/openengage-compaction.rs"
+
+[[bin]]
+name = "openengage-analytics"
+path = "src/bin/openengage-analytics.rs"
+
 [dependencies]
 laravel-rust = { version = "0.7", features = ["database-postgres"] }
 serde = { version = "1", features = ["derive"] }

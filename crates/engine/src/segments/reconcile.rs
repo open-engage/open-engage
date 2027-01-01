@@ -545,9 +545,14 @@ pub async fn reconcile_segment_with_mode(
     ))
 }
 
-async fn process_reconcile_jobs(pool: &PgPool, mode: EvaluatorMode) -> Result<()> {
+async fn process_reconcile_jobs(
+    pool: &PgPool,
+    mode: EvaluatorMode,
+    batch: usize,
+) -> Result<()> {
     let lease = Uuid::now_v7();
-    let jobs = store::claim_jobs(pool, "segment.reconcile", lease, 5).await?;
+    let limit = batch.clamp(1, 5) as i64;
+    let jobs = store::claim_jobs(pool, "segment.reconcile", lease, limit).await?;
     for job in jobs {
         let claim = store::JobClaim {
             job_id: job.job_id,
@@ -659,7 +664,21 @@ pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
     tick_with_mode(pool, cfg, super::evaluator_mode()).await
 }
 
+pub async fn tick_with_batch(pool: &PgPool, cfg: &Config, batch: usize) -> Result<()> {
+    tick_with_mode_batch(pool, cfg, super::evaluator_mode(), batch).await
+}
+
 pub async fn tick_with_mode(pool: &PgPool, cfg: &Config, mode: EvaluatorMode) -> Result<()> {
+    tick_with_mode_batch(pool, cfg, mode, 100).await
+}
+
+pub async fn tick_with_mode_batch(
+    pool: &PgPool,
+    cfg: &Config,
+    mode: EvaluatorMode,
+    batch: usize,
+) -> Result<()> {
+    let batch = batch.max(1);
     let segments = store::list_dynamic_segments(pool).await?;
     if segments
         .iter()
@@ -669,10 +688,10 @@ pub async fn tick_with_mode(pool: &PgPool, cfg: &Config, mode: EvaluatorMode) ->
         store::enqueue_absence_sweep(pool, 50).await?;
     }
     let lease = Uuid::now_v7();
-    let dirty_batch = store::claim_dirty_batch(pool, lease, 100).await?;
+    let dirty_batch = store::claim_dirty_batch(pool, lease, batch as i64).await?;
     process_dirty_batch(pool, &dirty_batch, &segments, lease, mode).await?;
-    process_reconcile_jobs(pool, mode).await?;
-    super::capture::process_snapshot_jobs(pool, mode).await?;
-    process_export_jobs(pool, cfg).await?;
+    process_reconcile_jobs(pool, mode, batch).await?;
+    super::capture::process_snapshot_jobs(pool, mode, batch).await?;
+    process_export_jobs(pool, cfg, batch).await?;
     Ok(())
 }

@@ -64,6 +64,18 @@ impl From<EngineError> for open_engage_contracts::ProblemDetails {
                 "Conflict",
                 &message,
             ),
+            EngineError::Storage(open_engage_storage::StorageError::Db(
+                sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed,
+            ))
+            | EngineError::Database(sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed) => {
+                tracing::warn!(%error, "database pool saturated");
+                open_engage_contracts::ProblemDetails::new(
+                    503,
+                    "service_unavailable",
+                    "Service Unavailable",
+                    "database connection pool unavailable",
+                )
+            }
             EngineError::Storage(_)
             | EngineError::Runtime(_)
             | EngineError::Database(_)

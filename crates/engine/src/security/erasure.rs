@@ -492,39 +492,50 @@ pub(super) fn cfg_export_dir(cfg: &Config) -> String {
     cfg.export_dir.clone()
 }
 
-/// Execute one saga step (mark started -> run -> complete/fail).
+/// Execute one previously claimed saga step and record completion/failure
+/// only if the claim is still fenced by its attempt number.
 pub(super) async fn run_one_step(
     pool: &PgPool,
     kdl: &PgPool,
     cfg: &Config,
-    request_id: uuid::Uuid,
-    step_name: &str,
+    claim: &store::ClaimedStep,
 ) -> Result<()> {
-    let (req, _steps) = store::get_request(pool, request_id)
+    let (req, _steps) = store::get_request(pool, claim.request_id)
         .await
         .map_err(SecurityError::from)?
         .ok_or_else(|| SecurityError::NotFound("erasure_request_not_found".to_string()))?;
-    {
-        let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-        store::mark_step_started(&mut tx, request_id, step_name)
-            .await
-            .map_err(SecurityError::from)?;
-        tx.commit().await.map_err(SecurityError::from)?;
-    }
-    match execute_step(pool, kdl, cfg, &req, step_name).await {
+    match execute_step(pool, kdl, cfg, &req, &claim.step_name).await {
         Ok(result) => {
             let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-            store::complete_step(&mut tx, request_id, step_name, &result)
+            let completed = store::complete_step_claimed(&mut tx, claim, &result)
                 .await
                 .map_err(SecurityError::from)?;
             tx.commit().await.map_err(SecurityError::from)?;
+            if !completed {
+                tracing::warn!(
+                    request_id = %claim.request_id,
+                    step = %claim.step_name,
+                    attempt = claim.attempt,
+                    "erasure step completion lost its claim"
+                );
+            }
             Ok(())
         }
         Err(e) => {
             let msg = e.to_string();
             let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-            let _ = store::fail_step(&mut tx, request_id, step_name, &msg).await;
-            let _ = tx.commit().await;
+            let failed = store::fail_step_claimed(&mut tx, claim, &msg)
+                .await
+                .map_err(SecurityError::from)?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            if !failed {
+                tracing::warn!(
+                    request_id = %claim.request_id,
+                    step = %claim.step_name,
+                    attempt = claim.attempt,
+                    "erasure step failure lost its claim"
+                );
+            }
             Err(e)
         }
     }

@@ -565,6 +565,125 @@ async fn render_with_compaction_config(pool: &PgPool, config: &CompactionConfig)
     render_with(&snapshot)
 }
 
+pub fn record_queue_rejected(queue: &str, reason: &str) {
+    inc(
+        "openengage_queue_rejected_total",
+        &[("queue", queue), ("reason", reason)],
+    );
+}
+
+/// Render metrics for the running process, appending role, pool, queue and
+/// memory-budget gauges to the shared exposition text.
+pub async fn render_for(svc: &crate::services::Services) -> String {
+    let mut out = render(&svc.pool).await;
+    append_role_metrics(&mut out, svc);
+    out
+}
+
+fn append_role_metrics(out: &mut String, svc: &crate::services::Services) {
+    header(out, "openengage_role_info", "Configured process role", "gauge");
+    sample(
+        out,
+        "openengage_role_info",
+        &[("role", svc.role.as_str())],
+        1.0,
+    );
+    header(
+        out,
+        "openengage_db_pool_autoscaled",
+        "1 when all-in-one role pools were auto-scaled to fit OPENENGAGE_DB_MAX_CONNECTIONS",
+        "gauge",
+    );
+    sample(
+        out,
+        "openengage_db_pool_autoscaled",
+        &[("role", svc.role.as_str())],
+        if svc.resources.pools_autoscaled {
+            1.0
+        } else {
+            0.0
+        },
+    );
+    header(
+        out,
+        "openengage_db_pool_connections",
+        "PostgreSQL pool connections by role and state",
+        "gauge",
+    );
+    for (role, pool, max) in svc.active_pools() {
+        let idle = pool.num_idle();
+        let in_use = pool.size().saturating_sub(idle as u32);
+        for (state, value) in [
+            ("idle", idle as f64),
+            ("in_use", in_use as f64),
+            ("max", max as f64),
+        ] {
+            sample(
+                out,
+                "openengage_db_pool_connections",
+                &[("role", role), ("state", state)],
+                value,
+            );
+        }
+    }
+    header(
+        out,
+        "openengage_queue_depth",
+        "Reserved items in bounded queues",
+        "gauge",
+    );
+    header(
+        out,
+        "openengage_queue_bytes",
+        "Reserved bytes in bounded queues",
+        "gauge",
+    );
+    for (queue, budget) in [
+        ("analytics", &svc.analytics_queue),
+        ("worker", &svc.worker_queue),
+    ] {
+        sample(
+            out,
+            "openengage_queue_depth",
+            &[("queue", queue)],
+            budget.depth() as f64,
+        );
+        sample(
+            out,
+            "openengage_queue_bytes",
+            &[("queue", queue)],
+            budget.used_bytes() as f64,
+        );
+    }
+    header(
+        out,
+        "openengage_memory_budget_bytes",
+        "In-process memory budget by name and state",
+        "gauge",
+    );
+    for (state, value) in [
+        ("limit", svc.analytics_memory.limit_bytes() as f64),
+        ("used", svc.analytics_memory.used_bytes() as f64),
+    ] {
+        sample(
+            out,
+            "openengage_memory_budget_bytes",
+            &[("budget", "analytics"), ("state", state)],
+            value,
+        );
+    }
+    let counters = match REGISTRY.counters.lock() {
+        Ok(g) => g.clone(),
+        Err(p) => p.into_inner().clone(),
+    };
+    write_registered_counters(
+        out,
+        &counters,
+        "openengage_queue_rejected_total",
+        "Queue rejections by queue and reason",
+    );
+}
+
 fn render_with(snapshot: &DbSnapshot) -> String {
     let counters = match REGISTRY.counters.lock() {
         Ok(g) => g.clone(),

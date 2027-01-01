@@ -20,6 +20,8 @@ fn parses_supported_roles_and_defaults_to_all_in_one() {
     assert_eq!(Role::parse("worker").unwrap(), Role::Worker);
     assert_eq!(Role::parse("compaction").unwrap(), Role::Compaction);
     assert_eq!(Role::parse("analytics").unwrap(), Role::Analytics);
+    assert_eq!(Role::parse("all").unwrap(), Role::AllInOne);
+    assert_eq!(Role::parse("api").unwrap(), Role::ServeApi);
     assert_eq!(Role::AllInOne.as_str(), "all-in-one");
     assert_eq!(Role::ServeApi.as_str(), "serve-api");
 
@@ -252,11 +254,20 @@ fn application_routes_are_registered_only_for_api_capable_roles() {
             .iter()
             .map(|route| route.uri.as_str())
             .collect();
-        // The framework registers its workflow resume route itself; no app routes may appear.
+        for expected in ["/healthz", "/readyz", "/metrics"] {
+            assert!(
+                uris.contains(&expected),
+                "{role:?} must expose {expected}: {uris:?}"
+            );
+        }
+        // The framework registers its workflow resume route itself; no
+        // business/API routes may appear on non-API roles.
         assert!(
-            uris.iter().all(|uri| *uri == "/_workflow/resume"),
-            "{role:?} must not register application HTTP routes: {uris:?}"
+            uris.iter()
+                .all(|uri| ["/healthz", "/readyz", "/metrics", "/_workflow/resume"].contains(uri)),
+            "{role:?} must not register API routes: {uris:?}"
         );
+        assert!(!uris.contains(&"/v1/analytics/event-volume"));
     }
 }
 
