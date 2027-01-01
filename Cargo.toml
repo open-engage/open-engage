@@ -5,6 +5,7 @@ members = [
     "crates/domain",
     "crates/contracts",
     "crates/formats",
+    "crates/search",
     "crates/storage",
     "crates/analytics",
     "crates/engine",

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 open-engage-domain = { path = "../domain" }
 open-engage-formats = { path = "../formats" }
+open-engage-search = { path = "../search" }
 open-engage-migrators = { path = "../migrators" }
 futures-util = { workspace = true }
 tokio = { workspace = true }

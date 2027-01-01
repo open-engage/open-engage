@@ -15,6 +15,7 @@ pub mod integration;
 pub mod journeys;
 pub mod maintenance;
 pub mod projection;
+pub mod search_service;
 pub mod security;
 pub mod segments;
 pub mod workflow_runtime;

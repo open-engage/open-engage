@@ -5550,6 +5550,90 @@ CREATE INDEX IF NOT EXISTS oauth_state_consumptions_expiry_idx
 COMMENT ON TABLE app.oauth_state_consumptions IS
   'INT-003 single-use OAuth state consumption markers (atomic insert-once, expiry-pruned).';
 
+
+-- ============================================================================
+-- SRCH-002/SRCH-003 embedded search segments, manifest and index state
+-- ============================================================================
+
+CREATE SCHEMA IF NOT EXISTS search;
+
+CREATE TABLE IF NOT EXISTS search.index_configs (
+    config_id      uuid PRIMARY KEY DEFAULT uuidv7(),
+    entity         text NOT NULL CHECK (entity IN ('profile', 'event')),
+    field_name     text NOT NULL CHECK (char_length(field_name) BETWEEN 1 AND 128),
+    field_source   text NOT NULL CHECK (field_source IN ('column', 'attribute', 'property')),
+    field_type     text NOT NULL CHECK (field_type IN ('text', 'keyword', 'i64', 'f64', 'bool', 'datetime')),
+    tokenizer      text NOT NULL DEFAULT 'default'
+                   CHECK (tokenizer IN ('default', 'raw', 'whitespace', 'en_stem')),
+    indexed        boolean NOT NULL DEFAULT true,
+    stored         boolean NOT NULL DEFAULT false,
+    config_version integer NOT NULL DEFAULT 1 CHECK (config_version >= 1),
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (entity, field_name)
+);
+
+CREATE TABLE IF NOT EXISTS search.segments (
+    segment_id        uuid PRIMARY KEY DEFAULT uuidv7(),
+    entity            text NOT NULL CHECK (entity IN ('profile', 'event')),
+    format_version    integer NOT NULL DEFAULT 1,
+    level             smallint NOT NULL DEFAULT 0 CHECK (level BETWEEN 0 AND 8),
+    state             text NOT NULL DEFAULT 'building'
+                      CHECK (state IN ('building', 'ready', 'retiring', 'deleted')),
+    generation        bigint NOT NULL DEFAULT 1,
+    doc_count         bigint NOT NULL CHECK (doc_count >= 0),
+    source_window_start timestamptz,
+    source_window_end   timestamptz,
+    source_block_ids  uuid[] NOT NULL DEFAULT '{}',
+    source_config_version integer NOT NULL DEFAULT 1,
+    uncompressed_bytes bigint NOT NULL DEFAULT 0,
+    compressed_bytes   bigint NOT NULL DEFAULT 0,
+    checksum          bytea NOT NULL CHECK (octet_length(checksum) = 32),
+    superseded_by     uuid REFERENCES search.segments(segment_id) ON DELETE NO ACTION,
+    built_at          timestamptz NOT NULL DEFAULT now(),
+    retired_at        timestamptz,
+    deleted_at        timestamptz,
+    CHECK ((state = 'deleted') = (deleted_at IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS search_segments_visible_idx
+    ON search.segments (entity, state, generation DESC, built_at DESC)
+    WHERE state IN ('ready', 'retiring');
+
+CREATE TABLE IF NOT EXISTS search.segment_blocks (
+    segment_id  uuid NOT NULL REFERENCES search.segments(segment_id) ON DELETE CASCADE,
+    part_no     integer NOT NULL CHECK (part_no >= 0),
+    data        bytea NOT NULL,
+    bytes       bigint NOT NULL CHECK (bytes >= 0),
+    PRIMARY KEY (segment_id, part_no)
+);
+
+CREATE TABLE IF NOT EXISTS search.index_state (
+    entity              text PRIMARY KEY CHECK (entity IN ('profile', 'event')),
+    indexed_through     timestamptz,
+    indexed_seq         bigint,
+    config_version      integer NOT NULL DEFAULT 1,
+    visible_segment_set_hash bytea,
+    updated_at          timestamptz NOT NULL DEFAULT now()
+);
+
+-- Seed a minimal configured event field set (not all properties).
+INSERT INTO search.index_configs
+    (entity, field_name, field_source, field_type, tokenizer, indexed, stored, config_version)
+VALUES
+    ('event', 'event_type', 'column', 'keyword', 'raw', true, false, 1),
+    ('event', 'source', 'column', 'keyword', 'raw', true, false, 1),
+    ('event', 'customer_id', 'column', 'keyword', 'raw', true, false, 1)
+ON CONFLICT (entity, field_name) DO NOTHING;
+
+INSERT INTO search.index_state (entity, indexed_through, config_version)
+VALUES ('event', NULL, 1), ('profile', NULL, 1)
+ON CONFLICT (entity) DO NOTHING;
+
+COMMENT ON TABLE search.segments IS
+  'SRCH-002/003 derived immutable search segment manifest (BYTEA parts in search.segment_blocks); rebuildable, never a source of truth.';
+COMMENT ON TABLE search.segment_blocks IS
+  'SRCH-002 immutable search segment byte parts (checksum verified on every load).';
+
 -- ============================================================================
 -- End of baseline schema
 -- ============================================================================

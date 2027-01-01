@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use open_engage_domain::canonicalize;
+pub use open_engage_formats::ColumnProjection;
 use open_engage_formats::{
-    BlockCodecV1, BlockPredicate, BlockReadOptions, BlockStats, CodecError, ColumnProjection,
+    BlockCodecV1, BlockPredicate, BlockReadOptions, BlockStats, CodecError,
     DecodedBlockRow, ProjectedBlockRows,
 };
 use serde_json::{json, Value};

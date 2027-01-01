@@ -90,6 +90,7 @@ pub mod resources;
 pub mod retention;
 pub mod scheduler;
 pub mod search;
+pub mod search_segments;
 pub mod security;
 pub mod segments;
 pub mod stores;

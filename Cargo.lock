@@ -4204,6 +4204,7 @@ dependencies = [
  "open-engage-domain",
  "open-engage-formats",
  "open-engage-migrators",
+ "open-engage-search",
  "open-engage-storage",
  "open-engage-testkit",
  "rand 0.8.8",
@@ -4265,6 +4266,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "open-engage-search"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+]
+
+[[package]]
 name = "open-engage-storage"
 version = "0.1.0"
 dependencies = [
@@ -4278,6 +4291,7 @@ dependencies = [
  "open-engage-domain",
  "open-engage-formats",
  "open-engage-migrators",
+ "open-engage-search",
  "rand 0.8.8",
  "serde",
  "serde_json",
