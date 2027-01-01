@@ -408,14 +408,14 @@ async fn schema_ready_requires_matching_migration_history() -> TestResult {
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
         assert!(status(&pool).await?);
 
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 22")
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 23")
             .execute(&pool)
             .await?;
         assert!(!status(&pool).await?);
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
         assert!(status(&pool).await?);
 
-        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 22")
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 23")
             .execute(&pool)
             .await?;
         assert!(!status(&pool).await?);
