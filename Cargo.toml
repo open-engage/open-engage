@@ -21,6 +21,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 arrow-array = "60.3.0"
 arrow-cast = "60.3.0"
+arrow-json = "60.3.0"
 arrow-schema = "60.3.0"
 async-trait = "0.1"
 bytes = "1"

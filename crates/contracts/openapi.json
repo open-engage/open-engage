@@ -500,6 +500,142 @@
         }
       }
     },
+    "/v1/analytics/query": {
+      "post": {
+        "summary": "Execute a bounded analytical SQL query",
+        "description": "Requires read scope. Executes read-only SQL over the analytics snapshot under configured timeout, row, byte, memory and admission limits. Freshness metadata is returned with every result.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Analytical query result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsQueryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read scope required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Requested freshness cannot be met",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid or unsupported query",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Engine failure",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Query busy or unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Query timed out",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/audit-log": {
       "get": {
         "responses": {
@@ -5193,6 +5329,167 @@
       }
     },
     "schemas": {
+      "AnalyticsQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sql"
+        ],
+        "properties": {
+          "sql": {
+            "type": "string",
+            "minLength": 1
+          },
+          "max_age_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 86400000
+          }
+        }
+      },
+      "AnalyticsQueryMeta": {
+        "type": "object",
+        "required": [
+          "engine",
+          "plan_strategy",
+          "manifest_epoch",
+          "visible_blocks",
+          "scanned_blocks",
+          "pruned_blocks",
+          "row_groups_total",
+          "row_groups_scanned",
+          "row_groups_pruned",
+          "bytes_read",
+          "rows_scanned",
+          "pg_rows_scanned",
+          "projected_columns",
+          "projections_used",
+          "as_of",
+          "age_seconds",
+          "live_tail_merged",
+          "degraded",
+          "cached"
+        ],
+        "properties": {
+          "engine": {
+            "type": "string"
+          },
+          "plan_strategy": {
+            "type": "string"
+          },
+          "manifest_epoch": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "visible_blocks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "scanned_blocks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pruned_blocks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "row_groups_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "row_groups_scanned": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "row_groups_pruned": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes_read": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "rows_scanned": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pg_rows_scanned": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "projected_columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "projections_used": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "age_seconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "live_tail_merged": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          },
+          "cached": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AnalyticsQueryResponse": {
+        "type": "object",
+        "required": [
+          "columns",
+          "rows",
+          "row_count",
+          "meta"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "row_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AnalyticsQueryMeta"
+          }
+        }
+      },
       "EventVolumeReport": {
         "type": "object",
         "required": [

@@ -38,6 +38,7 @@ tracing = "0.1"
 open-engage-domain = { path = "../../crates/domain" }
 open-engage-contracts = { path = "../../crates/contracts" }
 open-engage-storage = { path = "../../crates/storage" }
+open-engage-analytics = { path = "../../crates/analytics" }
 open-engage-engine = { path = "../../crates/engine" }
 open-engage-migrators = { path = "../../crates/migrators" }
 open-engage-connectors = { path = "../../crates/connectors" }
@@ -56,6 +57,7 @@ crc32fast = { workspace = true }
 rand = { workspace = true }
 ring = { workspace = true }
 reqwest = { workspace = true }
+arrow-json = { workspace = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }

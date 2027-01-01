@@ -23,10 +23,23 @@ pub const DEFAULT_QUEUE_MAX_ITEMS: usize = 1_024;
 pub const DEFAULT_CLAIM_BATCH_SIZE: usize = 50;
 pub const DEFAULT_ANALYTICS_MEMORY_MB: u64 = 256;
 pub const DEFAULT_ANALYTICS_TEMP_MB: u64 = 1_024;
+pub const DEFAULT_ANALYTICS_QUERY_TIMEOUT_MS: u64 = 10_000;
+pub const DEFAULT_ANALYTICS_MAX_RESULT_ROWS: u64 = 10_000;
+pub const DEFAULT_ANALYTICS_MAX_RESULT_BYTES: u64 = 8 * 1024 * 1024;
+pub const DEFAULT_ANALYTICS_CACHE_TTL_MS: u64 = 15_000;
+pub const DEFAULT_ANALYTICS_CACHE_MAX_ENTRIES: u64 = 64;
+pub const DEFAULT_ANALYTICS_CACHE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const DEFAULT_ANALYTICS_MAX_PG_SCAN_ROWS: u64 = 100_000;
 pub const DEFAULT_SEARCH_BUILDER_MEMORY_MB: u64 = 64;
 pub const DEFAULT_DECOMPRESSION_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 const MIB: u64 = 1024 * 1024;
+const MAX_ANALYTICS_QUERY_TIMEOUT_MS: u64 = 30_000;
+const MAX_ANALYTICS_MAX_RESULT_ROWS: u64 = 1_000_000;
+const MAX_ANALYTICS_CACHE_TTL_MS: u64 = 3_600_000;
+const MAX_ANALYTICS_CACHE_MAX_ENTRIES: u64 = 10_000;
+const MAX_ANALYTICS_BOUND_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ANALYTICS_PG_SCAN_ROWS: u64 = 10_000_000;
 const KIB_PER_MIB: u64 = 1024;
 const MAX_POOL_CONNECTIONS: u64 = 100_000;
 const MAX_TIMEOUT_MS: u64 = 86_400_000;
@@ -204,6 +217,13 @@ pub struct ResourceConfig {
     pub claim_batch_size: usize,
     pub analytics_memory_limit_bytes: usize,
     pub analytics_temp_limit_kb: u64,
+    pub analytics_query_timeout_ms: u64,
+    pub analytics_max_result_rows: usize,
+    pub analytics_max_result_bytes: usize,
+    pub analytics_cache_ttl_ms: u64,
+    pub analytics_cache_max_entries: usize,
+    pub analytics_cache_max_bytes: usize,
+    pub analytics_max_pg_scan_rows: usize,
     pub search_builder_memory_bytes: usize,
     pub decompression_enabled: bool,
     pub decompression_max_bytes: usize,
@@ -375,6 +395,70 @@ impl ResourceConfig {
                 )
             })?,
         )?;
+        let analytics_query_timeout_ms = parse_u64_key(
+            &get,
+            "OPENENGAGE_ANALYTICS_QUERY_TIMEOUT_MS",
+            DEFAULT_ANALYTICS_QUERY_TIMEOUT_MS,
+            1,
+            MAX_ANALYTICS_QUERY_TIMEOUT_MS,
+        )?;
+        let analytics_max_result_rows = usize_from_u64(
+            "OPENENGAGE_ANALYTICS_MAX_RESULT_ROWS",
+            parse_u64_key(
+                &get,
+                "OPENENGAGE_ANALYTICS_MAX_RESULT_ROWS",
+                DEFAULT_ANALYTICS_MAX_RESULT_ROWS,
+                1,
+                MAX_ANALYTICS_MAX_RESULT_ROWS,
+            )?,
+        )?;
+        let analytics_max_result_bytes = usize_from_u64(
+            "OPENENGAGE_ANALYTICS_MAX_RESULT_BYTES",
+            parse_u64_key(
+                &get,
+                "OPENENGAGE_ANALYTICS_MAX_RESULT_BYTES",
+                DEFAULT_ANALYTICS_MAX_RESULT_BYTES,
+                1,
+                MAX_ANALYTICS_BOUND_BYTES,
+            )?,
+        )?;
+        let analytics_cache_ttl_ms = parse_u64_key(
+            &get,
+            "OPENENGAGE_ANALYTICS_CACHE_TTL_MS",
+            DEFAULT_ANALYTICS_CACHE_TTL_MS,
+            0,
+            MAX_ANALYTICS_CACHE_TTL_MS,
+        )?;
+        let analytics_cache_max_entries = usize_from_u64(
+            "OPENENGAGE_ANALYTICS_CACHE_MAX_ENTRIES",
+            parse_u64_key(
+                &get,
+                "OPENENGAGE_ANALYTICS_CACHE_MAX_ENTRIES",
+                DEFAULT_ANALYTICS_CACHE_MAX_ENTRIES,
+                1,
+                MAX_ANALYTICS_CACHE_MAX_ENTRIES,
+            )?,
+        )?;
+        let analytics_cache_max_bytes = usize_from_u64(
+            "OPENENGAGE_ANALYTICS_CACHE_MAX_BYTES",
+            parse_u64_key(
+                &get,
+                "OPENENGAGE_ANALYTICS_CACHE_MAX_BYTES",
+                DEFAULT_ANALYTICS_CACHE_MAX_BYTES,
+                1,
+                MAX_ANALYTICS_BOUND_BYTES,
+            )?,
+        )?;
+        let analytics_max_pg_scan_rows = usize_from_u64(
+            "OPENENGAGE_ANALYTICS_MAX_PG_SCAN_ROWS",
+            parse_u64_key(
+                &get,
+                "OPENENGAGE_ANALYTICS_MAX_PG_SCAN_ROWS",
+                DEFAULT_ANALYTICS_MAX_PG_SCAN_ROWS,
+                1,
+                MAX_ANALYTICS_PG_SCAN_ROWS,
+            )?,
+        )?;
         let search_builder_memory_bytes = usize_from_u64(
             "OPENENGAGE_SEARCH_BUILDER_MEMORY_MB",
             parse_u64_key(
@@ -465,6 +549,13 @@ impl ResourceConfig {
             claim_batch_size,
             analytics_memory_limit_bytes,
             analytics_temp_limit_kb,
+            analytics_query_timeout_ms,
+            analytics_max_result_rows,
+            analytics_max_result_bytes,
+            analytics_cache_ttl_ms,
+            analytics_cache_max_entries,
+            analytics_cache_max_bytes,
+            analytics_max_pg_scan_rows,
             search_builder_memory_bytes,
             decompression_enabled,
             decompression_max_bytes,
@@ -1255,6 +1346,53 @@ mod tests {
                 .contains("OPENENGAGE_BACKPRESSURE_RETRY_AFTER_MS"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn analytics_query_limits_parse_and_reject_bad_values() {
+        let defaults = parse(Role::AllInOne, &[]).unwrap();
+        assert_eq!(defaults.analytics_query_timeout_ms, 10_000);
+        assert_eq!(defaults.analytics_max_result_rows, 10_000);
+        assert_eq!(defaults.analytics_max_result_bytes, 8 * 1024 * 1024);
+        assert_eq!(defaults.analytics_cache_ttl_ms, 15_000);
+        assert_eq!(defaults.analytics_cache_max_entries, 64);
+        assert_eq!(defaults.analytics_cache_max_bytes, 16 * 1024 * 1024);
+        assert_eq!(defaults.analytics_max_pg_scan_rows, 100_000);
+
+        let cfg = parse(
+            Role::AllInOne,
+            &[
+                ("OPENENGAGE_ANALYTICS_QUERY_TIMEOUT_MS", "500"),
+                ("OPENENGAGE_ANALYTICS_MAX_RESULT_ROWS", "25"),
+                ("OPENENGAGE_ANALYTICS_MAX_RESULT_BYTES", "1024"),
+                ("OPENENGAGE_ANALYTICS_CACHE_TTL_MS", "0"),
+                ("OPENENGAGE_ANALYTICS_CACHE_MAX_ENTRIES", "2"),
+                ("OPENENGAGE_ANALYTICS_CACHE_MAX_BYTES", "2048"),
+                ("OPENENGAGE_ANALYTICS_MAX_PG_SCAN_ROWS", "50"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(cfg.analytics_query_timeout_ms, 500);
+        assert_eq!(cfg.analytics_max_result_rows, 25);
+        assert_eq!(cfg.analytics_max_result_bytes, 1024);
+        assert_eq!(cfg.analytics_cache_ttl_ms, 0);
+        assert_eq!(cfg.analytics_cache_max_entries, 2);
+        assert_eq!(cfg.analytics_cache_max_bytes, 2048);
+        assert_eq!(cfg.analytics_max_pg_scan_rows, 50);
+
+        for (key, value) in [
+            ("OPENENGAGE_ANALYTICS_QUERY_TIMEOUT_MS", "0"),
+            ("OPENENGAGE_ANALYTICS_QUERY_TIMEOUT_MS", "30001"),
+            ("OPENENGAGE_ANALYTICS_MAX_RESULT_ROWS", "0"),
+            ("OPENENGAGE_ANALYTICS_MAX_RESULT_BYTES", "0"),
+            ("OPENENGAGE_ANALYTICS_CACHE_TTL_MS", "3600001"),
+            ("OPENENGAGE_ANALYTICS_CACHE_MAX_ENTRIES", "0"),
+            ("OPENENGAGE_ANALYTICS_CACHE_MAX_BYTES", "0"),
+            ("OPENENGAGE_ANALYTICS_MAX_PG_SCAN_ROWS", "0"),
+        ] {
+            let error = parse(Role::AllInOne, &[(key, value)]).unwrap_err();
+            assert!(error.to_string().contains(key), "{key}={value}: {error}");
+        }
     }
 
     #[test]

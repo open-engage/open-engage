@@ -823,7 +823,7 @@ fn v1_endpoint_groups_preserve_existing_sections_and_cover_every_operation() {
             );
         }
     }
-    assert_eq!(total, 126, "all registered /v1 routes must be present");
+    assert_eq!(total, 127, "all registered /v1 routes must be present");
 
     let spec: Value =
         serde_json::from_str(include_str!("../openapi.json")).expect("openapi.json must parse");
@@ -842,7 +842,7 @@ fn v1_endpoint_groups_preserve_existing_sections_and_cover_every_operation() {
             assert!(covered.contains(&key), "OpenAPI operation missing: {key:?}");
         }
     }
-    assert_eq!(openapi_ops, 72);
+    assert_eq!(openapi_ops, 73);
 
     // Registered /v1 routes that are not described in openapi.json.
     for (method, path) in [
@@ -1085,5 +1085,10 @@ fn v1_endpoint_entries_are_well_formed_and_keep_representative_wire_shapes() {
     assert_eq!(analytics["status"], 200);
     for key in ["start", "end", "hours", "buckets"] {
         assert!(analytics["response"].get(key).is_some(), "analytics.{key}");
+    }
+    let query = v1_endpoint(&fixture, "analytics", "POST", "/analytics/query");
+    assert_eq!(query["status"], 200);
+    for key in ["columns", "rows", "row_count", "meta"] {
+        assert!(query["response"].get(key).is_some(), "analytics.query.{key}");
     }
 }

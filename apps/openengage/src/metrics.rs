@@ -50,7 +50,7 @@ const PROJECTIONS: [&str; 4] = [
     "segment_counts_daily",
     "usage_counters",
 ];
-const ANALYTICS_QUERY_KINDS: [&str; 1] = ["event_volume"];
+const ANALYTICS_QUERY_KINDS: [&str; 3] = ["event_volume", "query", "cache"];
 const SEARCH_SEGMENT_STATES: [&str; 3] = ["ready", "building", "failed"];
 const ERASURE_STATUSES: [&str; 3] = ["pending", "in_progress", "failed"];
 
@@ -991,6 +991,13 @@ pub fn record_queue_rejected(queue: &str, reason: &str) {
     );
 }
 
+pub fn record_analytics_cache_lookup(result: &str) {
+    inc(
+        "openengage_analytics_cache_lookups_total",
+        &[("result", result)],
+    );
+}
+
 struct RuntimeMetrics<'a> {
     scheduler: &'a SchedulerMetrics,
     queries: &'a QueryMetricsSnapshot,
@@ -1409,6 +1416,18 @@ fn render_with_snapshot(
         "Profile read latency (SLO p95 <= 50ms)",
         READ_BUCKETS,
     );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_analytics_queries_failed_total",
+        "Analytics queries failed by reason",
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_analytics_cache_lookups_total",
+        "Analytics result cache lookups by result",
+    );
     if let Some(runtime) = runtime {
         render_runtime_metrics(&mut out, runtime);
     }
@@ -1468,22 +1487,28 @@ fn render_with_snapshot(
     header(
         &mut out,
         "openengage_analytics_memory_bytes",
-        "Analytics memory in use by kind",
+        "Analytics in-process memory budget by kind",
         "gauge",
     );
-    sample(
-        &mut out,
-        "openengage_analytics_memory_bytes",
-        &[("kind", "analytics")],
-        svc.map(|s| s.analytics_memory.used_bytes() as f64).unwrap_or(0.0),
-    );
-    write_registered_counters(
-        &mut out,
-        &counters,
-        "openengage_analytics_queries_failed_total",
-        "Analytics query failures by bounded reason",
-    );
-
+    for (kind, value) in [
+        (
+            "limit",
+            svc.map(|s| s.analytics_memory.limit_bytes() as f64)
+                .unwrap_or(0.0),
+        ),
+        (
+            "used",
+            svc.map(|s| s.analytics_memory.used_bytes() as f64)
+                .unwrap_or(0.0),
+        ),
+    ] {
+        sample(
+            &mut out,
+            "openengage_analytics_memory_bytes",
+            &[("kind", kind)],
+            value,
+        );
+    }
     // ---- search (stub families; no search builder is active yet) ----
     header(
         &mut out,

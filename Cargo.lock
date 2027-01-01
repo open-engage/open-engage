@@ -4310,6 +4310,7 @@ name = "openengage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arrow-json",
  "base64 0.22.1",
  "chrono",
  "crc32fast",
@@ -4317,6 +4318,7 @@ dependencies = [
  "hmac 0.12.1",
  "laravel-rust",
  "miniz_oxide",
+ "open-engage-analytics",
  "open-engage-connectors",
  "open-engage-contracts",
  "open-engage-domain",

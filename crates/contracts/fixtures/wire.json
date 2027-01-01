@@ -5433,6 +5433,43 @@
               }
             ]
           }
+        },
+        {
+          "method": "POST",
+          "path": "/analytics/query",
+          "status": 200,
+          "response": {
+            "columns": [
+              "count"
+            ],
+            "rows": [
+              {
+                "count": 1
+              }
+            ],
+            "row_count": 1,
+            "meta": {
+              "engine": "datafusion",
+              "plan_strategy": "empty",
+              "manifest_epoch": null,
+              "visible_blocks": 0,
+              "scanned_blocks": 0,
+              "pruned_blocks": 0,
+              "row_groups_total": 0,
+              "row_groups_scanned": 0,
+              "row_groups_pruned": 0,
+              "bytes_read": 0,
+              "rows_scanned": 0,
+              "pg_rows_scanned": 0,
+              "projected_columns": [],
+              "projections_used": [],
+              "as_of": "2026-12-28T10:00:00.000Z",
+              "age_seconds": 0,
+              "live_tail_merged": false,
+              "degraded": false,
+              "cached": false
+            }
+          }
         }
       ]
     }

@@ -8,7 +8,12 @@
 //! the process staying permanently broken until restarted.
 
 use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
 
+use open_engage_analytics::{
+    AnalyticsEngine, DataFusionEngine, DataFusionEngineConfig,
+};
 use open_engage_contracts::Config;
 use open_engage_storage::query::{QueryLimits, QueryRole};
 use open_engage_storage::resources::{
@@ -18,6 +23,7 @@ use open_engage_storage::scheduler::Scheduler;
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 
+use crate::analytics::AnalyticsCache;
 use crate::config::resources::{self, ResourceConfig};
 use crate::config::role::Role;
 use crate::config::runtime::{self, ConfigError};
@@ -35,6 +41,8 @@ pub struct Services {
     pub analytics_queue: QueueBudget,
     pub worker_queue: QueueBudget,
     pub scheduler: Scheduler,
+    pub analytics_engine: Arc<dyn AnalyticsEngine>,
+    pub analytics_cache: AnalyticsCache,
 }
 
 impl Services {
@@ -63,6 +71,19 @@ impl Services {
 
     pub fn compaction_pool(&self) -> &PgPool {
         self.compaction_pool.as_ref().unwrap_or(&self.pool)
+    }
+
+    /// Per-query memory share of the deployment analytics memory budget.
+    pub fn analytics_query_memory_bytes(&self) -> usize {
+        let concurrency = self
+            .resources
+            .scheduler
+            .analytics
+            .max_concurrent
+            .max(1);
+        (self.resources.analytics_memory_limit_bytes / concurrency)
+            .max(1)
+            .min(self.resources.analytics_memory_limit_bytes)
     }
 
     /// Pools owned by this process with their configured connection budget.
@@ -193,6 +214,8 @@ async fn init_services() -> Result<Services, ServicesError> {
         let analytics_pool = connect_with_budget(&config.database_url, &analytics_budget).await?;
         let compaction_pool: PgPool =
             connect_with_budget(&config.database_url, &compaction_budget).await?;
+        let analytics_engine = build_analytics_engine(&analytics_pool, &resources);
+        let analytics_cache = build_analytics_cache(&resources);
         Ok(Services {
             role,
             resources,
@@ -206,6 +229,8 @@ async fn init_services() -> Result<Services, ServicesError> {
             analytics_queue,
             worker_queue,
             scheduler,
+            analytics_engine,
+            analytics_cache,
         })
     } else {
         let available = server_available_connections(&pool).await?;
@@ -220,6 +245,8 @@ async fn init_services() -> Result<Services, ServicesError> {
                 ),
             }));
         }
+        let analytics_engine = build_analytics_engine(&pool, &resources);
+        let analytics_cache = build_analytics_cache(&resources);
         let mut services = Services {
             role,
             resources,
@@ -233,6 +260,8 @@ async fn init_services() -> Result<Services, ServicesError> {
             analytics_queue,
             worker_queue,
             scheduler,
+            analytics_engine,
+            analytics_cache,
         };
         match role {
             Role::ServeApi => services.api_pool = Some(pool),
@@ -243,6 +272,23 @@ async fn init_services() -> Result<Services, ServicesError> {
         }
         Ok(services)
     }
+}
+
+fn build_analytics_engine(pool: &PgPool, resources: &ResourceConfig) -> Arc<dyn AnalyticsEngine> {
+    let config = DataFusionEngineConfig {
+        max_pg_scan_rows: resources.analytics_max_pg_scan_rows,
+        max_spill_bytes: resources.analytics_temp_limit_kb.saturating_mul(1024),
+        ..Default::default()
+    };
+    Arc::new(DataFusionEngine::with_config(pool.clone(), config))
+}
+
+fn build_analytics_cache(resources: &ResourceConfig) -> AnalyticsCache {
+    AnalyticsCache::new(
+        Duration::from_millis(resources.analytics_cache_ttl_ms),
+        resources.analytics_cache_max_entries,
+        resources.analytics_cache_max_bytes,
+    )
 }
 
 /// Pool-only handle for CLI management commands that do not need secrets
