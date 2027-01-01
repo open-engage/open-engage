@@ -16,6 +16,7 @@ use tracing::Instrument;
 use open_engage_storage::compaction::{effective_reserve_bytes, headroom, CompactionConfig};
 use open_engage_storage::lifecycle::{self, PauseSnapshot, SchedulerMetricsSnapshot};
 use open_engage_storage::metrics as db;
+use open_engage_storage::retention::{blocked_reasons, metrics_snapshot, DataClass};
 use open_engage_storage::query::{
     QueryMetricsSnapshot, QueryRole, query_metrics_snapshot,
 };
@@ -689,8 +690,13 @@ struct DbSnapshot {
     wal_bytes: i64,
     queues: Vec<(String, i64, f64)>,
     projection_lags: Vec<(String, f64)>,
-    retention_pending: i64,
-    retention_lag: f64,
+    retention_jobs_pending: Vec<(String, i64)>,
+    retention_deleted_rows: Vec<(String, i64)>,
+    retention_reclaimed_bytes: Vec<(String, i64)>,
+    retention_failed: Vec<(String, String, i64)>,
+    retention_lag_seconds: Vec<(String, f64)>,
+    retention_dryrun_candidates: Vec<(String, i64)>,
+    retention_blocked: Vec<(String, i64)>,
     erasure_open: Vec<(String, i64)>,
     erasure_targets: Vec<(String, i64)>,
     segment_snapshot_age: f64,
@@ -874,8 +880,8 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
     let projection_lags = health
         .query_if_up("projection_watermark_lags", db::projection_watermark_lags(pool))
         .await;
-    let (retention_pending, retention_lag) = health
-        .query_if_up("retention_metrics", db::retention_metrics(pool))
+    let retention = health
+        .query_if_up("retention_metrics", metrics_snapshot(pool))
         .await;
     let erasure_open = health
         .query_if_up("erasure_open_requests", db::erasure_open_requests(pool))
@@ -952,8 +958,13 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         wal_bytes,
         queues,
         projection_lags,
-        retention_pending,
-        retention_lag,
+        retention_jobs_pending: retention.pending,
+        retention_deleted_rows: retention.deleted_rows,
+        retention_reclaimed_bytes: retention.reclaimed_bytes,
+        retention_failed: retention.failed,
+        retention_lag_seconds: retention.lag_seconds,
+        retention_dryrun_candidates: retention.dryrun_candidates,
+        retention_blocked: retention.blocked,
         erasure_open,
         erasure_targets,
         segment_snapshot_age,
@@ -2066,52 +2077,6 @@ fn render_with_snapshot(
     );
     header(
         &mut out,
-        "openengage_retention_jobs_pending",
-        "Pending retention jobs by data class",
-        "gauge",
-    );
-    sample(
-        &mut out,
-        "openengage_retention_jobs_pending",
-        &[("data_class", "all")],
-        snapshot.retention_pending as f64,
-    );
-    header(
-        &mut out,
-        "openengage_retention_lag_seconds",
-        "Age of the oldest pending retention job by data class",
-        "gauge",
-    );
-    sample(
-        &mut out,
-        "openengage_retention_lag_seconds",
-        &[("data_class", "all")],
-        snapshot.retention_lag,
-    );
-    write_counter_zero_filled(
-        &mut out,
-        &counters,
-        "openengage_retention_deleted_rows_total",
-        "Rows deleted by retention by data class",
-        &[vec![("data_class", "all")]],
-    );
-    write_counter_zero_filled(
-        &mut out,
-        &counters,
-        "openengage_retention_reclaimed_bytes_total",
-        "Bytes reclaimed by retention by data class",
-        &[vec![("data_class", "all")]],
-    );
-    write_counter_zero_filled(
-        &mut out,
-        &counters,
-        "openengage_retention_blocked_total",
-        "Retention passes blocked by active definitions",
-        &zero_single("reason", &["active_definition"]),
-    );
-
-    header(
-        &mut out,
         "openengage_postgres_dead_tuples",
         "Dead tuples per user table",
         "gauge",
@@ -2676,6 +2641,199 @@ fn render_with_snapshot(
         snapshot.compaction_late_rows_uncompacted as f64,
     );
 
+    // ---- retention (STO-007) ----
+    let class_names: Vec<&'static str> = DataClass::ALL
+        .iter()
+        .map(|class| class.as_str())
+        .collect();
+    let pending: HashMap<&str, i64> = snapshot
+        .retention_jobs_pending
+        .iter()
+        .map(|(class, n)| (class.as_str(), *n))
+        .collect();
+    header(
+        &mut out,
+        "openengage_retention_jobs_pending",
+        "Active retention jobs per data class",
+        "gauge",
+    );
+    for class in &class_names {
+        sample(
+            &mut out,
+            "openengage_retention_jobs_pending",
+            &[("data_class", class)],
+            *pending.get(*class).unwrap_or(&0) as f64,
+        );
+    }
+    for (class, n) in &snapshot.retention_jobs_pending {
+        if !class_names.contains(&class.as_str()) {
+            sample(
+                &mut out,
+                "openengage_retention_jobs_pending",
+                &[("data_class", class)],
+                *n as f64,
+            );
+        }
+    }
+    let deleted_rows: HashMap<&str, i64> = snapshot
+        .retention_deleted_rows
+        .iter()
+        .map(|(class, n)| (class.as_str(), *n))
+        .collect();
+    header(
+        &mut out,
+        "openengage_retention_deleted_rows_total",
+        "Rows removed by executed retention jobs per data class",
+        "counter",
+    );
+    for class in &class_names {
+        sample(
+            &mut out,
+            "openengage_retention_deleted_rows_total",
+            &[("data_class", class)],
+            *deleted_rows.get(*class).unwrap_or(&0) as f64,
+        );
+    }
+    for (class, n) in &snapshot.retention_deleted_rows {
+        if !class_names.contains(&class.as_str()) {
+            sample(
+                &mut out,
+                "openengage_retention_deleted_rows_total",
+                &[("data_class", class)],
+                *n as f64,
+            );
+        }
+    }
+    let reclaimed_bytes: HashMap<&str, i64> = snapshot
+        .retention_reclaimed_bytes
+        .iter()
+        .map(|(class, n)| (class.as_str(), *n))
+        .collect();
+    header(
+        &mut out,
+        "openengage_retention_reclaimed_bytes_total",
+        "Bytes reclaimed by executed retention jobs per data class",
+        "counter",
+    );
+    for class in &class_names {
+        sample(
+            &mut out,
+            "openengage_retention_reclaimed_bytes_total",
+            &[("data_class", class)],
+            *reclaimed_bytes.get(*class).unwrap_or(&0) as f64,
+        );
+    }
+    for (class, n) in &snapshot.retention_reclaimed_bytes {
+        if !class_names.contains(&class.as_str()) {
+            sample(
+                &mut out,
+                "openengage_retention_reclaimed_bytes_total",
+                &[("data_class", class)],
+                *n as f64,
+            );
+        }
+    }
+    header(
+        &mut out,
+        "openengage_retention_failed_total",
+        "Failed or dead retention jobs by data class and reason",
+        "counter",
+    );
+    for (class, reason, n) in &snapshot.retention_failed {
+        sample(
+            &mut out,
+            "openengage_retention_failed_total",
+            &[("data_class", class), ("reason", reason)],
+            *n as f64,
+        );
+    }
+    let lag_seconds: HashMap<&str, f64> = snapshot
+        .retention_lag_seconds
+        .iter()
+        .map(|(class, seconds)| (class.as_str(), *seconds))
+        .collect();
+    header(
+        &mut out,
+        "openengage_retention_lag_seconds",
+        "Age of the oldest unresolved retention window per data class",
+        "gauge",
+    );
+    for class in &class_names {
+        sample(
+            &mut out,
+            "openengage_retention_lag_seconds",
+            &[("data_class", class)],
+            *lag_seconds.get(*class).unwrap_or(&0.0),
+        );
+    }
+    for (class, seconds) in &snapshot.retention_lag_seconds {
+        if !class_names.contains(&class.as_str()) {
+            sample(
+                &mut out,
+                "openengage_retention_lag_seconds",
+                &[("data_class", class)],
+                *seconds,
+            );
+        }
+    }
+    let dryrun_candidates: HashMap<&str, i64> = snapshot
+        .retention_dryrun_candidates
+        .iter()
+        .map(|(class, n)| (class.as_str(), *n))
+        .collect();
+    header(
+        &mut out,
+        "openengage_retention_dryrun_candidates",
+        "Candidates counted by the latest completed dry-run retention job",
+        "gauge",
+    );
+    for class in &class_names {
+        sample(
+            &mut out,
+            "openengage_retention_dryrun_candidates",
+            &[("data_class", class)],
+            *dryrun_candidates.get(*class).unwrap_or(&0) as f64,
+        );
+    }
+    for (class, n) in &snapshot.retention_dryrun_candidates {
+        if !class_names.contains(&class.as_str()) {
+            sample(
+                &mut out,
+                "openengage_retention_dryrun_candidates",
+                &[("data_class", class)],
+                *n as f64,
+            );
+        }
+    }
+    header(
+        &mut out,
+        "openengage_retention_blocked_total",
+        "Retention jobs completed while blocked per reason",
+        "counter",
+    );
+    let blocked: HashMap<&str, i64> = snapshot
+        .retention_blocked
+        .iter()
+        .map(|(reason, n)| (reason.as_str(), *n))
+        .collect();
+    for reason in blocked_reasons().iter().copied() {
+        sample(
+            &mut out,
+            "openengage_retention_blocked_total",
+            &[("reason", reason)],
+            *blocked.get(reason).unwrap_or(&0) as f64,
+        );
+    }
+    for (reason, n) in &snapshot.retention_blocked {
+        if !blocked_reasons().contains(&reason.as_str()) {
+            sample(
+                &mut out,
+                "openengage_retention_blocked_total",
+                &[("reason", reason)],
+                *n as f64,
+            );
+        }
+    }
     // ---- compaction scheduler (LIFE-001) ----
     const COMPACTION_TASK_STATUSES: [&str; 5] =
         ["pending", "claimed", "done", "cancelled", "dead"];

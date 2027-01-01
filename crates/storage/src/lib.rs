@@ -83,6 +83,7 @@ pub mod promoted;
 pub mod query;
 pub mod queue_adapters;
 pub mod resources;
+pub mod retention;
 pub mod scheduler;
 pub mod search;
 pub mod security;

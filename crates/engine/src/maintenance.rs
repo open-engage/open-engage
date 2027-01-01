@@ -17,6 +17,9 @@ use open_engage_storage::maintenance::{
     DefaultPartitionAlert, DropPolicy, DroppedPartition, HorizonPolicy, MovedPartition,
     PartitionMaintenance, SkippedPartition,
 };
+use open_engage_storage::retention::{
+    LifecycleJob, LifecycleReport, RetentionConfig, RetentionError,
+};
 
 use crate::EngineError;
 
@@ -656,6 +659,190 @@ pub async fn maintain_backfill(pool: &PgPool) -> Result<BackfillProgress, Engine
     let budget = config.budget();
     let job = BackfillJob::new(pool.clone(), config)?;
     Ok(job.step(budget).await?)
+}
+
+const OPENENGAGE_RETENTION_ENABLED: &str = "OPENENGAGE_RETENTION_ENABLED";
+const OPENENGAGE_RETENTION_DRY_RUN: &str = "OPENENGAGE_RETENTION_DRY_RUN";
+const OPENENGAGE_RETENTION_LEASE_TTL: &str = "OPENENGAGE_RETENTION_LEASE_TTL";
+const OPENENGAGE_RETENTION_DEFER_DELAY: &str = "OPENENGAGE_RETENTION_DEFER_DELAY";
+const OPENENGAGE_RETENTION_STATEMENT_TIMEOUT: &str = "OPENENGAGE_RETENTION_STATEMENT_TIMEOUT";
+const OPENENGAGE_RETENTION_LOCK_TIMEOUT: &str = "OPENENGAGE_RETENTION_LOCK_TIMEOUT";
+const OPENENGAGE_RETENTION_BATCH_ROWS: &str = "OPENENGAGE_RETENTION_BATCH_ROWS";
+const OPENENGAGE_RETENTION_MAX_BATCHES_PER_JOB: &str =
+    "OPENENGAGE_RETENTION_MAX_BATCHES_PER_JOB";
+const OPENENGAGE_RETENTION_MAX_JOBS_PER_RUN: &str = "OPENENGAGE_RETENTION_MAX_JOBS_PER_RUN";
+const OPENENGAGE_RETENTION_MAX_ATTEMPTS: &str = "OPENENGAGE_RETENTION_MAX_ATTEMPTS";
+const OPENENGAGE_RETENTION_EXPORT_DIR: &str = "OPENENGAGE_RETENTION_EXPORT_DIR";
+const OPENENGAGE_RETENTION_HEADROOM_PATH: &str = "OPENENGAGE_RETENTION_HEADROOM_PATH";
+const OPENENGAGE_RETENTION_HEADROOM_WARN_RATIO: &str =
+    "OPENENGAGE_RETENTION_HEADROOM_WARN_RATIO";
+const OPENENGAGE_RETENTION_HEADROOM_CRITICAL_RATIO: &str =
+    "OPENENGAGE_RETENTION_HEADROOM_CRITICAL_RATIO";
+const OPENENGAGE_RETENTION_ACTOR: &str = "OPENENGAGE_RETENTION_ACTOR";
+
+fn retention_invalid(detail: impl AsRef<str>) -> EngineError {
+    EngineError::InvalidInput(format!("retention_config_invalid: {}", detail.as_ref()))
+}
+
+fn parse_bool_env(name: &str, raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(format!("{name} must be true or false")),
+    }
+}
+
+fn retention_env_duration<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: Duration,
+) -> Result<Duration, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => parse_duration_text(&raw)
+            .map_err(|reason| retention_invalid(format!("{name} {reason}"))),
+    }
+}
+
+fn retention_env_parse<T, F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: T,
+    expectation: &str,
+) -> Result<T, EngineError>
+where
+    T: std::str::FromStr,
+{
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<T>()
+            .map_err(|_| retention_invalid(format!("{name} must be {expectation}"))),
+    }
+}
+
+fn retention_env_bool<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: bool,
+) -> Result<bool, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => parse_bool_env(name, &raw).map_err(retention_invalid),
+    }
+}
+
+/// Build retention lifecycle config from an environment lookup with strict validation.
+pub fn retention_config_from<F: Fn(&str) -> Option<String>>(
+    get: F,
+) -> Result<RetentionConfig, EngineError> {
+    let defaults = RetentionConfig::default();
+    let config = RetentionConfig {
+        enabled: retention_enabled_from(&get)?,
+        dry_run: retention_env_bool(&get, OPENENGAGE_RETENTION_DRY_RUN, defaults.dry_run)?,
+        lease_ttl: retention_env_duration(
+            &get,
+            OPENENGAGE_RETENTION_LEASE_TTL,
+            defaults.lease_ttl,
+        )?,
+        max_attempts: retention_env_parse(
+            &get,
+            OPENENGAGE_RETENTION_MAX_ATTEMPTS,
+            defaults.max_attempts,
+            "an integer",
+        )?,
+        defer_delay: retention_env_duration(
+            &get,
+            OPENENGAGE_RETENTION_DEFER_DELAY,
+            defaults.defer_delay,
+        )?,
+        batch_rows: retention_env_parse(
+            &get,
+            OPENENGAGE_RETENTION_BATCH_ROWS,
+            defaults.batch_rows,
+            "an integer",
+        )?,
+        max_batches_per_job: retention_env_parse(
+            &get,
+            OPENENGAGE_RETENTION_MAX_BATCHES_PER_JOB,
+            defaults.max_batches_per_job,
+            "an unsigned integer",
+        )?,
+        max_jobs_per_run: retention_env_parse(
+            &get,
+            OPENENGAGE_RETENTION_MAX_JOBS_PER_RUN,
+            defaults.max_jobs_per_run,
+            "an unsigned integer",
+        )?,
+        statement_timeout: retention_env_duration(
+            &get,
+            OPENENGAGE_RETENTION_STATEMENT_TIMEOUT,
+            defaults.statement_timeout,
+        )?,
+        lock_timeout: retention_env_duration(
+            &get,
+            OPENENGAGE_RETENTION_LOCK_TIMEOUT,
+            defaults.lock_timeout,
+        )?,
+        export_dir: get(OPENENGAGE_RETENTION_EXPORT_DIR)
+            .or_else(|| get("OPENENGAGE_EXPORT_DIR"))
+            .unwrap_or(defaults.export_dir),
+        headroom_path: get(OPENENGAGE_RETENTION_HEADROOM_PATH)
+            .unwrap_or(defaults.headroom_path),
+        headroom_warn_ratio: retention_env_parse(
+            &get,
+            OPENENGAGE_RETENTION_HEADROOM_WARN_RATIO,
+            defaults.headroom_warn_ratio,
+            "a decimal number",
+        )?,
+        headroom_critical_ratio: retention_env_parse(
+            &get,
+            OPENENGAGE_RETENTION_HEADROOM_CRITICAL_RATIO,
+            defaults.headroom_critical_ratio,
+            "a decimal number",
+        )?,
+        actor: get(OPENENGAGE_RETENTION_ACTOR).unwrap_or(defaults.actor),
+    };
+    config
+        .validate()
+        .map_err(|error| retention_invalid(error.to_string()))?;
+    Ok(config)
+}
+
+/// Read retention lifecycle config from the process environment.
+pub fn retention_config() -> Result<RetentionConfig, EngineError> {
+    retention_config_from(|name| std::env::var(name).ok())
+}
+
+/// Parse the retention feature flag; defaults off.
+pub fn retention_enabled_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<bool, EngineError> {
+    match get(OPENENGAGE_RETENTION_ENABLED) {
+        None => Ok(false),
+        Some(raw) => parse_bool_env(OPENENGAGE_RETENTION_ENABLED, &raw).map_err(retention_invalid),
+    }
+}
+
+/// Read the retention feature flag from the process environment.
+pub fn retention_enabled() -> Result<bool, EngineError> {
+    retention_enabled_from(|name| std::env::var(name).ok())
+}
+
+/// Run one bounded retention lifecycle pass; disabled config is a no-op.
+pub async fn maintain_retention(pool: &PgPool) -> Result<LifecycleReport, EngineError> {
+    let config = retention_config()?;
+    let job = LifecycleJob::new(pool.clone(), config)
+        .map_err(map_retention_error)?;
+    job.run_once(Utc::now()).await.map_err(map_retention_error)
+}
+
+fn map_retention_error(error: RetentionError) -> EngineError {
+    match error {
+        RetentionError::Validation { code, detail } => {
+            EngineError::InvalidInput(format!("{code}: {detail}"))
+        }
+        other => EngineError::Internal(other.to_string()),
+    }
 }
 
 #[cfg(test)]

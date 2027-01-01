@@ -389,6 +389,14 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     })
                     .name("compaction-backfill")
                     .immediately();
+                ticks
+                    .every(60.seconds(), || async {
+                        let svc = services().await?;
+                        maintain_retention(svc).await;
+                        Ok(())
+                    })
+                    .name("retention")
+                    .immediately();
             }
         })
     } else {
@@ -725,6 +733,108 @@ async fn maintain_backfill(svc: &crate::services::Services) {
             }
         }
         Err(error) => tracing::warn!(%error, "backfill maintenance failed"),
+    }
+}
+
+async fn maintain_retention(svc: &crate::services::Services) {
+    match open_engage_engine::maintenance::retention_enabled() {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(%error, "retention disabled: invalid configuration");
+            return;
+        }
+    }
+    let result = open_engage_engine::maintenance::maintain_retention(svc.compaction_pool()).await;
+    match result {
+        Ok(report) => {
+            if !report.jobs.is_empty() {
+                tracing::info!(
+                    run_id = ?report.run_id,
+                    dry_run = report.dry_run,
+                    jobs = report.jobs.len(),
+                    completed = report.completed_jobs,
+                    dry_run_jobs = report.dry_run_jobs,
+                    blocked = report.blocked_jobs,
+                    failed = report.failed_jobs,
+                    deferred = report.deferred_jobs,
+                    "retention pass completed"
+                );
+            }
+            if report.blocked_jobs > 0 || report.failed_jobs > 0 {
+                tracing::warn!(
+                    blocked = report.blocked_jobs,
+                    failed = report.failed_jobs,
+                    "retention jobs blocked or failed"
+                );
+            }
+            for job in &report.jobs {
+                match &job.outcome {
+                    open_engage_storage::retention::LifecycleOutcome::Blocked { reason } => {
+                        tracing::warn!(
+                            job_id = %job.job_id,
+                            data_class = job.data_class.as_str(),
+                            reason = %reason,
+                            "retention job blocked"
+                        );
+                    }
+                    open_engage_storage::retention::LifecycleOutcome::Failed { code } => {
+                        tracing::warn!(
+                            job_id = %job.job_id,
+                            data_class = job.data_class.as_str(),
+                            code = %code,
+                            "retention job failed"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Err(error) => tracing::warn!(%error, "retention maintenance failed"),
+    }
+    emit_retention_alerts().await;
+}
+
+async fn emit_retention_alerts() {
+    let config = match open_engage_engine::maintenance::retention_config() {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(%error, "retention alerts skipped: invalid configuration");
+            return;
+        }
+    };
+    match open_engage_storage::compaction::headroom(&config.headroom_path) {
+        Ok(headroom) => {
+            if headroom.usable_bytes == 0 {
+                return;
+            }
+            let used_ratio =
+                (1.0 - headroom.free_bytes as f64 / headroom.usable_bytes as f64).clamp(0.0, 1.0);
+            if used_ratio >= config.headroom_critical_ratio {
+                tracing::warn!(
+                    used_ratio,
+                    free_bytes = headroom.free_bytes,
+                    usable_bytes = headroom.usable_bytes,
+                    headroom_path = %config.headroom_path,
+                    "retention disk headroom critical"
+                );
+            } else if used_ratio >= config.headroom_warn_ratio {
+                tracing::warn!(
+                    used_ratio,
+                    free_bytes = headroom.free_bytes,
+                    usable_bytes = headroom.usable_bytes,
+                    headroom_path = %config.headroom_path,
+                    "retention disk headroom warning"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                headroom_path = %config.headroom_path,
+                %error,
+                "retention headroom unavailable"
+            );
+        }
     }
 }
 

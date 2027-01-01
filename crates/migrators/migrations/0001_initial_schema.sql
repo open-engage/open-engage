@@ -4587,6 +4587,223 @@ COMMENT ON TABLE journeys.workflow_waiter_bridge IS
 COMMENT ON TABLE journeys.workflow_trigger_runs IS
   'WF-002 idempotency marker for runs created by a legacy trigger signal; prevents duplicate runs on replay.';
 
+
+-- ============================================================================
+-- Former migration: 0027_retention_lifecycle.sql (STO-007)
+-- ============================================================================
+
+-- STO-007: retention lifecycle policy, durable jobs, deletion ledger and
+-- legal holds. Additive and idempotent: existing event, compaction and proof
+-- rows are untouched; defaults are seeded once per data class.
+
+CREATE SCHEMA IF NOT EXISTS ops;
+
+CREATE TABLE IF NOT EXISTS ops.retention_policies (
+    data_class      text PRIMARY KEY CHECK (data_class IN (
+                        'raw_events', 'event_blocks', 'ingest_dedupe', 'event_quarantine',
+                        'journey_runs', 'journey_signals', 'delivery_jobs_done',
+                        'delivery_jobs_dead', 'outbound_webhooks', 'segment_runs',
+                        'segment_snapshots', 'projections_rollups', 'search_segments',
+                        'provider_events', 'send_ledger', 'connector_deliveries',
+                        'export_files', 'usage_counters', 'deletion_tombstones', 'audit_log'
+                    )),
+    retention       interval NOT NULL CHECK (retention > interval '0'),
+    min_retention   interval NOT NULL CHECK (min_retention >= interval '0'),
+    mechanism       text NOT NULL CHECK (mechanism IN
+                        ('partition_drop', 'block_manifest', 'batched_delete',
+                         'file_then_row', 'manual')),
+    enabled         boolean NOT NULL DEFAULT true,
+    updated_by      text NOT NULL CHECK (char_length(updated_by) BETWEEN 1 AND 128),
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+    CHECK (retention >= min_retention)
+);
+
+CREATE TABLE IF NOT EXISTS ops.retention_jobs (
+    job_id          uuid PRIMARY KEY DEFAULT uuidv7(),
+    data_class      text NOT NULL CHECK (data_class IN (
+                        'raw_events', 'event_blocks', 'ingest_dedupe', 'event_quarantine',
+                        'journey_runs', 'journey_signals', 'delivery_jobs_done',
+                        'delivery_jobs_dead', 'outbound_webhooks', 'segment_runs',
+                        'segment_snapshots', 'projections_rollups', 'search_segments',
+                        'provider_events', 'send_ledger', 'connector_deliveries',
+                        'export_files', 'usage_counters', 'deletion_tombstones', 'audit_log'
+                    )),
+    window_start    timestamptz NOT NULL,
+    window_end      timestamptz NOT NULL CHECK (window_end > window_start),
+    dry_run         boolean NOT NULL DEFAULT true,
+    status          text NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending', 'claimed', 'running', 'verifying',
+                                        'completed', 'failed', 'dead', 'cancelled')),
+    cursor          jsonb NOT NULL DEFAULT '{}'::jsonb
+                      CHECK (
+                          jsonb_typeof(cursor) = 'object'
+                          AND octet_length(cursor::text) <= 65536
+                      ),
+    deleted_count   bigint NOT NULL DEFAULT 0 CHECK (deleted_count >= 0),
+    bytes_reclaimed bigint NOT NULL DEFAULT 0 CHECK (bytes_reclaimed >= 0),
+    attempt         integer NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+    max_attempts    integer NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 100),
+    lease_id        uuid,
+    lease_until     timestamptz,
+    fencing_token   bigint NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
+    result          jsonb NOT NULL DEFAULT '{}'::jsonb
+                      CHECK (
+                          jsonb_typeof(result) = 'object'
+                          AND octet_length(result::text) <= 65536
+                      ),
+    last_error      text CHECK (last_error IS NULL OR length(last_error) <= 1024),
+    due_at          timestamptz NOT NULL DEFAULT now(),
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+    CHECK (
+        (status IN ('claimed', 'running', 'verifying'))
+        = (lease_id IS NOT NULL AND lease_until IS NOT NULL)
+        AND (lease_id IS NOT NULL) = (lease_until IS NOT NULL)
+    ),
+    CHECK (attempt <= max_attempts OR status IN ('dead', 'completed', 'failed', 'cancelled'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS retention_jobs_active_uidx
+    ON ops.retention_jobs (data_class, window_start, window_end, dry_run)
+    WHERE status IN ('pending', 'claimed', 'running', 'verifying');
+
+CREATE INDEX IF NOT EXISTS retention_jobs_claim_idx
+    ON ops.retention_jobs (status, due_at, job_id);
+
+CREATE INDEX IF NOT EXISTS retention_jobs_class_idx
+    ON ops.retention_jobs (data_class, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ops.retention_runs (
+    run_id          uuid PRIMARY KEY DEFAULT uuidv7(),
+    actor           text NOT NULL CHECK (char_length(actor) BETWEEN 1 AND 128),
+    dry_run         boolean NOT NULL,
+    started_at      timestamptz NOT NULL DEFAULT now(),
+    finished_at     timestamptz,
+    policy_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb
+                      CHECK (
+                          jsonb_typeof(policy_snapshot) = 'object'
+                          AND octet_length(policy_snapshot::text) <= 1048576
+                      ),
+    summary         jsonb NOT NULL DEFAULT '{}'::jsonb
+                      CHECK (
+                          jsonb_typeof(summary) = 'object'
+                          AND octet_length(summary::text) <= 1048576
+                      )
+);
+
+CREATE TABLE IF NOT EXISTS ops.retention_deletions (
+    deletion_id     uuid PRIMARY KEY DEFAULT uuidv7(),
+    run_id          uuid NOT NULL REFERENCES ops.retention_runs (run_id),
+    job_id          uuid NOT NULL REFERENCES ops.retention_jobs (job_id),
+    data_class      text NOT NULL CHECK (data_class IN (
+                        'raw_events', 'event_blocks', 'ingest_dedupe', 'event_quarantine',
+                        'journey_runs', 'journey_signals', 'delivery_jobs_done',
+                        'delivery_jobs_dead', 'outbound_webhooks', 'segment_runs',
+                        'segment_snapshots', 'projections_rollups', 'search_segments',
+                        'provider_events', 'send_ledger', 'connector_deliveries',
+                        'export_files', 'usage_counters', 'deletion_tombstones', 'audit_log'
+                    )),
+    object_kind     text NOT NULL CHECK (object_kind IN
+                        ('partition', 'block', 'row_batch', 'export_file')),
+    object_key      text NOT NULL CHECK (char_length(object_key) BETWEEN 1 AND 500),
+    rows_deleted    bigint NOT NULL DEFAULT 0 CHECK (rows_deleted >= 0),
+    bytes_reclaimed bigint NOT NULL DEFAULT 0 CHECK (bytes_reclaimed >= 0),
+    manifest_epoch  bigint CHECK (manifest_epoch IS NULL OR manifest_epoch >= 1),
+    detail          jsonb NOT NULL DEFAULT '{}'::jsonb
+                      CHECK (
+                          jsonb_typeof(detail) = 'object'
+                          AND octet_length(detail::text) <= 65536
+                      ),
+    deleted_at      timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (job_id, object_kind, object_key)
+);
+
+CREATE INDEX IF NOT EXISTS retention_deletions_class_idx
+    ON ops.retention_deletions (data_class, deleted_at DESC);
+
+CREATE INDEX IF NOT EXISTS retention_deletions_run_idx
+    ON ops.retention_deletions (run_id);
+
+CREATE TABLE IF NOT EXISTS ops.legal_holds (
+    hold_id         uuid PRIMARY KEY DEFAULT uuidv7(),
+    data_class      text NOT NULL CHECK (data_class = '*' OR data_class IN (
+                        'raw_events', 'event_blocks', 'ingest_dedupe', 'event_quarantine',
+                        'journey_runs', 'journey_signals', 'delivery_jobs_done',
+                        'delivery_jobs_dead', 'outbound_webhooks', 'segment_runs',
+                        'segment_snapshots', 'projections_rollups', 'search_segments',
+                        'provider_events', 'send_ledger', 'connector_deliveries',
+                        'export_files', 'usage_counters', 'deletion_tombstones', 'audit_log'
+                    )),
+    subject_id      text CHECK (subject_id IS NULL OR
+                        (char_length(subject_id) BETWEEN 1 AND 128 AND subject_id !~ '\s')),
+    window_start    timestamptz,
+    window_end      timestamptz,
+    reason          text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 500),
+    created_by      text NOT NULL CHECK (char_length(created_by) BETWEEN 1 AND 128),
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    released_by     text CHECK (released_by IS NULL OR char_length(released_by) BETWEEN 1 AND 128),
+    released_at     timestamptz,
+    CHECK ((window_start IS NULL) = (window_end IS NULL)),
+    CHECK (window_start IS NULL OR window_end > window_start),
+    CHECK ((released_at IS NULL) = (released_by IS NULL))
+);
+
+CREATE INDEX IF NOT EXISTS legal_holds_active_idx
+    ON ops.legal_holds (data_class) WHERE released_at IS NULL;
+
+-- Retention may mark a sealed log window as expired after manifest retirement.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'events.compaction_windows'::regclass
+           AND conname = 'compaction_windows_state_check'
+    ) THEN
+        ALTER TABLE events.compaction_windows
+            DROP CONSTRAINT compaction_windows_state_check;
+    END IF;
+    ALTER TABLE events.compaction_windows
+        ADD CONSTRAINT compaction_windows_state_check
+        CHECK (state IN ('open', 'sealable', 'sealing', 'sealed', 'resealing',
+                         'blocked_erasure', 'expired'));
+END $$;
+
+INSERT INTO ops.retention_policies
+    (data_class, retention, min_retention, mechanism, enabled, updated_by)
+VALUES
+    ('raw_events',          interval '30 days',    interval '7 days',    'partition_drop', true, 'system:migration'),
+    ('event_blocks',        interval '30 days',    interval '7 days',    'block_manifest', true, 'system:migration'),
+    ('ingest_dedupe',       interval '1 day',      interval '1 hour',    'batched_delete', true, 'system:migration'),
+    ('event_quarantine',    interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('journey_runs',        interval '90 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('journey_signals',     interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('delivery_jobs_done',  interval '7 days',     interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('delivery_jobs_dead',  interval '14 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('outbound_webhooks',   interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('segment_runs',        interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('segment_snapshots',   interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('projections_rollups', interval '180 days',   interval '7 days',    'batched_delete', true, 'system:migration'),
+    ('search_segments',     interval '30 days',    interval '7 days',    'block_manifest', true, 'system:migration'),
+    ('provider_events',     interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('send_ledger',         interval '365 days',   interval '365 days',  'batched_delete', true, 'system:migration'),
+    ('connector_deliveries', interval '180 days',  interval '1 day',     'batched_delete', true, 'system:migration'),
+    ('export_files',        interval '7 days',     interval '1 day',     'file_then_row',  true, 'system:migration'),
+    ('usage_counters',      interval '10 minutes', interval '10 minutes','batched_delete', true, 'system:migration'),
+    ('deletion_tombstones', interval '365 days',   interval '365 days',  'batched_delete', true, 'system:migration'),
+    ('audit_log',           interval '365 days',   interval '365 days',  'batched_delete', true, 'system:migration')
+ON CONFLICT (data_class) DO NOTHING;
+
+COMMENT ON TABLE ops.retention_policies IS
+  'STO-007 per-data-class retention policy: retention interval, floor, mechanism and enable flag.';
+COMMENT ON TABLE ops.retention_jobs IS
+  'STO-007 durable retention job queue: dry-run flag, resumable cursor, lease/fencing and counters.';
+COMMENT ON TABLE ops.retention_runs IS
+  'STO-007 lifecycle pass records with policy snapshot and summary.';
+COMMENT ON TABLE ops.retention_deletions IS
+  'STO-007 auditable deletion ledger (partition/block/row batch/export file) idempotent per job and object.';
+COMMENT ON TABLE ops.legal_holds IS
+  'STO-007 legal hold overrides blocking retention expiry; release is audited.';
+
 -- ============================================================================
 -- End of baseline schema
 -- ============================================================================
