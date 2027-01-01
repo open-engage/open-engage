@@ -143,6 +143,42 @@ async fn callback_inner(request: &Request) -> Result<Response, Response> {
             "/integrations/setup?oauth_error=invalid_or_expired_state".to_string(),
         ));
     };
+    if let Ok(expected_base) = std::env::var("OPENENGAGE_PUBLIC_URL") {
+        let expected = expected_base.trim().trim_end_matches('/');
+        let actual = public_base_url(request);
+        if !expected.is_empty() && expected != actual.trim_end_matches('/') {
+            tracing::warn!("connector oauth callback base URL does not match configured public URL");
+            return Ok(redirect302(setup_redirect(
+                Some(&provider),
+                "oauth_error",
+                "oauth_redirect_mismatch",
+            )));
+        }
+    }
+    let mut hasher = Sha256::new();
+    use sha2::Digest as _;
+    hasher.update(state.as_bytes());
+    let state_key = format!("connector:{}", hex::encode(hasher.finalize()));
+    match open_engage_storage::channels::consume_oauth_state_once(
+        &svc.pool,
+        &state_key,
+        Utc::now() + chrono::Duration::seconds(600),
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return Ok(redirect302(setup_redirect(
+                Some(&provider),
+                "oauth_error",
+                "oauth_state_reused",
+            )));
+        }
+        Err(error) => {
+            tracing::warn!(%error, "connector oauth state consumption failed");
+            return Err(internal());
+        }
+    }
     let code_opt: Option<String> = q
         .get("code")
         .or_else(|| q.get("auth_code"))

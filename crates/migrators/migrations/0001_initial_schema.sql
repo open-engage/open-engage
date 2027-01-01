@@ -5519,6 +5519,37 @@ CREATE INDEX IF NOT EXISTS delivery_bridge_side_effect_idx
 COMMENT ON TABLE integration.delivery_bridge IS
   'INT-002 mapping from legacy delivery.send_ledger.message_id to the unified side-effect ledger intent for resumable drain and rollback.';
 
+
+-- ============================================================================
+-- INT-003 connector/webhook ledger bridge and OAuth state single-use
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS integration.connector_bridge (
+    source_kind     text NOT NULL CHECK (source_kind IN ('connector_delivery', 'outbound_webhook')),
+    source_id       text NOT NULL,
+    side_effect_id  uuid NOT NULL REFERENCES integration.side_effects (side_effect_id) ON DELETE CASCADE,
+    bridged_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_kind, source_id)
+);
+
+CREATE INDEX IF NOT EXISTS connector_bridge_side_effect_idx
+    ON integration.connector_bridge (side_effect_id);
+
+COMMENT ON TABLE integration.connector_bridge IS
+  'INT-003 mapping from legacy connector_deliveries/outbound_webhook_events ids to unified side-effect ledger intents.';
+
+CREATE TABLE IF NOT EXISTS app.oauth_state_consumptions (
+    state_key   text PRIMARY KEY,
+    consumed_at timestamptz NOT NULL DEFAULT now(),
+    expires_at  timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS oauth_state_consumptions_expiry_idx
+    ON app.oauth_state_consumptions (expires_at);
+
+COMMENT ON TABLE app.oauth_state_consumptions IS
+  'INT-003 single-use OAuth state consumption markers (atomic insert-once, expiry-pruned).';
+
 -- ============================================================================
 -- End of baseline schema
 -- ============================================================================

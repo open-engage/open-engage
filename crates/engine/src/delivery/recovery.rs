@@ -63,6 +63,9 @@ pub async fn tick_with_mode_batch(
     runtime: DeliveryRuntime,
     max_jobs: usize,
 ) -> Result<()> {
+    if crate::connectors::connector_ledger_enabled() {
+        crate::connectors::tick_webhooks_with_ledger(pool, cfg, max_jobs).await?;
+    }
     if super::delivery_ledger_enabled() {
         return super::tick_with_ledger(pool, cfg, max_jobs).await;
     }
@@ -217,4 +220,27 @@ async fn tick_durable(
         }
     }
     Ok(())
+}
+
+/// INT-003: process one outbound webhook through the existing signed delivery
+/// pipeline for the unified side-effect ledger adapter.
+pub(crate) async fn process_webhook_for_ledger(
+    pool: &PgPool,
+    cfg: &Config,
+    webhook_event_id: Uuid,
+) -> Result<()> {
+    let job = store::JobRecord {
+        job_id: Uuid::now_v7(),
+        kind: "delivery.webhook".to_string(),
+        status: "processing".to_string(),
+        payload: serde_json::json!({"webhook_event_id": webhook_event_id.to_string()}),
+        dedupe_key: None,
+        attempt: 1,
+        max_attempts: 6,
+        due_at: Utc::now(),
+        last_error: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    process_webhook_job(pool, cfg, &job, Uuid::now_v7()).await
 }

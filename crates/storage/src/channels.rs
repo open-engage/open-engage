@@ -2252,3 +2252,29 @@ pub async fn channel_summary(pool: &PgPool) -> Result<ChannelSummaryReport> {
 #[cfg(test)]
 #[path = "channels_tests.rs"]
 mod tests;
+
+/// INT-003: atomically consume an OAuth state marker exactly once. Returns
+/// `true` when this call inserted the consumption marker (first use), `false`
+/// for replay/reuse. Expired markers are pruned opportunistically.
+pub async fn consume_oauth_state_once(
+    pool: &PgPool,
+    state_key: &str,
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> Result<bool> {
+    if state_key.trim().is_empty() || state_key.len() > 512 {
+        return Err(crate::StorageError::Invalid("oauth state key".to_string()));
+    }
+    sqlx::query("DELETE FROM app.oauth_state_consumptions WHERE expires_at < now()")
+        .execute(pool)
+        .await?;
+    let inserted = sqlx::query(
+        "INSERT INTO app.oauth_state_consumptions (state_key, expires_at) \
+         VALUES ($1, $2) ON CONFLICT (state_key) DO NOTHING",
+    )
+    .bind(state_key)
+    .bind(expires_at)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(inserted == 1)
+}

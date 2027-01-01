@@ -180,6 +180,9 @@ pub async fn tick_with_mode_batch(
     runtime: ConnectorRuntime,
     max_jobs: usize,
 ) -> crate::Result<()> {
+    if super::connector_ledger_enabled() {
+        return super::ledger_adapter::tick_with_ledger(pool, cfg, max_jobs).await;
+    }
     match runtime {
         ConnectorRuntime::Legacy => tick_legacy(pool, cfg, max_jobs).await,
         ConnectorRuntime::Durable => tick_durable(pool, cfg, max_jobs).await,

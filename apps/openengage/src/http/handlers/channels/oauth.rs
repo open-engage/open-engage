@@ -75,6 +75,36 @@ pub(crate) async fn callback(request: &Request) -> Result<Response, Response> {
             Ok(state) => state,
             Err(_) => return Ok(state_error_redirect("oauth_state_invalid")),
         };
+    // INT-003: configured public callback URL validation (no open redirect).
+    if let Ok(expected_base) = std::env::var("OPENENGAGE_PUBLIC_URL") {
+        let expected = expected_base.trim().trim_end_matches('/');
+        let actual = public_base_url(request);
+        if !expected.is_empty() && expected != actual.trim_end_matches('/') {
+            tracing::warn!("channel oauth callback base URL does not match configured public URL");
+            return Ok(state_error_redirect("oauth_redirect_mismatch"));
+        }
+    }
+    // INT-003: single-use state consumption (atomic insert-once).
+    let state_key = format!(
+        "channel:{}:{}:{}",
+        state.provider_key,
+        state.channel.as_str(),
+        state.nonce
+    );
+    match open_engage_storage::channels::consume_oauth_state_once(
+        &svc.pool,
+        &state_key,
+        Utc::now() + chrono::Duration::seconds(600),
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return Ok(state_error_redirect("oauth_state_reused")),
+        Err(error) => {
+            tracing::warn!(%error, "channel oauth state consumption failed");
+            return Ok(service_unavailable("oauth callback unavailable"));
+        }
+    }
     if q.get("error").is_some_and(|value| !value.trim().is_empty()) {
         return Ok(setup_error_redirect(
             state.channel,

@@ -8,10 +8,14 @@ use uuid::Uuid;
 pub(crate) mod pii;
 pub mod privacy;
 pub mod removal;
+mod ledger_adapter;
 mod runtime;
 mod snapshot;
 mod worker;
 
+pub use ledger_adapter::{
+    connector_ledger_enabled, connector_ledger_enabled_from, tick_webhooks_with_ledger,
+};
 pub use worker::{
     tick, tick_with_batch, tick_with_mode, tick_with_mode_batch, ConnectorRuntime,
 };
