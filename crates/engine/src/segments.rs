@@ -13,9 +13,14 @@ mod snapshot_service;
 mod static_csv;
 mod views;
 
+mod bitmap;
 mod facade;
 
 pub use capture::{capture_rule_snapshot, capture_rule_snapshot_with_mode};
+pub use bitmap::{
+    bitmap_for_equals, bitmap_strategy_enabled, bitmap_strategy_enabled_from, combine,
+    evaluate_candidates, BitmapOp, RoaringBitmap,
+};
 pub use evaluation::*;
 pub use facade::{
     cutover_mode, cutover_mode_from, shadow_stats, SegmentsCutoverMode, SegmentsFacade,
