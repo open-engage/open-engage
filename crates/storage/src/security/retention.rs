@@ -57,12 +57,37 @@ pub async fn drop_event_partition(conn: &mut PgConnection, name: &str) -> Result
         .execute(&mut *conn)
         .await?;
     let day_start = day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp();
+    let day_end = day_start + 86_400;
     sqlx::query(
         "DELETE FROM analytics.event_volume_hourly \
          WHERE bucket >= $1 AND bucket < $2",
     )
     .bind(day_start)
-    .bind(day_start + 86_400)
+    .bind(day_end)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "DELETE FROM analytics.projection_buckets b \
+         USING analytics.projection_defs d \
+         WHERE d.projection_id = b.projection_id AND d.version = b.version \
+         AND (d.definition->>'bucket' = 'none' \
+              OR (d.definition->>'bucket' = 'week' \
+                  AND b.bucket_start > to_timestamp($1) - interval '7 days' \
+                  AND b.bucket_start < to_timestamp($2)) \
+              OR (d.definition->>'bucket' IN ('hour','day') \
+                  AND b.bucket_start >= to_timestamp($1) \
+                  AND b.bucket_start < to_timestamp($2)))",
+    )
+    .bind(day_start)
+    .bind(day_end)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE analytics.projection_state \
+         SET watermark_floor = GREATEST(COALESCE(watermark_floor, to_timestamp($1)), to_timestamp($1)), \
+             updated_at = now()",
+    )
+    .bind(day_end)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -106,6 +131,7 @@ pub struct RetentionCounts {
     pub jobs_done: i64,
     pub jobs_dead: i64,
     pub analytics_rollups: i64,
+    pub projection_buckets: i64,
     pub send_ledger: i64,
     pub audit_log: i64,
     pub export_jobs: i64,
@@ -150,6 +176,16 @@ pub async fn retention_candidates(pool: &PgPool) -> Result<RetentionCounts> {
             pool,
             "SELECT count(*) FROM analytics.user_daily_features \
              WHERE day < (CURRENT_DATE - 180)",
+        )
+        .await?,
+        projection_buckets: count_where(
+            pool,
+            "SELECT count(*) FROM analytics.projection_buckets b \
+             JOIN analytics.projection_defs d \
+               ON d.projection_id = b.projection_id AND d.version = b.version \
+             WHERE d.retention_days IS NOT NULL \
+               AND d.definition->>'bucket' <> 'none' \
+               AND b.bucket_start < clock_timestamp() - make_interval(days => d.retention_days)",
         )
         .await?,
         send_ledger: count_where(
@@ -201,6 +237,7 @@ pub struct RetentionDeleted {
     pub jobs_done: i64,
     pub jobs_dead: i64,
     pub analytics_rollups: i64,
+    pub projection_buckets: i64,
     pub send_ledger: i64,
     pub audit_log: i64,
     pub export_jobs: i64,
@@ -261,6 +298,18 @@ pub async fn retention_delete_all(conn: &mut PgConnection) -> Result<RetentionDe
             "DELETE FROM analytics.user_daily_features WHERE ctid IN \
              (SELECT ctid FROM analytics.user_daily_features \
               WHERE day < (CURRENT_DATE - 180) LIMIT 10000)",
+        )
+        .await?,
+        projection_buckets: batch_delete(
+            conn,
+            "DELETE FROM analytics.projection_buckets WHERE ctid IN \
+             (SELECT b.ctid FROM analytics.projection_buckets b \
+              JOIN analytics.projection_defs d \
+                ON d.projection_id = b.projection_id AND d.version = b.version \
+              WHERE d.retention_days IS NOT NULL \
+                AND d.definition->>'bucket' <> 'none' \
+                AND b.bucket_start < clock_timestamp() - make_interval(days => d.retention_days) \
+              LIMIT 10000)",
         )
         .await?,
         send_ledger: batch_delete(

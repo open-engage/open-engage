@@ -35,7 +35,8 @@ fn friendly(e: &EngineError) -> String {
         | EngineError::Internal(_)
         | EngineError::Compaction(_)
         | EngineError::Backfill(_)
-        | EngineError::Lifecycle(_) => "internal error".to_string(),
+        | EngineError::Lifecycle(_)
+        | EngineError::Projection(_) => "internal error".to_string(),
     }
 }
 

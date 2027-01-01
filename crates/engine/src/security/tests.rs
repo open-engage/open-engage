@@ -434,6 +434,7 @@ async fn erasure_saga_end_to_end() {
         "outbound_webhook_events",
         "user_daily_features",
         "usage_counters",
+        "projection_buckets",
     ] {
         assert_eq!(
             canary.get(key).and_then(Value::as_i64),

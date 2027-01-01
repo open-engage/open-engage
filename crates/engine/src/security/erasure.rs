@@ -308,6 +308,7 @@ async fn execute_step(
                 "user_daily_features": c.user_daily_features,
                 "usage_counters": c.usage_counters,
                 "export_jobs": c.export_jobs,
+                "projection_buckets": c.projection_buckets,
             }))
         }
         "destination_delete" => {
@@ -419,6 +420,7 @@ async fn execute_step(
                                 | "journey_runs"
                                 | "send_ledger"
                                 | "provider_events"
+                                | "projection_buckets"
                         ) {
                             rows_deleted.insert(k.clone(), v.clone());
                         }

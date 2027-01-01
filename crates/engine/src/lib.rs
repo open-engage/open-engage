@@ -14,6 +14,7 @@ pub mod ingestion;
 pub mod integration;
 pub mod journeys;
 pub mod maintenance;
+pub mod projection;
 pub mod security;
 pub mod segments;
 pub mod workflow_runtime;
@@ -43,6 +44,8 @@ pub enum EngineError {
     Backfill(#[from] open_engage_storage::backfill::BackfillError),
     #[error("lifecycle: {0}")]
     Lifecycle(#[from] open_engage_storage::lifecycle::LifecycleError),
+    #[error("projection: {0}")]
+    Projection(#[from] open_engage_storage::projection::ProjectionError),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -88,7 +91,8 @@ impl From<EngineError> for open_engage_contracts::ProblemDetails {
             | EngineError::Internal(_)
             | EngineError::Compaction(_)
             | EngineError::Backfill(_)
-            | EngineError::Lifecycle(_) => {
+            | EngineError::Lifecycle(_)
+            | EngineError::Projection(_) => {
                 tracing::error!(%error, "engine operation failed");
                 open_engage_contracts::ProblemDetails::new(
                     500,

@@ -193,6 +193,15 @@ pub fn privacy_runtime_enabled() -> bool {
     privacy_runtime_enabled_from(|name| std::env::var(name).ok())
 }
 
+/// ANA-002 projection maintenance switch (delegates to the engine parser).
+pub fn projections_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
+    open_engage_engine::projection::projections_enabled_from(get)
+}
+
+pub fn projections_enabled() -> bool {
+    open_engage_engine::projection::projections_enabled()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -399,6 +408,19 @@ mod tests {
             "OPENENGAGE_PRIVACY_RUNTIME_ENABLED",
             privacy_runtime_enabled_from
         );
+    }
+
+    #[test]
+    fn projections_flag_defaults_off_and_requires_exact_true() {
+        assert!(!projections_enabled_from(lookup(&[])));
+        assert!(!projections_enabled_from(lookup(&[(
+            "OPENENGAGE_PROJECTIONS_ENABLED",
+            "false",
+        )])));
+        assert!(projections_enabled_from(lookup(&[(
+            "OPENENGAGE_PROJECTIONS_ENABLED",
+            " true ",
+        )])));
     }
 
     #[test]

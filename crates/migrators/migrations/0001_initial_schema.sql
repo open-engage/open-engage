@@ -5384,6 +5384,119 @@ COMMENT ON COLUMN integration.side_effects.task_id IS
 COMMENT ON COLUMN integration.attempts.task_id IS
   'DUR-001 ops.tasks task claimed for this provider dispatch attempt.';
 
+
+-- ============================================================================
+-- Former migration: 0025_projections.sql (ANA-002)
+-- ============================================================================
+
+-- ANA-002: declarative projection/rollup framework (ADR-009).
+-- Additive only: the legacy trigger-maintained analytics.event_volume_hourly
+-- table and its triggers remain unchanged and readable until ANA-003.
+
+CREATE TABLE IF NOT EXISTS analytics.projection_defs (
+    projection_id   uuid NOT NULL DEFAULT uuidv7(),
+    name            text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 128),
+    version         integer NOT NULL DEFAULT 1 CHECK (version >= 1),
+    status          text NOT NULL DEFAULT 'draft'
+                    CHECK (status IN ('draft', 'active', 'paused', 'retired')),
+    definition      jsonb NOT NULL
+                    CHECK (jsonb_typeof(definition) = 'object'
+                           AND pg_column_size(definition) <= 65536),
+    freshness_slo   interval NOT NULL DEFAULT interval '5 minutes'
+                    CHECK (freshness_slo > interval '0'),
+    retention_days  integer CHECK (retention_days IS NULL OR retention_days > 0),
+    rebuildable     boolean NOT NULL DEFAULT true,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (projection_id, version),
+    UNIQUE (name, version)
+);
+
+-- One active version per logical projection name; version flips swap the pointer.
+CREATE UNIQUE INDEX IF NOT EXISTS projection_defs_active_uidx
+    ON analytics.projection_defs (name)
+    WHERE status = 'active';
+
+CREATE TABLE IF NOT EXISTS analytics.projection_state (
+    projection_id       uuid NOT NULL,
+    version             integer NOT NULL,
+    watermark           timestamptz,
+    live_watermark      timestamptz,
+    watermark_floor     timestamptz,
+    status              text NOT NULL DEFAULT 'building'
+                        CHECK (status IN ('building', 'ready', 'stale', 'failed', 'rebuilding')),
+    last_error          text,
+    last_run_at         timestamptz,
+    rebuild_token       uuid,
+    rebuild_cursor      timestamptz,
+    rebuild_upper       timestamptz,
+    rebuild_started_at  timestamptz,
+    rebuild_rows        bigint NOT NULL DEFAULT 0 CHECK (rebuild_rows >= 0),
+    updated_at          timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (projection_id, version),
+    FOREIGN KEY (projection_id, version)
+        REFERENCES analytics.projection_defs (projection_id, version) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS analytics.projection_buckets (
+    projection_id  uuid NOT NULL,
+    version        integer NOT NULL,
+    bucket_start   timestamptz NOT NULL,
+    group_key      text NOT NULL DEFAULT '',
+    subject_key    text,
+    measures       jsonb NOT NULL
+                   CHECK (jsonb_typeof(measures) = 'object'
+                          AND pg_column_size(measures) <= 65536),
+    source_rows    bigint NOT NULL DEFAULT 0 CHECK (source_rows >= 0),
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (projection_id, version, bucket_start, group_key),
+    FOREIGN KEY (projection_id, version)
+        REFERENCES analytics.projection_defs (projection_id, version) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS projection_buckets_time_idx
+    ON analytics.projection_buckets (projection_id, version, bucket_start);
+CREATE INDEX IF NOT EXISTS projection_buckets_subject_idx
+    ON analytics.projection_buckets (subject_key)
+    WHERE subject_key IS NOT NULL;
+
+COMMENT ON TABLE analytics.projection_defs IS
+  'ANA-002 declarative versioned projection definitions (ADR-009); derived data only.';
+COMMENT ON TABLE analytics.projection_state IS
+  'ANA-002 projection watermarks, freshness state and resumable rebuild cursor.';
+COMMENT ON TABLE analytics.projection_buckets IS
+  'ANA-002 materialized projection buckets. Rows with subject_key IS NULL are aggregate-only non-PII; subject-keyed definitions (grouped by customer_id) populate subject_key for erasure.';
+COMMENT ON COLUMN analytics.projection_buckets.subject_key IS
+  'Subject identifier for subject-keyed projections; NULL for aggregate-only non-PII buckets.';
+
+-- Register the compatibility projection definition for event_volume_hourly.
+-- Reads continue to use the legacy table until ANA-003 switches the adapter.
+INSERT INTO analytics.projection_defs
+    (name, version, status, definition, freshness_slo, retention_days, rebuildable)
+VALUES (
+    'event_volume_hourly',
+    1,
+    'active',
+    '{
+       "source": {"kind": "events", "types": [], "filter": null},
+       "bucket": "hour",
+       "group_keys": [{"kind": "event_column", "column": "source"}],
+       "measures": [{"kind": "count"}],
+       "live_tail": true,
+       "freshness_slo_secs": 300
+     }'::jsonb,
+    interval '5 minutes',
+    NULL,
+    true
+)
+ON CONFLICT (name, version) DO NOTHING;
+
+INSERT INTO analytics.projection_state (projection_id, version, status)
+SELECT projection_id, version, 'building'
+  FROM analytics.projection_defs
+ WHERE name = 'event_volume_hourly' AND version = 1
+ON CONFLICT (projection_id, version) DO NOTHING;
+
 -- ============================================================================
 -- End of baseline schema
 -- ============================================================================

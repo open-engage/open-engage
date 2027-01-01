@@ -151,9 +151,10 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                 middleware.global.append(TraceMiddleware);
             })
     };
-    if role.runs_workers() || role.runs_compaction() {
+    if role.runs_workers() || role.runs_compaction() || role.runs_analytics() {
         let workers = role.runs_workers();
         let compaction = role.runs_compaction();
+        let analytics = role.runs_analytics();
         let journey_runtime = match crate::config::runtime::journey_runtime_mode() {
             crate::config::runtime::JourneyRuntimeMode::Workflow => {
                 open_engage_engine::journeys::JourneyRuntime::Workflow
@@ -398,6 +399,22 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("retention")
                     .immediately();
             }
+            if (workers || analytics) && crate::config::runtime::projections_enabled() {
+                ticks
+                    .every(1.seconds(), || async {
+                        let svc = services().await?;
+                        match open_engage_engine::projection::tick(&svc.pool).await {
+                            Ok(_) => PROJECTIONS
+                                .store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
+                            Err(error) => {
+                                tracing::warn!(worker = "projections", %error, "worker tick failed")
+                            }
+                        }
+                        Ok(())
+                    })
+                    .name("projections")
+                    .immediately();
+            }
         })
     } else {
         builder
@@ -507,6 +524,7 @@ static PRIVACY: AtomicI64 = AtomicI64::new(0);
 static IMPORT: AtomicI64 = AtomicI64::new(0);
 static CONNECTORS: AtomicI64 = AtomicI64::new(0);
 static WORKFLOW: AtomicI64 = AtomicI64::new(0);
+static PROJECTIONS: AtomicI64 = AtomicI64::new(0);
 static COMPACTION: AtomicI64 = AtomicI64::new(0);
 static BACKFILL: AtomicI64 = AtomicI64::new(0);
 
@@ -528,9 +546,18 @@ pub(crate) fn workers_ready() -> bool {
             crate::config::runtime::workflow_runtime_enabled(),
             WORKFLOW.load(Ordering::Relaxed),
         )
+        && projections_ready(
+            now,
+            crate::config::runtime::projections_enabled(),
+            PROJECTIONS.load(Ordering::Relaxed),
+        )
 }
 
 fn workflow_ready(now: i64, enabled: bool, beat: i64) -> bool {
+    !enabled || fresh(now, beat)
+}
+
+fn projections_ready(now: i64, enabled: bool, beat: i64) -> bool {
     !enabled || fresh(now, beat)
 }
 
@@ -589,6 +616,10 @@ fn worker_readiness_requires_a_recent_successful_pass() {
     assert!(workflow_ready(100, false, 0));
     assert!(!workflow_ready(100, true, 0));
     assert!(workflow_ready(100, true, 40));
+    assert!(projections_ready(100, false, 0));
+    assert!(!projections_ready(100, true, 0));
+    assert!(projections_ready(100, true, 40));
+    assert!(!projections_ready(100, true, 39));
 }
 
 #[test]

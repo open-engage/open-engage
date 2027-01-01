@@ -692,7 +692,7 @@ fn validate_snapshot(snapshot: &ReadSnapshot) -> Result<(), HybridError> {
     Ok(())
 }
 
-fn validate_filter(filter: &FilterExpr, depth: usize) -> Result<(), HybridError> {
+pub(crate) fn validate_filter(filter: &FilterExpr, depth: usize) -> Result<(), HybridError> {
     if depth > 8 {
         return Err(HybridError::validation(
             "hybrid.invalid_filter",

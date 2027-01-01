@@ -89,6 +89,7 @@ async fn retention_candidates(pool: &PgPool, events_days: i64) -> Result<Value> 
         "jobs_done_rows": counts.jobs_done,
         "jobs_dead_rows": counts.jobs_dead,
         "analytics_rollups_rows": counts.analytics_rollups,
+        "projection_buckets_rows": counts.projection_buckets,
         "export_files": export_files,
     }))
 }
@@ -192,6 +193,7 @@ pub async fn retention_purge(
         "jobs_done_rows": deleted.jobs_done,
         "jobs_dead_rows": deleted.jobs_dead,
         "analytics_rollups_rows": deleted.analytics_rollups,
+        "projection_buckets_rows": deleted.projection_buckets,
         "send_ledger_rows": deleted.send_ledger,
         "audit_log_rows": deleted.audit_log,
         "export_jobs_rows": deleted.export_jobs,

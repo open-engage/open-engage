@@ -80,6 +80,7 @@ pub mod journeys;
 pub mod lifecycle;
 pub mod maintenance;
 pub mod metrics;
+pub mod projection;
 pub mod promoted;
 pub mod query;
 pub mod queue_adapters;

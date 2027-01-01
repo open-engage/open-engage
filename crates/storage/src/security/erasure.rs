@@ -831,6 +831,7 @@ pub struct AnalyticsDeleteCounts {
     pub user_daily_features: i64,
     pub usage_counters: i64,
     pub export_jobs: i64,
+    pub projection_buckets: i64,
 }
 
 pub async fn delete_analytics_rows(
@@ -862,12 +863,19 @@ pub async fn delete_analytics_rows(
             .execute(&mut *conn)
             .await?
             .rows_affected() as i64;
+    let projection_buckets = delete_where(
+        conn,
+        "DELETE FROM analytics.projection_buckets WHERE subject_key = ANY($1::text[])",
+        related,
+    )
+    .await?;
     let files: Vec<String> = file_paths.into_iter().map(|(p,)| p).collect();
     Ok((
         AnalyticsDeleteCounts {
             user_daily_features: udf,
             usage_counters: usage,
             export_jobs,
+            projection_buckets,
         },
         files,
     ))
@@ -937,6 +945,7 @@ pub async fn canary_counts(
          UNION ALL SELECT 'outbound_webhook_events', count(*) FROM delivery.outbound_webhook_events WHERE subject_id = ANY($1::text[]) \
          UNION ALL SELECT 'user_daily_features', count(*) FROM analytics.user_daily_features WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'usage_counters', count(*) FROM app.usage_counters WHERE user_id = ANY($1::text[]) \
+         UNION ALL SELECT 'projection_buckets', count(*) FROM analytics.projection_buckets WHERE subject_key = ANY($1::text[]) \
          UNION ALL SELECT 'erasure_suppressions', count(*) FROM delivery.suppressions WHERE encode(recipient_hash,'hex') = ANY($2::text[]) AND reason='erasure'",
     )
     .bind(related)
