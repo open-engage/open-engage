@@ -15,6 +15,7 @@ use open_engage_contracts::codes;
 use open_engage_domain::{Role, Scope};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use super::throttle::SlidingWindowLimiter;
@@ -128,9 +129,11 @@ fn presented_prefix(raw: &str) -> String {
 
 fn check_key_throttle(prefix: &str, ip: &str) -> Result<(), AuthError> {
     if let Err(retry) = KEY_PREFIX_FAILURES.check(prefix) {
+        crate::metrics::record_auth_throttled("key_prefix");
         return Err(AuthError::rate_limited(retry));
     }
     if let Err(retry) = KEY_IP_FAILURES.check(ip) {
+        crate::metrics::record_auth_throttled("ip");
         return Err(AuthError::rate_limited(retry));
     }
     Ok(())
@@ -246,7 +249,28 @@ fn extract_key(request: &Request) -> KeyExtraction {
     )
 }
 
+fn auth_failure_reason(error: &AuthError) -> &'static str {
+    match error.code {
+        codes::MISSING_CREDENTIALS => "missing_credentials",
+        codes::INVALID_API_KEY => "invalid_api_key",
+        codes::INSUFFICIENT_SCOPE => "insufficient_scope",
+        codes::FORBIDDEN => "forbidden",
+        codes::RATE_LIMITED => "rate_limited",
+        "internal_error" => "internal_error",
+        _ => "other",
+    }
+}
+
 pub async fn authenticate(request: &Request) -> Result<Principal, AuthError> {
+    let span = tracing::info_span!("auth");
+    let result = authenticate_inner(request).instrument(span).await;
+    if let Err(error) = &result {
+        crate::metrics::record_auth_failure(auth_failure_reason(error));
+    }
+    result
+}
+
+async fn authenticate_inner(request: &Request) -> Result<Principal, AuthError> {
     let ip = client_ip(request);
     match extract_key(request) {
         KeyExtraction::Key(raw) => {
@@ -274,6 +298,7 @@ pub async fn authenticate(request: &Request) -> Result<Principal, AuthError> {
             Some(principal) => Ok(principal),
             None => {
                 if let Err(retry) = KEY_IP_FAILURES.check(&ip) {
+                    crate::metrics::record_auth_throttled("ip");
                     return Err(AuthError::rate_limited(retry));
                 }
                 Err(AuthError::missing_credentials())
@@ -612,6 +637,7 @@ pub fn require_scope(p: &Principal, scope: Scope) -> Result<(), AuthError> {
     if p.scopes.contains(&scope) {
         Ok(())
     } else {
+        crate::metrics::record_auth_failure("insufficient_scope");
         Err(AuthError::insufficient_scope(scope))
     }
 }
@@ -619,7 +645,9 @@ pub fn require_scope(p: &Principal, scope: Scope) -> Result<(), AuthError> {
 /// Authenticate + require one scope in a single call (handler helper).
 pub async fn authorize(request: &Request, scope: Scope) -> Result<Principal, AuthError> {
     let principal = authenticate(request).await?;
-    require_scope(&principal, scope)?;
+    let span = tracing::info_span!("authz", scope = scope.as_str());
+    let result = span.in_scope(|| require_scope(&principal, scope));
+    result?;
     Ok(principal)
 }
 

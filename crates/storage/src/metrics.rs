@@ -168,12 +168,12 @@ pub async fn dead_tuples(pool: &PgPool) -> Result<Vec<(String, i64)>> {
     Ok(rows)
 }
 
-/// (destination_id, status, count) for outbound webhook deliveries.
-pub async fn webhook_outcomes(pool: &PgPool) -> Result<Vec<(String, String, i64)>> {
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT destination_id::text, status, count(*)::bigint \
-           FROM delivery.outbound_webhook_events GROUP BY destination_id, status \
-          ORDER BY destination_id, status",
+/// (status, count) for outbound webhook deliveries. Status is a bounded
+/// enum; destination ids are deliberately not exported as labels.
+pub async fn webhook_outcomes(pool: &PgPool) -> Result<Vec<(String, i64)>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status, count(*)::bigint \
+           FROM delivery.outbound_webhook_events GROUP BY status ORDER BY status",
     )
     .fetch_all(pool)
     .await?;
@@ -451,4 +451,177 @@ pub async fn compaction_deferred_counts(pool: &PgPool) -> Result<Vec<(String, i6
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+/// Cumulative WAL bytes reported by PostgreSQL (`pg_stat_wal`).
+pub async fn db_wal_bytes(pool: &PgPool) -> Result<i64> {
+    let (wal,): (i64,) =
+        sqlx::query_as("SELECT COALESCE(wal_bytes, 0)::bigint FROM pg_stat_wal")
+            .fetch_one(pool)
+            .await?;
+    Ok(wal)
+}
+
+/// (queue, pending_count, oldest_age_seconds) for bounded DB-backed queues.
+pub async fn queue_metrics(pool: &PgPool) -> Result<Vec<(String, i64, f64)>> {
+    let rows: Vec<(String, i64, f64)> = sqlx::query_as(
+        "SELECT 'delivery_jobs', count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(due_at)))::float8, 0), 0) \
+           FROM delivery.jobs WHERE status IN ('pending', 'failed', 'processing') \
+         UNION ALL \
+         SELECT 'delivery_webhooks', count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(due_at)))::float8, 0), 0) \
+           FROM delivery.outbound_webhook_events WHERE status IN ('pending', 'delivering', 'failed') \
+         UNION ALL \
+         SELECT 'connector_deliveries', count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(due_at)))::float8, 0), 0) \
+           FROM delivery.connector_deliveries WHERE status IN ('pending', 'processing') \
+         UNION ALL \
+         SELECT 'durable_outbox', count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(available_at)))::float8, 0), 0) \
+           FROM ops.outbox WHERE status IN ('pending', 'claimed') \
+         UNION ALL \
+         SELECT 'durable_tasks', count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(due_at)))::float8, 0), 0) \
+           FROM ops.tasks WHERE status IN ('pending', 'claimed') \
+         UNION ALL \
+         SELECT 'compaction_jobs', count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(due_at)))::float8, 0), 0) \
+           FROM ops.compaction_jobs WHERE status IN ('pending', 'claimed', 'building', 'verified', \
+                                                     'manifest_committed', 'cleanup_pending', 'failed') \
+         UNION ALL \
+         SELECT 'import_jobs', count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(created_at)))::float8, 0), 0) \
+           FROM app.import_jobs WHERE state IN ('pending', 'running') \
+         UNION ALL \
+         SELECT 'retention_jobs', count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(due_at)))::float8, 0), 0) \
+           FROM delivery.jobs WHERE kind = 'retention.purge' AND status IN ('pending', 'failed', 'processing') \
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// (projection, watermark_lag_seconds) for the derived analytics tables.
+pub async fn projection_watermark_lags(pool: &PgPool) -> Result<Vec<(String, f64)>> {
+    let row: (f64, f64, f64, f64) = sqlx::query_as(
+        "SELECT \
+            GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - \
+                to_timestamp((SELECT max(bucket) FROM analytics.event_volume_hourly) + 3600)))::float8, 0), 0), \
+            GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - \
+                (SELECT max(updated_at) FROM analytics.user_daily_features)))::float8, 0), 0), \
+            GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - \
+                (SELECT max(computed_at) FROM analytics.segment_counts_daily)))::float8, 0), 0), \
+            GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - \
+                (SELECT max(updated_at) FROM app.usage_counters)))::float8, 0), 0)",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(vec![
+        ("event_volume_hourly".to_string(), row.0),
+        ("user_daily_features".to_string(), row.1),
+        ("segment_counts_daily".to_string(), row.2),
+        ("usage_counters".to_string(), row.3),
+    ])
+}
+
+/// (pending retention jobs, oldest pending retention job age seconds).
+pub async fn retention_metrics(pool: &PgPool) -> Result<(i64, f64)> {
+    let (pending, age): (i64, f64) = sqlx::query_as(
+        "SELECT count(*)::bigint, \
+                GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(due_at)))::float8, 0), 0) \
+           FROM delivery.jobs \
+          WHERE kind = 'retention.purge' AND status IN ('pending', 'failed', 'processing')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok((pending, age))
+}
+
+/// (status, count) for open/failed erasure requests.
+pub async fn erasure_open_requests(pool: &PgPool) -> Result<Vec<(String, i64)>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status, count(*)::bigint FROM identity.deletion_requests \
+          WHERE status IN ('pending', 'in_progress', 'failed') \
+          GROUP BY status ORDER BY status",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// (step_name, count) for pending/in-progress erasure targets.
+pub async fn erasure_pending_targets(pool: &PgPool) -> Result<Vec<(String, i64)>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT step_name, count(*)::bigint FROM identity.deletion_request_steps \
+          WHERE status IN ('pending', 'in_progress') \
+          GROUP BY step_name ORDER BY step_name",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Sum of per-window reseal counters from `events.compaction_windows`.
+pub async fn compaction_reseal_count(pool: &PgPool) -> Result<i64> {
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT COALESCE(SUM(reseal_count_window), 0)::bigint FROM events.compaction_windows",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(n)
+}
+
+/// Uncompacted event rows older than `window_seconds` (late rows).
+pub async fn late_uncompacted_rows(pool: &PgPool, window_seconds: i64) -> Result<i64> {
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT count(*)::bigint FROM events.events \
+          WHERE compacted_seq IS NULL \
+            AND occurred_at < clock_timestamp() - make_interval(secs => $1)",
+    )
+    .bind(window_seconds)
+    .fetch_one(pool)
+    .await?;
+    Ok(n)
+}
+
+/// Age of the oldest in-flight segment snapshot (0 when none are running).
+pub async fn segment_snapshot_age(pool: &PgPool) -> Result<f64> {
+    let (age,): (f64,) = sqlx::query_as(
+        "SELECT GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - min(started_at)))::float8, 0), 0) \
+           FROM segments.segment_snapshots WHERE status IN ('pending', 'running')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(age)
+}
+
+/// Role and schema privileges for `openengage doctor`.
+pub struct DoctorInfo {
+    pub current_user: String,
+    pub can_write_app: bool,
+    pub can_write_events: bool,
+}
+
+pub async fn doctor_info(pool: &PgPool) -> Result<DoctorInfo> {
+    let row: (String, bool, bool) = sqlx::query_as(
+        "SELECT current_user::text, \
+                has_schema_privilege(current_user, 'app', 'USAGE,CREATE'), \
+                has_schema_privilege(current_user, 'events', 'USAGE,CREATE')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(DoctorInfo {
+        current_user: row.0,
+        can_write_app: row.1,
+        can_write_events: row.2,
+    })
+}
+
+/// Minimal connectivity check for doctor/KDL probes.
+pub async fn ping(pool: &PgPool) -> Result<()> {
+    let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(pool).await?;
+    Ok(())
 }

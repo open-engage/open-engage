@@ -13,6 +13,7 @@ use open_engage_storage::query::{
 use open_engage_storage::scheduler::{Work, WorkClass};
 use open_engage_storage::EventVolumeProjectionStore;
 use serde_json::{Value, json};
+use tracing::Instrument;
 
 use super::common::{auth_problem, field_err, json_resp, query_param, service_unavailable};
 use crate::analytics::{
@@ -56,30 +57,55 @@ fn render_report(start: i64, end: i64, hours: i64, buckets: &[VolumeBucket]) -> 
 }
 
 async fn event_volume(request: Request) -> laravel::Result<Response> {
+    let started = std::time::Instant::now();
+    let span = tracing::info_span!(
+        "analytics.query",
+        kind = "event_volume",
+        duration_ms = tracing::field::Empty,
+        outcome = tracing::field::Empty,
+    );
+    let response = event_volume_inner(request).instrument(span.clone()).await;
+    let duration = started.elapsed();
+    span.record("duration_ms", duration.as_millis() as u64);
+    span.record(
+        "outcome",
+        if response.status().is_success() {
+            "ok"
+        } else {
+            "error"
+        },
+    );
+    crate::metrics::observe_analytics_query("event_volume", duration);
+    Ok(response)
+}
+
+async fn event_volume_inner(request: Request) -> Response {
     if let Err(err) = authorize(&request, Scope::Read).await {
-        return Ok(auth_problem(err));
+        return auth_problem(err);
     }
     let hours = match parse_hours(&request) {
         Ok(hours) => hours,
-        Err(response) => return Ok(response),
+        Err(response) => return response,
     };
     let svc = match crate::services::services().await {
         Ok(svc) => svc,
         Err(_) => {
-            return Ok(service_unavailable(
-                "The event-volume report is unavailable.",
-            ));
+            crate::metrics::record_analytics_query_failed("unavailable");
+            crate::metrics::record_failure("analytics_query", "analytics");
+            return service_unavailable("The event-volume report is unavailable.");
         }
     };
     let estimate_bytes = (hours as usize).saturating_mul(256);
     let Ok(_queue_permit) = svc.analytics_queue.try_acquire(1, estimate_bytes) else {
         crate::metrics::record_queue_rejected("analytics", "queue_full");
-        return Ok(temporary_busy());
+        crate::metrics::record_admission_deferred("analytics", "queue_full");
+        return temporary_busy();
     };
     let memory_reserve = (svc.resources.analytics_memory_limit_bytes / REPORT_CONCURRENCY).max(1);
     let Ok(_memory_permit) = svc.analytics_memory.try_acquire(memory_reserve) else {
         crate::metrics::record_queue_rejected("analytics", "memory_full");
-        return Ok(temporary_busy());
+        crate::metrics::record_admission_deferred("analytics", "memory_full");
+        return temporary_busy();
     };
     let _scheduler_permit = match svc
         .scheduler
@@ -93,9 +119,11 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
                 %error,
                 "analytics report deferred by scheduler"
             );
-            return Ok(temporary_busy_after(
+            crate::metrics::record_analytics_query_failed("backpressure");
+            crate::metrics::record_failure("analytics_query", "analytics");
+            return temporary_busy_after(
                 svc.scheduler.backpressure().retry_after_secs(),
-            ));
+            );
         }
     };
     let limits = svc
@@ -111,18 +139,18 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
         Ok(anchor) => anchor,
         Err(error) => {
             tracing::warn!(code = error.code(), %error, "event volume anchor query failed");
-            return Ok(query_failure(error));
+            crate::metrics::record_analytics_query_failed("query_failed");
+            crate::metrics::record_failure("analytics_query", "analytics");
+            return query_failure(error);
         }
     };
     let Some(start) = end.checked_sub(hours.saturating_mul(HOUR_SECONDS)) else {
-        return Ok(service_unavailable(
-            "The event-volume report is unavailable.",
-        ));
+        crate::metrics::record_analytics_query_failed("unavailable");
+        return service_unavailable("The event-volume report is unavailable.");
     };
     if start >= end || (end - start) % HOUR_SECONDS != 0 {
-        return Ok(service_unavailable(
-            "The event-volume report is unavailable.",
-        ));
+        crate::metrics::record_analytics_query_failed("unavailable");
+        return service_unavailable("The event-volume report is unavailable.");
     }
     let wait = Duration::from_millis(QUERY_TIMEOUT_MS as u64 + 1000);
     let outcome = tokio::time::timeout(
@@ -134,9 +162,14 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
         Ok(Ok(rows)) => rows,
         Ok(Err(error)) => {
             tracing::warn!(code = error.code(), %error, "event volume query failed");
-            return Ok(query_failure(error));
+            crate::metrics::record_analytics_query_failed("query_failed");
+            crate::metrics::record_failure("analytics_query", "analytics");
+            return query_failure(error);
         }
         Err(_) => {
+            crate::metrics::record_analytics_query_failed("timeout");
+            crate::metrics::record_query_cancellation("analytics", "timeout");
+            crate::metrics::record_failure("analytics_query", "analytics");
             if let Err(error) =
                 request_query_cancel(svc.api_pool(), &cancel, "query_timeout").await
             {
@@ -146,17 +179,12 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
                     "event volume cancel request failed"
                 );
             }
-            return Ok(service_unavailable(
+            return service_unavailable(
                 "The event-volume report is temporarily unavailable.",
-            ));
+            );
         }
     };
-    Ok(render_report(
-        start,
-        end,
-        hours,
-        &dense_buckets(start, end, rows),
-    ))
+    render_report(start, end, hours, &dense_buckets(start, end, rows))
 }
 
 fn query_failure(error: QueryError) -> Response {

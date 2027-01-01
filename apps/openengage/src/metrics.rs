@@ -6,11 +6,12 @@
 //! scrape time (queues, dirty backlog, partitions, ledger/import outcomes).
 //! Aggregate only — no PII, no secrets, no tenant labels.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
+use tracing::Instrument;
 
 use open_engage_storage::compaction::{effective_reserve_bytes, headroom, CompactionConfig};
 use open_engage_storage::lifecycle::{self, PauseSnapshot, SchedulerMetricsSnapshot};
@@ -26,7 +27,32 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ACK_BUCKETS: &[f64] = &[0.05, 0.1, 0.15, 0.3, 0.5, 1.0, 2.0];
 const COMMIT_BUCKETS: &[f64] = &[0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5];
 const READ_BUCKETS: &[f64] = &[0.01, 0.025, 0.05, 0.1, 0.25, 0.5];
+const POOL_ACQUIRE_BUCKETS: &[f64] = &[0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
 const GENERIC_BUCKETS: &[f64] = &[0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0];
+
+/// Role labels are bounded to the process workload vocabulary.
+const POOL_ROLES: [&str; 4] = ["api", "worker", "analytics", "compaction"];
+/// Bounded DB-backed queue names emitted by `storage::metrics::queue_metrics`.
+const DB_QUEUES: [&str; 8] = [
+    "delivery_jobs",
+    "delivery_webhooks",
+    "connector_deliveries",
+    "durable_outbox",
+    "durable_tasks",
+    "compaction_jobs",
+    "import_jobs",
+    "retention_jobs",
+];
+/// Bounded projection labels for analytics watermark gauges.
+const PROJECTIONS: [&str; 4] = [
+    "event_volume_hourly",
+    "user_daily_features",
+    "segment_counts_daily",
+    "usage_counters",
+];
+const ANALYTICS_QUERY_KINDS: [&str; 1] = ["event_volume"];
+const SEARCH_SEGMENT_STATES: [&str; 3] = ["ready", "building", "failed"];
+const ERASURE_STATUSES: [&str; 3] = ["pending", "in_progress", "failed"];
 
 /// Canonical `delivery.jobs.kind` vocabulary (for zero-filled gauges).
 const JOB_KINDS: [&str; 11] = [
@@ -76,6 +102,7 @@ impl Histogram {
 struct Registry {
     counters: Mutex<HashMap<(&'static str, String), u64>>,
     histograms: Mutex<HashMap<&'static str, Histogram>>,
+    labeled_histograms: Mutex<HashMap<(&'static str, String), Histogram>>,
     compaction_job_durations: Mutex<BTreeMap<(String, String), Histogram>>,
 }
 
@@ -208,6 +235,172 @@ pub fn observe_compaction_job_duration(kind: &str, phase: &str, duration: Durati
         .observe(duration.as_secs_f64());
 }
 
+fn observe_labeled(family: &'static str, bounds: &'static [f64], pairs: &[(&str, &str)], secs: f64) {
+    let key = label_string(pairs);
+    let mut guard = match REGISTRY.labeled_histograms.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    guard
+        .entry((family, key))
+        .or_insert_with(|| Histogram::new(bounds))
+        .observe(secs);
+}
+
+/// Record a counter through the shared `MetricsSink` surface.
+pub fn sink_counter(family: &'static str, labels: &[(&str, &str)], value: u64) {
+    inc_by(family, labels, value);
+}
+
+/// Observe a labeled histogram through the shared `MetricsSink` surface.
+pub fn sink_observe(
+    family: &'static str,
+    bounds: &'static [f64],
+    labels: &[(&str, &str)],
+    seconds: f64,
+) {
+    observe_labeled(family, bounds, labels, seconds);
+}
+
+/// Snapshot of the exposition text for tests and the `MetricsSink` contract.
+pub fn render_snapshot_for_test() -> String {
+    render_with(&DbSnapshot::default())
+}
+
+/// Bounded rejection reason for `openengage_ingest_rejected_total{reason}`.
+pub fn rejection_reason(code: &str) -> &'static str {
+    match code {
+        "schema_violation" => "schema_violation",
+        "payload_too_large" => "payload_too_large",
+        "rate_limited" => "rate_limited",
+        "invalid_payload" => "invalid_payload",
+        "missing_identity" => "missing_identity",
+        "identity_quarantined" => "identity_quarantined",
+        "duplicate_event" => "duplicate_event",
+        _ => "other",
+    }
+}
+
+pub fn record_ingest_duplicates(reason: &str, n: u64) {
+    inc_by(
+        "openengage_ingest_duplicates_total",
+        &[("reason", reason)],
+        n,
+    );
+}
+
+pub fn record_ingest_rejected(reason: &str, n: u64) {
+    inc_by("openengage_ingest_rejected_total", &[("reason", reason)], n);
+}
+
+pub fn observe_db_commit_latency(role: &str, duration: Duration) {
+    observe_labeled(
+        "openengage_db_commit_latency_seconds",
+        COMMIT_BUCKETS,
+        &[("role", role)],
+        duration.as_secs_f64(),
+    );
+}
+
+pub fn record_db_transaction_retry(reason: &str) {
+    inc("openengage_db_transaction_retries_total", &[("reason", reason)]);
+}
+
+pub fn record_db_pool_acquire_timeout(role: &str) {
+    inc("openengage_db_pool_acquire_timeouts_total", &[("role", role)]);
+}
+
+pub fn record_worker_lease_events(role: &str, expired: u64, fencing: u64) {
+    inc_by("openengage_leases_expired_total", &[("role", role)], expired);
+    inc_by(
+        "openengage_fencing_rejections_total",
+        &[("role", role)],
+        fencing,
+    );
+}
+
+pub fn record_erasure_step(step: &str, duration: Duration) {
+    let secs = duration.as_secs_f64();
+    observe_labeled(
+        "openengage_erasure_step_duration_seconds",
+        GENERIC_BUCKETS,
+        &[("step", step)],
+        secs,
+    );
+    if step == "destroy_dek" {
+        observe("openengage_erasure_key_destroy_seconds", GENERIC_BUCKETS, secs);
+    }
+}
+
+pub fn record_erasure_failed(step: &str) {
+    inc("openengage_erasure_failed_total", &[("step", step)]);
+}
+
+pub fn record_projection_failure(projection: &str) {
+    inc("openengage_projection_failures_total", &[("projection", projection)]);
+}
+
+pub fn observe_analytics_query(kind: &str, duration: Duration) {
+    observe_labeled(
+        "openengage_analytics_query_duration_seconds",
+        GENERIC_BUCKETS,
+        &[("kind", kind)],
+        duration.as_secs_f64(),
+    );
+}
+
+pub fn record_analytics_query_failed(reason: &str) {
+    inc("openengage_analytics_queries_failed_total", &[("reason", reason)]);
+}
+
+pub fn record_admission_deferred(work_class: &str, reason: &str) {
+    inc(
+        "openengage_admission_deferred_total",
+        &[("reason", reason), ("work_class", work_class)],
+    );
+}
+
+pub fn record_query_cancellation(role: &str, reason: &str) {
+    inc(
+        "openengage_query_cancellations_total",
+        &[("reason", reason), ("role", role)],
+    );
+}
+
+pub fn record_failure(failure_id: &str, component: &str) {
+    inc(
+        "openengage_failures_total",
+        &[("component", component), ("failure_id", failure_id)],
+    );
+}
+
+pub fn record_http_error(route_class: &str, status: u16) {
+    let status = status.to_string();
+    inc(
+        "openengage_http_errors_total",
+        &[("route_class", route_class), ("status", &status)],
+    );
+}
+
+pub fn record_problem_response(code: &str) {
+    inc(
+        "openengage_problem_responses_total",
+        &[("code", crate::observability::problem_code_label(code))],
+    );
+}
+
+pub fn record_auth_throttled(kind: &str) {
+    inc("openengage_auth_throttled_total", &[("kind", kind)]);
+}
+
+pub fn record_auth_failure(reason: &str) {
+    inc("openengage_auth_failures_total", &[("reason", reason)]);
+}
+
+pub fn record_audit_verification_failure() {
+    inc("openengage_audit_verification_failures_total", &[]);
+}
+
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
@@ -286,6 +479,92 @@ fn write_registered_counters(
     for (labels, value) in rows {
         out.push_str(&format!("{family}{labels} {value}\n"));
     }
+}
+
+type LabeledHists = HashMap<(&'static str, String), Histogram>;
+
+fn with_le(labels: &str, le: &str) -> String {
+    if labels.is_empty() {
+        format!("{{le=\"{le}\"}}")
+    } else {
+        format!("{},le=\"{le}\"}}", &labels[..labels.len() - 1])
+    }
+}
+
+fn write_labeled_histogram_series(out: &mut String, name: &str, labels: &str, hist: &Histogram) {
+    for (i, bound) in hist.bounds.iter().enumerate() {
+        let bound = bound.to_string();
+        out.push_str(&format!(
+            "{name}_bucket{} {}\n",
+            with_le(labels, &bound),
+            hist.buckets[i]
+        ));
+    }
+    out.push_str(&format!(
+        "{name}_bucket{} {}\n",
+        with_le(labels, "+Inf"),
+        hist.count
+    ));
+    out.push_str(&format!("{name}_sum{labels} {}\n", hist.sum));
+    out.push_str(&format!("{name}_count{labels} {}\n", hist.count));
+}
+
+fn write_labeled_histogram(
+    out: &mut String,
+    registry: &LabeledHists,
+    name: &'static str,
+    help: &str,
+    bounds: &'static [f64],
+    zero_fill: &[Vec<(&str, &str)>],
+) {
+    header(out, name, help, "histogram");
+    let mut rows: Vec<(&str, &Histogram)> = registry
+        .iter()
+        .filter(|((family, _), _)| *family == name)
+        .map(|((_, labels), hist)| (labels.as_str(), hist))
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(b.0));
+    let mut seen: HashSet<String> = HashSet::with_capacity(rows.len() + zero_fill.len());
+    for (labels, hist) in rows {
+        seen.insert(labels.to_string());
+        write_labeled_histogram_series(out, name, labels, hist);
+    }
+    for pairs in zero_fill {
+        let key = label_string(pairs);
+        if seen.insert(key.clone()) {
+            write_labeled_histogram_series(out, name, &key, &Histogram::new(bounds));
+        }
+    }
+}
+
+fn write_counter_zero_filled(
+    out: &mut String,
+    counters: &HashMap<(&'static str, String), u64>,
+    family: &'static str,
+    help: &str,
+    zero_fill: &[Vec<(&str, &str)>],
+) {
+    header(out, family, help, "counter");
+    let mut rows: Vec<(&str, u64)> = counters
+        .iter()
+        .filter(|((f, _), _)| *f == family)
+        .map(|((_, labels), value)| (labels.as_str(), *value))
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(b.0));
+    let mut seen: HashSet<String> = rows.iter().map(|(l, _)| (*l).to_string()).collect();
+    for (labels, value) in rows {
+        out.push_str(&format!("{family}{labels} {value}\n"));
+    }
+    for pairs in zero_fill {
+        let key = label_string(pairs);
+        if seen.insert(key.clone()) {
+            out.push_str(&format!("{family}{key} 0\n"));
+        }
+    }
+}
+
+fn zero_single(label: &'static str, values: &[&'static str]) -> Vec<Vec<(&'static str, &'static str)>> {
+    values.iter().map(|value| vec![(label, *value)]).collect()
 }
 
 const COMPACTION_DURATION_FAMILY: &str = "openengage_compaction_job_duration_seconds";
@@ -373,7 +652,7 @@ struct DbSnapshot {
     partitions: Vec<(String, i64)>,
     default_partition_rows: i64,
     dead_tuples: Vec<(String, i64)>,
-    webhooks: Vec<(String, String, i64)>,
+    webhooks: Vec<(String, i64)>,
     send_ledger: Vec<(String, String, String, i64)>,
     provider_errors: Vec<(String, String, i64)>,
     import_jobs: Vec<(String, String, bool, String, i64)>,
@@ -407,6 +686,14 @@ struct DbSnapshot {
     compaction_max_concurrent_jobs: u32,
     compaction_max_blocks_per_task: usize,
     compaction_headroom_reserve_bytes: u64,
+    wal_bytes: i64,
+    queues: Vec<(String, i64, f64)>,
+    projection_lags: Vec<(String, f64)>,
+    retention_pending: i64,
+    retention_lag: f64,
+    erasure_open: Vec<(String, i64)>,
+    erasure_targets: Vec<(String, i64)>,
+    segment_snapshot_age: f64,
 }
 
 struct QueryHealth {
@@ -424,10 +711,24 @@ impl QueryHealth {
         if !self.db_up {
             return T::default();
         }
-        match future.await {
-            Ok(value) => value,
+        let started = Instant::now();
+        let span = tracing::info_span!(
+            "db.query",
+            operation = name,
+            duration_ms = tracing::field::Empty,
+            outcome = tracing::field::Empty,
+        );
+        let result = future.instrument(span.clone()).await;
+        span.record("duration_ms", started.elapsed().as_millis() as u64);
+        match result {
+            Ok(value) => {
+                span.record("outcome", "ok");
+                value
+            }
             Err(error) => {
-                tracing::warn!(query = name, %error, "metrics query failed");
+                span.record("outcome", "error");
+                let detail = crate::observability::redact_text(&error.to_string());
+                tracing::warn!(query = name, detail = %detail, "metrics query failed");
                 self.db_up = false;
                 self.compaction_up = false;
                 T::default()
@@ -564,6 +865,27 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
                 (0, 0, config.headroom_reserve_bytes)
             }
         };
+    let wal_bytes = health
+        .query_if_up("db_wal_bytes", db::db_wal_bytes(pool))
+        .await;
+    let queues = health
+        .query_if_up("queue_metrics", db::queue_metrics(pool))
+        .await;
+    let projection_lags = health
+        .query_if_up("projection_watermark_lags", db::projection_watermark_lags(pool))
+        .await;
+    let (retention_pending, retention_lag) = health
+        .query_if_up("retention_metrics", db::retention_metrics(pool))
+        .await;
+    let erasure_open = health
+        .query_if_up("erasure_open_requests", db::erasure_open_requests(pool))
+        .await;
+    let erasure_targets = health
+        .query_if_up("erasure_pending_targets", db::erasure_pending_targets(pool))
+        .await;
+    let segment_snapshot_age = health
+        .query_if_up("segment_snapshot_age", db::segment_snapshot_age(pool))
+        .await;
     DbSnapshot {
         db_up: health.db_up,
         compaction_metrics_up: health.compaction_up,
@@ -627,6 +949,14 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         compaction_max_concurrent_jobs: config.max_concurrent_jobs,
         compaction_max_blocks_per_task: config.max_blocks_per_task,
         compaction_headroom_reserve_bytes: config.headroom_reserve_bytes,
+        wal_bytes,
+        queues,
+        projection_lags,
+        retention_pending,
+        retention_lag,
+        erasure_open,
+        erasure_targets,
+        segment_snapshot_age,
     }
 }
 
@@ -667,8 +997,8 @@ struct RuntimeMetrics<'a> {
     svc: &'a crate::services::Services,
 }
 
-/// Render metrics for the running process, appending role, pool, queue and
-/// memory-budget gauges to the shared exposition text.
+/// Render metrics for the running process, including role, pool, queue,
+/// worker-freshness, memory-budget and scheduler/query gauges.
 pub async fn render_for(svc: &crate::services::Services) -> String {
     let scheduler = svc.scheduler.metrics();
     let queries = query_metrics_snapshot();
@@ -677,11 +1007,8 @@ pub async fn render_for(svc: &crate::services::Services) -> String {
         queries: &queries,
         svc,
     };
-    let mut out = match open_engage_engine::maintenance::compaction_config() {
-        Ok(config) => {
-            let snapshot = db_snapshot(&svc.pool, &config).await;
-            render_with_runtime(&snapshot, Some(&runtime))
-        }
+    let snapshot = match open_engage_engine::maintenance::compaction_config() {
+        Ok(config) => db_snapshot(&svc.pool, &config).await,
         Err(error) => {
             tracing::warn!(
                 %error,
@@ -689,115 +1016,10 @@ pub async fn render_for(svc: &crate::services::Services) -> String {
             );
             let mut snapshot = db_snapshot(&svc.pool, &CompactionConfig::default()).await;
             snapshot.compaction_metrics_up = false;
-            render_with_runtime(&snapshot, Some(&runtime))
+            snapshot
         }
     };
-    append_role_metrics(&mut out, svc);
-    out
-}
-
-fn append_role_metrics(out: &mut String, svc: &crate::services::Services) {
-    header(out, "openengage_role_info", "Configured process role", "gauge");
-    sample(
-        out,
-        "openengage_role_info",
-        &[("role", svc.role.as_str())],
-        1.0,
-    );
-    header(
-        out,
-        "openengage_db_pool_autoscaled",
-        "1 when all-in-one role pools were auto-scaled to fit OPENENGAGE_DB_MAX_CONNECTIONS",
-        "gauge",
-    );
-    sample(
-        out,
-        "openengage_db_pool_autoscaled",
-        &[("role", svc.role.as_str())],
-        if svc.resources.pools_autoscaled {
-            1.0
-        } else {
-            0.0
-        },
-    );
-    header(
-        out,
-        "openengage_db_pool_connections",
-        "PostgreSQL pool connections by role and state",
-        "gauge",
-    );
-    for (role, pool, max) in svc.active_pools() {
-        let idle = pool.num_idle();
-        let in_use = pool.size().saturating_sub(idle as u32);
-        for (state, value) in [
-            ("idle", idle as f64),
-            ("in_use", in_use as f64),
-            ("max", max as f64),
-        ] {
-            sample(
-                out,
-                "openengage_db_pool_connections",
-                &[("role", role), ("state", state)],
-                value,
-            );
-        }
-    }
-    header(
-        out,
-        "openengage_queue_depth",
-        "Reserved items in bounded queues",
-        "gauge",
-    );
-    header(
-        out,
-        "openengage_queue_bytes",
-        "Reserved bytes in bounded queues",
-        "gauge",
-    );
-    for (queue, budget) in [
-        ("analytics", &svc.analytics_queue),
-        ("worker", &svc.worker_queue),
-    ] {
-        sample(
-            out,
-            "openengage_queue_depth",
-            &[("queue", queue)],
-            budget.depth() as f64,
-        );
-        sample(
-            out,
-            "openengage_queue_bytes",
-            &[("queue", queue)],
-            budget.used_bytes() as f64,
-        );
-    }
-    header(
-        out,
-        "openengage_memory_budget_bytes",
-        "In-process memory budget by name and state",
-        "gauge",
-    );
-    for (state, value) in [
-        ("limit", svc.analytics_memory.limit_bytes() as f64),
-        ("used", svc.analytics_memory.used_bytes() as f64),
-    ] {
-        sample(
-            out,
-            "openengage_memory_budget_bytes",
-            &[("budget", "analytics"), ("state", state)],
-            value,
-        );
-    }
-    let counters = match REGISTRY.counters.lock() {
-        Ok(g) => g.clone(),
-        Err(p) => p.into_inner().clone(),
-    };
-    write_registered_counters(
-        out,
-        &counters,
-        "openengage_queue_rejected_total",
-        "Queue rejections by queue and reason",
-    );
+    render_with_snapshot(&snapshot, Some(svc), Some(&runtime))
 }
 
 fn render_runtime_metrics(out: &mut String, runtime: &RuntimeMetrics<'_>) {
@@ -914,10 +1136,14 @@ fn write_duration_histogram_body(
 }
 
 fn render_with(snapshot: &DbSnapshot) -> String {
-    render_with_runtime(snapshot, None)
+    render_with_snapshot(snapshot, None, None)
 }
 
-fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_>>) -> String {
+fn render_with_snapshot(
+    snapshot: &DbSnapshot,
+    svc: Option<&crate::services::Services>,
+    runtime: Option<&RuntimeMetrics<'_>>,
+) -> String {
     let counters = match REGISTRY.counters.lock() {
         Ok(g) => g.clone(),
         Err(p) => p.into_inner().clone(),
@@ -964,6 +1190,17 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
             .map(|(k, h)| (k.clone(), h.clone()))
             .collect::<BTreeMap<_, _>>(),
     };
+    let labeled_histograms = match REGISTRY.labeled_histograms.lock() {
+        Ok(g) => g
+            .iter()
+            .map(|(k, h)| (k.clone(), h.clone()))
+            .collect::<LabeledHists>(),
+        Err(p) => p
+            .into_inner()
+            .iter()
+            .map(|(k, h)| (k.clone(), h.clone()))
+            .collect::<LabeledHists>(),
+    };
 
     let mut out = String::with_capacity(16 * 1024);
 
@@ -991,6 +1228,48 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
         "openengage_db_up",
         &[],
         if snapshot.db_up { 1.0 } else { 0.0 },
+    );
+    header(
+        &mut out,
+        "openengage_db_wal_bytes_total",
+        "Cumulative WAL bytes reported by pg_stat_wal",
+        "counter",
+    );
+    sample(
+        &mut out,
+        "openengage_db_wal_bytes_total",
+        &[],
+        snapshot.wal_bytes as f64,
+    );
+    write_labeled_histogram(
+        &mut out,
+        &labeled_histograms,
+        "openengage_db_commit_latency_seconds",
+        "Database commit latency by workload role",
+        COMMIT_BUCKETS,
+        &zero_single("role", &POOL_ROLES),
+    );
+    write_labeled_histogram(
+        &mut out,
+        &labeled_histograms,
+        "openengage_db_pool_acquire_seconds",
+        "PostgreSQL pool acquire latency by workload role",
+        POOL_ACQUIRE_BUCKETS,
+        &zero_single("role", &POOL_ROLES),
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_db_transaction_retries_total",
+        "Transaction retries by bounded reason",
+        &zero_single("reason", &["serialization", "deadlock"]),
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_db_pool_acquire_timeouts_total",
+        "PostgreSQL pool acquire timeouts by workload role",
+        &zero_single("role", &POOL_ROLES),
     );
 
     // ---- ingest (in-process) ----
@@ -1036,6 +1315,31 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
         "openengage_ingest_admission_rejected_total",
         "Ingest requests rejected by admission control by problem code",
     );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_ingest_duplicates_total",
+        "Duplicate ingest events by reason",
+        &zero_single("reason", &["duplicate_event", "dedupe_window"]),
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_ingest_rejected_total",
+        "Rejected ingest events by bounded reason",
+        &zero_single(
+            "reason",
+            &[
+                "schema_violation",
+                "payload_too_large",
+                "rate_limited",
+                "invalid_payload",
+                "missing_identity",
+                "identity_quarantined",
+                "other",
+            ],
+        ),
+    );
     let (in_flight_requests, in_flight_bytes) =
         open_engage_engine::ingestion::global_in_flight_snapshot();
     header(
@@ -1060,6 +1364,18 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
             );
         }
     }
+    header(
+        &mut out,
+        "openengage_ingest_inflight",
+        "Ingest requests currently in flight",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_ingest_inflight",
+        &[],
+        in_flight_requests as f64,
+    );
     header(
         &mut out,
         "openengage_ingest_in_flight_bytes",
@@ -1097,6 +1413,105 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
         render_runtime_metrics(&mut out, runtime);
     }
 
+    // ---- projections / analytics ----
+    header(
+        &mut out,
+        "openengage_projection_watermark_lag_seconds",
+        "Projection watermark lag by projection",
+        "gauge",
+    );
+    let mut projection_lags: HashMap<&str, f64> = HashMap::new();
+    for (projection, lag) in &snapshot.projection_lags {
+        projection_lags.insert(projection.as_str(), *lag);
+    }
+    for projection in PROJECTIONS {
+        sample(
+            &mut out,
+            "openengage_projection_watermark_lag_seconds",
+            &[("projection", projection)],
+            projection_lags.get(projection).copied().unwrap_or(0.0),
+        );
+    }
+    for (projection, lag) in &projection_lags {
+        if !PROJECTIONS.contains(projection) {
+            sample(
+                &mut out,
+                "openengage_projection_watermark_lag_seconds",
+                &[("projection", projection)],
+                *lag,
+            );
+        }
+    }
+    write_labeled_histogram(
+        &mut out,
+        &labeled_histograms,
+        "openengage_projection_refresh_duration_seconds",
+        "Projection refresh duration by projection",
+        GENERIC_BUCKETS,
+        &zero_single("projection", &PROJECTIONS),
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_projection_failures_total",
+        "Projection refresh failures by projection",
+        &zero_single("projection", &PROJECTIONS),
+    );
+    write_labeled_histogram(
+        &mut out,
+        &labeled_histograms,
+        "openengage_analytics_query_duration_seconds",
+        "Analytics query duration by kind",
+        GENERIC_BUCKETS,
+        &zero_single("kind", &ANALYTICS_QUERY_KINDS),
+    );
+    header(
+        &mut out,
+        "openengage_analytics_memory_bytes",
+        "Analytics memory in use by kind",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_analytics_memory_bytes",
+        &[("kind", "analytics")],
+        svc.map(|s| s.analytics_memory.used_bytes() as f64).unwrap_or(0.0),
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_analytics_queries_failed_total",
+        "Analytics query failures by bounded reason",
+    );
+
+    // ---- search (stub families; no search builder is active yet) ----
+    header(
+        &mut out,
+        "openengage_search_index_lag_seconds",
+        "Search index lag (0 when no search segment builder is active)",
+        "gauge",
+    );
+    sample(&mut out, "openengage_search_index_lag_seconds", &[], 0.0);
+    empty_histogram(
+        &mut out,
+        "openengage_search_segment_build_duration_seconds",
+        "Search segment build duration",
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_search_segments_total",
+        "Search segments by state",
+        &zero_single("state", &SEARCH_SEGMENT_STATES),
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_search_queries_failed_total",
+        "Search query failures by bounded reason",
+        &zero_single("reason", &["unavailable"]),
+    );
+
     // ---- segmentation ----
     empty_histogram(
         &mut out,
@@ -1126,6 +1541,18 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
         "openengage_segment_dirty_users_pending",
         &[],
         snapshot.dirty_pending as f64,
+    );
+    header(
+        &mut out,
+        "openengage_segment_snapshot_age_seconds",
+        "Age of the oldest in-flight segment snapshot",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_segment_snapshot_age_seconds",
+        &[],
+        snapshot.segment_snapshot_age,
     );
     empty_histogram(
         &mut out,
@@ -1235,6 +1662,191 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
             &[("strategy", strategy)],
             strategy_counts.get(strategy).copied().unwrap_or(0) as f64,
         );
+    }
+
+    // ---- workers / heartbeats ----
+    let statuses = crate::app::worker_statuses();
+    header(
+        &mut out,
+        "openengage_worker_freshness_seconds",
+        "Seconds since the last successful pass for each enabled worker loop",
+        "gauge",
+    );
+    for status in statuses.iter().filter(|status| status.enabled) {
+        sample(
+            &mut out,
+            "openengage_worker_freshness_seconds",
+            &[("role", status.name)],
+            status.freshness_seconds.max(0) as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_worker_heartbeat_timestamp",
+        "Unix timestamp of the last successful pass for each enabled worker loop",
+        "gauge",
+    );
+    for status in statuses.iter().filter(|status| status.enabled) {
+        sample(
+            &mut out,
+            "openengage_worker_heartbeat_timestamp",
+            &[("role", status.name)],
+            status.heartbeat as f64,
+        );
+    }
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_leases_expired_total",
+        "Expired worker leases reclaimed by role",
+        &zero_single("role", &["worker", "compaction"]),
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_fencing_rejections_total",
+        "Fencing token rejections by role",
+        &zero_single("role", &["worker", "compaction"]),
+    );
+
+    // ---- queues ----
+    let mut db_queues: HashMap<&str, (i64, f64)> = HashMap::new();
+    for (queue, depth, age) in &snapshot.queues {
+        db_queues.insert(queue.as_str(), (*depth, *age));
+    }
+    header(
+        &mut out,
+        "openengage_queue_depth",
+        "Reserved items in bounded queues",
+        "gauge",
+    );
+    for queue in DB_QUEUES {
+        let depth = db_queues.get(queue).map(|(d, _)| *d).unwrap_or(0);
+        sample(
+            &mut out,
+            "openengage_queue_depth",
+            &[("queue", queue)],
+            depth as f64,
+        );
+    }
+    for (queue, (depth, _)) in &db_queues {
+        if !DB_QUEUES.contains(queue) {
+            sample(
+                &mut out,
+                "openengage_queue_depth",
+                &[("queue", queue)],
+                *depth as f64,
+            );
+        }
+    }
+    if let Some(svc) = svc {
+        for (queue, budget) in [
+            ("analytics", &svc.analytics_queue),
+            ("worker", &svc.worker_queue),
+        ] {
+            sample(
+                &mut out,
+                "openengage_queue_depth",
+                &[("queue", queue)],
+                budget.depth() as f64,
+            );
+        }
+    }
+    header(
+        &mut out,
+        "openengage_queue_bytes",
+        "Reserved bytes in bounded queues",
+        "gauge",
+    );
+    if let Some(svc) = svc {
+        for (queue, budget) in [
+            ("analytics", &svc.analytics_queue),
+            ("worker", &svc.worker_queue),
+        ] {
+            sample(
+                &mut out,
+                "openengage_queue_bytes",
+                &[("queue", queue)],
+                budget.used_bytes() as f64,
+            );
+        }
+    }
+    header(
+        &mut out,
+        "openengage_queue_oldest_age_seconds",
+        "Age of the oldest pending item in each DB-backed queue",
+        "gauge",
+    );
+    for queue in DB_QUEUES {
+        let age = db_queues.get(queue).map(|(_, a)| *a).unwrap_or(0.0);
+        sample(
+            &mut out,
+            "openengage_queue_oldest_age_seconds",
+            &[("queue", queue)],
+            age,
+        );
+    }
+    for (queue, (_, age)) in &db_queues {
+        if !DB_QUEUES.contains(queue) {
+            sample(
+                &mut out,
+                "openengage_queue_oldest_age_seconds",
+                &[("queue", queue)],
+                *age,
+            );
+        }
+    }
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_queue_rejected_total",
+        "Queue rejections by queue and reason",
+    );
+
+    // ---- resources & fairness ----
+    header(
+        &mut out,
+        "openengage_process_rss_bytes",
+        "Process resident set size in bytes",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_process_rss_bytes",
+        &[("role", crate::config::role::Role::process_role().as_str())],
+        crate::observability::process_rss_bytes().unwrap_or(0) as f64,
+    );
+    header(
+        &mut out,
+        "openengage_datafusion_memory_bytes",
+        "Analytics engine memory in use by kind",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_datafusion_memory_bytes",
+        &[("kind", "analytics")],
+        svc.map(|s| s.analytics_memory.used_bytes() as f64)
+            .unwrap_or(0.0),
+    );
+    if let Some(svc) = svc {
+        header(
+            &mut out,
+            "openengage_memory_budget_bytes",
+            "In-process memory budget by name and state",
+            "gauge",
+        );
+        for (state, value) in [
+            ("limit", svc.analytics_memory.limit_bytes() as f64),
+            ("used", svc.analytics_memory.used_bytes() as f64),
+        ] {
+            sample(
+                &mut out,
+                "openengage_memory_budget_bytes",
+                &[("budget", "analytics"), ("state", state)],
+                value,
+            );
+        }
     }
 
     // ---- journeys / delivery timers (not yet instrumented -> zero) ----
@@ -1398,6 +2010,80 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
         &[],
         0.0,
     );
+    let disk_used_ratio = if snapshot.compaction_usable_bytes > 0 {
+        1.0 - (snapshot.compaction_headroom_bytes as f64 / snapshot.compaction_usable_bytes as f64)
+    } else {
+        0.0
+    };
+    header(
+        &mut out,
+        "openengage_disk_headroom_bytes",
+        "Free bytes on the storage filesystem",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_disk_headroom_bytes",
+        &[],
+        snapshot.compaction_headroom_bytes as f64,
+    );
+    header(
+        &mut out,
+        "openengage_disk_used_ratio",
+        "Storage filesystem used ratio (0..1)",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_disk_used_ratio",
+        &[],
+        disk_used_ratio.clamp(0.0, 1.0),
+    );
+    header(
+        &mut out,
+        "openengage_retention_jobs_pending",
+        "Pending retention jobs by data class",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_retention_jobs_pending",
+        &[("data_class", "all")],
+        snapshot.retention_pending as f64,
+    );
+    header(
+        &mut out,
+        "openengage_retention_lag_seconds",
+        "Age of the oldest pending retention job by data class",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_retention_lag_seconds",
+        &[("data_class", "all")],
+        snapshot.retention_lag,
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_retention_deleted_rows_total",
+        "Rows deleted by retention by data class",
+        &[vec![("data_class", "all")]],
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_retention_reclaimed_bytes_total",
+        "Bytes reclaimed by retention by data class",
+        &[vec![("data_class", "all")]],
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_retention_blocked_total",
+        "Retention passes blocked by active definitions",
+        &zero_single("reason", &["active_definition"]),
+    );
 
     header(
         &mut out,
@@ -1417,31 +2103,38 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
     header(
         &mut out,
         "openengage_provider_errors_total",
-        "Failed/bounced provider outcomes by provider and class",
+        "Failed/bounced provider outcomes by provider and kind",
         "counter",
     );
-    for (provider, class, n) in &snapshot.provider_errors {
+    for (provider, kind, n) in &snapshot.provider_errors {
         sample(
             &mut out,
             "openengage_provider_errors_total",
-            &[("provider", provider), ("class", class)],
+            &[("provider", provider), ("kind", kind)],
             *n as f64,
         );
     }
     header(
         &mut out,
         "openengage_webhook_deliveries_total",
-        "Outbound webhook outcomes by destination and status",
+        "Outbound webhook outcomes by provider and status",
         "counter",
     );
-    for (destination_id, status, n) in &snapshot.webhooks {
+    for (status, n) in &snapshot.webhooks {
         sample(
             &mut out,
             "openengage_webhook_deliveries_total",
-            &[("destination_id", destination_id), ("status", status)],
+            &[("provider", "webhook"), ("outcome", status)],
             *n as f64,
         );
     }
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_side_effects_unknown_total",
+        "Side-effect outcomes that could not be determined by provider",
+        &[vec![("provider", "webhook")]],
+    );
     header(
         &mut out,
         "openengage_send_ledger_total",
@@ -1466,6 +2159,71 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
         "openengage_erasure_duration_seconds",
         "Erasure saga durations by phase",
         &["key_destroyed", "hot_tables", "full_saga"],
+    );
+    header(
+        &mut out,
+        "openengage_erasure_requests_open",
+        "Open or failed erasure requests by status",
+        "gauge",
+    );
+    let mut erasure_open: HashMap<&str, i64> = HashMap::new();
+    for (status, n) in &snapshot.erasure_open {
+        erasure_open.insert(status.as_str(), *n);
+    }
+    for status in ERASURE_STATUSES {
+        sample(
+            &mut out,
+            "openengage_erasure_requests_open",
+            &[("status", status)],
+            *erasure_open.get(status).unwrap_or(&0) as f64,
+        );
+    }
+    header(
+        &mut out,
+        "openengage_erasure_targets_pending",
+        "Pending erasure targets by step",
+        "gauge",
+    );
+    let mut erasure_targets: HashMap<&str, i64> = HashMap::new();
+    for (kind, n) in &snapshot.erasure_targets {
+        erasure_targets.insert(kind.as_str(), *n);
+    }
+    for step in open_engage_storage::security::STEP_NAMES {
+        sample(
+            &mut out,
+            "openengage_erasure_targets_pending",
+            &[("kind", step)],
+            *erasure_targets.get(step).unwrap_or(&0) as f64,
+        );
+    }
+    write_labeled_histogram(
+        &mut out,
+        &labeled_histograms,
+        "openengage_erasure_step_duration_seconds",
+        "Erasure step duration by step",
+        GENERIC_BUCKETS,
+        &zero_single("step", &open_engage_storage::security::STEP_NAMES),
+    );
+    write_registered_histogram(
+        &mut out,
+        &histograms,
+        "openengage_erasure_key_destroy_seconds",
+        "Data encryption key destroy latency",
+        GENERIC_BUCKETS,
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_erasure_failed_total",
+        "Failed erasure steps by step",
+        &zero_single("step", &open_engage_storage::security::STEP_NAMES),
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_erasure_canary_failures_total",
+        "Erasure canary read failures",
+        &[vec![]],
     );
 
     // ---- imports (03 §7.6) ----
@@ -1853,6 +2611,23 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
     }
     header(
         &mut out,
+        "openengage_compaction_amplification_ratio",
+        "Compaction amplification ratio by kind",
+        "gauge",
+    );
+    for (kind, value) in [
+        ("read", snapshot.compaction_read_amp),
+        ("write", snapshot.compaction_write_amp),
+    ] {
+        sample(
+            &mut out,
+            "openengage_compaction_amplification_ratio",
+            &[("kind", kind)],
+            value,
+        );
+    }
+    header(
+        &mut out,
         "openengage_reseal_total",
         "Completed late-event re-seal jobs",
         "counter",
@@ -2076,6 +2851,112 @@ fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_
             *n as f64,
         );
     }
+
+    // ---- errors & security counters ----
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_failures_total",
+        "Injected or observed failures by component and failure id",
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_http_errors_total",
+        "HTTP error responses by bounded route class and status",
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_problem_responses_total",
+        "Problem responses by bounded problem code",
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_auth_throttled_total",
+        "Authentication throttling decisions by bounded kind",
+        &zero_single("kind", &["key_prefix", "ip"]),
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_auth_failures_total",
+        "Authentication failures by bounded reason",
+    );
+    write_counter_zero_filled(
+        &mut out,
+        &counters,
+        "openengage_audit_verification_failures_total",
+        "Audit chain verification failures",
+        &[vec![]],
+    );
+
+    // ---- role & pools ----
+    header(&mut out, "openengage_role_info", "Configured process role", "gauge");
+    sample(
+        &mut out,
+        "openengage_role_info",
+        &[("role", crate::config::role::Role::process_role().as_str())],
+        1.0,
+    );
+    header(
+        &mut out,
+        "openengage_db_pool_autoscaled",
+        "1 when all-in-one role pools were auto-scaled to fit OPENENGAGE_DB_MAX_CONNECTIONS",
+        "gauge",
+    );
+    if let Some(svc) = svc {
+        sample(
+            &mut out,
+            "openengage_db_pool_autoscaled",
+            &[("role", svc.role.as_str())],
+            if svc.resources.pools_autoscaled {
+                1.0
+            } else {
+                0.0
+            },
+        );
+    }
+    header(
+        &mut out,
+        "openengage_db_pool_connections",
+        "PostgreSQL pool connections by role and state",
+        "gauge",
+    );
+    match svc {
+        Some(svc) => {
+            for (role, pool, max) in svc.active_pools() {
+                let idle = pool.num_idle();
+                let in_use = pool.size().saturating_sub(idle as u32);
+                for (state, value) in [
+                    ("idle", idle as f64),
+                    ("in_use", in_use as f64),
+                    ("max", max as f64),
+                ] {
+                    sample(
+                        &mut out,
+                        "openengage_db_pool_connections",
+                        &[("role", role), ("state", state)],
+                        value,
+                    );
+                }
+            }
+        }
+        None => {
+            for role in POOL_ROLES {
+                for state in ["idle", "in_use", "max"] {
+                    sample(
+                        &mut out,
+                        "openengage_db_pool_connections",
+                        &[("role", role), ("state", state)],
+                        0.0,
+                    );
+                }
+            }
+        }
+    }
+
 
     out
 }

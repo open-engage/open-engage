@@ -385,6 +385,7 @@ impl AuditCli {
                     Ok(EXIT_OK)
                 }
                 Ok(report) => {
+                    crate::metrics::record_audit_verification_failure();
                     let (seq, entry_id, reason) = report.first_invalid.clone().unwrap_or((
                         0,
                         Uuid::nil(),
@@ -653,5 +654,377 @@ impl CompactionCli {
                 Err(error) => fail(console, format!("compaction status failed: {error}")),
             },
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// status | doctor (OBS-001 operator surface)
+// ---------------------------------------------------------------------------
+
+fn print_json(console: &mut Console, value: &serde_json::Value) {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
+    console.line(text);
+}
+
+fn disk_ratio(free: u64, usable: u64) -> f64 {
+    if usable == 0 {
+        0.0
+    } else {
+        (1.0 - free as f64 / usable as f64).clamp(0.0, 1.0)
+    }
+}
+
+fn readiness_snapshot(
+    role: crate::config::role::Role,
+    postgres: bool,
+    status: Option<&open_engage_migrators::MigrationStatus>,
+) -> serde_json::Value {
+    let (migrations, detail) = match status {
+        Some(status) => {
+            let ready = matches!(
+                status.state,
+                open_engage_migrators::MigrationState::Ready { .. }
+            );
+            (
+                ready,
+                if ready {
+                    None
+                } else {
+                    Some(status.state.to_string())
+                },
+            )
+        }
+        None => (false, None),
+    };
+    let mut health = crate::health::RoleHealth::new(
+        role,
+        postgres,
+        migrations,
+        detail,
+        role.runs_workers() && crate::app::workers_ready(),
+        role.runs_compaction() && crate::app::compaction_ready(),
+    )
+    .with_backfill(role.runs_compaction() && crate::app::backfill_ready());
+    if role.runs_analytics() {
+        health = health.with_degraded(vec!["analytics"]);
+    }
+    health.snapshot()
+}
+
+#[derive(clap::Parser)]
+#[command(
+    name = "status",
+    about = "Readiness, worker freshness, pool/queue/disk summary as JSON"
+)]
+pub struct StatusCli;
+
+#[laravel::console::command]
+impl StatusCli {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let role = crate::config::role::Role::process_role();
+        let config = match crate::config::runtime::from_env() {
+            Ok(config) => config,
+            Err(error) => {
+                print_json(
+                    console,
+                    &serde_json::json!({
+                        "status": "config_error",
+                        "role": role.as_str(),
+                        "error": error.to_string(),
+                    }),
+                );
+                return Ok(EXIT_FAIL);
+            }
+        };
+        let resources = match crate::config::resources::ResourceConfig::from_process(role) {
+            Ok(resources) => resources,
+            Err(error) => {
+                print_json(
+                    console,
+                    &serde_json::json!({
+                        "status": "config_error",
+                        "role": role.as_str(),
+                        "error": error.to_string(),
+                    }),
+                );
+                return Ok(EXIT_FAIL);
+            }
+        };
+        let (pool, db_error) = match open_engage_storage::connect(&config.database_url).await {
+            Ok(pool) => (Some(pool), None),
+            Err(_) => (None, Some("database connection failed")),
+        };
+        let postgres = pool.is_some();
+        let migration_status = match &pool {
+            Some(pool) => open_engage_migrators::MigrationRunner::status(pool).await.ok(),
+            None => None,
+        };
+        let queues = match &pool {
+            Some(pool) => match open_engage_storage::metrics::queue_metrics(pool).await {
+                Ok(rows) => serde_json::Value::Array(
+                    rows.into_iter()
+                        .map(|(queue, depth, oldest)| {
+                            serde_json::json!({
+                                "queue": queue,
+                                "depth": depth,
+                                "oldest_age_seconds": oldest,
+                            })
+                        })
+                        .collect(),
+                ),
+                Err(_) => serde_json::Value::Null,
+            },
+            None => serde_json::Value::Null,
+        };
+        let compaction = match open_engage_engine::maintenance::compaction_config() {
+            Ok(config) => match open_engage_storage::compaction::headroom(&config.headroom_path) {
+                Ok(h) => serde_json::json!({
+                    "free_bytes": h.free_bytes,
+                    "usable_bytes": h.usable_bytes,
+                    "used_ratio": disk_ratio(h.free_bytes, h.usable_bytes),
+                }),
+                Err(_) => serde_json::Value::Null,
+            },
+            Err(_) => serde_json::Value::Null,
+        };
+        let workers: Vec<serde_json::Value> = crate::app::worker_statuses()
+            .into_iter()
+            .map(|status| {
+                serde_json::json!({
+                    "name": status.name,
+                    "enabled": status.enabled,
+                    "heartbeat": status.heartbeat,
+                    "freshness_seconds": status.freshness_seconds,
+                })
+            })
+            .collect();
+        let readiness = readiness_snapshot(role, postgres, migration_status.as_ref());
+        let migrations = match &migration_status {
+            Some(status) => serde_json::json!({
+                "state": status.state.to_string(),
+                "current_version": status.current_version,
+                "head_version": status.head_version,
+                "pending": status.pending,
+            }),
+            None => serde_json::Value::Null,
+        };
+        let body = serde_json::json!({
+            "status": if readiness["status"] == "ready" { "ready" } else { "not_ready" },
+            "role": role.as_str(),
+            "readiness": readiness,
+            "migrations": migrations,
+            "pools": {
+                "autoscaled": resources.pools_autoscaled,
+                "budgets": {
+                    "api_max_conns": resources.pools.api.max_conns,
+                    "worker_max_conns": resources.pools.worker.max_conns,
+                    "analytics_max_conns": resources.pools.analytics.max_conns,
+                    "compaction_max_conns": resources.pools.compaction.max_conns,
+                    "analytics_memory_bytes": resources.analytics_memory_limit_bytes,
+                    "queue_max_items": resources.queue_max_items,
+                    "queue_max_bytes": resources.queue_max_bytes,
+                },
+            },
+            "queues": queues,
+            "disk": compaction,
+            "workers": workers,
+            "worker_freshness_note": "worker freshness is in-process; beats reset when a process restarts and this CLI process runs no worker loops",
+            "db_error": db_error,
+        });
+        print_json(console, &body);
+        if postgres { Ok(EXIT_OK) } else { Ok(EXIT_FAIL) }
+    }
+}
+
+#[derive(clap::Parser)]
+#[command(
+    name = "doctor",
+    about = "Validate config, DB privileges, migrations, headroom, KDL and restore drill"
+)]
+pub struct DoctorCli;
+
+fn doctor_check(
+    checks: &mut Vec<serde_json::Value>,
+    name: &str,
+    status: &str,
+    detail: &str,
+) {
+    checks.push(serde_json::json!({
+        "name": name,
+        "status": status,
+        "detail": detail,
+    }));
+}
+
+#[laravel::console::command]
+impl DoctorCli {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let role = crate::config::role::Role::process_role();
+        let mut checks = Vec::new();
+        let config = match crate::config::runtime::from_env() {
+            Ok(config) => {
+                doctor_check(
+                    &mut checks,
+                    "config",
+                    "ok",
+                    "configuration and required keys present",
+                );
+                config
+            }
+            Err(error) => {
+                doctor_check(&mut checks, "config", "fail", &error.to_string());
+                let body = serde_json::json!({
+                    "status": "failed",
+                    "role": role.as_str(),
+                    "checks": checks,
+                    "warnings": [],
+                });
+                print_json(console, &body);
+                return Ok(EXIT_FAIL);
+            }
+        };
+        let pool = match open_engage_storage::connect(&config.database_url).await {
+            Ok(pool) => {
+                doctor_check(&mut checks, "database", "ok", "database reachable");
+                pool
+            }
+            Err(_) => {
+                doctor_check(
+                    &mut checks,
+                    "database",
+                    "fail",
+                    "database connection failed",
+                );
+                let body = serde_json::json!({
+                    "status": "failed",
+                    "role": role.as_str(),
+                    "checks": checks,
+                    "warnings": [],
+                });
+                print_json(console, &body);
+                return Ok(EXIT_FAIL);
+            }
+        };
+        match open_engage_storage::metrics::ping(&pool).await {
+            Ok(()) => doctor_check(&mut checks, "ping", "ok", "SELECT 1 succeeded"),
+            Err(_) => doctor_check(&mut checks, "ping", "fail", "database ping failed"),
+        }
+        match open_engage_storage::metrics::doctor_info(&pool).await {
+            Ok(info) => {
+                let ok = info.can_write_app && info.can_write_events;
+                let detail = format!(
+                    "current_user={} can_write_app={} can_write_events={}",
+                    info.current_user, info.can_write_app, info.can_write_events
+                );
+                doctor_check(
+                    &mut checks,
+                    "privileges",
+                    if ok { "ok" } else { "fail" },
+                    &detail,
+                );
+            }
+            Err(_) => doctor_check(
+                &mut checks,
+                "privileges",
+                "fail",
+                "privilege query failed",
+            ),
+        }
+        match open_engage_migrators::MigrationRunner::status(&pool).await {
+            Ok(status) => {
+                let ready = matches!(
+                    status.state,
+                    open_engage_migrators::MigrationState::Ready { .. }
+                );
+                doctor_check(
+                    &mut checks,
+                    "migrations",
+                    if ready { "ok" } else { "fail" },
+                    &status.state.to_string(),
+                );
+            }
+            Err(_) => doctor_check(&mut checks, "migrations", "fail", "migration status failed"),
+        }
+        match open_engage_engine::maintenance::compaction_config() {
+            Ok(compaction) => {
+                doctor_check(&mut checks, "compaction_config", "ok", "configuration valid");
+                match open_engage_storage::compaction::headroom(&compaction.headroom_path) {
+                    Ok(h) => doctor_check(
+                        &mut checks,
+                        "headroom",
+                        "ok",
+                        &format!(
+                            "free_bytes={} usable_bytes={}",
+                            h.free_bytes, h.usable_bytes
+                        ),
+                    ),
+                    Err(_) => doctor_check(
+                        &mut checks,
+                        "headroom",
+                        "fail",
+                        "filesystem headroom unavailable",
+                    ),
+                }
+            }
+            Err(_) => {
+                doctor_check(
+                    &mut checks,
+                    "compaction_config",
+                    "fail",
+                    "compaction configuration invalid",
+                );
+                doctor_check(
+                    &mut checks,
+                    "headroom",
+                    "fail",
+                    "headroom not checked: compaction configuration invalid",
+                );
+            }
+        }
+        if config.kdl_dsn.is_some() {
+            let kdl_ok = match open_engage_engine::security::kdl_pool(&pool, &config).await {
+                Ok(kdl) => open_engage_storage::metrics::ping(&kdl).await.is_ok(),
+                Err(_) => false,
+            };
+            doctor_check(
+                &mut checks,
+                "kdl",
+                if kdl_ok { "ok" } else { "fail" },
+                if kdl_ok {
+                    "KDL configured and reachable"
+                } else {
+                    "KDL configured but unreachable"
+                },
+            );
+        } else {
+            doctor_check(
+                &mut checks,
+                "kdl",
+                "ok",
+                "separate KDL not configured; primary database is used",
+            );
+        }
+        doctor_check(
+            &mut checks,
+            "restore_drill",
+            "warn",
+            "restore drill not recorded (openengage_restore_drill_duration_seconds has no recorded run)",
+        );
+        let failed = checks
+            .iter()
+            .any(|check| check.get("status").and_then(|s| s.as_str()) == Some("fail"));
+        let warnings: Vec<&str> = checks
+            .iter()
+            .filter(|check| check.get("status").and_then(|s| s.as_str()) == Some("warn"))
+            .filter_map(|check| check.get("name").and_then(|n| n.as_str()))
+            .collect();
+        let body = serde_json::json!({
+            "status": if failed { "failed" } else { "ok" },
+            "role": role.as_str(),
+            "checks": checks,
+            "warnings": warnings,
+        });
+        print_json(console, &body);
+        if failed { Ok(EXIT_FAIL) } else { Ok(EXIT_OK) }
     }
 }

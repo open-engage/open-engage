@@ -150,6 +150,7 @@ pub fn req_problem(
     req: &str,
     errors: Vec<FieldError>,
 ) -> Response {
+    crate::metrics::record_problem_response(code);
     let mut p = ProblemDetails::new(status, code, title, detail);
     p.instance = Some(format!("urn:openengage:request:{req}"));
     p.request_id = Some(req.to_string());

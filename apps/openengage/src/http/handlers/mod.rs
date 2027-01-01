@@ -33,6 +33,7 @@ pub fn problem_response_with_errors(
     detail: &str,
     errors: Vec<open_engage_contracts::FieldError>,
 ) -> laravel::http::Response {
+    crate::metrics::record_problem_response(code);
     let problem =
         open_engage_contracts::ProblemDetails::new(status, code, title, detail).with_errors(errors);
     laravel::http::Response::new(laravel::http::Json(problem))

@@ -1,14 +1,15 @@
 use std::ffi::OsString;
 use std::process::{Command, ExitCode};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use laravel::foundation::ApplicationBuilder;
 use laravel::time::ToSpan;
 use laravel::{Application, inertia};
+use tracing::Instrument;
 
 use crate::config::role::Role;
-use crate::http::middleware::HandleInertiaRequests;
+use crate::http::middleware::{HandleInertiaRequests, TraceMiddleware};
 use crate::routes;
 use crate::services::services;
 
@@ -117,6 +118,8 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
         commands.add::<crate::console::MakeMigrationCli>();
         commands.add::<crate::console::SchemaDumpCli>();
         commands.add::<crate::console::CompactionCli>();
+        commands.add::<crate::console::StatusCli>();
+        commands.add::<crate::console::DoctorCli>();
     });
     let builder = if role.runs_api() {
         builder
@@ -132,16 +135,21 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                 // Our oe_session cookie is self-signed (HMAC), so EncryptCookies
                 // must pass it through unchanged instead of decrypting/dropping it.
                 middleware.replace(laravel::cookie::EncryptCookies::except(["oe_session"]));
+                middleware.global.append(TraceMiddleware);
                 middleware.web(|web| {
                     web.append(inertia::middleware(HandleInertiaRequests));
                 });
             })
     } else {
-        builder.with_routing(|routing, _| {
-            routing
-                .routes(routes::plain::health_routes)
-                .health("/up");
-        })
+        builder
+            .with_routing(|routing, _| {
+                routing
+                    .routes(routes::plain::health_routes)
+                    .health("/up");
+            })
+            .with_middleware(|middleware, _| {
+                middleware.global.append(TraceMiddleware);
+            })
     };
     if role.runs_workers() || role.runs_compaction() {
         let workers = role.runs_workers();
@@ -247,13 +255,20 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .every(1.seconds(), move || async move {
                         let svc = services().await?;
                         run_worker_tick(svc, &PRIVACY, "security", move |svc| async move {
-                            open_engage_engine::security::tick_with_mode(
+                            let started = std::time::Instant::now();
+                            let result = open_engage_engine::security::tick_with_mode(
                                 svc.worker_pool(),
                                 &svc.config,
                                 privacy_runtime,
                             )
-                            .await
-                            .map(|_| ())
+                            .await;
+                            let elapsed = started.elapsed();
+                            if let Ok(report) = &result
+                                && let Some(step) = report.erasure_step.as_deref()
+                            {
+                                crate::metrics::record_erasure_step(step, elapsed);
+                            }
+                            result.map(|_| ())
                         })
                         .await;
                         Ok(())
@@ -325,7 +340,14 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                                         runtime
                                             .tick_with_budget(svc.worker_pool(), batch)
                                             .await
-                                            .map(|_| ())
+                                            .map(|report| {
+                                                crate::metrics::record_worker_lease_events(
+                                                    "worker",
+                                                    report.tasks_reclaimed
+                                                        .saturating_add(report.runs_reclaimed),
+                                                    report.skipped,
+                                                );
+                                            })
                                     }
                                 })
                                 .await;
@@ -379,6 +401,7 @@ fn admit_worker(
         Ok(permit) => Some(permit),
         Err(error) => {
             crate::metrics::record_queue_rejected("worker", "queue_full");
+            crate::metrics::record_admission_deferred("worker", "queue_full");
             tracing::warn!(worker = "admission", batch, %error, "worker tick deferred");
             None
         }
@@ -395,16 +418,72 @@ async fn run_worker_tick<F, Fut, E>(
     Fut: std::future::Future<Output = Result<(), E>>,
     E: std::fmt::Display,
 {
+    let span = tracing::info_span!(
+        "worker.tick",
+        worker,
+        outcome = tracing::field::Empty,
+    );
     let Some(_permit) = admit_worker(svc) else {
         beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+        span.record("outcome", "deferred");
         return;
     };
-    match run(svc).await {
+    match run(svc).instrument(span.clone()).await {
         Ok(()) => {
+            span.record("outcome", "ok");
             beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
         }
-        Err(error) => tracing::warn!(worker, %error, "worker tick failed"),
+        Err(error) => {
+            span.record("outcome", "error");
+            let detail = crate::observability::redact_text(&error.to_string());
+            tracing::warn!(worker, detail = %detail, "worker tick failed");
+            crate::metrics::record_failure("worker_tick", worker);
+        }
     }
+}
+
+static PROCESS_STARTED_AT: LazyLock<i64> = LazyLock::new(|| chrono::Utc::now().timestamp());
+
+/// Freshness view of one background loop for readiness, metrics and `status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerStatus {
+    pub name: &'static str,
+    pub enabled: bool,
+    pub heartbeat: i64,
+    pub freshness_seconds: i64,
+}
+
+pub fn worker_statuses() -> Vec<WorkerStatus> {
+    let role = Role::process_role();
+    let workers = role.runs_workers();
+    let now = chrono::Utc::now().timestamp();
+    let workflow = workers && crate::config::runtime::workflow_runtime_enabled();
+    let compaction = role.runs_compaction()
+        && open_engage_engine::maintenance::compaction_enabled().unwrap_or(false);
+    let entries: [(&'static str, bool, i64); 8] = [
+        ("segments", workers, SEGMENTS.load(Ordering::Relaxed)),
+        ("journeys", workers, JOURNEYS.load(Ordering::Relaxed)),
+        ("delivery", workers, DELIVERY.load(Ordering::Relaxed)),
+        ("security", workers, PRIVACY.load(Ordering::Relaxed)),
+        ("import", workers, IMPORT.load(Ordering::Relaxed)),
+        ("connectors", workers, CONNECTORS.load(Ordering::Relaxed)),
+        ("workflow", workflow, WORKFLOW.load(Ordering::Relaxed)),
+        ("compaction", compaction, COMPACTION.load(Ordering::Relaxed)),
+    ];
+    entries
+        .into_iter()
+        .map(|(name, enabled, heartbeat)| WorkerStatus {
+            name,
+            enabled,
+            heartbeat,
+            freshness_seconds: freshness_seconds(now, heartbeat),
+        })
+        .collect()
+}
+
+fn freshness_seconds(now: i64, beat: i64) -> i64 {
+    let since = if beat > 0 { beat } else { *PROCESS_STARTED_AT };
+    now.saturating_sub(since).max(0)
 }
 
 static SEGMENTS: AtomicI64 = AtomicI64::new(0);
@@ -570,7 +649,9 @@ async fn maintain_partitions(svc: &crate::services::Services) {
             }
         }
         Err(e) => {
-            tracing::warn!(error = %e, "partition maintenance failed");
+            let detail = crate::observability::redact_text(&e.to_string());
+            tracing::warn!(detail = %detail, "partition maintenance failed");
+            crate::metrics::record_failure("partition_maintenance", "compaction");
             // Retry after a minute instead of on every tick.
             LAST_PARTITION_MAINTENANCE.store(
                 now - PARTITION_MAINTENANCE_INTERVAL_SECS + 60,
@@ -669,7 +750,11 @@ async fn handle_compaction_result<F>(
                 );
             }
         }
-        Err(error) => tracing::warn!(%error, "compaction maintenance failed"),
+        Err(error) => {
+            let detail = crate::observability::redact_text(&error.to_string());
+            tracing::warn!(detail = %detail, "compaction maintenance failed");
+            crate::metrics::record_failure("compaction_pass", "compaction");
+        }
     }
     alerts.await;
 }

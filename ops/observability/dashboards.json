@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "owner": "sre",
+  "spec_ref": "docs/engineering/specifications/observability.md#6-dashboards-and-alerts",
+  "dashboards": [
+    {
+      "id": "ingest-commit",
+      "title": "Ingest & commit",
+      "templating": ["role", "env"],
+      "panels": [
+        {"title": "Ingest rate by outcome", "metrics": ["openengage_ingest_events_total", "openengage_ingest_requests_total"]},
+        {"title": "Ack latency p50/p95/p99", "metrics": ["openengage_ingest_ack_duration_seconds"]},
+        {"title": "Duplicates and rejects by reason", "metrics": ["openengage_ingest_duplicates_total", "openengage_ingest_rejected_total"]},
+        {"title": "WAL and commit latency", "metrics": ["openengage_db_wal_bytes_total", "openengage_db_commit_latency_seconds"]},
+        {"title": "Pool saturation", "metrics": ["openengage_db_pool_connections", "openengage_db_pool_acquire_seconds", "openengage_db_pool_acquire_timeouts_total"]},
+        {"title": "Error rate", "metrics": ["openengage_http_errors_total", "openengage_problem_responses_total", "openengage_failures_total"]}
+      ],
+      "alerts": ["DB unavailable", "Ingest error/commit latency", "Pool saturation"]
+    },
+    {
+      "id": "storage-lifecycle",
+      "title": "Storage lifecycle",
+      "templating": ["role", "env"],
+      "panels": [
+        {"title": "Partition and block bytes", "metrics": ["openengage_events_partition_bytes", "openengage_events_default_partition_rows", "openengage_blocks_by_level"]},
+        {"title": "Disk used, headroom and growth", "metrics": ["openengage_disk_used_ratio", "openengage_disk_headroom_bytes", "openengage_compaction_headroom_bytes", "openengage_disk_growth_bytes_per_day"]},
+        {"title": "Compaction lag and pending jobs", "metrics": ["openengage_compaction_lag_seconds", "openengage_compaction_windows_unsealed", "openengage_compaction_jobs_pending", "openengage_compaction_jobs_dead"]},
+        {"title": "Reseal, late rows and amplification", "metrics": ["openengage_reseal_total", "openengage_late_rows_uncompacted", "openengage_compaction_amplification_ratio"]},
+        {"title": "Retention lag and reclaimed", "metrics": ["openengage_retention_jobs_pending", "openengage_retention_lag_seconds", "openengage_retention_deleted_rows_total", "openengage_retention_reclaimed_bytes_total", "openengage_retention_blocked_total"]},
+        {"title": "Disk alert state", "metrics": ["openengage_disk_used_ratio"], "alert_state": true}
+      ],
+      "alerts": ["Disk headroom", "Compaction lag", "Retention lag/blocked"]
+    },
+    {
+      "id": "delivery-workflows",
+      "title": "Delivery & workflows",
+      "templating": ["role", "env"],
+      "panels": [
+        {"title": "Outbox lag and handoff latency", "metrics": ["openengage_outbox_lag_seconds", "openengage_delivery_handoff_duration_seconds"]},
+        {"title": "Jobs pending and dead", "metrics": ["openengage_jobs_pending", "openengage_jobs_dead"]},
+        {"title": "Provider errors and unknown side effects", "metrics": ["openengage_provider_errors_total", "openengage_side_effects_unknown_total"]},
+        {"title": "Webhook and send ledger outcomes", "metrics": ["openengage_webhook_deliveries_total", "openengage_send_ledger_total"]},
+        {"title": "Journey timer delay", "metrics": ["openengage_journey_timer_delay_seconds"]}
+      ],
+      "alerts": ["Dead/failed jobs", "Queue saturation", "Delivery issues"]
+    },
+    {
+      "id": "segments-search-analytics",
+      "title": "Segments/search/analytics",
+      "templating": ["role", "env"],
+      "panels": [
+        {"title": "Segment dirty backlog and membership delay", "metrics": ["openengage_segment_dirty_backlog_age_seconds", "openengage_segment_dirty_users_pending", "openengage_segment_membership_delay_seconds"]},
+        {"title": "Sweep duration and snapshot age", "metrics": ["openengage_segment_sweep_duration_seconds", "openengage_segment_snapshot_age_seconds"]},
+        {"title": "Search index lag", "metrics": ["openengage_search_index_lag_seconds", "openengage_search_segments_total", "openengage_search_queries_failed_total"]},
+        {"title": "Projection watermark lag", "metrics": ["openengage_projection_watermark_lag_seconds", "openengage_projection_refresh_duration_seconds", "openengage_projection_failures_total"]},
+        {"title": "Analytics query durations and failures", "metrics": ["openengage_analytics_query_duration_seconds", "openengage_analytics_queries_failed_total", "openengage_analytics_memory_bytes"]}
+      ],
+      "alerts": ["Segment/projection/search lag", "Worker stale"]
+    },
+    {
+      "id": "privacy-security",
+      "title": "Privacy & security",
+      "templating": ["role", "env"],
+      "panels": [
+        {"title": "Erasure requests, steps and key destroy", "metrics": ["openengage_erasure_requests_open", "openengage_erasure_targets_pending", "openengage_erasure_step_duration_seconds", "openengage_erasure_key_destroy_seconds", "openengage_erasure_failed_total"]},
+        {"title": "Erasure canary failures", "metrics": ["openengage_erasure_canary_failures_total"]},
+        {"title": "Audit verification failures", "metrics": ["openengage_audit_verification_failures_total"]},
+        {"title": "Authentication failures and throttles", "metrics": ["openengage_auth_failures_total", "openengage_auth_throttled_total"]},
+        {"title": "Cross-tenant/SSRF rejection state (residual)", "metrics": ["openengage_problem_responses_total"], "residual": "dedicated cross-tenant/SSRF rejection counters are not emitted yet"}
+      ],
+      "alerts": ["Erasure", "Audit", "Security"]
+    },
+    {
+      "id": "resources-fairness",
+      "title": "Resources & fairness",
+      "templating": ["role", "env"],
+      "panels": [
+        {"title": "RSS and memory budget", "metrics": ["openengage_process_rss_bytes", "openengage_memory_budget_bytes", "openengage_datafusion_memory_bytes"]},
+        {"title": "DB pools", "metrics": ["openengage_db_pool_connections", "openengage_db_pool_acquire_seconds"]},
+        {"title": "Queues", "metrics": ["openengage_queue_depth", "openengage_queue_bytes", "openengage_queue_oldest_age_seconds", "openengage_queue_rejected_total"]},
+        {"title": "Admission deferrals, fairness wait and cancellations", "metrics": ["openengage_admission_deferred_total", "openengage_fairness_wait_seconds", "openengage_query_cancellations_total", "openengage_admission_in_flight"]},
+        {"title": "Per-tenant usage (shared mode)", "metrics": ["app.usage_counters"], "residual": "single-org mode; exposed through admin API only"}
+      ],
+      "alerts": ["Pool saturation", "Queue saturation"]
+    },
+    {
+      "id": "shards-mode-4",
+      "title": "Shards (mode 4)",
+      "templating": ["shard", "env"],
+      "panels": [
+        {"title": "Per-shard latency and errors", "metrics": ["openengage_shard_requests_total", "openengage_shard_latency_seconds"]},
+        {"title": "Migration state and lag", "metrics": ["openengage_migration_state", "openengage_migration_lag_bytes"]},
+        {"title": "Stale routing and partials", "metrics": ["openengage_shard_routing_stale_total", "openengage_cross_shard_partials_total"]}
+      ],
+      "alerts": ["Migration (mode 4)"],
+      "residual": "mode 4 metrics are catalogue-only in this single-shard build"
+    }
+  ]
+}

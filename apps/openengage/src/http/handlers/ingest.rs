@@ -90,6 +90,7 @@ fn map_ingest_error(e: &IngestError, req: &str) -> Response {
         ),
         IngestError::RateLimited { code, detail, rate } => {
             crate::metrics::record_admission_rejected(code);
+            crate::metrics::record_ingest_rejected(crate::metrics::rejection_reason(code), 1);
             let retry_after = rate.retry_after.max(1).to_string();
             add_rate_headers(
                 req_problem(429, code, "Too Many Requests", detail, req, Vec::new()),
@@ -270,19 +271,30 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
             Err(error) => return decompression_problem(&error, &req_id),
         },
     };
-    let value = match parse_json(&body, &req_id) {
+    let parse_span = tracing::info_span!("ingest.parse", endpoint, bytes = body.len());
+    let value = match parse_span.in_scope(|| parse_json(&body, &req_id)) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
     if financial::rejects_single(principal.api_key_id, forced, &value) {
         return financial_source_forbidden(&req_id);
     }
-    match ingestion::ingest_single(&svc.pool, &identity_keys(svc).await, forced, &value).await {
+    let commit_started = std::time::Instant::now();
+    let result =
+        ingestion::ingest_single(&svc.pool, &identity_keys(svc).await, forced, &value).await;
+    crate::metrics::observe_db_commit_latency("api", commit_started.elapsed());
+    match result {
         Ok(ack) => {
             if ack.accepted {
                 crate::metrics::record_ingest_events(endpoint, "accepted", 1);
             } else {
                 crate::metrics::record_ingest_events(endpoint, "quarantined", 1);
+            }
+            if !ack.errors.is_empty() {
+                crate::metrics::record_ingest_rejected(
+                    "schema_violation",
+                    ack.errors.len() as u64,
+                );
             }
             let mut body_json = serde_json::json!({
                 "accepted": ack.accepted,
@@ -315,10 +327,15 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
         Err(e) => {
             match &e {
                 IngestError::Duplicate { .. } => {
-                    crate::metrics::record_ingest_events(endpoint, "duplicate", 1)
+                    crate::metrics::record_ingest_events(endpoint, "duplicate", 1);
+                    crate::metrics::record_ingest_duplicates("duplicate_event", 1);
                 }
-                IngestError::Validation(_) => {
-                    crate::metrics::record_ingest_events(endpoint, "rejected", 1)
+                IngestError::Validation(rec) => {
+                    crate::metrics::record_ingest_events(endpoint, "rejected", 1);
+                    crate::metrics::record_ingest_rejected(
+                        crate::metrics::rejection_reason(&rec.code),
+                        1,
+                    );
                 }
                 _ => {}
             }
@@ -381,7 +398,8 @@ async fn handle_batch_inner(request: Request) -> Response {
             Err(error) => return decompression_problem(&error, &req_id),
         },
     };
-    let value = match parse_json(&body, &req_id) {
+    let parse_span = tracing::info_span!("ingest.parse", endpoint = "batch", bytes = body.len());
+    let value = match parse_span.in_scope(|| parse_json(&body, &req_id)) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -435,6 +453,7 @@ async fn handle_batch_inner(request: Request) -> Response {
         return financial_source_forbidden(&req_id);
     }
     let keys = identity_keys(svc).await;
+    let commit_started = std::time::Instant::now();
     let outcome_with_telemetry = if ingestion::unified_endpoint_enabled("batch") {
         let ingestor = PgIngestor::new(svc.pool.clone(), keys);
         ingestor
@@ -457,11 +476,16 @@ async fn handle_batch_inner(request: Request) -> Response {
         .await
         .map(|outcome| (outcome, None))
     };
+    crate::metrics::observe_db_commit_latency("api", commit_started.elapsed());
     if let Ok((_, Some(telemetry))) = &outcome_with_telemetry {
         for chunk in &telemetry.chunks {
             crate::metrics::record_ingest_chunk(
                 chunk.fast_path,
                 chunk.fallback_reason,
+                std::time::Duration::from_secs_f64(chunk.commit_seconds.max(0.0)),
+            );
+            crate::metrics::observe_db_commit_latency(
+                "api",
                 std::time::Duration::from_secs_f64(chunk.commit_seconds.max(0.0)),
             );
         }
@@ -478,6 +502,17 @@ async fn handle_batch_inner(request: Request) -> Response {
             crate::metrics::record_ingest_events("batch", "accepted", out.accepted as u64);
             crate::metrics::record_ingest_events("batch", "duplicate", out.duplicates as u64);
             crate::metrics::record_ingest_events("batch", "rejected", out.rejected as u64);
+            crate::metrics::record_ingest_duplicates("duplicate_event", out.duplicates as u64);
+            let mut reasons: std::collections::BTreeMap<&'static str, u64> =
+                std::collections::BTreeMap::new();
+            for error in &out.errors {
+                *reasons
+                    .entry(crate::metrics::rejection_reason(&error.code))
+                    .or_default() += 1;
+            }
+            for (reason, count) in reasons {
+                crate::metrics::record_ingest_rejected(reason, count);
+            }
             let quarantined: std::collections::HashSet<usize> = out
                 .errors
                 .iter()
@@ -492,8 +527,18 @@ async fn handle_batch_inner(request: Request) -> Response {
             add_rate_headers(Response::new(Json(body_json)).with_status(202), &out.rate)
         }
         Err(e) => {
-            if matches!(e, IngestError::Validation(_)) {
-                crate::metrics::record_ingest_events("batch", "rejected", items.len() as u64);
+            match &e {
+                IngestError::Validation(rec) => {
+                    crate::metrics::record_ingest_events("batch", "rejected", items.len() as u64);
+                    crate::metrics::record_ingest_rejected(
+                        crate::metrics::rejection_reason(&rec.code),
+                        items.len() as u64,
+                    );
+                }
+                IngestError::Duplicate { .. } => {
+                    crate::metrics::record_ingest_duplicates("duplicate_event", 1);
+                }
+                _ => {}
             }
             map_ingest_error(&e, &req_id)
         }

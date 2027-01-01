@@ -716,6 +716,9 @@ async fn verify_audit(request: Request) -> Response {
         let report = sec::verify_audit(&svc.pool)
             .await
             .map_err(|_| pd_internal())?;
+        if !report.ok {
+            crate::metrics::record_audit_verification_failure();
+        }
         let first_invalid = report
             .first_invalid
             .map(|(seq, entry_id, reason)| json!({"seq": seq, "entry_id": entry_id.to_string(), "reason": reason}));
