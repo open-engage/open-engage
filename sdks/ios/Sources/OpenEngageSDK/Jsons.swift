@@ -87,4 +87,10 @@ enum Backoff {
         let base = clamped >= 6 ? 60_000 : (1000 << clamped)
         return min(60_000, base) + max(0, min(200, jitter))
     }
+
+    /// Parsed Retry-After seconds (nil = missing/unparseable), default 1 s,
+    /// clamped to 1...3600 s.
+    static func retryAfterSeconds(parsed: Int?) -> Int64 {
+        Int64(min(3600, max(1, parsed ?? 1)))
+    }
 }

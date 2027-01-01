@@ -158,4 +158,10 @@ object Backoff {
         val base = if (attempt >= 6) 60_000L else 1000L shl attempt.coerceAtLeast(0)
         return minOf(60_000L, base) + jitter.coerceIn(0, 200)
     }
+
+    /** Parses Retry-After numeric seconds; null when missing/unparseable. */
+    fun parseRetryAfterSeconds(raw: String?): Long? = raw?.trim()?.toLongOrNull()
+
+    /** Retry-After delay: default 1 s, clamped to 1..3600 s. */
+    fun retryAfterSeconds(parsed: Long?): Long = (parsed ?: 1L).coerceIn(1L, 3600L)
 }

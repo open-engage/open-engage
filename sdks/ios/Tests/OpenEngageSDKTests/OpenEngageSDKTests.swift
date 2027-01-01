@@ -210,6 +210,17 @@ final class OpenEngageSDKTests: XCTestCase {
         try Jsons.stringify(object)
     }
 
+    private func conformanceFixture(_ name: String) throws -> [String: Any] {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("sdks/conformance/\(name)"))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
     // ------------------------------------------------------------ core
 
     func testPureLogic() {
@@ -918,6 +929,189 @@ final class OpenEngageSDKTests: XCTestCase {
         let snap = try QueueStore(directory: staleDir).loadSnapshot()
         XCTAssertEqual(snap.entries.map { $0.messageId }, ["new1"])
         await cStale.shutdown()
+    }
+
+    // --------------------------------------------------- conformance
+
+    func testConformanceBackoffRetryAfterAndBudgets() throws {
+        let v = try conformanceFixture("backoff.json")
+        let jitterMax = try XCTUnwrap((v["jitterMs"] as? [String: Any])?["max"] as? Int)
+        XCTAssertEqual(jitterMax, 200)
+        for item in try XCTUnwrap(v["delay"] as? [[String: Any]]) {
+            let attempt = try XCTUnwrap(item["attempt"] as? Int)
+            let minMs = try XCTUnwrap(item["minMs"] as? Int)
+            let maxMs = try XCTUnwrap(item["maxMs"] as? Int)
+            XCTAssertEqual(item["baseMs"] as? Int, minMs)
+            XCTAssertEqual(Backoff.delayMs(attempt: attempt, jitter: 0), minMs)
+            XCTAssertEqual(Backoff.delayMs(attempt: attempt, jitter: jitterMax), maxMs)
+            XCTAssertEqual(Backoff.delayMs(attempt: attempt, jitter: 9_999), maxMs)
+        }
+        for item in try XCTUnwrap(v["jitterCases"] as? [[String: Any]]) {
+            let attempt = try XCTUnwrap(item["attempt"] as? Int)
+            let jitter = try XCTUnwrap(item["jitterMs"] as? Int)
+            XCTAssertEqual(Backoff.delayMs(attempt: attempt, jitter: jitter),
+                           try XCTUnwrap(item["delayMs"] as? Int))
+        }
+        for item in try XCTUnwrap(v["retryAfter"] as? [[String: Any]]) {
+            let header = item["header"] as? String
+            let parsed = header.flatMap { URLSessionTransport.parseRetryAfter($0) }
+            let expected = Int64(try XCTUnwrap(item["delaySeconds"] as? Int))
+            XCTAssertEqual(Backoff.retryAfterSeconds(parsed: parsed), expected,
+                           "header \(String(describing: header))")
+        }
+        let budgets = try XCTUnwrap(v["budgets"] as? [String: Any])
+        let cfg = baseConfig()
+        XCTAssertEqual(cfg.retryBudgetMs, Int64(try XCTUnwrap(budgets["dedupeWindowMs"] as? Int)))
+        XCTAssertEqual(cfg.retrySafetyMarginMs, Int64(try XCTUnwrap(budgets["safetyMarginMs"] as? Int)))
+        XCTAssertEqual(cfg.retryBudgetMs - cfg.retrySafetyMarginMs,
+                       Int64(try XCTUnwrap(budgets["ambiguousWindowMs"] as? Int)))
+        XCTAssertEqual(cfg.unattemptedTtlMs, Int64(try XCTUnwrap(budgets["unattemptedTtlMs"] as? Int)))
+
+        let durability = try conformanceFixture("durability.json")
+        let defaults = try XCTUnwrap(durability["defaults"] as? [String: Any])
+        let defaultConfig = OpenEngageConfig(writeKey: "k")
+        XCTAssertEqual(defaultConfig.maxQueueEvents, defaults["maxQueueEvents"] as? Int)
+        XCTAssertEqual(defaultConfig.maxQueueBytes, defaults["maxQueueBytes"] as? Int)
+        XCTAssertEqual(defaultConfig.retryBudgetMs, Int64(try XCTUnwrap(defaults["retryBudgetMs"] as? Int)))
+        XCTAssertEqual(defaultConfig.retrySafetyMarginMs,
+                       Int64(try XCTUnwrap(defaults["retrySafetyMarginMs"] as? Int)))
+        XCTAssertEqual(defaultConfig.unattemptedTtlMs,
+                       Int64(try XCTUnwrap(defaults["unattemptedTtlMs"] as? Int)))
+    }
+
+    func testConformanceReceiptVectors() throws {
+        let v = try conformanceFixture("receipts.json")
+        for item in try XCTUnwrap(v["cases"] as? [[String: Any]]) {
+            let name = try XCTUnwrap(item["name"] as? String)
+            let submitted = try XCTUnwrap(item["submitted"] as? [String])
+            let response = try XCTUnwrap(item["response"] as? [String: Any])
+            let bodyText = try fixtureText(response)
+            let verdict = ReceiptValidator.validate(bodyText: bodyText, submittedMessageIds: submitted)
+            if !(item["valid"] as? Bool ?? false) {
+                XCTAssertNil(verdict, name)
+                continue
+            }
+            let valid = try XCTUnwrap(verdict, name)
+            XCTAssertEqual(valid.isV2, (item["version"] as? Int) == 2, name)
+            XCTAssertEqual(valid.accepted, item["accepted"] as? Int, name)
+            XCTAssertEqual(valid.duplicates, item["duplicates"] as? Int, name)
+            XCTAssertEqual(valid.rejected, item["rejected"] as? Int, name)
+            if let statuses = item["statuses"] as? [[String: Any]] {
+                XCTAssertEqual(valid.statuses.count, statuses.count, name)
+                for (i, expected) in statuses.enumerated() {
+                    XCTAssertEqual(valid.statuses[i].status, expected["status"] as? String,
+                                   "\(name) status \(i)")
+                    XCTAssertEqual(valid.statuses[i].code, expected["code"] as? String,
+                                   "\(name) code \(i)")
+                }
+            }
+        }
+    }
+
+    func testConformanceStableMessageIdsAcrossRetryAndRestart() async throws {
+        let ids = try conformanceFixture("ids.json")
+        let retries = try XCTUnwrap(ids["retries"] as? [String: Any])
+        let messageId = try XCTUnwrap(retries["messageId"] as? String)
+        let transient = try XCTUnwrap(retries["transientResponse"] as? [String: Any])
+        let transientBody = try fixtureText(try XCTUnwrap(transient["body"] as? [String: Any]))
+        let retryTransport = FakeTransport(script: [
+            .success(RawResponse(status: transient["status"] as? Int ?? 0, bodyText: transientBody)),
+            .success(RawResponse(status: retries["receiptStatus"] as? Int ?? 0,
+                                 bodyText: try fixtureText(try XCTUnwrap(retries["receipt"] as? [String: Any])))),
+        ])
+        let retryClient = makeClient(transport: retryTransport)
+        _ = await retryClient.track(event: retries["event"] as? String ?? "event",
+                                    properties: retries["properties"] as? [String: Any] ?? [:],
+                                    options: CallOptions(messageId: messageId))
+        let first = await retryClient.flush()
+        XCTAssertEqual(first.sent, 0)
+        clock = clock.addingTimeInterval(TimeInterval(retries["retryAfterMs"] as? Int ?? 0) / 1000)
+        let second = await retryClient.flush()
+        XCTAssertEqual(second.sent, retries["expectedSent"] as? Int)
+        let retryExpected = try XCTUnwrap(retries["expectedWireMessageIds"] as? [String])
+        XCTAssertEqual(retryTransport.requests.count, retryExpected.count)
+        for (i, expected) in retryExpected.enumerated() {
+            XCTAssertEqual(retryTransport.batchEnvelopes(i).compactMap { $0["messageId"] as? String },
+                           [expected])
+        }
+        await retryClient.shutdown()
+
+        let restart = try XCTUnwrap(ids["restart"] as? [String: Any])
+        let restartId = try XCTUnwrap(restart["messageId"] as? String)
+        let restartDir = tempDir.appendingPathComponent("conformance-restart", isDirectory: true)
+        let down = FakeTransport(script: [.failure(OfflineError())])
+        let c1 = makeClient(transport: down, directory: restartDir)
+        _ = await c1.track(event: restart["event"] as? String ?? "event",
+                           properties: restart["properties"] as? [String: Any] ?? [:],
+                           options: CallOptions(messageId: restartId))
+        let downResult = await c1.flush()
+        XCTAssertEqual(downResult.sent, 0)
+        await c1.shutdown()
+
+        clock = clock.addingTimeInterval(TimeInterval(restart["retryAfterMs"] as? Int ?? 0) / 1000)
+        let up = FakeTransport(script: [
+            .success(RawResponse(status: restart["receiptStatus"] as? Int ?? 0,
+                                 bodyText: try fixtureText(try XCTUnwrap(restart["receipt"] as? [String: Any])))),
+        ])
+        let c2 = makeClient(transport: up, directory: restartDir)
+        let upResult = await c2.flush()
+        XCTAssertEqual(upResult.sent, restart["expectedSent"] as? Int)
+        XCTAssertEqual(up.batchEnvelopes(0).compactMap { $0["messageId"] as? String },
+                       try XCTUnwrap(restart["expectedWireMessageIds"] as? [String]))
+        _ = await c2.flush()
+        XCTAssertEqual(up.requests.count, 1)
+        await c2.shutdown()
+    }
+
+    func testConformanceBufferDurabilityVectors() async throws {
+        let v = try conformanceFixture("durability.json")
+        let eviction = try XCTUnwrap(v["eviction"] as? [String: Any])
+        var evictConfig = baseConfig()
+        evictConfig.maxQueueEvents = try XCTUnwrap(eviction["maxEvents"] as? Int)
+        evictConfig.maxQueueBytes = try XCTUnwrap(eviction["maxBytes"] as? Int)
+        let policy = try XCTUnwrap(v["policy"] as? String)
+        evictConfig.queueFullPolicy = policy.replacingOccurrences(of: "_", with: "-")
+        var dropped: [String] = []
+        evictConfig.onQueueDrop = { env in dropped.append(env["messageId"] as? String ?? "") }
+        let evictDir = tempDir.appendingPathComponent("conformance-evict", isDirectory: true)
+        let evictTransport = FakeTransport(script: [
+            .success(RawResponse(status: eviction["receiptStatus"] as? Int ?? 0,
+                                 bodyText: try fixtureText(try XCTUnwrap(eviction["receipt"] as? [String: Any])))),
+        ])
+        let evictClient = makeClient(transport: evictTransport, config: evictConfig, directory: evictDir)
+        for id in try XCTUnwrap(eviction["enqueue"] as? [String]) {
+            _ = await evictClient.track(event: "cap_event", options: CallOptions(messageId: id))
+        }
+        XCTAssertEqual(dropped, try XCTUnwrap(eviction["dropped"] as? [String]))
+        let surviving = try XCTUnwrap(eviction["surviving"] as? [String])
+        let flushed = await evictClient.flush()
+        XCTAssertEqual(flushed.sent, surviving.count)
+        XCTAssertEqual(evictTransport.batchEnvelopes(0).compactMap { $0["messageId"] as? String },
+                       surviving)
+        await evictClient.shutdown()
+
+        let shutdown = try XCTUnwrap(v["shutdown"] as? [String: Any])
+        let shutdownDir = tempDir.appendingPathComponent("conformance-shutdown", isDirectory: true)
+        let offline = FakeTransport(script: [.failure(OfflineError())])
+        let s1 = makeClient(transport: offline, directory: shutdownDir)
+        _ = await s1.track(event: shutdown["event"] as? String ?? "event",
+                           properties: shutdown["properties"] as? [String: Any] ?? [:],
+                           options: CallOptions(messageId: try XCTUnwrap(shutdown["messageId"] as? String)))
+        _ = await s1.flush()
+        await s1.shutdown()
+        let refused = await s1.track(event: "after", options: CallOptions(messageId: "after-shutdown"))
+        XCTAssertEqual(refused, .notQueued(reason: shutdown["blockedReason"] as? String ?? ""))
+        clock = clock.addingTimeInterval(2)
+        let up = FakeTransport(script: [
+            .success(RawResponse(status: shutdown["receiptStatus"] as? Int ?? 0,
+                                 bodyText: try fixtureText(try XCTUnwrap(shutdown["receipt"] as? [String: Any])))),
+        ])
+        let s2 = makeClient(transport: up, directory: shutdownDir)
+        let result = await s2.flush()
+        let expected = try XCTUnwrap(shutdown["expectedWireMessageIds"] as? [String])
+        XCTAssertEqual(result.sent, expected.count)
+        XCTAssertEqual(up.batchEnvelopes(0).compactMap { $0["messageId"] as? String }, expected)
+        await s2.shutdown()
     }
 
     // --------------------------------------------------------- consent

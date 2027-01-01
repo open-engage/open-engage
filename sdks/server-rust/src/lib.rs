@@ -24,8 +24,8 @@ pub use receipt::{
     DUPLICATE_EVENT, IDENTITY_QUARANTINED, RECEIPT_VERSION_HEADER, RECEIPT_VERSION_V2,
 };
 pub use retry::{
-    RetryBudget, RetryDecision, DEFAULT_DEDUPE_WINDOW, DEFAULT_SAFETY_MARGIN,
-    DEFAULT_UNATTEMPTED_TTL,
+    backoff_delay_with_jitter, retry_after_delay, RetryBudget, RetryDecision,
+    DEFAULT_DEDUPE_WINDOW, DEFAULT_SAFETY_MARGIN, DEFAULT_UNATTEMPTED_TTL,
 };
 
 use chrono::{SecondsFormat, Utc};
@@ -1233,12 +1233,7 @@ impl Client {
             let problem = parse_problem(&text, status, &request_id);
             let can_retry = attempt < self.inner.max_retries;
             if status == 429 && can_retry {
-                let secs = retry_after
-                    .as_deref()
-                    .and_then(parse_retry_after_secs)
-                    .unwrap_or(1)
-                    .clamp(1, 3600);
-                sleep(Duration::from_secs(secs)).await;
+                sleep(retry_after_delay(retry_after.as_deref())).await;
                 continue;
             }
             if status == 409 && problem.code == "idempotency_in_progress" && can_retry {
@@ -1261,24 +1256,8 @@ async fn sleep(d: Duration) {
 
 /// `min(60000, 1000 * 2^attempt)` ms + uniform 0–200 ms jitter (05 §2.6).
 fn backoff_delay(attempt: u32) -> Duration {
-    let base = 1000u64
-        .checked_shl(attempt)
-        .filter(|v| *v <= 60_000)
-        .unwrap_or(60_000)
-        .min(60_000);
     let jitter = (Uuid::new_v4().as_u128() % 201) as u64;
-    Duration::from_millis(base + jitter)
-}
-
-fn parse_retry_after_secs(value: &str) -> Option<u64> {
-    if let Ok(secs) = value.trim().parse::<u64>() {
-        return Some(secs);
-    }
-    let when = chrono::DateTime::parse_from_rfc2822(value.trim()).ok()?;
-    let now = Utc::now();
-    let diff = when.signed_duration_since(now);
-    let secs = diff.num_seconds();
-    Some(if secs < 0 { 0 } else { secs as u64 })
+    backoff_delay_with_jitter(attempt, jitter)
 }
 
 fn code_for_status(status: u16) -> &'static str {

@@ -16,7 +16,9 @@ gradle testDebugUnitTest assembleDebug lintDebug
 Robolectric covers Room persistence across reopen, v1→v2 migration (dedupe +
 quarantine), SharedPreferences migration, storage failure, consent/revocation,
 logout/`forgetLocal`, v1/v2 receipt fixtures, retry budget/clock-backwards,
-429/401 pause persistence, 413 batch splitting and background diagnostics.
+429/401 pause persistence, 413 batch splitting, background diagnostics and the
+shared `sdks/conformance/` vectors (backoff/Retry-After, receipts, stable IDs
+across retry/restart, eviction/shutdown durability).
 The manifest supplies internet and network-state permissions. The minimum
 supported Android API level is 24.
 

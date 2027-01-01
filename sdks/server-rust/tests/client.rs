@@ -1317,3 +1317,39 @@ fn retry_budget_separates_ambiguous_deadline_from_unattempted_ttl() {
         RetryDecision::ExpiredUnattempted
     );
 }
+
+#[tokio::test]
+async fn conformance_ids_retry_keeps_same_message_id() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../conformance/ids.json");
+    let ids: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let retry = &ids["retries"];
+    let message_id = retry["messageId"].as_str().unwrap();
+    let transient = &retry["transientResponse"];
+    let status = transient["status"].as_u64().unwrap() as u16;
+    let body = transient["body"].to_string();
+    let (srv, base) = server_with(vec![
+        http_response(status, "", &body),
+        http_response(200, "", &ack_json()),
+    ]);
+    let c = client_for(&base);
+    let opts = CallOptions::new().with_message_id(message_id);
+    c.track_with(
+        "u_1",
+        retry["event"].as_str().unwrap(),
+        retry["properties"].clone(),
+        opts,
+    )
+    .await
+    .unwrap();
+    let reqs = requests(&srv);
+    let expected: Vec<String> = retry["expectedWireMessageIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(reqs.len(), expected.len());
+    for (req, id) in reqs.iter().zip(&expected) {
+        assert_eq!(req.body["messageId"], *id);
+    }
+}

@@ -195,4 +195,90 @@ class QueueStoreTest {
         val v1WrongSecondId = """{"request_id":"r","received":1,"accepted":0,"duplicates":0,"rejected":1,"errors":[{"index":0,"messageId":"m-1","field":"a","code":"schema_violation"},{"index":0,"messageId":"m-other","field":"b","code":"schema_violation"}]}"""
         assertTrue(Receipts.validate(v1WrongSecondId, listOf("m-1")) is ReceiptValidation.Invalid)
     }
+
+    private fun conformance(name: String): Map<String, Any?> {
+        val file = listOf(
+            java.io.File("../conformance/$name"),
+            java.io.File("sdks/conformance/$name"),
+        ).firstOrNull { it.exists() } ?: error("conformance vector $name not found")
+        return Jsons.parseObject(file.readText()) ?: error("invalid conformance vector $name")
+    }
+
+    private fun num(value: Any?): Long = (value as Number).toLong()
+
+    @Test
+    fun conformanceBackoffRetryAfterAndBudgetsMatchVectors() {
+        val v = conformance("backoff.json")
+        val jitterMax = num((v["jitterMs"] as Map<*, *>)["max"])
+        assertEquals(200L, jitterMax)
+        for (raw in v["delay"] as List<*>) {
+            val c = raw as Map<*, *>
+            val attempt = num(c["attempt"]).toInt()
+            val min = num(c["minMs"])
+            val max = num(c["maxMs"])
+            assertEquals(min, num(c["baseMs"]))
+            assertEquals(min, Backoff.delayMs(attempt, 0))
+            assertEquals(max, Backoff.delayMs(attempt, jitterMax))
+            assertEquals(max, Backoff.delayMs(attempt, 9999))
+        }
+        for (raw in v["jitterCases"] as List<*>) {
+            val c = raw as Map<*, *>
+            assertEquals(
+                num(c["delayMs"]),
+                Backoff.delayMs(num(c["attempt"]).toInt(), num(c["jitterMs"])),
+            )
+        }
+        for (raw in v["retryAfter"] as List<*>) {
+            val c = raw as Map<*, *>
+            val parsed = Backoff.parseRetryAfterSeconds(c["header"] as String?)
+            assertEquals(num(c["delaySeconds"]), Backoff.retryAfterSeconds(parsed))
+        }
+        val budgets = v["budgets"] as Map<*, *>
+        val cfg = OpenEngageConfig(writeKey = "k")
+        assertEquals(num(budgets["dedupeWindowMs"]), cfg.retryBudgetMs)
+        assertEquals(num(budgets["safetyMarginMs"]), cfg.retrySafetyMarginMs)
+        assertEquals(num(budgets["ambiguousWindowMs"]), cfg.retryBudgetMs - cfg.retrySafetyMarginMs)
+        assertEquals(num(budgets["unattemptedTtlMs"]), cfg.unattemptedTtlMs)
+
+        val defaults = conformance("durability.json")["defaults"] as Map<*, *>
+        assertEquals(num(defaults["maxQueueEvents"]).toInt(), cfg.maxQueueEvents)
+        assertEquals(num(defaults["maxQueueBytes"]).toInt(), cfg.maxQueueBytes)
+        assertEquals(num(defaults["retryBudgetMs"]), cfg.retryBudgetMs)
+        assertEquals(num(defaults["retrySafetyMarginMs"]), cfg.retrySafetyMarginMs)
+        assertEquals(num(defaults["unattemptedTtlMs"]), cfg.unattemptedTtlMs)
+    }
+
+    @Test
+    fun conformanceReceiptVectors() {
+        val v = conformance("receipts.json")
+        val cases = v["cases"] as List<*>
+        assertTrue(cases.isNotEmpty())
+        for (raw in cases) {
+            val c = raw as Map<*, *>
+            val name = c["name"] as String
+            val submitted = (c["submitted"] as List<*>).map { it as String }
+            val verdict = Receipts.validate(Jsons.stringify(c["response"]), submitted)
+            if (!(c["valid"] as Boolean)) {
+                assertTrue("$name: expected invalid receipt", verdict is ReceiptValidation.Invalid)
+                continue
+            }
+            assertTrue("$name: expected valid receipt", verdict is ReceiptValidation.Valid)
+            val r = (verdict as ReceiptValidation.Valid).receipt
+            assertEquals(name, num(c["version"]).toInt(), r.version)
+            assertEquals(name, num(c["accepted"]).toInt(), r.accepted)
+            assertEquals(name, num(c["duplicates"]).toInt(), r.duplicates)
+            assertEquals(name, num(c["rejected"]).toInt(), r.rejected)
+            val statuses = c["statuses"] as List<*>?
+            if (statuses != null) {
+                val results = r.results!!
+                assertEquals("$name: status count", statuses.size, results.size)
+                statuses.forEachIndexed { i, expectedRaw ->
+                    val expected = expectedRaw as Map<*, *>
+                    val item = results.first { it.index == i }
+                    assertEquals("$name status $i", expected["status"], item.status)
+                    assertEquals("$name code $i", expected["code"], item.code)
+                }
+            }
+        }
+    }
 }

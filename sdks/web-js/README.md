@@ -171,7 +171,9 @@ node scripts/browser-idb.mjs
 ```
 
 `npm test` runs all `test/*.test.mjs` (unit + durable fake-IDB regression
-tests) without network or services. `scripts/browser-idb.mjs` starts a local
+tests) without network or services. `test/conformance.test.mjs` applies the
+shared `sdks/conformance/` vectors (backoff/Retry-After, receipts, stable IDs,
+eviction/shutdown durability). `scripts/browser-idb.mjs` starts a local
 HTTP server and drives real headless Chrome IndexedDB for persistence,
 reload, multi-tab lease/stale-ACK, receipt-v2 and explicit v1 migration
 evidence. The capture-only pipeline smoke runs from the repo root:

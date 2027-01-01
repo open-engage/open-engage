@@ -1,0 +1,555 @@
+{
+  "version": 1,
+  "description": "Receipt validation vectors: frozen ING-004 wire fixtures plus strict v2/v1 cases. Applied to submitted message IDs; invalid receipts close no rows.",
+  "cases": [
+    {
+      "name": "v2_partial",
+      "valid": true,
+      "version": 2,
+      "submitted": [
+        "m-100",
+        "m-101",
+        "m-100",
+        "m-103"
+      ],
+      "response": {
+        "request_id": "req-v2-partial",
+        "received": 4,
+        "accepted": 2,
+        "duplicates": 1,
+        "rejected": 1,
+        "receipt_version": 2,
+        "results": [
+          {
+            "index": 0,
+            "messageId": "m-100",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 1,
+            "messageId": "m-101",
+            "status": "accepted",
+            "code": "identity_quarantined"
+          },
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "status": "duplicate",
+            "code": "duplicate_event"
+          },
+          {
+            "index": 3,
+            "messageId": "m-103",
+            "status": "rejected",
+            "code": "schema_violation"
+          }
+        ],
+        "errors": [
+          {
+            "index": 1,
+            "messageId": "m-101",
+            "field": "",
+            "code": "identity_quarantined",
+            "message": "identifier conflict quarantined; record accepted under its own profile"
+          },
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "field": "messageId",
+            "code": "duplicate_event",
+            "message": "event already accepted within the dedupe window"
+          },
+          {
+            "index": 3,
+            "messageId": "m-103",
+            "field": "properties.price",
+            "code": "schema_violation",
+            "message": "expected type number, got string"
+          }
+        ]
+      },
+      "accepted": 2,
+      "duplicates": 1,
+      "rejected": 1,
+      "statuses": [
+        {
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "status": "accepted",
+          "code": "identity_quarantined"
+        },
+        {
+          "status": "duplicate",
+          "code": "duplicate_event"
+        },
+        {
+          "status": "rejected",
+          "code": "schema_violation"
+        }
+      ]
+    },
+    {
+      "name": "v2_invalid_index",
+      "valid": false,
+      "version": 2,
+      "submitted": [
+        "m-100",
+        "m-101",
+        "m-100"
+      ],
+      "response": {
+        "request_id": "req-v2-invalid-index",
+        "received": 3,
+        "accepted": 2,
+        "duplicates": 0,
+        "rejected": 1,
+        "receipt_version": 2,
+        "results": [
+          {
+            "index": 0,
+            "messageId": "m-100",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 0,
+            "messageId": "m-100",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "status": "rejected",
+            "code": "schema_violation"
+          }
+        ],
+        "errors": [
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "field": "properties.price",
+            "code": "schema_violation",
+            "message": "expected type number, got string"
+          }
+        ]
+      }
+    },
+    {
+      "name": "v2_invalid_id",
+      "valid": false,
+      "version": 2,
+      "submitted": [
+        "m-100",
+        "m-101",
+        "m-100"
+      ],
+      "response": {
+        "request_id": "req-v2-invalid-id",
+        "received": 3,
+        "accepted": 2,
+        "duplicates": 0,
+        "rejected": 1,
+        "receipt_version": 2,
+        "results": [
+          {
+            "index": 0,
+            "messageId": "m-100",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 1,
+            "messageId": "m-999",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "status": "rejected",
+            "code": "schema_violation"
+          }
+        ],
+        "errors": [
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "field": "properties.price",
+            "code": "schema_violation",
+            "message": "expected type number, got string"
+          }
+        ]
+      }
+    },
+    {
+      "name": "v2_id_conflict",
+      "valid": true,
+      "version": 2,
+      "submitted": [
+        "m-100",
+        "m-101",
+        "m-100",
+        "m-103"
+      ],
+      "response": {
+        "request_id": "req-v2-id-conflict",
+        "received": 4,
+        "accepted": 2,
+        "duplicates": 1,
+        "rejected": 1,
+        "receipt_version": 2,
+        "results": [
+          {
+            "index": 0,
+            "messageId": "m-100",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 1,
+            "messageId": "m-101",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "status": "duplicate",
+            "code": "duplicate_event"
+          },
+          {
+            "index": 3,
+            "messageId": "m-103",
+            "status": "rejected",
+            "code": "id_conflict"
+          }
+        ],
+        "errors": [
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "field": "messageId",
+            "code": "duplicate_event",
+            "message": "event already accepted within the dedupe window"
+          },
+          {
+            "index": 3,
+            "messageId": "m-103",
+            "field": "messageId",
+            "code": "id_conflict",
+            "message": "messageId already accepted with different content"
+          }
+        ]
+      },
+      "accepted": 2,
+      "duplicates": 1,
+      "rejected": 1,
+      "statuses": [
+        {
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "status": "accepted",
+          "code": null
+        },
+        {
+          "status": "duplicate",
+          "code": "duplicate_event"
+        },
+        {
+          "status": "rejected",
+          "code": "id_conflict"
+        }
+      ]
+    },
+    {
+      "name": "v2_multi_field",
+      "valid": true,
+      "version": 2,
+      "submitted": [
+        "m-100",
+        "m-101",
+        "m-100",
+        "m-103"
+      ],
+      "response": {
+        "request_id": "req-v2-multi-field",
+        "received": 4,
+        "accepted": 2,
+        "duplicates": 1,
+        "rejected": 1,
+        "receipt_version": 2,
+        "results": [
+          {
+            "index": 0,
+            "messageId": "m-100",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 1,
+            "messageId": "m-101",
+            "status": "accepted",
+            "code": null
+          },
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "status": "duplicate",
+            "code": "duplicate_event"
+          },
+          {
+            "index": 3,
+            "messageId": "m-103",
+            "status": "rejected",
+            "code": "schema_violation"
+          }
+        ],
+        "errors": [
+          {
+            "index": 2,
+            "messageId": "m-100",
+            "field": "messageId",
+            "code": "duplicate_event",
+            "message": "event already accepted within the dedupe window"
+          },
+          {
+            "index": 3,
+            "messageId": "m-103",
+            "field": "properties.order_id",
+            "code": "schema_violation",
+            "message": "expected type string"
+          },
+          {
+            "index": 3,
+            "messageId": "m-103",
+            "field": "properties.total",
+            "code": "schema_violation",
+            "message": "expected type number"
+          }
+        ]
+      },
+      "accepted": 2,
+      "duplicates": 1,
+      "rejected": 1
+    },
+    {
+      "name": "v1_partial",
+      "valid": true,
+      "version": 1,
+      "submitted": [
+        "p0",
+        "p1",
+        "p2"
+      ],
+      "response": {
+        "request_id": "req-partial",
+        "received": 3,
+        "accepted": 1,
+        "duplicates": 1,
+        "rejected": 1,
+        "errors": [
+          {
+            "index": 2,
+            "messageId": "p2",
+            "code": "schema_violation",
+            "field": "event",
+            "message": "unknown event"
+          }
+        ]
+      },
+      "accepted": 1,
+      "duplicates": 1,
+      "rejected": 1
+    },
+    {
+      "name": "v1_invalid_total",
+      "valid": false,
+      "version": 1,
+      "submitted": [
+        "p0",
+        "p1"
+      ],
+      "response": {
+        "request_id": "req-invalid",
+        "received": 2,
+        "accepted": 1,
+        "duplicates": 0,
+        "rejected": 0,
+        "errors": []
+      }
+    },
+    {
+      "name": "v2_missing_results",
+      "valid": false,
+      "version": 2,
+      "submitted": [
+        "a"
+      ],
+      "response": {
+        "request_id": "req-v2-missing-results",
+        "received": 1,
+        "accepted": 1,
+        "duplicates": 0,
+        "rejected": 0,
+        "receipt_version": 2,
+        "errors": []
+      }
+    },
+    {
+      "name": "v2_wrong_version",
+      "valid": false,
+      "version": 2,
+      "submitted": [
+        "a"
+      ],
+      "response": {
+        "request_id": "req-v2-wrong-version",
+        "received": 1,
+        "accepted": 1,
+        "duplicates": 0,
+        "rejected": 0,
+        "receipt_version": "2",
+        "results": [
+          {
+            "index": 0,
+            "messageId": "a",
+            "status": "accepted",
+            "code": null
+          }
+        ],
+        "errors": []
+      }
+    },
+    {
+      "name": "v2_rejected_warning",
+      "valid": false,
+      "version": 2,
+      "submitted": [
+        "a"
+      ],
+      "response": {
+        "request_id": "req-v2-rejected-warning",
+        "received": 1,
+        "accepted": 0,
+        "duplicates": 0,
+        "rejected": 1,
+        "receipt_version": 2,
+        "results": [
+          {
+            "index": 0,
+            "messageId": "a",
+            "status": "rejected",
+            "code": "identity_quarantined"
+          }
+        ],
+        "errors": [
+          {
+            "index": 0,
+            "messageId": "a",
+            "field": "",
+            "code": "identity_quarantined",
+            "message": "warning code cannot reject"
+          }
+        ]
+      }
+    },
+    {
+      "name": "v2_missing_code_key",
+      "valid": false,
+      "version": 2,
+      "submitted": [
+        "a"
+      ],
+      "response": {
+        "request_id": "req-v2-missing-code",
+        "received": 1,
+        "accepted": 1,
+        "duplicates": 0,
+        "rejected": 0,
+        "receipt_version": 2,
+        "results": [
+          {
+            "index": 0,
+            "messageId": "a",
+            "status": "accepted"
+          }
+        ],
+        "errors": []
+      }
+    },
+    {
+      "name": "v2_accepted_with_error",
+      "valid": false,
+      "version": 2,
+      "submitted": [
+        "a"
+      ],
+      "response": {
+        "request_id": "req-v2-accepted-error",
+        "received": 1,
+        "accepted": 1,
+        "duplicates": 0,
+        "rejected": 0,
+        "receipt_version": 2,
+        "results": [
+          {
+            "index": 0,
+            "messageId": "a",
+            "status": "accepted",
+            "code": null
+          }
+        ],
+        "errors": [
+          {
+            "index": 0,
+            "messageId": "a",
+            "field": "properties.price",
+            "code": "schema_violation",
+            "message": "unexpected error on accepted item"
+          }
+        ]
+      }
+    },
+    {
+      "name": "v1_multi_field",
+      "valid": true,
+      "version": 1,
+      "submitted": [
+        "m-1",
+        "m-2"
+      ],
+      "response": {
+        "request_id": "req-v1-multifield",
+        "received": 2,
+        "accepted": 1,
+        "duplicates": 0,
+        "rejected": 1,
+        "errors": [
+          {
+            "index": 0,
+            "messageId": "m-1",
+            "field": "properties.order_id",
+            "code": "schema_violation",
+            "message": "expected string"
+          },
+          {
+            "index": 0,
+            "messageId": "m-1",
+            "field": "properties.total",
+            "code": "schema_violation",
+            "message": "expected number"
+          }
+        ]
+      },
+      "accepted": 1,
+      "duplicates": 0,
+      "rejected": 1
+    }
+  ]
+}

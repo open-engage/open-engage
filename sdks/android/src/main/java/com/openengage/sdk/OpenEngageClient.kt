@@ -1242,7 +1242,7 @@ class OpenEngageClient internal constructor(
     }
 
     private suspend fun pauseWithRetryAfter(claimed: ClaimedBatch, retryAfterSeconds: Long?, now: Long) {
-        val secs = (retryAfterSeconds ?: 1L).coerceIn(1L, 3600L)
+        val secs = Backoff.retryAfterSeconds(retryAfterSeconds)
         val until = now + secs * 1000L
         withContext(Dispatchers.IO) {
             db!!.withTransaction {

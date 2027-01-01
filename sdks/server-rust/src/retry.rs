@@ -7,6 +7,34 @@
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use std::time::Duration;
 
+/// `min(60000, 1000 * 2^attempt)` ms + jitter clamped to 0..=200 ms (05 §2.6).
+pub fn backoff_delay_with_jitter(attempt: u32, jitter_ms: u64) -> Duration {
+    let base = 1000u64
+        .checked_shl(attempt)
+        .filter(|v| *v <= 60_000)
+        .unwrap_or(60_000);
+    Duration::from_millis(base + jitter_ms.min(200))
+}
+
+fn parse_retry_after_secs(value: &str) -> Option<u64> {
+    if let Ok(secs) = value.trim().parse::<u64>() {
+        return Some(secs);
+    }
+    let when = DateTime::parse_from_rfc2822(value.trim()).ok()?;
+    let diff = when.signed_duration_since(Utc::now());
+    let secs = diff.num_seconds();
+    Some(if secs < 0 { 0 } else { secs as u64 })
+}
+
+/// Parsed `Retry-After` delay: default 1 s, clamped to 1..=3600 s.
+pub fn retry_after_delay(value: Option<&str>) -> Duration {
+    let secs = value
+        .and_then(parse_retry_after_secs)
+        .unwrap_or(1)
+        .clamp(1, 3600);
+    Duration::from_secs(secs)
+}
+
 pub const DEFAULT_DEDUPE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 pub const DEFAULT_SAFETY_MARGIN: Duration = Duration::from_secs(5 * 60);
 pub const DEFAULT_UNATTEMPTED_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);

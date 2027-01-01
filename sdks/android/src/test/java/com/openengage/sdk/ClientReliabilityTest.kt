@@ -61,6 +61,24 @@ class ClientReliabilityTest {
 
     private fun idle() = Shadows.shadowOf(Looper.getMainLooper()).idle()
 
+    private fun conformance(name: String): Map<String, Any?> {
+        val file = listOf(
+            java.io.File("../conformance/$name"),
+            java.io.File("sdks/conformance/$name"),
+        ).firstOrNull { it.exists() } ?: error("conformance vector $name not found")
+        return Jsons.parseObject(file.readText()) ?: error("invalid conformance vector $name")
+    }
+
+    private fun num(value: Any?): Long = (value as Number).toLong()
+
+    private fun objMap(value: Any?): Map<String, Any?> =
+        (value as Map<*, *>).entries.associate { it.key as String to it.value }
+
+    private fun wireMessageIds(request: HttpRequest): List<String> {
+        val body = Jsons.parseObject(request.bodyJson!!) ?: error("invalid request body")
+        return (body["batch"] as List<*>).map { (it as Map<*, *>)["messageId"] as String }
+    }
+
     @Test
     fun storageFailureIsTruthfulAndNeverFallsBackToMemory() = runBlocking {
         val errors = ArrayList<Problem>()
@@ -709,6 +727,159 @@ class ClientReliabilityTest {
         assertEquals(0, client.queuedCount())
         assertEquals(2, transport.requests.size)
         assertTrue(transport.requests.last().bodyJson!!.contains("\"messageId\":\"m-200\""))
+    }
+
+    @Test
+    fun conformanceStableMessageIdsAcrossRetryAndRestart() = runBlocking {
+        val ids = conformance("ids.json")
+        val retries = ids["retries"] as Map<*, *>
+        val messageId = retries["messageId"] as String
+        val transient = retries["transientResponse"] as Map<*, *>
+        val transport = FakeTransport()
+        var calls = 0
+        transport.handler = {
+            calls++
+            if (calls == 1) {
+                RawResponse(num(transient["status"]).toInt(), Jsons.stringify(transient["body"]), null)
+            } else {
+                RawResponse(
+                    num(retries["receiptStatus"]).toInt(),
+                    Jsons.stringify(retries["receipt"]),
+                    null,
+                )
+            }
+        }
+        val clock = Clock()
+        val retryClient = client(transport, clock)
+        assertEquals(
+            QueuedAck.Queued(messageId),
+            retryClient.track(
+                retries["event"] as String,
+                objMap(retries["properties"]),
+                CallOptions(messageId = messageId),
+            ),
+        )
+        val first = retryClient.flush()
+        assertEquals(0, first.sent)
+        assertEquals(1, first.ambiguous)
+        clock.now += num(retries["retryAfterMs"])
+        val second = retryClient.flush()
+        assertEquals(num(retries["expectedSent"]).toInt(), second.sent)
+        val expectedRetryIds = (retries["expectedWireMessageIds"] as List<*>).map { it as String }
+        assertEquals(expectedRetryIds, transport.requests.flatMap { wireMessageIds(it) })
+        assertEquals(0, retryClient.queuedCount())
+
+        db?.close()
+        db = null
+        val restart = ids["restart"] as Map<*, *>
+        val restartId = restart["messageId"] as String
+        val restartClock = Clock()
+        val down = FakeTransport().apply { throwIo = true }
+        val c1 = client(down, restartClock)
+        assertEquals(
+            QueuedAck.Queued(restartId),
+            c1.track(
+                restart["event"] as String,
+                objMap(restart["properties"]),
+                CallOptions(messageId = restartId),
+            ),
+        )
+        assertEquals(0, c1.flush().sent)
+        assertEquals(1, c1.queuedCount())
+        c1.shutdown()
+        assertEquals(listOf(restartId), db!!.queueDao().allForNamespace("test").map { it.messageId })
+
+        restartClock.now += num(restart["retryAfterMs"])
+        val up = FakeTransport {
+            RawResponse(
+                num(restart["receiptStatus"]).toInt(),
+                Jsons.stringify(restart["receipt"]),
+                null,
+            )
+        }
+        val c2 = client(up, restartClock, databaseProvider = { db!! })
+        val upResult = c2.flush()
+        assertEquals(num(restart["expectedSent"]).toInt(), upResult.sent)
+        val expectedRestartIds = (restart["expectedWireMessageIds"] as List<*>).map { it as String }
+        assertEquals(expectedRestartIds, up.requests.flatMap { wireMessageIds(it) })
+        assertEquals(0, c2.queuedCount())
+        c2.shutdown()
+    }
+
+    @Test
+    fun conformanceBufferDurabilityVectors() = runBlocking {
+        val v = conformance("durability.json")
+        val eviction = v["eviction"] as Map<*, *>
+        val dropped = ArrayList<String>()
+        val clock = Clock()
+        val evictTransport = FakeTransport {
+            RawResponse(
+                num(eviction["receiptStatus"]).toInt(),
+                Jsons.stringify(eviction["receipt"]),
+                null,
+            )
+        }
+        val evictClient = client(evictTransport, clock) {
+            copy(
+                maxQueueEvents = num(eviction["maxEvents"]).toInt(),
+                maxQueueBytes = num(eviction["maxBytes"]).toInt(),
+                queueFullPolicy = v["policy"] as String,
+                onQueueDrop = { env -> dropped.add(env["messageId"] as String? ?: "") },
+            )
+        }
+        for (rawId in eviction["enqueue"] as List<*>) {
+            val id = rawId as String
+            assertEquals(
+                QueuedAck.Queued(id),
+                evictClient.track("cap_event", options = CallOptions(messageId = id)),
+            )
+        }
+        idle()
+        assertEquals((eviction["dropped"] as List<*>).map { it as String }, dropped)
+        val surviving = (eviction["surviving"] as List<*>).map { it as String }
+        assertEquals(surviving, db!!.queueDao().allForNamespace("test").map { it.messageId })
+        val evictResult = evictClient.flush()
+        assertEquals(surviving.size, evictResult.sent)
+        assertEquals(surviving, wireMessageIds(evictTransport.requests.single()))
+
+        db?.close()
+        db = null
+        val shutdown = v["shutdown"] as Map<*, *>
+        val shutdownId = shutdown["messageId"] as String
+        val sclock = Clock()
+        val down = FakeTransport().apply { throwIo = true }
+        val s1 = client(down, sclock)
+        assertEquals(
+            QueuedAck.Queued(shutdownId),
+            s1.track(
+                shutdown["event"] as String,
+                objMap(shutdown["properties"]),
+                CallOptions(messageId = shutdownId),
+            ),
+        )
+        assertEquals(0, s1.flush().sent)
+        s1.shutdown()
+        assertEquals(
+            QueuedAck.NotQueued(shutdown["blockedReason"] as String),
+            s1.track(shutdown["event"] as String, options = CallOptions(messageId = "after-shutdown")),
+        )
+        assertEquals(listOf(shutdownId), db!!.queueDao().allForNamespace("test").map { it.messageId })
+
+        sclock.now += 2000
+        val up = FakeTransport {
+            RawResponse(
+                num(shutdown["receiptStatus"]).toInt(),
+                Jsons.stringify(shutdown["receipt"]),
+                null,
+            )
+        }
+        val s2 = client(up, sclock, databaseProvider = { db!! })
+        val result = s2.flush()
+        val expectedIds = (shutdown["expectedWireMessageIds"] as List<*>).map { it as String }
+        assertEquals(expectedIds.size, result.sent)
+        assertEquals(expectedIds, up.requests.flatMap { wireMessageIds(it) })
+        assertEquals(0, s2.queuedCount())
+        s2.shutdown()
     }
 
     @Test

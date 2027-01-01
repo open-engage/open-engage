@@ -75,7 +75,7 @@ object Transport : HttpTransport {
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+            val retryAfter = Backoff.parseRetryAfterSeconds(conn.getHeaderField("Retry-After"))
             return RawResponse(status, text, retryAfter)
         } finally {
             conn.disconnect()

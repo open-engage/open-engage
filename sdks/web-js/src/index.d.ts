@@ -185,6 +185,8 @@ export interface OpenEngageClient {
 }
 
 export declare const VERSION: string;
+export declare function backoffDelayMs(attempt: number, jitterMs?: number): number;
+export declare function parseRetryAfterSeconds(value: string | number | null | undefined, nowMs?: number): number;
 export declare function validateReceipt202(
   body: unknown,
   batchEnvelopes: Array<Pick<QueuedEnvelope, "messageId">>,

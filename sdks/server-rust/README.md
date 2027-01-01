@@ -11,7 +11,7 @@ cargo test --locked -p open-engage-sdk
 cargo clippy --locked -p open-engage-sdk --all-targets -- -D warnings
 ```
 
-`tests/client.rs` covers envelope parity, stable IDs/timestamps, strict single and batch receipts (including the shared `crates/contracts/fixtures/wire.json` `receipts_v2` cases and multi-field rejections), partial/ambiguous/unattempted outcomes, retry budgets and 409/non-202 status handling.
+`tests/client.rs` covers envelope parity, stable IDs/timestamps, strict single and batch receipts (including the shared `crates/contracts/fixtures/wire.json` `receipts_v2` cases and multi-field rejections), partial/ambiguous/unattempted outcomes, retry budgets and 409/non-202 status handling. `tests/conformance.rs` applies the shared `sdks/conformance/` backoff, Retry-After, budget, receipt and default-limit vectors; the stable-ID retry trace is in `tests/client.rs`. `backoff_delay_with_jitter` and `retry_after_delay` expose the retry timing helpers.
 
 PostgreSQL outbox tests (`tests/outbox_pg.rs`) create a fresh disposable database per test and skip in plain local runs when neither database env var is configured. A set `OPENENGAGE_TEST_DATABASE_URL` with no usable `psql`, or an explicitly set broken `OPENENGAGE_PSQL`, fails the tests visibly instead of skipping. Point the env var at a role that may `CREATE DATABASE`; `OPENENGAGE_PSQL` can select a non-PATH `psql` binary:
 

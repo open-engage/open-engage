@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "description": "Stable messageId vectors per sdk-protocol.md §4: an SDK generates/accepts messageId before the first attempt and reuses it across retries and process restart. Offline queue SDKs (web-js, iOS, Android) consume both traces; server-rust has no local queue and consumes the retry trace only.",
+  "retries": {
+    "messageId": "stable-retry-1",
+    "event": "order_completed",
+    "properties": { "order_id": "o-1" },
+    "transientResponse": {
+      "status": 503,
+      "body": {
+        "type": "https://docs.openengage.dev/problems/service_unavailable",
+        "title": "service_unavailable",
+        "status": 503,
+        "detail": "temporarily unavailable",
+        "instance": "urn:openengage:request:req-503",
+        "code": "service_unavailable",
+        "request_id": "req-503",
+        "errors": []
+      }
+    },
+    "retryAfterMs": 2000,
+    "receiptStatus": 202,
+    "receipt": {
+      "request_id": "req-stable-retry",
+      "received": 1,
+      "accepted": 1,
+      "duplicates": 0,
+      "rejected": 0,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "stable-retry-1", "status": "accepted", "code": null }
+      ],
+      "errors": []
+    },
+    "expectedWireMessageIds": ["stable-retry-1", "stable-retry-1"],
+    "expectedSent": 1
+  },
+  "restart": {
+    "messageId": "stable-restart-1",
+    "event": "page_viewed",
+    "properties": { "path": "/pricing" },
+    "retryAfterMs": 2000,
+    "receiptStatus": 202,
+    "receipt": {
+      "request_id": "req-stable-restart",
+      "received": 1,
+      "accepted": 1,
+      "duplicates": 0,
+      "rejected": 0,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "stable-restart-1", "status": "accepted", "code": null }
+      ],
+      "errors": []
+    },
+    "expectedWireMessageIds": ["stable-restart-1"],
+    "expectedSent": 1
+  }
+}

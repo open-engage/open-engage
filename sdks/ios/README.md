@@ -21,7 +21,9 @@ xcodebuild build -scheme OpenEngageSDK -destination 'generic/platform=iOS' \
 ```
 
 `swift test` runs the pure-logic + fake-transport suite on the Mac host
-(Package.swift lists macOS 12 for that purpose). The iOS Simulator suite runs
+(Package.swift lists macOS 12 for that purpose) and consumes the shared
+`sdks/conformance/` vectors (backoff/Retry-After, receipts, stable IDs across
+retry/restart, eviction/shutdown durability). The iOS Simulator suite runs
 the same 28 tests on a fresh temporary device (deleted after the run). Remaining
 device-only evidence: pinned simulator integration (SDK-042 terminate offline →
 relaunch → events once, FIFO), real background URLSession relaunch/`handleEvents`,

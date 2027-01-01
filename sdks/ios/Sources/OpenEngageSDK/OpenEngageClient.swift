@@ -931,7 +931,7 @@ public final class OpenEngageClient {
             }
 
             if resp.status == 429 {
-                let secs = Int64(min(3600, max(1, resp.retryAfterSeconds ?? 1)))
+                let secs = Backoff.retryAfterSeconds(parsed: resp.retryAfterSeconds)
                 let until = effectiveNowMs() + secs * 1000
                 ioQueue.sync {
                     pauseUntilMs = until

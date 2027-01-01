@@ -114,10 +114,16 @@ function codeForStatus(status) {
   const map = { 400: "invalid_payload", 401: "invalid_api_key", 403: "insufficient_scope", 404: "not_found", 408: "timeout", 410: "user_erased", 413: "payload_too_large", 415: "unsupported_media_type", 422: "invalid_payload", 429: "rate_limited" };
   return map[status] || (status >= 500 ? "internal_error" : "error");
 }
-function backoffMs(attempt, random) {
-  return Math.min(60000, 1000 * 2 ** Math.max(0, attempt)) + Math.floor(random() * 201);
+export function backoffDelayMs(attempt, jitterMs = 0) {
+  const jitter = typeof jitterMs === "number" && Number.isFinite(jitterMs)
+    ? Math.min(200, Math.max(0, Math.floor(jitterMs)))
+    : 0;
+  return Math.min(60000, 1000 * 2 ** Math.max(0, attempt)) + jitter;
 }
-function parseRetryAfterSeconds(value, nowMs) {
+function backoffMs(attempt, random) {
+  return backoffDelayMs(attempt, Math.floor(random() * 201));
+}
+export function parseRetryAfterSeconds(value, nowMs = Date.now()) {
   if (value == null) return 1;
   const secs = Number(value);
   if (Number.isFinite(secs)) return clamp(Math.ceil(secs), 1, 3600);

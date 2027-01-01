@@ -95,7 +95,8 @@ enum ReceiptValidator {
                 guard code == "duplicate_event" else { return nil }
                 countDuplicates += 1
             case "rejected":
-                guard let code, !code.isEmpty else { return nil }
+                guard let code, !code.isEmpty,
+                      code != "duplicate_event", code != "identity_quarantined" else { return nil }
                 countRejected += 1
             default:
                 return nil

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "description": "Buffer durability vectors per sdk-protocol.md §5: bounded queue eviction, shutdown refusal, and persisted events surviving restart with original IDs. Defaults are shared SDK limits; queueFullPolicy token is normalized by each SDK (web-js/iOS: drop-oldest, Android: drop_oldest).",
+  "defaults": {
+    "maxQueueEvents": 5000,
+    "maxQueueBytes": 4194304,
+    "maxBatchEvents": 250,
+    "maxBatchBytes": 400000,
+    "maxEventBytes": 32768,
+    "retryBudgetMs": 86400000,
+    "retrySafetyMarginMs": 300000,
+    "unattemptedTtlMs": 2592000000,
+    "shutdownDeadlineMs": 5000
+  },
+  "policy": "drop_oldest",
+  "eviction": {
+    "maxEvents": 2,
+    "maxBytes": 1000000,
+    "enqueue": ["cap-1", "cap-2", "cap-3"],
+    "dropped": ["cap-1"],
+    "surviving": ["cap-2", "cap-3"],
+    "receiptStatus": 202,
+    "receipt": {
+      "request_id": "req-eviction",
+      "received": 2,
+      "accepted": 2,
+      "duplicates": 0,
+      "rejected": 0,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "cap-2", "status": "accepted", "code": null },
+        { "index": 1, "messageId": "cap-3", "status": "accepted", "code": null }
+      ],
+      "errors": []
+    }
+  },
+  "shutdown": {
+    "messageId": "shutdown-1",
+    "event": "shutdown_event",
+    "properties": {},
+    "blockedReason": "shutdown",
+    "receiptStatus": 202,
+    "receipt": {
+      "request_id": "req-shutdown",
+      "received": 1,
+      "accepted": 1,
+      "duplicates": 0,
+      "rejected": 0,
+      "receipt_version": 2,
+      "results": [
+        { "index": 0, "messageId": "shutdown-1", "status": "accepted", "code": null }
+      ],
+      "errors": []
+    },
+    "expectedWireMessageIds": ["shutdown-1"]
+  }
+}
