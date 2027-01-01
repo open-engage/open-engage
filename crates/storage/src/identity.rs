@@ -902,6 +902,177 @@ pub async fn count_open_runs(conn: &mut PgConnection, user_id: &str) -> Result<i
     Ok(row.0)
 }
 
+// ---------------------------------------------------------------- ID-001 customer ids
+
+pub const IDENTITY_OUTBOX_ENV: &str = "OPENENGAGE_IDENTITY_OUTBOX";
+
+pub fn identity_outbox_enabled() -> bool {
+    std::env::var(IDENTITY_OUTBOX_ENV)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Stable UUID for a profile id: `usr_<uuid>` carries its UUID forward;
+/// arbitrary legacy ids get a generated UUIDv7 persisted in customer_ids.
+pub fn customer_uuid_for_user_id(user_id: &str) -> Uuid {
+    if let Some(hex) = user_id.strip_prefix("usr_") {
+        if hex.len() == 32 {
+            if let Ok(parsed) = Uuid::parse_str(hex) {
+                return parsed;
+            }
+        }
+    }
+    Uuid::now_v7()
+}
+
+pub async fn customer_id_uuid(conn: &mut PgConnection, user_id: &str) -> Result<Option<Uuid>> {
+    let row: Option<(Uuid,)> =
+        sqlx::query_as("SELECT customer_id FROM identity.customer_ids WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_optional(conn)
+            .await?;
+    Ok(row.map(|r| r.0))
+}
+
+pub async fn ensure_customer_id(conn: &mut PgConnection, user_id: &str) -> Result<Uuid> {
+    if let Some(uuid) = customer_id_uuid(&mut *conn, user_id).await? {
+        return Ok(uuid);
+    }
+    let candidate = customer_uuid_for_user_id(user_id);
+    let row: (Uuid,) = sqlx::query_as(
+        "INSERT INTO identity.customer_ids (user_id, customer_id, source) \
+         VALUES ($1, $2, 'resolved') \
+         ON CONFLICT (user_id) DO UPDATE SET user_id = EXCLUDED.user_id \
+         RETURNING customer_id",
+    )
+    .bind(user_id)
+    .bind(candidate)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(row.0)
+}
+
+pub async fn user_id_for_customer_id(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+) -> Result<Option<String>> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT user_id FROM identity.customer_ids WHERE customer_id = $1")
+            .bind(customer_id)
+            .fetch_optional(conn)
+            .await?;
+    Ok(row.map(|r| r.0))
+}
+
+/// Canonical merge root for a profile id (follows `merged_into` upstream).
+pub async fn canonical_user_id(conn: &mut PgConnection, user_id: &str) -> Result<String> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "WITH RECURSIVE up AS ( \
+           SELECT $1::text AS uid, 0 AS depth \
+           UNION ALL \
+           SELECT p.merged_into, up.depth + 1 \
+           FROM up JOIN identity.profiles p ON p.user_id = up.uid \
+           WHERE p.status = 'merged' AND p.merged_into IS NOT NULL \
+             AND p.merged_into <> up.uid AND up.depth < 100 \
+         ) SELECT uid FROM up ORDER BY depth DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.map(|r| r.0).unwrap_or_else(|| user_id.to_string()))
+}
+
+/// Canonical root plus every merged descendant (merge-group aware reads).
+pub async fn merge_group_canonical(conn: &mut PgConnection, user_id: &str) -> Result<Vec<String>> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT user_id FROM identity.resolve_merge_group($1) ORDER BY user_id")
+            .bind(user_id)
+            .fetch_all(conn)
+            .await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// Latest consent across the canonical merge group, ordered per spec.
+pub async fn effective_consent_row(
+    conn: &mut PgConnection,
+    user_id: &str,
+    channel: &str,
+    purpose: &str,
+) -> Result<Option<ConsentRow>> {
+    let sql = format!(
+        "SELECT consent_id, user_id, channel, purpose, status, source, occurred_at, recorded_at \
+         FROM identity.consents \
+         WHERE user_id IN (SELECT user_id FROM identity.resolve_merge_group($1)) \
+           AND channel = $2 AND purpose = $3 \
+         ORDER BY occurred_at DESC, recorded_at DESC, consent_id DESC LIMIT 1"
+    );
+    let row = sqlx::query(&sql)
+        .bind(user_id)
+        .bind(channel)
+        .bind(purpose)
+        .fetch_optional(conn)
+        .await?;
+    match row {
+        Some(r) => Ok(Some(map_consent(&r)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn enqueue_identity_outbox(
+    conn: &mut PgConnection,
+    topic: &str,
+    payload: &Value,
+) -> Result<bool> {
+    if !identity_outbox_enabled() {
+        return Ok(false);
+    }
+    sqlx::query("INSERT INTO ops.outbox (topic, payload) VALUES ($1, $2)")
+        .bind(topic)
+        .bind(payload)
+        .execute(conn)
+        .await?;
+    Ok(true)
+}
+
+/// Lock a merge_log row for explicit quarantine disposition.
+pub async fn lock_merge_log(
+    conn: &mut PgConnection,
+    merge_id: Uuid,
+) -> Result<Option<MergeLogRow>> {
+    let sql = format!("SELECT {MERGE_COLS} FROM identity.merge_log WHERE merge_id = $1 FOR UPDATE");
+    let row = sqlx::query(&sql)
+        .bind(merge_id)
+        .fetch_optional(conn)
+        .await?;
+    match row {
+        Some(r) => Ok(Some(map_merge(&r)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn set_quarantine_status(
+    conn: &mut PgConnection,
+    merge_id: Uuid,
+    status: &str,
+    provenance: &Value,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE identity.merge_log SET status = $2, provenance = $3 \
+         WHERE merge_id = $1 AND action = 'quarantine'",
+    )
+    .bind(merge_id)
+    .bind(status)
+    .bind(provenance)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------- audit chain
 
 /// Append a hash-chained audit entry (schema-notes §2.1 pattern).

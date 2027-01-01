@@ -36,6 +36,9 @@ pub async fn suppress_profile(
         Some(c) => c.to_string(),
     };
     let mut tx = pool.begin().await?;
+    // Same lock order as merge/erasure/consent: privacy gate, then sorted
+    // profile row locks.
+    open_engage_storage::segments::lock_privacy_shared(&mut tx).await?;
     let profile = idb::get_profile(&mut tx, user_id)
         .await?
         .ok_or(IdentityError::ProfileNotFound)?;
@@ -47,6 +50,9 @@ pub async fn suppress_profile(
     if !group.contains(&user_id.to_string()) {
         group.push(user_id.to_string());
     }
+    group.sort();
+    group.dedup();
+    idb::lock_profiles(&mut tx, &group).await?;
     let meta = serde_json::json!({});
     for ch in &channels {
         let mut hashes: Vec<Vec<u8>> = Vec::new();

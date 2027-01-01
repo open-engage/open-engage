@@ -514,7 +514,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             );
             anyhow::ensure!(
                 combined_output(&output)
-                    .contains("state: SchemaMismatch { expected: 25, applied: 0 }"),
+                    .contains("state: SchemaMismatch { expected: 26, applied: 0 }"),
                 "{args:?} must print behind state: {}",
                 combined_output(&output)
             );
@@ -529,7 +529,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
         );
         anyhow::ensure!(
             combined_output(&output)
-                .contains("not ready: SchemaMismatch { expected: 25, applied: 0 }"),
+                .contains("not ready: SchemaMismatch { expected: 26, applied: 0 }"),
             "unexpected --check output: {}",
             combined_output(&output)
         );
@@ -548,7 +548,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             );
         }
 
-        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 25")
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 26")
             .execute(&db.pool)
             .await?;
         for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
@@ -569,7 +569,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             .await?;
         anyhow::ensure!(!output.status.success());
 
-        sqlx::query("UPDATE app.schema_migrations SET version = 26 WHERE version = 25")
+        sqlx::query("UPDATE app.schema_migrations SET version = 27 WHERE version = 26")
             .execute(&db.pool)
             .await?;
         for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
@@ -587,14 +587,14 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
 
         let Some(migration) = open_engage_migrators::migrations()
             .iter()
-            .find(|migration| migration.version == 25)
+            .find(|migration| migration.version == 26)
         else {
-            anyhow::bail!("migration 25 exists");
+            anyhow::bail!("migration 26 exists");
         };
         let expected_checksum = migration.checksum();
         sqlx::query(
-            "UPDATE app.schema_migrations SET version = 25, name = 'wrong', checksum = $1 \
-             WHERE version = 26",
+            "UPDATE app.schema_migrations SET version = 26, name = 'wrong', checksum = $1 \
+             WHERE version = 27",
         )
         .bind(expected_checksum)
         .execute(&db.pool)

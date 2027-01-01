@@ -69,6 +69,7 @@ pub mod event_log;
 pub mod hybrid;
 pub mod idempotency;
 pub mod identity;
+pub mod identity_projection;
 pub mod imports;
 pub mod ingestion;
 pub mod journeys;

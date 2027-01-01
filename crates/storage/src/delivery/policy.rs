@@ -24,10 +24,7 @@ pub struct DispatchEligibility {
 }
 
 /// Raw canonical state needed for connector dispatch eligibility (5 queries).
-pub async fn dispatch_eligibility(
-    pool: &PgPool,
-    unique: &[String],
-) -> Result<DispatchEligibility> {
+pub async fn dispatch_eligibility(pool: &PgPool, unique: &[String]) -> Result<DispatchEligibility> {
     let profiles = sqlx::query(
         "SELECT user_id, status, erased_at IS NOT NULL AS erased, email_hash, phone_hash \
          FROM identity.profiles WHERE user_id = ANY($1::text[])",
@@ -37,19 +34,16 @@ pub async fn dispatch_eligibility(
     .await?;
 
     let mut profile_map: HashMap<String, EligibilityProfile> = HashMap::new();
-    let mut all_hashes: Vec<Vec<u8>> = Vec::new();
     for row in &profiles {
         let user_id: String = row.try_get("user_id")?;
         let email_hash: Option<Vec<u8>> = row.try_get("email_hash").ok().flatten();
         let phone_hash: Option<Vec<u8>> = row.try_get("phone_hash").ok().flatten();
         let mut hashes = Vec::new();
         if let Some(h) = email_hash {
-            hashes.push(h.clone());
-            all_hashes.push(h);
+            hashes.push(h);
         }
         if let Some(h) = phone_hash {
-            hashes.push(h.clone());
-            all_hashes.push(h);
+            hashes.push(h);
         }
         profile_map.insert(
             user_id,
@@ -59,6 +53,31 @@ pub async fn dispatch_eligibility(
                 hashes,
             },
         );
+    }
+
+    // Merge-group aware suppression/consent state while the profile map keeps
+    // the requested profile statuses unchanged.
+    let group_profile_rows = sqlx::query(
+        "SELECT DISTINCT g.user_id AS uid, p.email_hash, p.phone_hash \
+         FROM unnest($1::text[]) AS req(uid) \
+         CROSS JOIN LATERAL identity.resolve_merge_group(req.uid) AS g \
+         JOIN identity.profiles p ON p.user_id = g.user_id",
+    )
+    .bind(unique)
+    .fetch_all(pool)
+    .await?;
+    let mut all_hashes: Vec<Vec<u8>> = Vec::new();
+    for row in &group_profile_rows {
+        if let Ok(Some(h)) = row.try_get::<Option<Vec<u8>>, _>("email_hash") {
+            if !all_hashes.contains(&h) {
+                all_hashes.push(h);
+            }
+        }
+        if let Ok(Some(h)) = row.try_get::<Option<Vec<u8>>, _>("phone_hash") {
+            if !all_hashes.contains(&h) {
+                all_hashes.push(h);
+            }
+        }
     }
 
     let erasure_rows = sqlx::query(
@@ -71,6 +90,21 @@ pub async fn dispatch_eligibility(
     .await?;
     let mut erasure_users: HashSet<String> = HashSet::new();
     for row in &erasure_rows {
+        if let Ok(uid) = row.try_get::<String, _>("uid") {
+            erasure_users.insert(uid);
+        }
+    }
+    let group_erasure_rows = sqlx::query(
+        "SELECT DISTINCT req.uid AS uid \
+         FROM unnest($1::text[]) AS req(uid) \
+         CROSS JOIN LATERAL identity.resolve_merge_group(req.uid) AS g \
+         JOIN identity.deletion_requests d \
+           ON d.user_id = g.user_id OR g.user_id = ANY(d.related_user_ids)",
+    )
+    .bind(unique)
+    .fetch_all(pool)
+    .await?;
+    for row in &group_erasure_rows {
         if let Ok(uid) = row.try_get::<String, _>("uid") {
             erasure_users.insert(uid);
         }
@@ -93,9 +127,11 @@ pub async fn dispatch_eligibility(
         }
     }
     let suppressed_users_rows = sqlx::query(
-        "SELECT DISTINCT metadata->>'user_id' AS user_id FROM delivery.suppressions \
-         WHERE metadata->>'user_id' = ANY($1::text[]) \
-           AND (expires_at IS NULL OR expires_at > statement_timestamp())",
+        "SELECT DISTINCT req.uid AS user_id \
+         FROM unnest($1::text[]) AS req(uid) \
+         CROSS JOIN LATERAL identity.resolve_merge_group(req.uid) AS g \
+         JOIN delivery.suppressions s ON s.metadata->>'user_id' = g.user_id \
+         WHERE (s.expires_at IS NULL OR s.expires_at > statement_timestamp())",
     )
     .bind(unique)
     .fetch_all(pool)
@@ -108,13 +144,14 @@ pub async fn dispatch_eligibility(
     }
 
     let consent_rows = sqlx::query(
-        "SELECT DISTINCT ON (user_id, channel, purpose) \
-                user_id, channel, purpose, status \
-         FROM identity.consents \
-         WHERE user_id = ANY($1::text[]) \
-           AND (channel = 'webhook' OR (channel = 'email' AND purpose = 'marketing')) \
-         ORDER BY user_id, channel, purpose, \
-                  occurred_at DESC, recorded_at DESC, consent_id DESC",
+        "SELECT DISTINCT ON (req.uid, c.channel, c.purpose) \
+                req.uid AS user_id, c.channel, c.purpose, c.status \
+         FROM unnest($1::text[]) AS req(uid) \
+         CROSS JOIN LATERAL identity.resolve_merge_group(req.uid) AS g \
+         JOIN identity.consents c ON c.user_id = g.user_id \
+         WHERE (c.channel = 'webhook' OR (c.channel = 'email' AND c.purpose = 'marketing')) \
+         ORDER BY req.uid, c.channel, c.purpose, \
+                  c.occurred_at DESC, c.recorded_at DESC, c.consent_id DESC",
     )
     .bind(unique)
     .fetch_all(pool)
@@ -263,7 +300,8 @@ where
 {
     let row: Option<(String,)> = sqlx::query_as(
         "SELECT status FROM identity.consents \
-         WHERE user_id=$1 AND channel=$2 AND purpose=$3 \
+         WHERE user_id IN (SELECT user_id FROM identity.resolve_merge_group($1)) \
+           AND channel=$2 AND purpose=$3 \
          ORDER BY occurred_at DESC, recorded_at DESC, consent_id DESC LIMIT 1",
     )
     .bind(user_id)
@@ -279,8 +317,15 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     let row: (bool,) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM identity.deletion_requests WHERE user_id=$1) \
-         OR EXISTS (SELECT 1 FROM identity.profiles WHERE user_id=$1 AND status='erased')",
+        "WITH grp AS (SELECT user_id FROM identity.resolve_merge_group($1)) \
+         SELECT EXISTS ( \
+           SELECT 1 FROM identity.deletion_requests d \
+           WHERE d.user_id IN (SELECT user_id FROM grp) \
+              OR d.related_user_ids && ARRAY(SELECT user_id FROM grp) \
+         ) OR EXISTS ( \
+           SELECT 1 FROM identity.profiles p \
+           WHERE p.user_id IN (SELECT user_id FROM grp) AND p.status='erased' \
+         )",
     )
     .bind(user_id)
     .fetch_one(exec)

@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::PgConnection;
 use sqlx::postgres::PgPool;
+use sqlx::PgConnection;
 
 use crate::{Result, StorageError};
 
@@ -659,6 +659,12 @@ pub async fn delete_identity_rows(
     let vault = delete_where(
         conn,
         "DELETE FROM identity.pii_vault WHERE user_id = ANY($1::text[])",
+        related,
+    )
+    .await?;
+    delete_where(
+        conn,
+        "DELETE FROM identity.customer_features WHERE customer_id = ANY($1::text[])",
         related,
     )
     .await?;

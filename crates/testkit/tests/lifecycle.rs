@@ -53,24 +53,24 @@ async fn readiness_requires_current_untampered_migration_history() -> TestResult
     let db = TestDb::fresh().await?;
     let result = async {
         assert!(open_engage_storage::schema_ready(&db.pool).await?);
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 25")
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 26")
             .execute(&db.pool)
             .await?;
         assert!(!open_engage_storage::schema_ready(&db.pool).await?);
         open_engage_migrators::up(&db.pool).await?;
         assert!(open_engage_storage::schema_ready(&db.pool).await?);
 
-        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 25")
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 26")
             .execute(&db.pool)
             .await?;
         assert!(!open_engage_storage::schema_ready(&db.pool).await?);
 
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 25")
+        sqlx::query("DELETE FROM app.schema_migrations WHERE version = 26")
             .execute(&db.pool)
             .await?;
         sqlx::query(
             "INSERT INTO app.schema_migrations (version, name, checksum) \
-             VALUES (26, 'future', repeat('0', 64))",
+             VALUES (27, 'future', repeat('0', 64))",
         )
         .execute(&db.pool)
         .await?;

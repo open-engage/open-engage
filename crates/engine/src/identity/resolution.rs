@@ -1,6 +1,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Map, Value};
 use sqlx::postgres::PgConnection;
+use uuid::Uuid;
 
 use open_engage_storage::identity as idb;
 
@@ -72,6 +73,8 @@ pub async fn resolve(
     }
 
     let mut quarantined = false;
+    let mut quarantine_ids: Vec<Uuid> = Vec::new();
+    let mut attached: Vec<(IdentKind, String)> = Vec::new();
     let mut created_here: Option<String> = None;
     let canonical: String;
 
@@ -141,7 +144,7 @@ pub async fn resolve(
                     if let Some(c) = conflict {
                         let p = &prepared[c.idx];
                         let provenance = serde_json::json!({"reason": "identifier_conflict"});
-                        idb::insert_merge_log(
+                        let merge_id = idb::insert_merge_log(
                             conn,
                             "quarantine",
                             "open",
@@ -159,6 +162,7 @@ pub async fn resolve(
                             None,
                         )
                         .await?;
+                        quarantine_ids.push(merge_id);
                     }
                     quarantined = true;
                     canonical = own;
@@ -214,7 +218,7 @@ pub async fn resolve(
                     _ => {
                         if !quarantined {
                             let provenance = serde_json::json!({"reason": "identifier_conflict"});
-                            idb::insert_merge_log(
+                            let merge_id = idb::insert_merge_log(
                                 conn,
                                 "quarantine",
                                 "open",
@@ -232,6 +236,7 @@ pub async fn resolve(
                                 None,
                             )
                             .await?;
+                            quarantine_ids.push(merge_id);
                             quarantined = true;
                         }
                     }
@@ -246,6 +251,9 @@ pub async fn resolve(
                     expires,
                 )
                 .await?;
+                if inserted {
+                    attached.push((p.kind, p.stored_value.clone()));
+                }
                 if !inserted {
                     // Lost a concurrent insert race; re-check ownership.
                     if let Some(row) =
@@ -267,7 +275,7 @@ pub async fn resolve(
                                 if !quarantined && row.user_id != canonical {
                                     let provenance =
                                         serde_json::json!({"reason": "identifier_conflict"});
-                                    idb::insert_merge_log(
+                                    let merge_id = idb::insert_merge_log(
                                         conn,
                                         "quarantine",
                                         "open",
@@ -285,6 +293,7 @@ pub async fn resolve(
                                         None,
                                     )
                                     .await?;
+                                    quarantine_ids.push(merge_id);
                                     quarantined = true;
                                 }
                             }
@@ -342,6 +351,34 @@ pub async fn resolve(
     }
     apply_vault_fields(conn, keys, &canonical, &vault).await?;
     idb::touch_profile(conn, &canonical).await?;
+    let customer_id = idb::ensure_customer_id(&mut *conn, &canonical).await?;
+    if idb::identity_outbox_enabled() {
+        let resolved = serde_json::json!({
+            "user_id": canonical,
+            "customer_id": customer_id.to_string(),
+            "quarantined": quarantined,
+            "trigger": trigger,
+        });
+        idb::enqueue_identity_outbox(conn, "customer.resolved", &resolved).await?;
+        for (kind, value) in &attached {
+            let payload = serde_json::json!({
+                "user_id": canonical,
+                "customer_id": customer_id.to_string(),
+                "identifier_type": kind.as_str(),
+                "identifier_value": value,
+            });
+            idb::enqueue_identity_outbox(conn, "identity.identifier_attached", &payload).await?;
+        }
+        for merge_id in &quarantine_ids {
+            let payload = serde_json::json!({
+                "merge_id": merge_id.to_string(),
+                "user_id": canonical,
+                "customer_id": customer_id.to_string(),
+                "trigger_type": trigger,
+            });
+            idb::enqueue_identity_outbox(conn, "identity.quarantine_recorded", &payload).await?;
+        }
+    }
     Ok(Resolution {
         user_id: canonical,
         quarantined,

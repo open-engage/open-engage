@@ -14,6 +14,7 @@ mod merge;
 mod model;
 mod profile;
 mod resolution;
+mod service;
 mod suppress;
 mod unmerge;
 
@@ -22,6 +23,7 @@ pub use merge::*;
 pub use model::*;
 pub use profile::*;
 pub use resolution::*;
+pub use service::*;
 pub use suppress::*;
 pub use unmerge::*;
 

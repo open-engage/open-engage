@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 type TestResult = std::result::Result<(), Box<dyn Error>>;
 
-const HEAD: i64 = 25;
+const HEAD: i64 = 26;
 
 const LEGACY_BASELINE_DDL: &str = include_str!("fixtures/legacy/baseline_ddl.sql");
 const LEGACY_PRE_UPGRADE_DDL: &str = include_str!("fixtures/legacy/pre_upgrade_ddl.sql");
@@ -1605,7 +1605,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![18, 19, 20, 21, 22, 23, 24, 25]);
+        assert_eq!(status.applied_now, vec![18, 19, 20, 21, 22, 23, 24, 25, 26]);
 
         for table in [
             "identity.profile_attributes",
@@ -1746,7 +1746,7 @@ async fn migration_0018_adds_entity_search_indexes_and_backfills_derived_tables(
             .execute(&pool)
             .await?;
         let rerun = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21, 22, 23, 24, 25]);
+        assert_eq!(rerun.applied_now, vec![18, 19, 20, 21, 22, 23, 24, 25, 26]);
         let attribute_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM identity.profile_attributes WHERE user_id = 'usr_upgrade_search'",
         )
@@ -1855,7 +1855,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![19, 20, 21, 22, 23, 24, 25]);
+        assert_eq!(status.applied_now, vec![19, 20, 21, 22, 23, 24, 25, 26]);
 
         let checkpoint_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -1982,7 +1982,7 @@ async fn migration_0019_adds_commit_order_checkpoint_protocol_and_preserves_dura
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![19, 20, 21, 22, 23, 24, 25]);
+        assert_eq!(reapplied.applied_now, vec![19, 20, 21, 22, 23, 24, 25, 26]);
         let preserved: (i64, i64) = sqlx::query_as(
             "SELECT horizon_xmin, generation FROM ops.checkpoints WHERE stream = 's1'",
         )
@@ -2034,7 +2034,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![20, 21, 22, 23, 24, 25]);
+        assert_eq!(status.applied_now, vec![20, 21, 22, 23, 24, 25, 26]);
 
         let block_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2308,7 +2308,7 @@ async fn migration_0020_adds_block_manifest_and_preserves_existing_data() -> Tes
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![20, 21, 22, 23, 24, 25]);
+        assert_eq!(reapplied.applied_now, vec![20, 21, 22, 23, 24, 25, 26]);
         let block_count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.event_blocks WHERE block_id = $1")
                 .bind(block_id)
@@ -2350,7 +2350,7 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![21, 22, 23, 24, 25]);
+        assert_eq!(status.applied_now, vec![21, 22, 23, 24, 25, 26]);
 
         let columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -2563,7 +2563,7 @@ async fn migration_0021_adds_promoted_property_registry_and_preserves_existing_s
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![21, 22, 23, 24, 25]);
+        assert_eq!(reapplied.applied_now, vec![21, 22, 23, 24, 25, 26]);
         let registry_rows: i64 =
             sqlx::query_scalar("SELECT count(*) FROM events.promoted_properties")
                 .fetch_one(&pool)
@@ -2611,7 +2611,7 @@ async fn migration_0022_adds_segment_planner_mode_and_preserves_existing_state()
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![22, 23, 24, 25]);
+        assert_eq!(status.applied_now, vec![22, 23, 24, 25, 26]);
 
         let meta: (String, String, Option<String>) = sqlx::query_as(
             "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
@@ -2686,7 +2686,7 @@ async fn migration_0022_adds_segment_planner_mode_and_preserves_existing_state()
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![22, 23, 24, 25]);
+        assert_eq!(reapplied.applied_now, vec![22, 23, 24, 25, 26]);
         let preserved: String = sqlx::query_scalar(
             "SELECT planner_mode FROM segments.segment_defs WHERE segment_id = $1",
         )
@@ -2744,7 +2744,7 @@ async fn migration_0023_adds_workflow_runtime_and_preserves_existing_state() -> 
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![23, 24, 25]);
+        assert_eq!(status.applied_now, vec![23, 24, 25, 26]);
 
         for table in [
             "definitions",
@@ -3006,7 +3006,7 @@ async fn migration_0023_adds_workflow_runtime_and_preserves_existing_state() -> 
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![23, 24, 25]);
+        assert_eq!(reapplied.applied_now, vec![23, 24, 25, 26]);
         let run_rows: i64 =
             sqlx::query_scalar("SELECT count(*) FROM workflow.runs WHERE run_id = $1")
                 .bind(run_id)
@@ -3069,7 +3069,7 @@ async fn migration_0024_adds_compaction_schema_and_preserves_existing_state() ->
 
         let status = MigrationRunner::migrate(&pool).await?;
         assert_eq!(status.state, MigrationState::Ready { version: HEAD });
-        assert_eq!(status.applied_now, vec![24, 25]);
+        assert_eq!(status.applied_now, vec![24, 25, 26]);
 
         let event_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns \
@@ -3420,12 +3420,12 @@ async fn migration_0024_adds_compaction_schema_and_preserves_existing_state() ->
         .await?;
         assert_eq!(preserved_checkpoint, (9, 4));
 
-        // Re-running 0024/0025 after a ledger rollback is idempotent and keeps rows.
+        // Re-running 0024/0025/0026 after a ledger rollback is idempotent and keeps rows.
         sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 24")
             .execute(&pool)
             .await?;
         let reapplied = MigrationRunner::migrate(&pool).await?;
-        assert_eq!(reapplied.applied_now, vec![24, 25]);
+        assert_eq!(reapplied.applied_now, vec![24, 25, 26]);
         let windows: i64 = sqlx::query_scalar("SELECT count(*) FROM events.compaction_windows")
             .fetch_one(&pool)
             .await?;

@@ -521,11 +521,12 @@ pub async fn insert_import_event(
             Value::String(import_id.to_string()),
         );
     }
-    let inserted = sqlx::query(
+    let stored: Option<(DateTime<Utc>,)> = sqlx::query_as(
         "INSERT INTO events.events \
          (occurred_at, event_id, user_id, type, received_at, properties, message_id, anonymous_id, source) \
          VALUES ($1,$2,$3,$4,clock_timestamp(),$5,$6,$7,'import') \
-         ON CONFLICT (occurred_at, event_id) DO NOTHING",
+         ON CONFLICT (occurred_at, event_id) DO NOTHING \
+         RETURNING occurred_at",
     )
     .bind(occurred_at)
     .bind(event_id)
@@ -534,9 +535,21 @@ pub async fn insert_import_event(
     .bind(&props)
     .bind(message_id)
     .bind(anonymous_id)
-    .execute(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    Ok(inserted.rows_affected() > 0)
+    match stored {
+        Some((occurred_at,)) => {
+            crate::identity_projection::record_customer_event(
+                &mut *conn,
+                user_id,
+                event_type,
+                occurred_at,
+            )
+            .await?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
 pub async fn event_exists(

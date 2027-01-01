@@ -366,7 +366,7 @@ pub async fn insert_track_events_and_signals(
     let occurred_ats: Vec<Option<DateTime<Utc>>> = rows.iter().map(|row| row.occurred_at).collect();
     let properties = Value::Array(rows.iter().map(|row| row.properties.clone()).collect());
 
-    let (events, signals): (i64, i64) = sqlx::query_as(
+    let inserted: Vec<(String, String, DateTime<Utc>, i64, i64)> = sqlx::query_as(
         "WITH input AS ( \
            SELECT t.ord, t.event_id, t.message_id, t.user_id, t.event_type, t.occurred_at \
            FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::timestamptz[]) \
@@ -392,7 +392,7 @@ pub async fn insert_track_events_and_signals(
            SELECT occurred_at, event_id, user_id, event_type, properties, message_id, NULL, 'batch' \
            FROM stamped \
            ORDER BY ord \
-           RETURNING event_id \
+           RETURNING event_id, user_id, type, occurred_at \
          ), sig AS ( \
            INSERT INTO journeys.journey_signals \
              (signal_type, dedupe_key, event_id, event_type, user_id, occurred_at, payload) \
@@ -403,7 +403,9 @@ pub async fn insert_track_events_and_signals(
            ON CONFLICT (dedupe_key) DO NOTHING \
            RETURNING signal_id \
          ) \
-         SELECT (SELECT count(*) FROM ev)::bigint, (SELECT count(*) FROM sig)::bigint",
+         SELECT e.user_id, e.type, e.occurred_at, \
+                (SELECT count(*) FROM ev)::bigint, (SELECT count(*) FROM sig)::bigint \
+         FROM ev e",
     )
     .bind(&event_ids)
     .bind(&message_ids)
@@ -411,9 +413,19 @@ pub async fn insert_track_events_and_signals(
     .bind(&event_types)
     .bind(&occurred_ats)
     .bind(&properties)
-    .fetch_one(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok((events.max(0) as u64, signals.max(0) as u64))
+    let (events, signals) = inserted
+        .first()
+        .map(|row| (row.3.max(0), row.4.max(0)))
+        .unwrap_or((0, 0));
+    if events > 0 {
+        for row in &inserted {
+            crate::identity_projection::record_customer_event(&mut *conn, &row.0, &row.1, row.2)
+                .await?;
+        }
+    }
+    Ok((events as u64, signals as u64))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -428,10 +440,10 @@ pub async fn insert_event(
     anonymous_id: Option<&str>,
     source: &str,
 ) -> Result<DateTime<Utc>> {
-    let row: (DateTime<Utc>,) = sqlx::query_as(
+    let row: (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
         "INSERT INTO events.events \
          (occurred_at, event_id, user_id, type, properties, message_id, anonymous_id, source) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING received_at",
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING received_at, occurred_at",
     )
     .bind(occurred_at)
     .bind(event_id)
@@ -441,8 +453,10 @@ pub async fn insert_event(
     .bind(message_id)
     .bind(anonymous_id)
     .bind(source)
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
+    crate::identity_projection::record_customer_event(&mut *conn, user_id, event_type, row.1)
+        .await?;
     Ok(row.0)
 }
 

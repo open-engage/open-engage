@@ -200,3 +200,129 @@ async fn merge_then_unmerge_restores_both_profiles() -> TestResult {
     cleanup?;
     Ok(())
 }
+
+#[tokio::test]
+async fn customer_features_incremental_matches_rebuild_across_merge_unmerge() -> TestResult {
+    use chrono::{DateTime, Duration, Utc};
+    use open_engage_storage::identity_projection;
+    use uuid::Uuid;
+
+    let db = TestDb::fresh().await?;
+    let result: TestResult = async {
+        let keys = keys(&db);
+        let mut tx = db.pool.begin().await?;
+        let source = identity::resolve(
+            &mut tx,
+            &keys,
+            &[IdentifierInput {
+                kind: IdentKind::ExternalId,
+                value: "proj_source".to_string(),
+            }],
+            None,
+            &Map::new(),
+            "system",
+        )
+        .await?;
+        tx.commit().await?;
+        let mut tx = db.pool.begin().await?;
+        let target = identity::resolve(
+            &mut tx,
+            &keys,
+            &[IdentifierInput {
+                kind: IdentKind::ExternalId,
+                value: "proj_target".to_string(),
+            }],
+            None,
+            &Map::new(),
+            "system",
+        )
+        .await?;
+        tx.commit().await?;
+
+        let mapping: (String,) = sqlx::query_as(
+            "SELECT customer_id::text FROM identity.customer_ids WHERE user_id = $1",
+        )
+        .bind(&source.user_id)
+        .fetch_one(&db.pool)
+        .await?;
+        let mapped = Uuid::parse_str(&mapping.0)?;
+        assert_eq!(mapped.get_version_num(), 7);
+
+        let base = DateTime::parse_from_rfc3339("2027-01-01T10:00:00.123456Z")?.with_timezone(&Utc);
+        let mut tx = db.pool.begin().await?;
+        for (offset, user, event_type) in [
+            (0_i64, &source.user_id, "page_viewed"),
+            (5, &source.user_id, "order_completed"),
+            (15, &target.user_id, "page_viewed"),
+        ] {
+            open_engage_storage::ingestion::insert_event(
+                &mut tx,
+                base + Duration::seconds(offset),
+                Uuid::now_v7(),
+                user,
+                event_type,
+                &json!({}),
+                None,
+                None,
+                "sdk",
+            )
+            .await?;
+        }
+        tx.commit().await?;
+
+        let read = |user_id: String| {
+            let pool = db.pool.clone();
+            async move {
+                let mut conn = pool.acquire().await?;
+                identity_projection::features_for_customer(&mut conn, &user_id).await
+            }
+        };
+        let incremental = read(source.user_id.clone()).await?;
+        let rebuilt =
+            identity_projection::rebuild_customer_features(&db.pool, &source.user_id).await?;
+        assert_eq!(incremental, rebuilt);
+
+        let merged = merge_api(
+            &db.pool,
+            &source.user_id,
+            &target.user_id,
+            false,
+            Some("user:test"),
+            None,
+        )
+        .await?;
+        let combined = read(target.user_id.clone()).await?;
+        assert_eq!(combined.event_count, 3);
+        assert_eq!(combined.first_seen_at, Some(base));
+        assert_eq!(combined.event_types.get("page_viewed"), Some(&2_i64));
+        let rebuilt_target =
+            identity_projection::rebuild_customer_features(&db.pool, &target.user_id).await?;
+        assert_eq!(combined, rebuilt_target);
+
+        unmerge_api(
+            &db.pool,
+            merged.merge_id.expect("merge id"),
+            Some("user:test"),
+            None,
+        )
+        .await?;
+        let source_after = read(source.user_id.clone()).await?;
+        assert_eq!(source_after.event_count, 2);
+        assert_eq!(
+            source_after,
+            identity_projection::rebuild_customer_features(&db.pool, &source.user_id).await?
+        );
+        let target_after = read(target.user_id.clone()).await?;
+        assert_eq!(target_after.event_count, 1);
+        assert_eq!(
+            target_after,
+            identity_projection::rebuild_customer_features(&db.pool, &target.user_id).await?
+        );
+        Ok(())
+    }
+    .await;
+    let cleanup = db.teardown().await;
+    result?;
+    cleanup?;
+    Ok(())
+}

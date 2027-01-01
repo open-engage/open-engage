@@ -54,31 +54,34 @@ async fn is_blocked(
     if !consent_ok(consent.as_deref(), purpose) {
         return Ok(Some("consent_required"));
     }
-    let profile = idb::get_profile(&mut *tx, &ledger.user_id).await?;
-    let profile_hash = profile
-        .as_ref()
-        .and_then(|p| match ledger.channel.as_str() {
-            "email" => p.email_hash.clone(),
-            "sms" => p.phone_hash.clone(),
-            _ => None,
-        });
-    let fallback = recipient_hash_for(cur, &ledger.channel, &ledger.user_id, None, None);
-    let mut candidates: Vec<&[u8]> = Vec::new();
-    for hash in [
-        resolved_hash,
-        legacy_hash,
-        profile_hash.as_deref(),
-        ledger_hash,
-        Some(fallback.as_slice()),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    let canonical = idb::canonical_user_id(&mut *tx, &ledger.user_id).await?;
+    let group = idb::merge_group_canonical(&mut *tx, &canonical).await?;
+    let mut candidates: Vec<Vec<u8>> = Vec::new();
+    let mut push_candidate = |hash: Vec<u8>| {
         if !candidates.contains(&hash) {
             candidates.push(hash);
         }
+    };
+    for uid in &group {
+        if let Some(profile) = idb::get_profile(&mut *tx, uid).await? {
+            let profile_hash = match ledger.channel.as_str() {
+                "email" => profile.email_hash,
+                "sms" => profile.phone_hash,
+                _ => None,
+            };
+            if let Some(hash) = profile_hash {
+                push_candidate(hash);
+            }
+        }
+        push_candidate(recipient_hash_for(cur, &ledger.channel, uid, None, None));
     }
-    for hash in candidates {
+    for hash in [resolved_hash, legacy_hash, ledger_hash]
+        .into_iter()
+        .flatten()
+    {
+        push_candidate(hash.to_vec());
+    }
+    for hash in &candidates {
         if store::is_suppressed(&mut *tx, &ledger.channel, hash).await? {
             return Ok(Some("suppressed"));
         }
@@ -102,10 +105,9 @@ pub(super) async fn guard_before_dispatch(
     let legacy_hash = resolved_address
         .map(|a| recipient_hash_for(cur, &ledger.channel, &ledger.user_id, None, Some(a)));
     let mut tx = pool.begin().await.map_err(EngineError::from)?;
-    let ledger_hash =
-        store::lock_sending_recipient_hash(&mut tx, &ledger.message_id, ledger_lease)
-            .await
-            .map_err(EngineError::from)?;
+    let ledger_hash = store::lock_sending_recipient_hash(&mut tx, &ledger.message_id, ledger_lease)
+        .await
+        .map_err(EngineError::from)?;
     let Some(ledger_hash) = ledger_hash else {
         let _ = tx.rollback().await;
         return Ok(GuardOutcome::LeaseLost);

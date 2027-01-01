@@ -1,8 +1,86 @@
+use std::fmt;
+use std::str::FromStr;
+
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sqlx::postgres::PgConnection;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+/// Stable internal customer identifier. New customers receive UUIDv7 values;
+/// legacy `usr_*` ids map to a stable UUID alias in `identity.customer_ids`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CustomerId(Uuid);
+
+impl CustomerId {
+    pub fn new_v7() -> Self {
+        Self(Uuid::now_v7())
+    }
+
+    pub fn from_uuid(uuid: Uuid) -> Self {
+        Self(uuid)
+    }
+
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+
+    pub fn into_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl fmt::Display for CustomerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for CustomerId {
+    type Err = IdentityError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        Uuid::parse_str(value)
+            .map(CustomerId)
+            .map_err(|_| IdentityError::Invalid(format!("invalid customer id: {value}")))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolveInput {
+    pub identifiers: Vec<IdentifierInput>,
+    pub attributes: Option<Map<String, Value>>,
+    pub vault_fields: Map<String, Value>,
+    pub trigger: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MergeRequest {
+    pub source_user_id: String,
+    pub target_user_id: String,
+    pub dry_run: bool,
+    pub reason: Option<String>,
+    pub trigger: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentStatus {
+    pub user_id: String,
+    pub channel: String,
+    pub purpose: String,
+    pub status: String,
+    pub occurred_at: DateTime<Utc>,
+    pub recorded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuarantineDisposition {
+    pub merge_id: Uuid,
+    pub status: String,
+    pub source_user_id: String,
+    pub target_user_id: String,
+    pub applied_merge_id: Option<Uuid>,
+}
 
 #[derive(Debug, Clone)]
 pub struct IdentityKeys {

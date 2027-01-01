@@ -360,18 +360,24 @@ pub async fn activation_block(
     hashes: &[Vec<u8>],
 ) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT CASE
-         WHEN EXISTS (SELECT 1 FROM identity.deletion_requests WHERE user_id=$1)
-           OR EXISTS (SELECT 1 FROM identity.profiles WHERE user_id=$1 AND status='erased')
+        "WITH grp AS (SELECT user_id FROM identity.resolve_merge_group($1))
+         SELECT CASE
+         WHEN EXISTS (SELECT 1 FROM identity.deletion_requests d
+                      WHERE d.user_id IN (SELECT user_id FROM grp)
+                         OR d.related_user_ids && ARRAY(SELECT user_id FROM grp))
+           OR EXISTS (SELECT 1 FROM identity.profiles p
+                      WHERE p.user_id IN (SELECT user_id FROM grp) AND p.status='erased')
            THEN 'user_erased'
-         WHEN (SELECT status FROM identity.consents
-               WHERE user_id=$1 AND channel='webhook' AND purpose='analytics'
-               ORDER BY occurred_at DESC, recorded_at DESC, consent_id DESC LIMIT 1)
+         WHEN (SELECT c.status FROM identity.consents c
+               WHERE c.user_id IN (SELECT user_id FROM grp)
+                 AND c.channel='webhook' AND c.purpose='analytics'
+               ORDER BY c.occurred_at DESC, c.recorded_at DESC, c.consent_id DESC LIMIT 1)
                IN ('denied','revoked') THEN 'consent_required'
          WHEN EXISTS (SELECT 1 FROM delivery.suppressions s
                WHERE s.channel='webhook' AND (expires_at IS NULL OR expires_at > statement_timestamp())
                AND (recipient_hash=ANY($2::bytea[]) OR EXISTS (
-                    SELECT 1 FROM identity.profiles p WHERE p.user_id=$1
+                    SELECT 1 FROM identity.profiles p
+                    WHERE p.user_id IN (SELECT user_id FROM grp)
                     AND s.recipient_hash IN (p.email_hash,p.phone_hash))))
            THEN 'suppressed' END"
     ).bind(user).bind(hashes).fetch_one(conn).await?)

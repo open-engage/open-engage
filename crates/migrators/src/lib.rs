@@ -47,7 +47,7 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 25] = [
+static MIGRATIONS: [Migration; 26] = [
     Migration {
         version: 1,
         name: "initial_schema",
@@ -196,6 +196,12 @@ static MIGRATIONS: [Migration; 25] = [
         version: 25,
         name: "compaction_leveled",
         sql: include_str!("../migrations/0025_compaction_leveled.sql"),
+        transactional: true,
+    },
+    Migration {
+        version: 26,
+        name: "identity_core",
+        sql: include_str!("../migrations/0026_identity_core.sql"),
         transactional: true,
     },
 ];
