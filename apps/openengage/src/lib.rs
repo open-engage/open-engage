@@ -1,4 +1,5 @@
 pub mod compatibility;
+#[cfg(feature = "analytics")]
 pub mod analytics;
 pub mod app;
 pub mod config;

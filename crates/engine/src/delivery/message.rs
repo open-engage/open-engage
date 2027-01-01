@@ -89,7 +89,7 @@ pub fn encrypt_secret(master_key: &[u8], plaintext: &str) -> Option<(Vec<u8>, Ve
         Err(_) => return None,
     };
     let ct = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+        .encrypt(&Nonce::from(nonce_bytes), plaintext.as_bytes())
         .ok()?;
     Some((ct, nonce_bytes.to_vec()))
 }
@@ -107,7 +107,8 @@ pub fn decrypt_secret(master_key: &[u8], ciphertext: &[u8], nonce: &[u8]) -> Opt
         Ok(c) => c,
         Err(_) => return None,
     };
-    let pt = cipher.decrypt(Nonce::from_slice(nonce), ciphertext).ok()?;
+    let nonce_arr: [u8; 12] = nonce.try_into().ok()?;
+    let pt = cipher.decrypt(&Nonce::from(nonce_arr), ciphertext).ok()?;
     String::from_utf8(pt).ok()
 }
 
@@ -128,7 +129,7 @@ pub fn encrypt_pii_vault(
         Err(_) => return None,
     };
     let ct = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext_json.as_bytes())
+        .encrypt(&Nonce::from(nonce_bytes), plaintext_json.as_bytes())
         .ok()?;
     if ct.len() < 16 {
         return None;
@@ -155,7 +156,13 @@ pub fn decrypt_pii_vault(
     let mut combined = ciphertext.to_vec();
     combined.extend_from_slice(tag);
     let pt = cipher
-        .decrypt(Nonce::from_slice(nonce), combined.as_slice())
+        .decrypt(
+            &{
+                let nonce_arr: [u8; 12] = nonce.try_into().ok()?;
+                Nonce::from(nonce_arr)
+            },
+            combined.as_slice(),
+        )
         .ok()?;
     serde_json::from_slice(&pt).ok()
 }

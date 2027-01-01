@@ -5,6 +5,12 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+[features]
+default = ["full"]
+full = ["analytics", "search"]
+analytics = ["dep:open-engage-analytics", "dep:arrow-json", "open-engage-engine/analytics"]
+search = ["dep:open-engage-search", "open-engage-engine/search"]
+
 [lib]
 name = "app"
 path = "src/lib.rs"
@@ -38,9 +44,9 @@ tracing = "0.1"
 open-engage-domain = { path = "../../crates/domain" }
 open-engage-contracts = { path = "../../crates/contracts" }
 open-engage-storage = { path = "../../crates/storage" }
-open-engage-analytics = { path = "../../crates/analytics" }
-open-engage-search = { path = "../../crates/search" }
-open-engage-engine = { path = "../../crates/engine" }
+open-engage-analytics = { path = "../../crates/analytics", optional = true }
+open-engage-search = { path = "../../crates/search", optional = true }
+open-engage-engine = { path = "../../crates/engine", default-features = false }
 open-engage-migrators = { path = "../../crates/migrators" }
 open-engage-connectors = { path = "../../crates/connectors" }
 sqlx = { workspace = true }
@@ -58,7 +64,7 @@ crc32fast = { workspace = true }
 rand = { workspace = true }
 ring = { workspace = true }
 reqwest = { workspace = true }
-arrow-json = { workspace = true }
+arrow-json = { workspace = true, optional = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }

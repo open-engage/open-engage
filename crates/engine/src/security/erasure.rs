@@ -375,12 +375,15 @@ async fn execute_step(
                 &config,
             )
             .await?;
+            #[cfg(feature = "search")]
             let search_erased = crate::search_service::erase_subjects_from_index(
                 pool,
                 &req.related_user_ids,
             )
             .await
             .map_err(|error| SecurityError::Storage(error.to_string()))?;
+            #[cfg(not(feature = "search"))]
+            let search_erased = 0i64;
             let subject_hash =
                 open_engage_storage::erasure::merge_group_hash(&req.related_user_ids);
             let payload = json!({
@@ -525,22 +528,29 @@ async fn execute_step(
             if export_files != 0 {
                 failures.push("export_files_existing".to_string());
             }
-            let search_scan = crate::search_service::verify_subjects_absent(
-                pool,
-                &req.related_user_ids,
-            )
-            .await
-            .map_err(|error| SecurityError::Storage(error.to_string()))?;
-            canary.insert(
-                "search_segments_scanned".to_string(),
-                json!(search_scan.segments_scanned),
-            );
-            canary.insert(
-                "search_docs_matching".to_string(),
-                json!(search_scan.matching_docs),
-            );
-            if search_scan.matching_docs != 0 {
-                failures.push("search_docs_matching".to_string());
+            #[cfg(feature = "search")]
+            {
+                let search_scan = crate::search_service::verify_subjects_absent(
+                    pool,
+                    &req.related_user_ids,
+                )
+                .await
+                .map_err(|error| SecurityError::Storage(error.to_string()))?;
+                canary.insert(
+                    "search_segments_scanned".to_string(),
+                    json!(search_scan.segments_scanned),
+                );
+                canary.insert(
+                    "search_docs_matching".to_string(),
+                    json!(search_scan.matching_docs),
+                );
+                if search_scan.matching_docs != 0 {
+                    failures.push("search_docs_matching".to_string());
+                }
+            }
+            #[cfg(not(feature = "search"))]
+            {
+                canary.insert("search_docs_matching".to_string(), json!(0));
             }
             // PII must be unreadable: vault row absent/destroyed, or decrypt fails.
             let pii_state = match store::get_vault(pool, &req.user_id).await {

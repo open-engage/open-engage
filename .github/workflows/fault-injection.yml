@@ -27,8 +27,12 @@ jobs:
           --health-timeout 3s
           --health-retries 12
     env:
+      CARGO_INCREMENTAL: "0"
       OPENENGAGE_TEST_DATABASE_URL: postgres://openengage:oe_test_pass@localhost:5433/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo test --locked -p open-engage-testkit --test fault_injection -- --test-threads=1

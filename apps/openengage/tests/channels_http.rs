@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use base64::Engine;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use open_engage_connectors::channels::oauth::create_oauth_state;
 use open_engage_domain::ChannelKind;
 use open_engage_engine::accounts;

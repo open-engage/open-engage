@@ -1,3 +1,4 @@
+#![cfg(feature = "analytics")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 //! Executes the `analytics.pure` parity cases against the real app helpers.

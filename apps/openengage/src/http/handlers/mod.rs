@@ -1,4 +1,5 @@
 pub mod admin;
+#[cfg(feature = "analytics")]
 pub mod analytics;
 pub mod channels;
 pub mod common;
@@ -12,6 +13,7 @@ pub mod journeys;
 pub mod ops;
 pub mod privacy;
 pub mod profiles;
+#[cfg(feature = "search")]
 pub mod search;
 pub mod segments;
 pub mod workflows;

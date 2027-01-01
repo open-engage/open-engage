@@ -20,7 +20,9 @@ pub fn routes(route: &mut Router) {
         handlers::workflows::register(route);
         handlers::connectors::register(route);
         handlers::channels::register(route);
+        #[cfg(feature = "analytics")]
         handlers::analytics::register(route);
+        #[cfg(feature = "search")]
         handlers::search::register(route);
     });
 }

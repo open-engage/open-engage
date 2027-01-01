@@ -1,11 +1,44 @@
+# VCS / local machine
 .git
-**/target
-**/node_modules
+.gitignore
+.agents
+**/.DS_Store
+**/*.log
 **/.env
 **/.env.*
-**/*.log
-**/.DS_Store
+
+# Build outputs and caches
+**/target
+**/node_modules
 apps/openengage/public/build
 apps/openengage/data
 apps/openengage/storage
 apps/openengage/.migration
+**/dist
+**/.vite
+
+# Not needed in the production image build context
+.github
+.vscode
+.idea
+bench
+benchmarks
+docs
+experiments
+ops
+scripts
+AGENTS.md
+README.md
+Cargo.toml.orig
+
+# Tests/fixtures don't affect the release binary or dashboard bundle
+crates/*/tests
+apps/openengage/tests
+**/*.test.ts
+**/*.test.tsx
+**/tests
+**/__pycache__
+
+# Only the server SDK is a Cargo workspace member; exclude client SDKs
+sdks/*
+!sdks/server-rust

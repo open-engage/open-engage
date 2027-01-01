@@ -290,7 +290,7 @@ fn now_amz() -> (String, String) {
 // ---------------------------------------------------------------------------
 
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
         Ok(m) => m,
         Err(_) => return vec![0u8; 32],

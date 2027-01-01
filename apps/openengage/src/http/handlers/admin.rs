@@ -27,7 +27,7 @@ use crate::http::auth::authorize;
 
 /// HMAC-SHA-256 over `msg` with `key` (audit cursor signature).
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
         return Vec::new();
     };

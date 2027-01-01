@@ -13,7 +13,7 @@ fn b64url_encode(bytes: &[u8]) -> String {
 }
 
 fn hmac256(key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
         return Vec::new();

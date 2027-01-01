@@ -1,0 +1,8 @@
+# Local developer aliases. Prefer `scripts/dev.sh` for shared target cache and
+# package-scoped workflows; these aliases are shortcuts for the same commands.
+[alias]
+dev = "!./scripts/dev.sh"
+check-fast = "check -p openengage --no-default-features --lib --bins"
+check-crate = "check"
+test-lib = "test --lib"
+disk = "!./scripts/dev.sh disk"

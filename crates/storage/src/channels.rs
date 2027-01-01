@@ -453,9 +453,9 @@ pub fn validate_public_config(value: &Value) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 fn derived_key(master_key: &[u8], info: &str) -> Result<[u8; 32]> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(master_key)
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(master_key)
         .map_err(|_| StorageError::Invalid("invalid master key".to_string()))?;
     mac.update(info.as_bytes());
     let out = mac.finalize().into_bytes();
@@ -484,7 +484,7 @@ pub fn encrypt_connection_credentials(
     let plaintext = serde_json::to_vec(credentials)
         .map_err(|err| StorageError::Invalid(format!("invalid credentials json: {err}")))?;
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_slice())
+        .encrypt(&Nonce::from(nonce_bytes), plaintext.as_slice())
         .map_err(|_| StorageError::Invalid("credential encryption failed".to_string()))?;
     Ok((ciphertext, nonce_bytes.to_vec()))
 }
@@ -507,8 +507,9 @@ pub fn decrypt_connection_credentials(
     }
     let key = derived_key(master_key, "openengage:v1:destination-secret")?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| secret_undecryptable())?;
+    let nonce_arr: [u8; 12] = nonce.try_into().map_err(|_| secret_undecryptable())?;
     let plaintext = cipher
-        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .decrypt(&Nonce::from(nonce_arr), ciphertext)
         .map_err(|_| secret_undecryptable())?;
     serde_json::from_slice(&plaintext).map_err(|_| secret_undecryptable())
 }

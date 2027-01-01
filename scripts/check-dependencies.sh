@@ -45,7 +45,7 @@ for crate, banned in forbidden.items():
         errors.append(f"forbidden dependency edge: {crate} -> {dep}")
 
 for p in pathlib.Path("crates").glob("*/src/**/*.rs"):
-    if p.name == "tests.rs":
+    if p.name == "tests.rs" or p.parts[1] == "testkit":
         continue
     text = p.read_text(errors="ignore")
     prod = text.split("#[cfg(test)]", 1)[0]
@@ -60,10 +60,21 @@ versions = {}
 for p in meta["packages"]:
     versions.setdefault(p["name"], set()).add(p["version"])
 duplicates = sum(1 for v in versions.values() if len(v) > 1)
-# Baseline reviewed on 2026-12-29; adding a duplicate requires an explicit review.
-baseline_duplicates = 44
+# Baseline reviewed on 2027-01-01 after build-optimization dependency alignment
+# (reqwest 0.13, aes-gcm 0.11, hmac 0.13, sha2/sha1 0.11, base64 0.23) reduced
+# duplicates from 53 to 43; adding a duplicate requires an explicit review.
+baseline_duplicates = 43
 if duplicates > baseline_duplicates:
     errors.append(f"duplicate package versions grew: {duplicates} > {baseline_duplicates}")
+
+# Build-efficiency feature boundary: analytics/search must stay optional in
+# engine/app so routine API/dashboard/integration checks don't compile DataFusion.
+for cargo_path in ["crates/engine/Cargo.toml", "apps/openengage/Cargo.toml"]:
+    text = pathlib.Path(cargo_path).read_text()
+    for dep in ["open-engage-analytics", "open-engage-search"]:
+        line = next((l for l in text.splitlines() if l.startswith(dep + " =")), "")
+        if line and "optional = true" not in line:
+            errors.append(f"heavy dependency {dep} must be optional in {cargo_path}")
 
 if errors:
     print("\n".join(f"error: {e}" for e in errors), file=sys.stderr)

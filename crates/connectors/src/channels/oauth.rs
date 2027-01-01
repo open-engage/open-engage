@@ -59,7 +59,7 @@ fn state_error(message: &str) -> ProviderError {
 }
 
 fn hmac_sha256_bytes(secret: &[u8], msg: &[u8]) -> Result<[u8; 32], ProviderError> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let mut mac = Hmac::<Sha256>::new_from_slice(secret)
         .map_err(|_| ProviderError::config("invalid OAuth state signing key"))?;

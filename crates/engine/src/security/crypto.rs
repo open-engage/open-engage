@@ -6,7 +6,7 @@ use super::*;
 
 use super::model::rand_bytes;
 use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+use aes_gcm::aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 // ---------------------------------------------------------------------------
 // HKDF-SHA-256 (RFC 5869, single 32-byte block) + HMAC helpers
 // ---------------------------------------------------------------------------
@@ -40,15 +40,12 @@ pub fn kek_for(master_key: &[u8], key_secret: &[u8]) -> [u8; 32] {
 
 use aes_gcm::aes::Aes256;
 
-type Block = aes_gcm::aes::cipher::generic_array::GenericArray<
-    u8,
-    aes_gcm::aes::cipher::generic_array::typenum::U16,
->;
+type Block = aes_gcm::aes::Block;
 
 pub(super) fn aes256_encrypt_block(key: &[u8; 32], block: &mut [u8; 16]) -> Result<()> {
     let cipher = Aes256::new_from_slice(key)
         .map_err(|_| SecurityError::Crypto("invalid kek length".to_string()))?;
-    let mut b = Block::clone_from_slice(block);
+    let mut b = Block::from(*block);
     cipher.encrypt_block(&mut b);
     block.copy_from_slice(&b);
     Ok(())
@@ -57,7 +54,7 @@ pub(super) fn aes256_encrypt_block(key: &[u8; 32], block: &mut [u8; 16]) -> Resu
 pub(super) fn aes256_decrypt_block(key: &[u8; 32], block: &mut [u8; 16]) -> Result<()> {
     let cipher = Aes256::new_from_slice(key)
         .map_err(|_| SecurityError::Crypto("invalid kek length".to_string()))?;
-    let mut b = Block::clone_from_slice(block);
+    let mut b = Block::from(*block);
     cipher.decrypt_block(&mut b);
     block.copy_from_slice(&b);
     Ok(())
@@ -154,7 +151,7 @@ pub(super) fn gcm_encrypt(
         .map_err(|_| SecurityError::Crypto("nonce length".to_string()))?;
     let ct_tag = cipher
         .encrypt(
-            aes_gcm::Nonce::from_slice(&nonce_arr),
+            &aes_gcm::Nonce::from(nonce_arr),
             Payload {
                 msg: plaintext,
                 aad: aad.as_bytes(),
@@ -185,7 +182,12 @@ pub(super) fn gcm_decrypt(
     ct_tag.extend_from_slice(auth_tag);
     cipher
         .decrypt(
-            aes_gcm::Nonce::from_slice(nonce),
+            &aes_gcm::Nonce::from({
+                let arr: [u8; 12] = nonce.try_into().map_err(|_| {
+                    SecurityError::Crypto("invalid nonce length".to_string())
+                })?;
+                arr
+            }),
             Payload {
                 msg: &ct_tag,
                 aad: aad.as_bytes(),

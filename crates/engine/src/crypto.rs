@@ -8,7 +8,7 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
 
 /// HMAC-SHA-256 over multiple parts without concatenating them first.
 pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
         Ok(m) => m,

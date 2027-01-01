@@ -8,12 +8,13 @@
 //! the process staying permanently broken until restarted.
 
 use std::fmt;
+#[cfg(feature = "analytics")]
 use std::sync::Arc;
+#[cfg(feature = "analytics")]
 use std::time::Duration;
 
-use open_engage_analytics::{
-    AnalyticsEngine, DataFusionEngine, DataFusionEngineConfig,
-};
+#[cfg(feature = "analytics")]
+use open_engage_analytics::{AnalyticsEngine, DataFusionEngine, DataFusionEngineConfig};
 use open_engage_contracts::Config;
 use open_engage_storage::query::{QueryLimits, QueryRole};
 use open_engage_storage::resources::{
@@ -23,6 +24,7 @@ use open_engage_storage::scheduler::Scheduler;
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 
+#[cfg(feature = "analytics")]
 use crate::analytics::AnalyticsCache;
 use crate::config::resources::{self, ResourceConfig};
 use crate::config::role::Role;
@@ -41,7 +43,9 @@ pub struct Services {
     pub analytics_queue: QueueBudget,
     pub worker_queue: QueueBudget,
     pub scheduler: Scheduler,
+    #[cfg(feature = "analytics")]
     pub analytics_engine: Arc<dyn AnalyticsEngine>,
+    #[cfg(feature = "analytics")]
     pub analytics_cache: AnalyticsCache,
 }
 
@@ -214,7 +218,9 @@ async fn init_services() -> Result<Services, ServicesError> {
         let analytics_pool = connect_with_budget(&config.database_url, &analytics_budget).await?;
         let compaction_pool: PgPool =
             connect_with_budget(&config.database_url, &compaction_budget).await?;
+        #[cfg(feature = "analytics")]
         let analytics_engine = build_analytics_engine(&analytics_pool, &resources);
+        #[cfg(feature = "analytics")]
         let analytics_cache = build_analytics_cache(&resources);
         Ok(Services {
             role,
@@ -229,7 +235,9 @@ async fn init_services() -> Result<Services, ServicesError> {
             analytics_queue,
             worker_queue,
             scheduler,
+            #[cfg(feature = "analytics")]
             analytics_engine,
+            #[cfg(feature = "analytics")]
             analytics_cache,
         })
     } else {
@@ -245,7 +253,9 @@ async fn init_services() -> Result<Services, ServicesError> {
                 ),
             }));
         }
+        #[cfg(feature = "analytics")]
         let analytics_engine = build_analytics_engine(&pool, &resources);
+        #[cfg(feature = "analytics")]
         let analytics_cache = build_analytics_cache(&resources);
         let mut services = Services {
             role,
@@ -260,7 +270,9 @@ async fn init_services() -> Result<Services, ServicesError> {
             analytics_queue,
             worker_queue,
             scheduler,
+            #[cfg(feature = "analytics")]
             analytics_engine,
+            #[cfg(feature = "analytics")]
             analytics_cache,
         };
         match role {
@@ -274,6 +286,7 @@ async fn init_services() -> Result<Services, ServicesError> {
     }
 }
 
+#[cfg(feature = "analytics")]
 fn build_analytics_engine(pool: &PgPool, resources: &ResourceConfig) -> Arc<dyn AnalyticsEngine> {
     let config = DataFusionEngineConfig {
         max_pg_scan_rows: resources.analytics_max_pg_scan_rows,
@@ -283,6 +296,7 @@ fn build_analytics_engine(pool: &PgPool, resources: &ResourceConfig) -> Arc<dyn 
     Arc::new(DataFusionEngine::with_config(pool.clone(), config))
 }
 
+#[cfg(feature = "analytics")]
 fn build_analytics_cache(resources: &ResourceConfig) -> AnalyticsCache {
     AnalyticsCache::new(
         Duration::from_millis(resources.analytics_cache_ttl_ms),

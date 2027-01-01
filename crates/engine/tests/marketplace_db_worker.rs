@@ -1087,7 +1087,7 @@ async fn worker_meta_auto_create_audience_and_delivers() -> TestResult {
             })),
             "provider calls must carry the decrypted bearer token in the Authorization header"
         );
-        let expected_hash = format!("{:x}", Sha256::digest(b"workeruser@example.com"));
+        let expected_hash = hex::encode(Sha256::digest(b"workeruser@example.com"));
         let users_bodies: Vec<&str> = reqs
             .iter()
             .filter(|r| r.target.contains("/users"))
@@ -1592,7 +1592,7 @@ async fn worker_erasure_removal_paused_flow_and_action_required() -> TestResult 
             tx.commit().await?;
             (paused, missing)
         };
-        let hash = format!("{:x}", Sha256::digest(b"erased@example.com"));
+        let hash = hex::encode(Sha256::digest(b"erased@example.com"));
         let payload = open_engage_engine::connectors::removal::build_erasure_removal_payload(
             Uuid::now_v7(),
             "meta",
@@ -1780,8 +1780,8 @@ async fn worker_eligibility_gating_all_and_mixed() -> TestResult {
         assert!(summary.contains("eligibility_gated"), "summary={summary}");
         let preview = d.request_preview.to_string();
         assert!(!preview.contains("usr_ok") && !preview.contains("usr_gated"));
-        let ok_hash = format!("{:x}", Sha256::digest(b"ok@example.com"));
-        let gated_hash = format!("{:x}", Sha256::digest(b"gated@example.com"));
+        let ok_hash = hex::encode(Sha256::digest(b"ok@example.com"));
+        let gated_hash = hex::encode(Sha256::digest(b"gated@example.com"));
         let bodies: String = server
             .requests()
             .iter()
@@ -2001,8 +2001,8 @@ async fn worker_membership_fence_stale_add_and_retained_remove() -> TestResult {
             .filter(|r| r.method == "POST" && r.target.contains("/users"))
             .map(|r| r.body.clone())
             .collect();
-        let member_hash = format!("{:x}", Sha256::digest(b"member@example.com"));
-        let left_hash = format!("{:x}", Sha256::digest(b"left@example.com"));
+        let member_hash = hex::encode(Sha256::digest(b"member@example.com"));
+        let left_hash = hex::encode(Sha256::digest(b"left@example.com"));
         assert!(bodies.contains(&member_hash));
         assert!(!bodies.contains(&left_hash));
         Ok(())
@@ -2085,7 +2085,7 @@ async fn worker_replay_guards_and_expired_job_recovery() -> TestResult {
             open_engage_engine::connectors::removal::build_erasure_removal_payload(
                 Uuid::now_v7(),
                 "meta",
-                vec![json!({"email_sha256": format!("{:x}", Sha256::digest(b"replay@example.com"))})],
+                vec![json!({"email_sha256": hex::encode(Sha256::digest(b"replay@example.com"))})],
                 json!({"audience_id": "aud_replay"}),
             ),
         ).await?;
@@ -2386,7 +2386,7 @@ async fn snapshot_expansion_aggregates_children_and_reconciles_removals() -> Tes
             .iter()
             .find(|r| r.method == "POST" && r.target.contains("/aud_snap/users"))
             .ok_or("snapshot add request missing")?;
-        let left_hash = format!("{:x}", Sha256::digest(b"left@example.com"));
+        let left_hash = hex::encode(Sha256::digest(b"left@example.com"));
         assert!(!add_req.body.contains(&left_hash), "left member must not be added");
         assert!(
             requests

@@ -1,7 +1,7 @@
 //! X1–X4 workflow helpers: TOTP, recovery codes, invitations, device tokens,
 //! engagement telemetry and channel-limit enforcement.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
