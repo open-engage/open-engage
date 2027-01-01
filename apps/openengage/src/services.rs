@@ -10,9 +10,11 @@
 use std::fmt;
 
 use open_engage_contracts::Config;
+use open_engage_storage::query::{QueryLimits, QueryRole};
 use open_engage_storage::resources::{
     MemBudget, QueueBudget, connect_with_budget, server_available_connections,
 };
+use open_engage_storage::scheduler::Scheduler;
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 
@@ -32,9 +34,21 @@ pub struct Services {
     pub analytics_memory: MemBudget,
     pub analytics_queue: QueueBudget,
     pub worker_queue: QueueBudget,
+    pub scheduler: Scheduler,
 }
 
 impl Services {
+    /// Transaction-local query limits for the selected workload role.
+    pub fn query_limits(&self, role: QueryRole) -> QueryLimits {
+        let session = match role {
+            QueryRole::Api => self.resources.pools.api.session,
+            QueryRole::Worker => self.resources.pools.worker.session,
+            QueryRole::Analytics => self.resources.pools.analytics.session,
+            QueryRole::Compaction => self.resources.pools.compaction.session,
+        };
+        QueryLimits::from_session(session)
+    }
+
     pub fn api_pool(&self) -> &PgPool {
         self.api_pool.as_ref().unwrap_or(&self.pool)
     }
@@ -149,6 +163,9 @@ async fn init_services() -> Result<Services, ServicesError> {
     let analytics_memory = MemBudget::new(resources.analytics_memory_limit_bytes);
     let analytics_queue = QueueBudget::new(resources.queue_max_items, resources.queue_max_bytes);
     let worker_queue = QueueBudget::new(resources.queue_max_items, resources.queue_max_bytes);
+    let scheduler = Scheduler::new(resources.scheduler.clone())
+        .map_err(resources::map_scheduler_error)
+        .map_err(ServicesError::Configuration)?;
 
     if role == Role::AllInOne {
         let worker_budget =
@@ -188,6 +205,7 @@ async fn init_services() -> Result<Services, ServicesError> {
             analytics_memory,
             analytics_queue,
             worker_queue,
+            scheduler,
         })
     } else {
         let available = server_available_connections(&pool).await?;
@@ -214,6 +232,7 @@ async fn init_services() -> Result<Services, ServicesError> {
             analytics_memory,
             analytics_queue,
             worker_queue,
+            scheduler,
         };
         match role {
             Role::ServeApi => services.api_pool = Some(pool),

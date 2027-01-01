@@ -263,6 +263,23 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .every(1.seconds(), move || async move {
                         let svc = services().await?;
                         run_worker_tick(svc, &IMPORT, "import_engine", move |svc| async move {
+                            let _permit = match svc
+                                .scheduler
+                                .admit(open_engage_storage::scheduler::Work::default_tenant(
+                                    open_engage_storage::scheduler::WorkClass::Import,
+                                ))
+                                .await
+                            {
+                                Ok(permit) => permit,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        worker = "import_engine",
+                                        %error,
+                                        "import tick deferred by scheduler"
+                                    );
+                                    return Ok(());
+                                }
+                            };
                             open_engage_engine::import_engine::tick_with_mode(
                                 svc.worker_pool(),
                                 &svc.config,
@@ -571,6 +588,20 @@ async fn maintain_compaction(svc: &crate::services::Services) {
             return;
         }
     }
+    let _permit = match svc
+        .scheduler
+        .admit(open_engage_storage::scheduler::Work::default_tenant(
+            open_engage_storage::scheduler::WorkClass::Compaction,
+        ))
+        .await
+    {
+        Ok(permit) => permit,
+        Err(error) => {
+            COMPACTION.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+            tracing::warn!(%error, "compaction deferred by scheduler");
+            return;
+        }
+    };
     let result = open_engage_engine::maintenance::maintain_compaction(&svc.pool).await;
     handle_compaction_result(result, emit_compaction_alerts(svc)).await;
 }

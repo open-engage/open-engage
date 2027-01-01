@@ -14,6 +14,11 @@ use sqlx::PgPool;
 
 use open_engage_storage::compaction::{CompactionConfig, headroom};
 use open_engage_storage::metrics as db;
+use open_engage_storage::query::{
+    QueryMetricsSnapshot, QueryRole, query_metrics_snapshot,
+};
+use open_engage_storage::resources::{DurationHistogramSnapshot, RESOURCE_HISTOGRAM_BUCKETS};
+use open_engage_storage::scheduler::SchedulerMetrics;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -582,10 +587,37 @@ pub fn record_queue_rejected(queue: &str, reason: &str) {
     );
 }
 
+struct RuntimeMetrics<'a> {
+    scheduler: &'a SchedulerMetrics,
+    queries: &'a QueryMetricsSnapshot,
+    svc: &'a crate::services::Services,
+}
+
 /// Render metrics for the running process, appending role, pool, queue and
 /// memory-budget gauges to the shared exposition text.
 pub async fn render_for(svc: &crate::services::Services) -> String {
-    let mut out = render(&svc.pool).await;
+    let scheduler = svc.scheduler.metrics();
+    let queries = query_metrics_snapshot();
+    let runtime = RuntimeMetrics {
+        scheduler: &scheduler,
+        queries: &queries,
+        svc,
+    };
+    let mut out = match open_engage_engine::maintenance::compaction_config() {
+        Ok(config) => {
+            let snapshot = db_snapshot(&svc.pool, &config).await;
+            render_with_runtime(&snapshot, Some(&runtime))
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "compaction metrics degraded: invalid compaction configuration"
+            );
+            let mut snapshot = db_snapshot(&svc.pool, &CompactionConfig::default()).await;
+            snapshot.compaction_metrics_up = false;
+            render_with_runtime(&snapshot, Some(&runtime))
+        }
+    };
     append_role_metrics(&mut out, svc);
     out
 }
@@ -694,7 +726,124 @@ fn append_role_metrics(out: &mut String, svc: &crate::services::Services) {
     );
 }
 
+fn render_runtime_metrics(out: &mut String, runtime: &RuntimeMetrics<'_>) {
+    header(
+        out,
+        "openengage_admission_deferred_total",
+        "Heavy-work admissions deferred or rejected by work class and reason",
+        "counter",
+    );
+    for (class, reason, count) in &runtime.scheduler.deferred {
+        sample(
+            out,
+            "openengage_admission_deferred_total",
+            &[
+                ("work_class", class.as_str()),
+                ("reason", reason.as_str()),
+            ],
+            *count as f64,
+        );
+    }
+    header(
+        out,
+        "openengage_fairness_wait_seconds",
+        "Weighted admission wait time before grant by work class",
+        "histogram",
+    );
+    for (class, histogram) in &runtime.scheduler.fairness_wait {
+        write_duration_histogram_body(
+            out,
+            "openengage_fairness_wait_seconds",
+            &[("role", class.as_str())],
+            histogram,
+        );
+    }
+    header(
+        out,
+        "openengage_query_cancellations_total",
+        "Query cancellations and timeout/limit cancellations by role and reason",
+        "counter",
+    );
+    for (role, reason, count) in &runtime.queries.cancellations {
+        sample(
+            out,
+            "openengage_query_cancellations_total",
+            &[("role", role.as_str()), ("reason", *reason)],
+            *count as f64,
+        );
+    }
+    header(
+        out,
+        "openengage_query_duration_seconds",
+        "Guarded query duration by role and outcome",
+        "histogram",
+    );
+    for (role, kind, histogram) in &runtime.queries.durations {
+        write_duration_histogram_body(
+            out,
+            "openengage_query_duration_seconds",
+            &[("role", role.as_str()), ("kind", *kind)],
+            histogram,
+        );
+    }
+    header(
+        out,
+        "openengage_work_mem_estimated_bytes",
+        "Per-query work_mem budget or estimate by role (bytes)",
+        "gauge",
+    );
+    for role in QueryRole::ALL {
+        let observed = runtime
+            .queries
+            .work_mem_estimated_bytes
+            .iter()
+            .find(|(observed_role, _)| *observed_role == role)
+            .map(|(_, bytes)| *bytes)
+            .unwrap_or_else(|| runtime.svc.query_limits(role).work_mem_limit_bytes());
+        sample(
+            out,
+            "openengage_work_mem_estimated_bytes",
+            &[("role", role.as_str())],
+            observed as f64,
+        );
+    }
+}
+
+fn write_duration_histogram_body(
+    out: &mut String,
+    name: &str,
+    labels: &[(&str, &str)],
+    histogram: &DurationHistogramSnapshot,
+) {
+    for (index, bound) in RESOURCE_HISTOGRAM_BUCKETS.iter().enumerate() {
+        let le = format!("{bound}");
+        let mut pairs = labels.to_vec();
+        pairs.push(("le", le.as_str()));
+        let bucket = histogram.buckets.get(index).copied().unwrap_or(0);
+        sample(
+            out,
+            &format!("{name}_bucket"),
+            &pairs,
+            bucket as f64,
+        );
+    }
+    let mut pairs = labels.to_vec();
+    pairs.push(("le", "+Inf"));
+    sample(
+        out,
+        &format!("{name}_bucket"),
+        &pairs,
+        histogram.count as f64,
+    );
+    sample(out, &format!("{name}_sum"), labels, histogram.sum);
+    sample(out, &format!("{name}_count"), labels, histogram.count as f64);
+}
+
 fn render_with(snapshot: &DbSnapshot) -> String {
+    render_with_runtime(snapshot, None)
+}
+
+fn render_with_runtime(snapshot: &DbSnapshot, runtime: Option<&RuntimeMetrics<'_>>) -> String {
     let counters = match REGISTRY.counters.lock() {
         Ok(g) => g.clone(),
         Err(p) => p.into_inner().clone(),
@@ -827,6 +976,16 @@ fn render_with(snapshot: &DbSnapshot) -> String {
         &[("work_class", "ingest")],
         in_flight_requests as f64,
     );
+    if let Some(runtime) = runtime {
+        for (class, in_flight) in &runtime.scheduler.in_flight {
+            sample(
+                &mut out,
+                "openengage_admission_in_flight",
+                &[("work_class", class.as_str())],
+                *in_flight as f64,
+            );
+        }
+    }
     header(
         &mut out,
         "openengage_ingest_in_flight_bytes",
@@ -860,6 +1019,9 @@ fn render_with(snapshot: &DbSnapshot) -> String {
         "Profile read latency (SLO p95 <= 50ms)",
         READ_BUCKETS,
     );
+    if let Some(runtime) = runtime {
+        render_runtime_metrics(&mut out, runtime);
+    }
 
     // ---- segmentation ----
     empty_histogram(

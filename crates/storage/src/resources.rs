@@ -110,6 +110,20 @@ impl std::fmt::Display for BudgetError {
 
 impl std::error::Error for BudgetError {}
 
+impl BudgetError {
+    /// Typed backpressure signal for exhaustion/timeout; limit violations are
+    /// caller validation errors, not load pressure.
+    pub fn backpressure(&self) -> Option<crate::backpressure::Backpressure> {
+        match self {
+            Self::Busy | Self::TimedOut => Some(crate::backpressure::Backpressure::new(
+                crate::backpressure::Signal::QueueFull,
+                Duration::from_secs(1),
+            )),
+            Self::ExceedsLimit { .. } => None,
+        }
+    }
+}
+
 /// Byte reservation; releases on drop.
 #[derive(Debug)]
 pub struct MemPermit {
@@ -181,6 +195,62 @@ impl MemBudget {
             _permit: permit,
             bytes,
         })
+    }
+}
+
+/// Shared seconds histogram bounds for resource/fairness/query metrics.
+pub const RESOURCE_HISTOGRAM_BUCKETS: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
+];
+
+/// Cumulative seconds histogram snapshot rendered by the app metrics layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DurationHistogramSnapshot {
+    pub buckets: Vec<u64>,
+    pub sum: f64,
+    pub count: u64,
+}
+
+/// Bounded count/sum seconds histogram used by in-process resource metrics.
+#[derive(Debug, Clone)]
+pub struct DurationHistogram {
+    buckets: Vec<u64>,
+    sum: f64,
+    count: u64,
+}
+
+impl Default for DurationHistogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DurationHistogram {
+    pub fn new() -> Self {
+        Self {
+            buckets: vec![0; RESOURCE_HISTOGRAM_BUCKETS.len()],
+            sum: 0.0,
+            count: 0,
+        }
+    }
+
+    pub fn observe(&mut self, duration: Duration) {
+        let secs = duration.as_secs_f64();
+        for (index, bound) in RESOURCE_HISTOGRAM_BUCKETS.iter().enumerate() {
+            if secs <= *bound {
+                self.buckets[index] += 1;
+            }
+        }
+        self.sum += secs;
+        self.count += 1;
+    }
+
+    pub fn snapshot(&self) -> DurationHistogramSnapshot {
+        DurationHistogramSnapshot {
+            buckets: self.buckets.clone(),
+            sum: self.sum,
+            count: self.count,
+        }
     }
 }
 

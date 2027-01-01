@@ -7,7 +7,11 @@ use laravel::prelude::*;
 use open_engage_contracts::codes;
 use open_engage_domain::Scope;
 use open_engage_storage::analytics::VolumeBucket;
-use open_engage_storage::{EventVolumeProjectionStore, ProjectionStore};
+use open_engage_storage::query::{
+    CancelToken, QueryError, QueryGuard, QueryRole, request_query_cancel,
+};
+use open_engage_storage::scheduler::{Work, WorkClass};
+use open_engage_storage::EventVolumeProjectionStore;
 use serde_json::{Value, json};
 
 use super::common::{auth_problem, field_err, json_resp, query_param, service_unavailable};
@@ -77,13 +81,37 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
         crate::metrics::record_queue_rejected("analytics", "memory_full");
         return Ok(temporary_busy());
     };
-    let projections = EventVolumeProjectionStore::new(svc.analytics_pool().clone());
-    let end = match projections.report_anchor_hour().await {
-        Ok(anchor) => anchor,
-        Err(_) => {
-            return Ok(service_unavailable(
-                "The event-volume report is unavailable.",
+    let _scheduler_permit = match svc
+        .scheduler
+        .admit(Work::default_tenant(WorkClass::Analytics))
+        .await
+    {
+        Ok(permit) => permit,
+        Err(error) => {
+            tracing::warn!(
+                work_class = WorkClass::Analytics.as_str(),
+                %error,
+                "analytics report deferred by scheduler"
+            );
+            return Ok(temporary_busy_after(
+                svc.scheduler.backpressure().retry_after_secs(),
             ));
+        }
+    };
+    let limits = svc
+        .query_limits(QueryRole::Analytics)
+        .cap_statement_timeout_ms(QUERY_TIMEOUT_MS as u64);
+    let guard = QueryGuard::new(QueryRole::Analytics, limits);
+    let cancel = CancelToken::new(QueryRole::Analytics);
+    let projections = EventVolumeProjectionStore::new(svc.analytics_pool().clone());
+    let end = match projections
+        .report_anchor_hour_guarded(&guard, &cancel)
+        .await
+    {
+        Ok(anchor) => anchor,
+        Err(error) => {
+            tracing::warn!(code = error.code(), %error, "event volume anchor query failed");
+            return Ok(query_failure(error));
         }
     };
     let Some(start) = end.checked_sub(hours.saturating_mul(HOUR_SECONDS)) else {
@@ -99,12 +127,25 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
     let wait = Duration::from_millis(QUERY_TIMEOUT_MS as u64 + 1000);
     let outcome = tokio::time::timeout(
         wait,
-        projections.event_volume_hourly(start, end, QUERY_TIMEOUT_MS),
+        projections.event_volume_hourly_guarded(&guard, &cancel, start, end),
     )
     .await;
     let rows = match outcome {
         Ok(Ok(rows)) => rows,
-        _ => {
+        Ok(Err(error)) => {
+            tracing::warn!(code = error.code(), %error, "event volume query failed");
+            return Ok(query_failure(error));
+        }
+        Err(_) => {
+            if let Err(error) =
+                request_query_cancel(svc.api_pool(), &cancel, "query_timeout").await
+            {
+                tracing::warn!(
+                    code = error.code(),
+                    %error,
+                    "event volume cancel request failed"
+                );
+            }
             return Ok(service_unavailable(
                 "The event-volume report is temporarily unavailable.",
             ));
@@ -118,9 +159,23 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
     ))
 }
 
+fn query_failure(error: QueryError) -> Response {
+    let detail = "The event-volume report is temporarily unavailable.";
+    match error.backpressure() {
+        Some(backpressure) => {
+            service_unavailable(detail).with_header("retry-after", backpressure.retry_after_secs().to_string())
+        }
+        None => service_unavailable(detail),
+    }
+}
+
 fn temporary_busy() -> Response {
+    temporary_busy_after(1)
+}
+
+fn temporary_busy_after(seconds: u64) -> Response {
     service_unavailable("The event-volume report is temporarily busy.")
-        .with_header("retry-after", "1")
+        .with_header("retry-after", seconds.to_string())
 }
 
 pub fn register(route: &mut Router) {

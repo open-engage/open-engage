@@ -3,10 +3,15 @@
 //! Parsed and validated at startup from process environment plus `.env`.
 //! Every error names the offending environment key.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use open_engage_storage::durable::{MAX_BATCH_SIZE, MAX_PAYLOAD_BYTES};
 use open_engage_storage::resources::{PoolBudget, SessionBudget};
+use open_engage_storage::scheduler::{
+    ClassLimit, MAX_CLASS_CONCURRENT, MAX_MAX_WAITING, MAX_RETRY_AFTER_MS, MAX_TENANT_WEIGHT,
+    SchedulerConfig, SchedulerConfigError, TenantId, WorkClass,
+};
 
 use super::role::Role;
 use super::runtime::ConfigError;
@@ -35,6 +40,47 @@ const GLOBAL_STATEMENT_TIMEOUT_MS: &str = "OPENENGAGE_DB_STATEMENT_TIMEOUT_MS";
 const GLOBAL_IDLE_TX_MS: &str = "OPENENGAGE_DB_IDLE_TX_MS";
 const GLOBAL_LOCK_TIMEOUT_MS: &str = "OPENENGAGE_DB_LOCK_TIMEOUT_MS";
 const GLOBAL_WORK_MEM: &str = "OPENENGAGE_DB_WORK_MEM";
+
+const SCHEDULER_DISABLED_KEY: &str = "OPENENGAGE_SCHEDULER_DISABLED";
+const ADMISSION_ANALYTICS_MAX_CONCURRENT_KEY: &str =
+    "OPENENGAGE_ADMISSION_ANALYTICS_MAX_CONCURRENT";
+const ADMISSION_ANALYTICS_MAX_TENANT_KEY: &str =
+    "OPENENGAGE_ADMISSION_ANALYTICS_MAX_TENANT_CONCURRENT";
+const ADMISSION_IMPORT_MAX_CONCURRENT_KEY: &str = "OPENENGAGE_ADMISSION_IMPORT_MAX_CONCURRENT";
+const ADMISSION_IMPORT_MAX_TENANT_KEY: &str =
+    "OPENENGAGE_ADMISSION_IMPORT_MAX_TENANT_CONCURRENT";
+const ADMISSION_COMPACTION_MAX_CONCURRENT_KEY: &str =
+    "OPENENGAGE_ADMISSION_COMPACTION_MAX_CONCURRENT";
+const ADMISSION_COMPACTION_MAX_TENANT_KEY: &str =
+    "OPENENGAGE_ADMISSION_COMPACTION_MAX_TENANT_CONCURRENT";
+const FAIRNESS_TENANT_WEIGHT_KEY: &str = "OPENENGAGE_FAIRNESS_TENANT_WEIGHT";
+const FAIRNESS_TENANT_WEIGHTS_KEY: &str = "OPENENGAGE_FAIRNESS_TENANT_WEIGHTS";
+const ADMISSION_MAX_WAITING_KEY: &str = "OPENENGAGE_ADMISSION_MAX_WAITING";
+const BACKPRESSURE_RETRY_AFTER_MS_KEY: &str = "OPENENGAGE_BACKPRESSURE_RETRY_AFTER_MS";
+
+struct AdmissionKeys {
+    class: WorkClass,
+    max_concurrent: &'static str,
+    max_tenant_concurrent: &'static str,
+}
+
+const ADMISSION_KEYS: [AdmissionKeys; 3] = [
+    AdmissionKeys {
+        class: WorkClass::Analytics,
+        max_concurrent: ADMISSION_ANALYTICS_MAX_CONCURRENT_KEY,
+        max_tenant_concurrent: ADMISSION_ANALYTICS_MAX_TENANT_KEY,
+    },
+    AdmissionKeys {
+        class: WorkClass::Import,
+        max_concurrent: ADMISSION_IMPORT_MAX_CONCURRENT_KEY,
+        max_tenant_concurrent: ADMISSION_IMPORT_MAX_TENANT_KEY,
+    },
+    AdmissionKeys {
+        class: WorkClass::Compaction,
+        max_concurrent: ADMISSION_COMPACTION_MAX_CONCURRENT_KEY,
+        max_tenant_concurrent: ADMISSION_COMPACTION_MAX_TENANT_KEY,
+    },
+];
 
 const API_SESSION_DEFAULT: SessionBudget = SessionBudget {
     statement_timeout_ms: 5_000,
@@ -162,6 +208,7 @@ pub struct ResourceConfig {
     pub decompression_enabled: bool,
     pub decompression_max_bytes: usize,
     pub pools_autoscaled: bool,
+    pub scheduler: SchedulerConfig,
 }
 
 impl ResourceConfig {
@@ -390,6 +437,8 @@ impl ResourceConfig {
             }
         }
 
+        let scheduler = parse_scheduler(&get)?;
+
         Ok(Self {
             max_connections,
             acquire_timeout_ms,
@@ -420,8 +469,166 @@ impl ResourceConfig {
             decompression_enabled,
             decompression_max_bytes,
             pools_autoscaled,
+            scheduler,
         })
     }
+}
+
+fn admission_max_key(class: &'static str, tenant: bool) -> &'static str {
+    ADMISSION_KEYS
+        .iter()
+        .find(|keys| keys.class.as_str() == class)
+        .map(|keys| {
+            if tenant {
+                keys.max_tenant_concurrent
+            } else {
+                keys.max_concurrent
+            }
+        })
+        .unwrap_or(SCHEDULER_DISABLED_KEY)
+}
+
+/// Map scheduler validation failures to the offending environment key.
+pub fn map_scheduler_error(error: SchedulerConfigError) -> ConfigError {
+    let key = match &error {
+        SchedulerConfigError::InvalidMaxConcurrent { class } => {
+            admission_max_key(class, false)
+        }
+        SchedulerConfigError::InvalidTenantConcurrent { class }
+        | SchedulerConfigError::TenantExceedsGlobal { class, .. } => {
+            admission_max_key(class, true)
+        }
+        SchedulerConfigError::InvalidDefaultWeight => FAIRNESS_TENANT_WEIGHT_KEY,
+        SchedulerConfigError::InvalidTenantWeight | SchedulerConfigError::InvalidTenantId => {
+            FAIRNESS_TENANT_WEIGHTS_KEY
+        }
+        SchedulerConfigError::MaxWaitingTooLarge => ADMISSION_MAX_WAITING_KEY,
+        SchedulerConfigError::InvalidRetryAfter => BACKPRESSURE_RETRY_AFTER_MS_KEY,
+    };
+    invalid(key, error.to_string())
+}
+
+fn parse_scheduler<R: Fn(&str) -> Option<String>>(
+    get: &R,
+) -> Result<SchedulerConfig, ConfigError> {
+    let defaults = SchedulerConfig::default();
+    let enabled = !parse_bool_key(get, SCHEDULER_DISABLED_KEY, false)?;
+    let mut limits = [defaults.analytics, defaults.import, defaults.compaction];
+    for keys in &ADMISSION_KEYS {
+        let default_limit = defaults.limit(keys.class);
+        let max_concurrent = usize_from_u64(
+            keys.max_concurrent,
+            parse_u64_key(
+                get,
+                keys.max_concurrent,
+                default_limit.max_concurrent as u64,
+                1,
+                MAX_CLASS_CONCURRENT as u64,
+            )?,
+        )?;
+        let max_tenant_concurrent = usize_from_u64(
+            keys.max_tenant_concurrent,
+            parse_u64_key(
+                get,
+                keys.max_tenant_concurrent,
+                default_limit.max_tenant_concurrent as u64,
+                1,
+                MAX_CLASS_CONCURRENT as u64,
+            )?,
+        )?;
+        if max_tenant_concurrent > max_concurrent {
+            return Err(invalid(
+                keys.max_tenant_concurrent,
+                format!(
+                    "{max_tenant_concurrent} must not exceed {}={max_concurrent}",
+                    keys.max_concurrent
+                ),
+            ));
+        }
+        limits[keys.class as usize] =
+            ClassLimit::new(max_concurrent, max_tenant_concurrent);
+    }
+    let default_tenant_weight = u32::try_from(parse_u64_key(
+        get,
+        FAIRNESS_TENANT_WEIGHT_KEY,
+        defaults.default_tenant_weight as u64,
+        1,
+        MAX_TENANT_WEIGHT as u64,
+    )?)
+    .map_err(|_| invalid(FAIRNESS_TENANT_WEIGHT_KEY, "weight is out of range"))?;
+    let tenant_weights = parse_tenant_weights(env_value(get, FAIRNESS_TENANT_WEIGHTS_KEY))?;
+    let max_waiting = usize_from_u64(
+        ADMISSION_MAX_WAITING_KEY,
+        parse_u64_key(
+            get,
+            ADMISSION_MAX_WAITING_KEY,
+            defaults.max_waiting as u64,
+            0,
+            MAX_MAX_WAITING as u64,
+        )?,
+    )?;
+    let retry_after_ms = parse_u64_key(
+        get,
+        BACKPRESSURE_RETRY_AFTER_MS_KEY,
+        defaults.retry_after.as_millis() as u64,
+        1,
+        MAX_RETRY_AFTER_MS,
+    )?;
+    let config = SchedulerConfig {
+        enabled,
+        analytics: limits[WorkClass::Analytics as usize],
+        import: limits[WorkClass::Import as usize],
+        compaction: limits[WorkClass::Compaction as usize],
+        default_tenant_weight,
+        tenant_weights,
+        max_waiting,
+        retry_after: Duration::from_millis(retry_after_ms),
+    };
+    config.validate().map_err(map_scheduler_error)?;
+    Ok(config)
+}
+
+fn parse_tenant_weights(raw: Option<String>) -> Result<BTreeMap<String, u32>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(BTreeMap::new());
+    };
+    let mut weights = BTreeMap::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        let Some((tenant, weight)) = entry.split_once('=') else {
+            return Err(invalid(
+                FAIRNESS_TENANT_WEIGHTS_KEY,
+                "expected tenant=weight entries",
+            ));
+        };
+        let tenant = tenant.trim();
+        TenantId::new(tenant).map_err(|_| {
+            invalid(
+                FAIRNESS_TENANT_WEIGHTS_KEY,
+                "tenant id must be non-empty, non-whitespace and at most 128 characters",
+            )
+        })?;
+        let weight = weight.trim();
+        let parsed: u32 = weight.parse().map_err(|_| {
+            invalid(
+                FAIRNESS_TENANT_WEIGHTS_KEY,
+                format!("invalid weight '{weight}'"),
+            )
+        })?;
+        if !(1..=MAX_TENANT_WEIGHT).contains(&parsed) {
+            return Err(invalid(
+                FAIRNESS_TENANT_WEIGHTS_KEY,
+                format!("weight must be between 1 and {MAX_TENANT_WEIGHT}"),
+            ));
+        }
+        if weights.insert(tenant.to_string(), parsed).is_some() {
+            return Err(invalid(
+                FAIRNESS_TENANT_WEIGHTS_KEY,
+                "duplicate tenant weight entry",
+            ));
+        }
+    }
+    Ok(weights)
 }
 
 /// Environment key naming a role's pool budget (for startup error messages).
@@ -975,6 +1182,78 @@ mod tests {
         assert_eq!(
             cfg.pools.analytics.session.temp_file_limit_kb,
             Some(2048 * 1024)
+        );
+    }
+
+    #[test]
+    fn scheduler_config_defaults_parse_and_reject_bad_values() {
+        let cfg = parse(Role::AllInOne, &[]).unwrap();
+        assert!(cfg.scheduler.enabled);
+        assert_eq!(cfg.scheduler.analytics, ClassLimit::new(2, 2));
+        assert_eq!(cfg.scheduler.import, ClassLimit::new(2, 2));
+        assert_eq!(cfg.scheduler.compaction, ClassLimit::new(1, 1));
+        assert_eq!(cfg.scheduler.default_tenant_weight, 1);
+        assert_eq!(cfg.scheduler.max_waiting, 256);
+        assert_eq!(cfg.scheduler.retry_after, Duration::from_secs(1));
+
+        let cfg = parse(
+            Role::AllInOne,
+            &[
+                ("OPENENGAGE_SCHEDULER_DISABLED", "true"),
+                ("OPENENGAGE_ADMISSION_ANALYTICS_MAX_CONCURRENT", "4"),
+                (
+                    "OPENENGAGE_ADMISSION_ANALYTICS_MAX_TENANT_CONCURRENT",
+                    "2",
+                ),
+                ("OPENENGAGE_ADMISSION_COMPACTION_MAX_CONCURRENT", "2"),
+                (
+                    "OPENENGAGE_ADMISSION_COMPACTION_MAX_TENANT_CONCURRENT",
+                    "1",
+                ),
+                ("OPENENGAGE_FAIRNESS_TENANT_WEIGHT", "2"),
+                ("OPENENGAGE_FAIRNESS_TENANT_WEIGHTS", "noisy=3,quiet=1"),
+                ("OPENENGAGE_ADMISSION_MAX_WAITING", "16"),
+                ("OPENENGAGE_BACKPRESSURE_RETRY_AFTER_MS", "250"),
+            ],
+        )
+        .unwrap();
+        assert!(!cfg.scheduler.enabled);
+        assert_eq!(cfg.scheduler.analytics, ClassLimit::new(4, 2));
+        assert_eq!(cfg.scheduler.compaction, ClassLimit::new(2, 1));
+        assert_eq!(cfg.scheduler.default_tenant_weight, 2);
+        assert_eq!(cfg.scheduler.tenant_weights.get("noisy"), Some(&3));
+        assert_eq!(cfg.scheduler.max_waiting, 16);
+        assert_eq!(cfg.scheduler.retry_after, Duration::from_millis(250));
+
+        let err = parse(
+            Role::AllInOne,
+            &[("OPENENGAGE_ADMISSION_ANALYTICS_MAX_TENANT_CONCURRENT", "3")],
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("OPENENGAGE_ADMISSION_ANALYTICS_MAX_TENANT_CONCURRENT"),
+            "{err}"
+        );
+        let err = parse(
+            Role::AllInOne,
+            &[("OPENENGAGE_FAIRNESS_TENANT_WEIGHTS", "noisy=3,noisy=2")],
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("OPENENGAGE_FAIRNESS_TENANT_WEIGHTS"),
+            "{err}"
+        );
+        let err = parse(
+            Role::AllInOne,
+            &[("OPENENGAGE_BACKPRESSURE_RETRY_AFTER_MS", "0")],
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("OPENENGAGE_BACKPRESSURE_RETRY_AFTER_MS"),
+            "{err}"
         );
     }
 

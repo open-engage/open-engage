@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::analytics::{self, VolumeBucket};
 use crate::ingestion::{self, EventRow};
+use crate::query::{CancelToken, QueryError, QueryGuard};
 use crate::Result;
 
 /// Object-safe boxed future used by the storage traits.
@@ -142,6 +143,26 @@ pub struct EventVolumeProjectionStore {
 impl EventVolumeProjectionStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    /// Guarded anchor-hour read (RES-002 query limits + cancellation).
+    pub async fn report_anchor_hour_guarded(
+        &self,
+        guard: &QueryGuard,
+        cancel: &CancelToken,
+    ) -> std::result::Result<i64, QueryError> {
+        analytics::report_anchor_hour_guarded(&self.pool, guard, cancel).await
+    }
+
+    /// Guarded event-volume read (RES-002 query limits + cancellation).
+    pub async fn event_volume_hourly_guarded(
+        &self,
+        guard: &QueryGuard,
+        cancel: &CancelToken,
+        start: i64,
+        end: i64,
+    ) -> std::result::Result<Vec<VolumeBucket>, QueryError> {
+        analytics::event_volume_hourly_guarded(&self.pool, guard, cancel, start, end).await
     }
 }
 
