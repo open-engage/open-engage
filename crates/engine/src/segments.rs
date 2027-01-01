@@ -13,8 +13,13 @@ mod snapshot_service;
 mod static_csv;
 mod views;
 
+mod facade;
+
 pub use capture::{capture_rule_snapshot, capture_rule_snapshot_with_mode};
 pub use evaluation::*;
+pub use facade::{
+    cutover_mode, cutover_mode_from, shadow_stats, SegmentsCutoverMode, SegmentsFacade,
+};
 pub use expiry::{
     expiry_mode, expiry_mode_for_segment, expiry_mode_from, expiry_scheduler, resolve_expiry_mode,
     run_expiry_scheduler, ExpiryMode,
