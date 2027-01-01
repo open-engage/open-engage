@@ -1,3 +1,4 @@
+pub mod compatibility;
 pub mod analytics;
 pub mod app;
 pub mod config;

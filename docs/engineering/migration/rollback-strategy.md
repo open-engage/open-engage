@@ -215,3 +215,13 @@ Exact CLI flags for capability modes are implementation-defined in `PROD-001`/`O
   (dashboard drift) and **R-03/R-04** (compaction/backfill crash/amplification) remain open
   until the named drills/experiments produce evidence; this document defines required
   drills and gates, not completed assurance.
+
+## PROD-001 compatibility capability flags
+
+Per-endpoint-group cutover uses `OPENENGAGE_COMPAT_<CAPABILITY>` (`ingest`,
+`profiles`, `segments`, `journeys`, `delivery`, `connectors`, `privacy`,
+`imports`, `analytics`, `search`, `workflows`) with values
+`legacy|new|shadow`; default is `legacy`. Unknown values fail startup loudly.
+Rollback flips a capability back to `legacy` without deploy of code; shadow
+mode compares responses without changing user-visible output and never
+duplicates mutations.

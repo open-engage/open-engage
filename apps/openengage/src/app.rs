@@ -101,6 +101,9 @@ fn relaunch(args: &[OsString], role: Role) -> ExitCode {
 /// Build the application for a selected role. All-in-one keeps the exact
 /// registration order of the original single-process entry point.
 pub fn configure_for_role(role: Role) -> ApplicationBuilder {
+    if let Err(error) = crate::compatibility::validate_startup_flags() {
+        panic!("invalid compatibility capability flags: {error}");
+    }
     Role::set_process_role(role);
     let segment_runtime = if crate::config::runtime::segment_runtime_enabled() {
         open_engage_engine::segments::SegmentRuntime::Durable
