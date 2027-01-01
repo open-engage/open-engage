@@ -5,6 +5,15 @@ baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical 
 GOAL 02 implementation is **active**. The research blueprint is complete and the project
 owner explicitly approved it on 2026-12-31 in [`OWNER_APPROVAL.md`](OWNER_APPROVAL.md).
 
+## Migration policy (2027-01-01)
+
+The project is unreleased, so the ordered migration chain was squashed into a single
+baseline `crates/migrators/migrations/0001_initial_schema.sql` (former 0002–0027 folded in
+place; migration head/version is now 1). Legacy/framework adoption code and fixtures were
+removed. Future schema changes fold into the baseline file rather than adding numbered
+migrations; do not renumber or bump migration head expectations. Existing databases created
+from earlier chains are not upgraded; recreate them from the baseline.
+
 ## Task graph state
 
 | State | Count | Notes |

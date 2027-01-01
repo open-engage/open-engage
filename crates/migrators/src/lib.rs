@@ -1,15 +1,12 @@
 //! Ordered, checksummed PostgreSQL migrations.
 //!
-//! Migration files are immutable SQL under `crates/migrators/migrations` and
-//! are applied in version order with a checksummed ledger in
-//! `app.schema_migrations`. Each run uses a dedicated connection with bounded
-//! `lock_timeout` and `statement_timeout`. Existing installations created by
-//! the previous embedded DDL/upgrade paths are adopted only when their catalog
-//! probes form a contiguous prefix and any framework history is a known
-//! contiguous prefix; otherwise adoption fails closed without changing DDL or
-//! history.
+//! SQL lives under `crates/migrators/migrations` and is applied in version
+//! order with a checksummed ledger in `app.schema_migrations`. Each run uses a
+//! dedicated connection with bounded `lock_timeout` and `statement_timeout`.
+//! The project is unreleased, so schema changes are folded into the single
+//! baseline migration instead of stacking new numbered migrations.
 
-use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{Connection, Executor, PgConnection, PgPool};
 use std::time::Instant;
 
 const ADVISORY_LOCK_SQL: &str =
@@ -47,170 +44,12 @@ impl Migration {
     }
 }
 
-static MIGRATIONS: [Migration; 27] = [
-    Migration {
-        version: 1,
-        name: "initial_schema",
-        sql: include_str!("../migrations/0001_initial_schema.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 2,
-        name: "journey_webhook",
-        sql: include_str!("../migrations/0002_journey_webhook.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 3,
-        name: "sweep_cursor",
-        sql: include_str!("../migrations/0003_sweep_cursor.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 4,
-        name: "waiting_sweep_cursor",
-        sql: include_str!("../migrations/0004_waiting_sweep_cursor.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 5,
-        name: "scheduled_fanout",
-        sql: include_str!("../migrations/0005_scheduled_fanout.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 6,
-        name: "dashboard_parity",
-        sql: include_str!("../migrations/0006_dashboard_parity.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 7,
-        name: "stitch_workflows",
-        sql: include_str!("../migrations/0007_stitch_workflows.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 8,
-        name: "connector_marketplace",
-        sql: include_str!("../migrations/0008_connector_marketplace.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 9,
-        name: "audience_lifecycle",
-        sql: include_str!("../migrations/0009_audience_lifecycle.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 10,
-        name: "connector_activation",
-        sql: include_str!("../migrations/0010_connector_activation.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 11,
-        name: "governance_roles",
-        sql: include_str!("../migrations/0011_governance_roles.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 12,
-        name: "ingest_dedupe_fingerprint",
-        sql: include_str!("../migrations/0012_ingest_dedupe_fingerprint.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 13,
-        name: "channel_integrations",
-        sql: include_str!("../migrations/0013_channel_integrations.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 14,
-        name: "event_volume",
-        sql: include_str!("../migrations/0014_event_volume.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 15,
-        name: "head_reconciliation",
-        sql: include_str!("../migrations/0015_head_reconciliation.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 16,
-        name: "row_log_partition_policy",
-        sql: include_str!("../migrations/0016_row_log_partition_policy.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 17,
-        name: "durable_runtime_primitives",
-        sql: include_str!("../migrations/0017_durable_runtime_primitives.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 18,
-        name: "entity_search_indexes",
-        sql: include_str!("../migrations/0018_entity_search_indexes.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 19,
-        name: "checkpoint_protocol",
-        sql: include_str!("../migrations/0019_checkpoint_protocol.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 20,
-        name: "block_manifest",
-        sql: include_str!("../migrations/0020_block_manifest.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 21,
-        name: "promoted_properties",
-        sql: include_str!("../migrations/0021_promoted_properties.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 22,
-        name: "segment_planner_mode",
-        sql: include_str!("../migrations/0022_segment_planner_mode.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 23,
-        name: "workflow_runtime",
-        sql: include_str!("../migrations/0023_workflow_runtime.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 24,
-        name: "compaction",
-        sql: include_str!("../migrations/0024_compaction.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 25,
-        name: "compaction_leveled",
-        sql: include_str!("../migrations/0025_compaction_leveled.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 26,
-        name: "identity_core",
-        sql: include_str!("../migrations/0026_identity_core.sql"),
-        transactional: true,
-    },
-    Migration {
-        version: 27,
-        name: "backfill",
-        sql: include_str!("../migrations/0027_backfill.sql"),
-        transactional: true,
-    },
-];
+static MIGRATIONS: [Migration; 1] = [Migration {
+    version: 1,
+    name: "initial_schema",
+    sql: include_str!("../migrations/0001_initial_schema.sql"),
+    transactional: true,
+}];
 
 /// The ordered migration chain compiled into this binary.
 pub fn migrations() -> &'static [Migration] {
@@ -283,7 +122,6 @@ pub struct MigrationStatus {
     pub applied: Vec<i64>,
     pub pending: Vec<i64>,
     pub applied_now: Vec<i64>,
-    pub adopted: Vec<i64>,
 }
 
 /// Migration entry point.
@@ -300,7 +138,7 @@ impl MigrationRunner {
     pub async fn status(pool: &PgPool) -> Result<MigrationStatus> {
         let mut conn = pool.acquire().await?;
         let rows = read_ledger_rows(&mut conn).await?;
-        Ok(evaluate_status(&MIGRATIONS, &rows, Vec::new(), Vec::new()))
+        Ok(evaluate_status(&MIGRATIONS, &rows, Vec::new()))
     }
 }
 
@@ -398,7 +236,6 @@ async fn read_ledger_rows(
 fn evaluate_status(
     chain: &[Migration],
     rows: &[(i64, String, String)],
-    adopted: Vec<i64>,
     applied_now: Vec<i64>,
 ) -> MigrationStatus {
     let head = head_version(chain);
@@ -480,7 +317,6 @@ fn evaluate_status(
         applied,
         pending,
         applied_now,
-        adopted,
     }
 }
 
@@ -488,15 +324,9 @@ async fn migrate_locked(
     conn: &mut PgConnection,
     chain: &'static [Migration],
 ) -> Result<MigrationStatus> {
-    let mut rows = read_ledger_rows(&mut *conn).await?;
-    let mut adopted = Vec::new();
+    let rows = read_ledger_rows(&mut *conn).await?;
 
-    if rows.is_empty() && scalar_bool(&mut *conn, BASELINE_PRESENT_SQL).await? {
-        adopted = adopt_legacy(conn, chain).await?;
-        rows = read_ledger_rows(&mut *conn).await?;
-    }
-
-    let mut status = evaluate_status(chain, &rows, adopted, Vec::new());
+    let mut status = evaluate_status(chain, &rows, Vec::new());
     let applied_count = match &status.state {
         MigrationState::Ready { .. } => return Ok(status),
         MigrationState::Behind { applied, .. } => *applied,
@@ -634,292 +464,6 @@ async fn record_ledger(
     Ok(())
 }
 
-const BASELINE_PRESENT_SQL: &str = "SELECT to_regclass('app.api_keys') IS NOT NULL";
-
-const BASELINE_TABLES: &[&str] = &[
-    "app.users",
-    "app.roles",
-    "app.api_keys",
-    "identity.profiles",
-    "identity.consents",
-    "events.events",
-    "events.ingest_dedupe",
-    "segments.segment_defs",
-    "segments.segment_membership",
-    "segments.segment_snapshots",
-    "journeys.journey_defs",
-    "journeys.journey_runs",
-    "delivery.jobs",
-    "delivery.send_ledger",
-    "delivery.suppressions",
-    "delivery.templates",
-    "analytics.export_jobs",
-];
-
-#[derive(Clone, Copy)]
-struct Probe {
-    version: i64,
-    sql: &'static str,
-}
-
-const PROBES: &[Probe] = &[
-    Probe {
-        version: 2,
-        sql: "SELECT EXISTS (
-            SELECT 1 FROM pg_constraint
-            WHERE conrelid = to_regclass('delivery.outbound_webhook_events')
-              AND conname = 'outbound_webhook_events_event_type_check'
-              AND position('journey.webhook' in pg_get_constraintdef(oid)) > 0
-        )",
-    },
-    Probe {
-        version: 3,
-        sql: "SELECT to_regclass('segments.sweep_cursor') IS NOT NULL",
-    },
-    Probe {
-        version: 4,
-        sql: "SELECT to_regclass('journeys.waiting_sweep_cursor') IS NOT NULL",
-    },
-    Probe {
-        version: 5,
-        sql: "SELECT to_regclass('journeys.schedule_fanout_members') IS NOT NULL
-            AND to_regclass('journeys.schedule_fanout_progress') IS NOT NULL",
-    },
-    Probe {
-        version: 6,
-        sql: "SELECT to_regclass('delivery.operator_dispositions') IS NOT NULL
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'identity' AND table_name = 'profiles' AND column_name = 'tags'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'app' AND table_name = 'limits' AND column_name = 'version'
-            )",
-    },
-    Probe {
-        version: 7,
-        sql: "SELECT to_regclass('app.role_permissions') IS NOT NULL
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'delivery' AND table_name = 'templates' AND column_name = 'locale'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'delivery' AND table_name = 'templates' AND column_name = 'translations'
-            )",
-    },
-    Probe {
-        version: 8,
-        sql: "SELECT to_regclass('delivery.connector_connections') IS NOT NULL",
-    },
-    Probe {
-        version: 9,
-        sql: "SELECT EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'segments' AND table_name = 'segment_defs' AND column_name = 'membership_origin'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'segments' AND table_name = 'segment_defs' AND column_name = 'membership_status'
-            )
-            AND to_regclass('segments.segment_identity_moves') IS NOT NULL
-            AND to_regclass('segments.segment_user_epochs') IS NOT NULL",
-    },
-    Probe {
-        version: 10,
-        sql: "SELECT EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_schema = 'delivery' AND table_name = 'connector_flows' AND column_name = 'last_success_at'
-        )",
-    },
-    // Version 11 is a data-only governance update that is a no-op on the
-    // normal legacy seed; it has no structural marker and is therefore not
-    // probed. Structural continuity covers every schema-changing version.
-    Probe {
-        version: 12,
-        sql: "SELECT EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'events' AND table_name = 'ingest_dedupe' AND column_name = 'content_version'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'events' AND table_name = 'ingest_dedupe' AND column_name = 'content_hash'
-            )
-            AND EXISTS (
-                SELECT 1 FROM pg_constraint
-                WHERE conrelid = to_regclass('events.ingest_dedupe')
-                  AND conname = 'ingest_dedupe_content_fingerprint_check'
-            )",
-    },
-    Probe {
-        version: 13,
-        sql: "SELECT to_regclass('delivery.channel_connections') IS NOT NULL
-            AND to_regclass('delivery.channel_routes') IS NOT NULL
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'delivery' AND table_name = 'send_ledger' AND column_name = 'connection_id'
-            )
-            AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema = 'identity' AND table_name = 'devices' AND column_name = 'connection_id'
-            )",
-    },
-    Probe {
-        version: 14,
-        sql: "SELECT to_regclass('analytics.event_volume_hourly') IS NOT NULL
-            AND (
-                SELECT count(*) FROM pg_trigger
-                WHERE tgrelid = to_regclass('events.events')
-                  AND NOT tgisinternal
-                  AND tgname IN (
-                    'events_event_volume_insert',
-                    'events_event_volume_delete',
-                    'events_event_volume_update'
-                  )
-            ) = 3",
-    },
-];
-
-const FRAMEWORK_MIGRATIONS: &[(&str, i64)] = &[
-    ("0001_01_01_000000_create_openengage_schema", 1),
-    ("2026_12_28_000001_upgrade_background_workers", 3),
-    ("2026_12_28_000002_journey_waiting_sweep_cursor", 4),
-    ("2026_12_28_000003_journey_scheduled_fanout", 5),
-    ("2026_12_29_000001_dashboard_parity", 6),
-    ("2026_12_29_000002_stitch_workflows", 7),
-    ("2026_12_29_000003_third_party_connectors", 8),
-    ("2026_12_29_000004_audience_lifecycle", 9),
-    ("2026_12_29_000005_connector_activation", 10),
-    // 0011_governance_roles.sql is data-only and unprobed. History through this
-    // row implies structural version 10; adoption records 1..=10 and re-runs
-    // idempotent 0011 as pending.
-    ("2026_12_29_000006_governance_roles", 10),
-    ("2026_12_30_000001_ingest_dedupe_fingerprint", 12),
-    ("2026_12_30_000002_channel_integrations", 13),
-];
-
-async fn adopt_legacy(conn: &mut PgConnection, chain: &'static [Migration]) -> Result<Vec<i64>> {
-    let mut tx = conn.begin().await?;
-    match adopt_legacy_in_tx(&mut tx, chain).await {
-        Ok(adopted) => {
-            tx.commit().await?;
-            Ok(adopted)
-        }
-        Err(error) => {
-            let _ = tx.rollback().await;
-            Err(error)
-        }
-    }
-}
-
-async fn adopt_legacy_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    chain: &'static [Migration],
-) -> Result<Vec<i64>> {
-    for table in BASELINE_TABLES {
-        let sql = format!("SELECT to_regclass('{table}') IS NOT NULL");
-        if !scalar_bool(tx, &sql).await? {
-            return Err(MigrateError::Adoption {
-                detail: format!("legacy schema is missing required baseline table {table}"),
-            });
-        }
-    }
-
-    let mut prefix = 1;
-    let mut first_missing = None;
-    for probe in PROBES.iter().copied() {
-        if scalar_bool(tx, probe.sql).await? {
-            if let Some(missing) = first_missing {
-                return Err(MigrateError::Adoption {
-                    detail: format!(
-                        "non-contiguous legacy schema: version {missing} is missing but version {} is present",
-                        probe.version
-                    ),
-                });
-            }
-            prefix = probe.version;
-        } else if first_missing.is_none() {
-            first_missing = Some(probe.version);
-        }
-    }
-
-    validate_framework_history(tx, prefix).await?;
-
-    sqlx::query(CREATE_LEDGER_SQL).execute(&mut **tx).await?;
-    let adopted: Vec<Migration> = chain
-        .iter()
-        .copied()
-        .filter(|migration| migration.version <= prefix)
-        .collect();
-    for migration in &adopted {
-        sqlx::query(
-            "INSERT INTO app.schema_migrations (version, name, checksum) \
-             VALUES ($1, $2, $3) ON CONFLICT (version) DO NOTHING",
-        )
-        .bind(migration.version)
-        .bind(migration.name)
-        .bind(migration.checksum())
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    Ok(adopted.iter().map(|migration| migration.version).collect())
-}
-
-async fn validate_framework_history(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_prefix: i64,
-) -> Result<()> {
-    let exists: bool =
-        scalar_bool(tx, "SELECT to_regclass('public.migrations') IS NOT NULL").await?;
-    if !exists {
-        return Ok(());
-    }
-    let rows =
-        sqlx::query_scalar::<_, String>("SELECT migration FROM public.migrations ORDER BY id")
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(|source| MigrateError::Adoption {
-                detail: format!("could not read public.migrations: {source}"),
-            })?;
-    if rows.is_empty() {
-        return Err(MigrateError::Adoption {
-            detail: "public.migrations exists but has no rows; refusing to adopt unknown framework history"
-                .to_string(),
-        });
-    }
-    if rows.len() > FRAMEWORK_MIGRATIONS.len() {
-        return Err(MigrateError::Adoption {
-            detail: format!(
-                "public.migrations has {} rows but only {} framework migrations are known",
-                rows.len(),
-                FRAMEWORK_MIGRATIONS.len()
-            ),
-        });
-    }
-    for (index, recorded) in rows.iter().enumerate() {
-        let (expected, _) = FRAMEWORK_MIGRATIONS[index];
-        if recorded != expected {
-            return Err(MigrateError::Adoption {
-                detail: format!(
-                    "public.migrations row {} is {recorded:?}, expected {expected:?}",
-                    index + 1
-                ),
-            });
-        }
-    }
-    let implied_version = FRAMEWORK_MIGRATIONS[rows.len() - 1].1;
-    if schema_prefix < implied_version {
-        return Err(MigrateError::Adoption {
-            detail: format!(
-                "public.migrations implies schema version {implied_version}, but legacy schema probes only reach version {schema_prefix}"
-            ),
-        });
-    }
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
     #[error("database error: {0}")]
@@ -948,8 +492,6 @@ pub enum MigrateError {
         #[source]
         source: sqlx::Error,
     },
-    #[error("legacy schema adoption failed: {detail}")]
-    Adoption { detail: String },
     #[error("could not acquire the migration lock within 5s")]
     LockTimeout,
 }

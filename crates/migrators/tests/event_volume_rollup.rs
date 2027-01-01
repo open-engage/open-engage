@@ -286,140 +286,31 @@ async fn cross_partition_multi_row_moves_keep_rollup_exact() -> TestResult {
 }
 
 #[tokio::test]
-async fn upgrade_backfills_all_history_refuses_nonempty_legacy_scale_and_is_idempotent(
-) -> TestResult {
-    exercise_with(|pool| async move {
-        assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        // Simulate a database created before the PostgreSQL rollup and
-        // reconciliation migrations existed, with the removed optional
-        // oe_scale capture installed.
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 14")
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(
-            "DROP TRIGGER events_event_volume_insert ON events.events;
-             DROP TRIGGER events_event_volume_delete ON events.events;
-             DROP TRIGGER events_event_volume_update ON events.events;
-             DROP TABLE analytics.event_volume_hourly;
-             CREATE SCHEMA oe_scale;
-             CREATE FUNCTION oe_scale.capture_insert() RETURNS trigger
-             LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
-             CREATE TRIGGER oe_scale_capture_insert
-                 AFTER INSERT ON events.events
-                 REFERENCING NEW TABLE AS new_rows
-                 FOR EACH STATEMENT
-                 EXECUTE FUNCTION oe_scale.capture_insert();",
-        )
-        .execute(&pool)
-        .await?;
-
-        // History far outside the 720-hour API window must still be backfilled.
-        let old_hour = 1_577_836_800; // 2020-01-01T00:00:00Z
-        let recent_hour = 1_800_000_000;
-        insert_event(&pool, old_hour, "http").await?;
-        insert_event(&pool, old_hour, "http").await?;
-        insert_event(&pool, old_hour, "import").await?;
-        insert_event(&pool, recent_hour, "batch").await?;
-        insert_event(&pool, recent_hour, "batch").await?;
-        insert_event(&pool, recent_hour, "sdk").await?;
-
-        assert!(!status(&pool).await?);
-        let error = match up(&pool).await {
-            Err(error) => error,
-            Ok(_) => return Err("0014 must refuse to drop oe_scale with objects".into()),
-        };
-        assert!(
-            matches!(&error, MigrateError::Apply { version: 14, .. }),
-            "expected 0014 guard failure, got {error:?}"
-        );
-        assert!(
-            error.to_string().contains("oe_scale"),
-            "guard error must name oe_scale: {error}"
-        );
-        assert!(!status(&pool).await?);
-        let legacy_schema: Option<String> =
-            sqlx::query_scalar("SELECT to_regnamespace('oe_scale')::text")
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(legacy_schema.as_deref(), Some("oe_scale"));
-        let legacy_trigger: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_trigger \
-             WHERE tgname = 'oe_scale_capture_insert' \
-               AND tgrelid = 'events.events'::regclass)",
-        )
-        .fetch_one(&pool)
-        .await?;
-        assert!(legacy_trigger, "guard must not destroy oe_scale objects");
-        let ledger: Vec<i64> =
-            sqlx::query_scalar("SELECT version FROM app.schema_migrations ORDER BY version")
-                .fetch_all(&pool)
-                .await?;
-        assert_eq!(ledger, (1..=13).collect::<Vec<_>>());
-
-        // Operator drops the trigger/function; now the schema is empty and
-        // 0014 succeeds and drops it.
-        sqlx::raw_sql(
-            "DROP TRIGGER oe_scale_capture_insert ON events.events;
-             DROP FUNCTION oe_scale.capture_insert();",
-        )
-        .execute(&pool)
-        .await?;
-        assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        assert!(status(&pool).await?);
-        let legacy_schema: Option<String> =
-            sqlx::query_scalar("SELECT to_regnamespace('oe_scale')::text")
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(legacy_schema, None);
-        let legacy_trigger: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_trigger \
-             WHERE tgname = 'oe_scale_capture_insert' \
-               AND tgrelid = 'events.events'::regclass)",
-        )
-        .fetch_one(&pool)
-        .await?;
-        assert!(!legacy_trigger);
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(old_hour, 2, 0, 0, 1), (recent_hour, 0, 2, 1, 0)]
-        );
-
-        // Triggers are active after the upgrade.
-        insert_event(&pool, recent_hour, "http").await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(old_hour, 2, 0, 0, 1), (recent_hour, 1, 2, 1, 0)]
-        );
-
-        // Re-running up must not re-backfill or duplicate counts.
-        assert_eq!(up(&pool).await?, UpOutcome::AlreadyApplied);
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(old_hour, 2, 0, 0, 1), (recent_hour, 1, 2, 1, 0)]
-        );
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
 async fn schema_ready_requires_matching_migration_history() -> TestResult {
     exercise_with(|pool| async move {
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
         assert!(status(&pool).await?);
 
-        sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 24")
-            .execute(&pool)
-            .await?;
-        assert!(!status(&pool).await?);
-        assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        assert!(status(&pool).await?);
-
-        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 27")
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 1")
             .execute(&pool)
             .await?;
         assert!(!status(&pool).await?);
         assert!(up(&pool).await.is_err());
+
+        sqlx::query("DELETE FROM app.schema_migrations")
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO app.schema_migrations (version, name, checksum) \
+             VALUES (2, 'future', repeat('0', 64))",
+        )
+        .execute(&pool)
+        .await?;
+        assert!(!status(&pool).await?);
+        assert!(matches!(
+            up(&pool).await,
+            Err(MigrateError::NewerSchema { .. })
+        ));
         Ok(())
     })
     .await

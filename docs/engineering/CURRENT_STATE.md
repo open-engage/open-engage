@@ -13,9 +13,9 @@ labelled otherwise. Sizes are approximate line counts of tracked source.
 | Rust workspace | `Cargo.toml` | members: `crates/{domain,contracts,storage,engine,migrators,connectors,testkit}`, `apps/openengage`, `sdks/server-rust` |
 | Rust application + crates | `crates/`, `apps/openengage/src` | ~106k lines in crates, ~27k lines in `apps/openengage/src` |
 | Dashboard (React/TypeScript, Inertia) | `apps/openengage/resources/js` | ~40 pages/components, unit tests (vitest) alongside source |
-| Database DDL | `crates/migrators/migrations/*.sql` | 15 immutable ordered SQL files (`0001_initial_schema.sql`…`0015_head_reconciliation.sql`), compiled with `include_str!`; SHA-256 checksummed in `app.schema_migrations` |
+| Database DDL | `crates/migrators/migrations/0001_initial_schema.sql` | single baseline migration (unreleased; former 0002–0027 folded in place), compiled with `include_str!`; SHA-256 checksummed in `app.schema_migrations` |
 | Legacy schema reference | `docs/specs/02-database-schema.sql` | Retained as a design reference until `LEG-004`; no longer embedded, copied into the image, or used by runtime/readiness |
-| Legacy framework migrations | removed (was `apps/openengage/database/migrations/*.rs`) | Removed by MIG-002; old installs are adopted fail-closed into the versioned chain |
+| Legacy framework migrations | removed (was `apps/openengage/database/migrations/*.rs`) | Removed by MIG-002; pre-baseline adoption removed on 2027-01-01 because the project is unreleased |
 | SDKs | `sdks/web-js`, `sdks/ios`, `sdks/android`, `sdks/server-rust` | ~5.8k lines |
 | Benchmarks | `bench/v0.1`, `bench/sdk-pipeline`, `bench/scale` | harnesses; no stored raw result artifacts |
 | CI | `.github/workflows/quality.yml` | PostgreSQL 18 service; quality gate + ignored SDK pipeline + Android/iOS SDK jobs |
@@ -124,13 +124,12 @@ The schema is **deployment-scoped for one organization** — there is no `tenant
 
 ## 6. Observed architectural characteristics (evidence-backed)
 
-- **Single versioned migration path**: ordered immutable SQL files under
-  `crates/migrators/migrations/` are applied by `open_engage_migrators::MigrationRunner`
-  under a dedicated-connection advisory lock with bounded timeouts, recorded with SHA-256
-  checksums in `app.schema_migrations`. Legacy installations created by the former embedded
-  DDL/framework paths are adopted fail-closed only when baseline tables, contiguous catalog
-  probes, and known framework history agree; `public.migrations` is dropped only by the head
-  migration. Readiness derives from the migration ledger rather than handwritten catalog probes.
+- **Single baseline migration**: `crates/migrators/migrations/0001_initial_schema.sql` is
+  applied by `open_engage_migrators::MigrationRunner` under a dedicated-connection advisory
+  lock with bounded timeouts, recorded with SHA-256 checksums in `app.schema_migrations`.
+  The project is unreleased, so schema changes are folded into the baseline and the former
+  legacy/framework adoption path was removed. Readiness derives from the migration ledger
+  rather than handwritten catalog probes.
 - **Row-per-event storage** with JSONB and two B-tree indexes; `analytics.event_volume_hourly`
   triggers add a per-statement rollup update inside every ingest transaction (potential hot
   row/contention and write amplification at high event rates, and extra WAL).

@@ -5,100 +5,6 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::process::Command;
 
-const LEGACY_BASELINE_DDL: &str =
-    include_str!("../../../crates/migrators/tests/fixtures/legacy/baseline_ddl.sql");
-const LEGACY_PRE_UPGRADE_DDL: &str =
-    include_str!("../../../crates/migrators/tests/fixtures/legacy/pre_upgrade_ddl.sql");
-const LEGACY_UPGRADES: &[(i64, &str)] = &[
-    (
-        2,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/02_journey_webhook.sql"
-        ),
-    ),
-    (
-        3,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/03_sweep_cursor.sql"
-        ),
-    ),
-    (
-        4,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/04_waiting_sweep_cursor.sql"
-        ),
-    ),
-    (
-        5,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/05_scheduled_fanout.sql"
-        ),
-    ),
-    (
-        6,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/06_dashboard_parity.sql"
-        ),
-    ),
-    (
-        7,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/07_stitch_workflows.sql"
-        ),
-    ),
-    (
-        8,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/08_connector_marketplace.sql"
-        ),
-    ),
-    (
-        9,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/09_audience_lifecycle.sql"
-        ),
-    ),
-    (
-        10,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/10_connector_activation.sql"
-        ),
-    ),
-    (
-        11,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/11_governance_roles.sql"
-        ),
-    ),
-    (
-        12,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/12_ingest_dedupe_fingerprint.sql"
-        ),
-    ),
-    (
-        13,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/13_channel_integrations.sql"
-        ),
-    ),
-    (
-        14,
-        include_str!(
-            "../../../crates/migrators/tests/fixtures/legacy/upgrades/14_event_volume.sql"
-        ),
-    ),
-];
-
-async fn apply_legacy_upgrades(pool: &sqlx::PgPool, from: i64, to: i64) -> anyhow::Result<()> {
-    for (version, sql) in LEGACY_UPGRADES {
-        if *version >= from && *version <= to {
-            sqlx::raw_sql(sql).execute(pool).await?;
-        }
-    }
-    Ok(())
-}
-
 #[tokio::test]
 async fn migrated_server_replays_concurrent_writes_and_previews_unsaved_rules() -> anyhow::Result<()>
 {
@@ -116,369 +22,6 @@ async fn finish<T>(db: TestDb, result: anyhow::Result<T>) -> anyhow::Result<T> {
             Err(anyhow::anyhow!("{error}; teardown also failed: {cleanup}"))
         }
     }
-}
-
-#[tokio::test]
-async fn upgrade_restores_readiness_on_an_older_event_catalogue() -> anyhow::Result<()> {
-    let db = TestDb::empty().await?;
-    let result = async {
-        // Frozen pre-MIG-002 schema at the pre-event-volume prefix (version 13).
-        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL)
-            .execute(&db.pool)
-            .await?;
-        apply_legacy_upgrades(&db.pool, 2, 13).await?;
-        anyhow::ensure!(!open_engage_storage::schema_ready(&db.pool).await?);
-        anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await? == open_engage_migrators::UpOutcome::Applied
-        );
-        anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
-        anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await?
-                == open_engage_migrators::UpOutcome::AlreadyApplied
-        );
-        Ok(())
-    }
-    .await;
-    finish(db, result).await
-}
-
-#[tokio::test]
-async fn dedupe_fingerprint_upgrade_is_additive_and_keeps_legacy_rows() -> anyhow::Result<()> {
-    let db = TestDb::empty().await?;
-    let result = async {
-        // Frozen pre-MIG-002 schema at version 11 (before 0012), no runner ledger.
-        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL)
-            .execute(&db.pool)
-            .await?;
-        apply_legacy_upgrades(&db.pool, 2, 11).await?;
-        anyhow::ensure!(
-            !open_engage_storage::schema_ready(&db.pool).await?,
-            "readiness must require a current migration ledger"
-        );
-
-        let legacy_id = uuid::Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO events.ingest_dedupe (event_id, message_id) \
-             VALUES ($1, 'legacy-dedupe-id')",
-        )
-        .bind(legacy_id)
-        .execute(&db.pool)
-        .await?;
-
-        anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await?
-                == open_engage_migrators::UpOutcome::Applied
-        );
-        anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
-        let legacy: (Option<i16>, Option<Vec<u8>>) = sqlx::query_as(
-            "SELECT content_version, content_hash FROM events.ingest_dedupe WHERE event_id = $1",
-        )
-        .bind(legacy_id)
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            legacy == (None, None),
-            "legacy dedupe row must survive upgrade without a fingerprint: {legacy:?}"
-        );
-        let ledger_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM app.schema_migrations")
-            .fetch_one(&db.pool)
-            .await?;
-        anyhow::ensure!(
-            ledger_rows == 27,
-            "expected twenty-seven ledger rows, got {ledger_rows}"
-        );
-
-        let validated: bool = sqlx::query_scalar(
-            "SELECT convalidated FROM pg_constraint \
-             WHERE conrelid = 'events.ingest_dedupe'::regclass \
-               AND conname = 'ingest_dedupe_content_fingerprint_check'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            !validated,
-            "upgrade must add the check NOT VALID to avoid a blocking scan"
-        );
-        for (version, hash) in [
-            (None, Some(vec![1u8; 32])),
-            (Some(1i16), None),
-            (Some(0i16), Some(vec![1u8; 32])),
-            (Some(1i16), Some(vec![1u8; 31])),
-        ] {
-            let rejected = sqlx::query(
-                "INSERT INTO events.ingest_dedupe (event_id, message_id, content_version, content_hash) \
-                 VALUES ($1, $2, $3, $4)",
-            )
-            .bind(uuid::Uuid::now_v7())
-            .bind(format!("bad-fp-{:?}-{:?}", version, hash.as_ref().map(Vec::len)))
-            .bind(version)
-            .bind(hash)
-            .execute(&db.pool)
-            .await
-            .is_err();
-            anyhow::ensure!(
-                rejected,
-                "one-sided/invalid fingerprint must be rejected: version={version:?}"
-            );
-        }
-        let valid_id = uuid::Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO events.ingest_dedupe (event_id, message_id, content_version, content_hash) \
-             VALUES ($1, 'valid-fp-id', $2, $3)",
-        )
-        .bind(valid_id)
-        .bind(1i16)
-        .bind(vec![2u8; 32])
-        .execute(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await?
-                == open_engage_migrators::UpOutcome::AlreadyApplied
-        );
-        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM events.ingest_dedupe")
-            .fetch_one(&db.pool)
-            .await?;
-        anyhow::ensure!(rows == 2, "repeated upgrade must not drop rows: {rows}");
-        sqlx::query(
-            "ALTER TABLE events.ingest_dedupe \
-             VALIDATE CONSTRAINT ingest_dedupe_content_fingerprint_check",
-        )
-        .execute(&db.pool)
-        .await?;
-        let validated: bool = sqlx::query_scalar(
-            "SELECT convalidated FROM pg_constraint \
-             WHERE conrelid = 'events.ingest_dedupe'::regclass \
-               AND conname = 'ingest_dedupe_content_fingerprint_check'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(validated, "legacy NULL rows must pass explicit validation");
-        Ok(())
-    }
-    .await;
-    finish(db, result).await
-}
-
-#[tokio::test]
-async fn cli_migrate_upgrades_existing_domain_schema_without_migration_rows() -> anyhow::Result<()>
-{
-    let db = TestDb::empty().await?;
-    let result = async {
-        // Frozen original baseline DDL (version 1) with no runner ledger.
-        sqlx::raw_sql(LEGACY_BASELINE_DDL).execute(&db.pool).await?;
-        let origin = "http://127.0.0.1:1";
-        let status = command(&db, origin)
-            .args(["migrate", "--force"])
-            .status()
-            .await?;
-        anyhow::ensure!(status.success(), "migrate failed on existing schema");
-        anyhow::ensure!(open_engage_storage::schema_ready(&db.pool).await?);
-        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM app.schema_migrations")
-            .fetch_one(&db.pool)
-            .await?;
-        anyhow::ensure!(
-            recorded == 27,
-            "expected twenty-seven recorded migrations, got {recorded}"
-        );
-        let framework: Option<String> =
-            sqlx::query_scalar("SELECT to_regclass('public.migrations')::text")
-                .fetch_one(&db.pool)
-                .await?;
-        anyhow::ensure!(
-            framework.is_none(),
-            "framework table must be absent: {framework:?}"
-        );
-        Ok(())
-    }
-    .await;
-    finish(db, result).await
-}
-
-#[tokio::test]
-async fn governance_roles_upgrade_reaches_legacy_growth_seed_and_keeps_custom_overrides()
--> anyhow::Result<()> {
-    let db = TestDb::empty().await?;
-    let result = async {
-        let origin = "http://127.0.0.1:1";
-        migrate_app(&db, origin).await?;
-        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM app.schema_migrations")
-            .fetch_one(&db.pool)
-            .await?;
-        anyhow::ensure!(
-            recorded == 27,
-            "expected twenty-seven recorded migrations, got {recorded}"
-        );
-
-        // Simulate an installation that already recorded migrations 1..10:
-        // remove the governance migration and later versions from the ledger.
-        let deleted = sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 11")
-            .execute(&db.pool)
-            .await?;
-        anyhow::ensure!(deleted.rows_affected() == 17);
-
-        // Legacy untouched Growth seed plus existing owner-set restrictions on
-        // Admin and Member that the current migration must preserve.
-        sqlx::query(
-            "UPDATE app.role_permissions SET can_read=true, can_author=true, \
-             can_import=true, can_dlq_retry=false, can_privacy_erase=false, \
-             can_admin=false, version=1, updated_by=NULL WHERE role='growth'",
-        )
-        .execute(&db.pool)
-        .await?;
-        sqlx::query(
-            "UPDATE app.role_permissions SET can_read=true, can_author=false, \
-             can_import=false, can_dlq_retry=false, can_privacy_erase=false, \
-             can_admin=false, version=4 WHERE role='admin'",
-        )
-        .execute(&db.pool)
-        .await?;
-        sqlx::query(
-            "UPDATE app.role_permissions SET can_read=false, can_author=false, \
-             can_import=false, can_dlq_retry=false, can_privacy_erase=false, \
-             can_admin=false, version=4 WHERE role='member'",
-        )
-        .execute(&db.pool)
-        .await?;
-
-        migrate_app(&db, origin).await?;
-        anyhow::ensure!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM app.schema_migrations")
-                .fetch_one(&db.pool)
-                .await?
-                == 25
-        );
-        let growth: (bool, bool, i32) = sqlx::query_as(
-            "SELECT can_admin, can_author, version FROM app.role_permissions WHERE role='growth'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            growth == (true, true, 2),
-            "legacy Growth seed must preserve Edit and bump version once: {growth:?}"
-        );
-        let admin: (bool, bool, bool, bool, bool, bool, i32) = sqlx::query_as(
-            "SELECT can_read, can_author, can_import, can_dlq_retry, can_privacy_erase, \
-             can_admin, version FROM app.role_permissions WHERE role='admin'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            admin == (true, false, false, false, false, false, 4),
-            "restricted Admin override must survive upgrade unchanged: {admin:?}"
-        );
-        let member: (bool, bool, bool, bool, bool, bool, i32) = sqlx::query_as(
-            "SELECT can_read, can_author, can_import, can_dlq_retry, can_privacy_erase, \
-             can_admin, version FROM app.role_permissions WHERE role='member'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            member == (false, false, false, false, false, false, 4),
-            "restricted Member override must survive upgrade unchanged: {member:?}"
-        );
-
-        // Customized Growth override keeps the new documented semantics:
-        // can_admin is the sole Edit flag even when author/DLQ remain true.
-        let deleted = sqlx::query("DELETE FROM app.schema_migrations WHERE version >= 11")
-            .execute(&db.pool)
-            .await?;
-        anyhow::ensure!(deleted.rows_affected() == 17);
-        sqlx::query(
-            "UPDATE app.role_permissions SET can_read=true, can_author=true, \
-             can_import=true, can_dlq_retry=true, can_privacy_erase=false, \
-             can_admin=false, version=7 WHERE role='growth'",
-        )
-        .execute(&db.pool)
-        .await?;
-        migrate_app(&db, origin).await?;
-        let custom: (bool, bool, bool, i32) = sqlx::query_as(
-            "SELECT can_admin, can_author, can_dlq_retry, version \
-             FROM app.role_permissions WHERE role='growth'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            custom == (false, true, true, 7),
-            "customized Growth override must not be rewritten as legacy seed: {custom:?}"
-        );
-        let admin_after: (bool, bool, bool, bool, bool, bool, i32) = sqlx::query_as(
-            "SELECT can_read, can_author, can_import, can_dlq_retry, can_privacy_erase, \
-             can_admin, version FROM app.role_permissions WHERE role='admin'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            admin_after == (true, false, false, false, false, false, 4),
-            "re-running governance migration must not restore restricted Admin: {admin_after:?}"
-        );
-        Ok(())
-    }
-    .await;
-    finish(db, result).await
-}
-
-#[tokio::test]
-async fn embedded_migrator_upgrade_normalizes_existing_growth_seed_idempotently()
--> anyhow::Result<()> {
-    let db = TestDb::empty().await?;
-    let result = async {
-        // Frozen pre-governance legacy schema (version 10) without a runner ledger.
-        sqlx::raw_sql(LEGACY_PRE_UPGRADE_DDL)
-            .execute(&db.pool)
-            .await?;
-        apply_legacy_upgrades(&db.pool, 2, 10).await?;
-        sqlx::query(
-            "UPDATE app.role_permissions SET can_admin=false, can_author=true, \
-             can_read=true, can_import=true, can_dlq_retry=false, \
-             can_privacy_erase=false, version=1 WHERE role='growth'",
-        )
-        .execute(&db.pool)
-        .await?;
-        sqlx::query(
-            "UPDATE app.role_permissions SET can_read=true, can_admin=false, \
-             version=4 WHERE role='admin'",
-        )
-        .execute(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await? == open_engage_migrators::UpOutcome::Applied
-        );
-        let growth: (bool, bool, i32) = sqlx::query_as(
-            "SELECT can_admin, can_author, version FROM app.role_permissions WHERE role='growth'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            growth == (true, true, 2),
-            "embedded migrator must preserve legacy Growth Edit: {growth:?}"
-        );
-        let admin: (bool, bool, i32) = sqlx::query_as(
-            "SELECT can_read, can_admin, version FROM app.role_permissions WHERE role='admin'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            admin == (true, false, 4),
-            "embedded migrator must preserve restricted Admin override: {admin:?}"
-        );
-        // Running the embedded upgrade again is a no-op.
-        anyhow::ensure!(
-            open_engage_migrators::up(&db.pool).await?
-                == open_engage_migrators::UpOutcome::AlreadyApplied
-        );
-        let again: (bool, i32) = sqlx::query_as(
-            "SELECT can_admin, version FROM app.role_permissions WHERE role='growth'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        anyhow::ensure!(
-            again == (true, 2),
-            "embedded upgrade not idempotent: {again:?}"
-        );
-        Ok(())
-    }
-    .await;
-    finish(db, result).await
 }
 
 async fn migrate_app(db: &TestDb, origin: &str) -> anyhow::Result<()> {
@@ -514,7 +57,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             );
             anyhow::ensure!(
                 combined_output(&output)
-                    .contains("state: SchemaMismatch { expected: 27, applied: 0 }"),
+                    .contains("state: SchemaMismatch { expected: 1, applied: 0 }"),
                 "{args:?} must print behind state: {}",
                 combined_output(&output)
             );
@@ -529,7 +72,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
         );
         anyhow::ensure!(
             combined_output(&output)
-                .contains("not ready: SchemaMismatch { expected: 27, applied: 0 }"),
+                .contains("not ready: SchemaMismatch { expected: 1, applied: 0 }"),
             "unexpected --check output: {}",
             combined_output(&output)
         );
@@ -548,7 +91,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             );
         }
 
-        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 27")
+        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 1")
             .execute(&db.pool)
             .await?;
         for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
@@ -569,7 +112,7 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
             .await?;
         anyhow::ensure!(!output.status.success());
 
-        sqlx::query("UPDATE app.schema_migrations SET version = 28 WHERE version = 27")
+        sqlx::query("UPDATE app.schema_migrations SET version = 2 WHERE version = 1")
             .execute(&db.pool)
             .await?;
         for args in [&["migrate:status"][..], &["migrate", "--plan"][..]] {
@@ -587,14 +130,14 @@ async fn cli_migrate_plan_and_status_exit_nonzero_for_schema_health_problems() -
 
         let Some(migration) = open_engage_migrators::migrations()
             .iter()
-            .find(|migration| migration.version == 27)
+            .find(|migration| migration.version == 1)
         else {
-            anyhow::bail!("migration 27 exists");
+            anyhow::bail!("migration 1 exists");
         };
         let expected_checksum = migration.checksum();
         sqlx::query(
-            "UPDATE app.schema_migrations SET version = 27, name = 'wrong', checksum = $1 \
-             WHERE version = 28",
+            "UPDATE app.schema_migrations SET version = 1, name = 'wrong', checksum = $1 \
+             WHERE version = 2",
         )
         .bind(expected_checksum)
         .execute(&db.pool)

@@ -1,4 +1,4 @@
-use open_engage_migrators::{migrations, status, up, UpOutcome};
+use open_engage_migrators::{status, up, UpOutcome};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::error::Error;
 use uuid::Uuid;
@@ -253,82 +253,6 @@ async fn fresh_install_and_upgrade_apply_channel_integrations() -> TestResult {
         assert_eq!(up(&db.pool).await?, UpOutcome::Applied);
         assert!(status(&db.pool).await?);
         assert_eq!(up(&db.pool).await?, UpOutcome::AlreadyApplied);
-        assert_channel_constraints(&db.pool).await?;
-        Ok(())
-    }
-    .await;
-    let teardown = db.teardown().await;
-    result?;
-    teardown?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn upgrade_from_previous_schema_preserves_rows_and_is_idempotent() -> TestResult {
-    let db = TestDatabase::empty().await?;
-    let result: TestResult = async {
-        sqlx::raw_sql(include_str!("fixtures/previous_channel_schema.sql"))
-            .execute(&db.pool)
-            .await?;
-        let channel_sql = migrations()
-            .iter()
-            .find(|migration| migration.version == 13)
-            .map(|migration| migration.sql)
-            .ok_or("missing channel_integrations migration")?;
-        sqlx::raw_sql(channel_sql).execute(&db.pool).await?;
-        // Re-running the upgrade SQL must be safe/idempotent.
-        sqlx::raw_sql(channel_sql).execute(&db.pool).await?;
-
-        // Existing rows preserved.
-        let ledger_count: i64 = sqlx::query_scalar("SELECT count(*) FROM delivery.send_ledger")
-            .fetch_one(&db.pool)
-            .await?;
-        assert_eq!(ledger_count, 1);
-        let ledger_allow_fallback: bool = sqlx::query_scalar(
-            "SELECT allow_fallback FROM delivery.send_ledger WHERE idempotency_key='legacy-idem-1'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        assert!(ledger_allow_fallback);
-        let legacy_event_id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT event_id FROM delivery.provider_events WHERE provider_event_id='legacy-event-1'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        assert!(legacy_event_id.is_some());
-        let devices_count: i64 = sqlx::query_scalar("SELECT count(*) FROM identity.devices")
-            .fetch_one(&db.pool)
-            .await?;
-        assert_eq!(devices_count, 1);
-        let jobs_count: i64 = sqlx::query_scalar("SELECT count(*) FROM delivery.jobs")
-            .fetch_one(&db.pool)
-            .await?;
-        assert_eq!(jobs_count, 1);
-        let legacy_response: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM delivery.provider_responses WHERE record_id='legacy-record-1'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        assert_eq!(legacy_response, 1);
-        let twilio_rows: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM delivery.suppressions WHERE reason='twilio_opt_out'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        assert_eq!(twilio_rows, 1);
-        let bounce_rows: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM delivery.suppressions WHERE reason='bounce'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        assert_eq!(bounce_rows, 1);
-        let legacy_device: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM identity.devices WHERE user_id='legacy-user' AND provider='fcm'",
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        assert_eq!(legacy_device, 1);
-
         assert_channel_constraints(&db.pool).await?;
         Ok(())
     }

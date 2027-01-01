@@ -471,8 +471,8 @@ impl MigrateCli {
         match open_engage_migrators::MigrationRunner::migrate(&pool).await {
             Ok(status) => {
                 console.line(format!(
-                    "migrations applied: current_version={} head_version={} applied_now={:?} adopted={:?}",
-                    status.current_version, status.head_version, status.applied_now, status.adopted
+                    "migrations applied: current_version={} head_version={} applied_now={:?}",
+                    status.current_version, status.head_version, status.applied_now
                 ));
                 Ok(EXIT_OK)
             }
