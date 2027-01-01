@@ -288,3 +288,15 @@ until then the threshold is **Unresolved** (`OQ-12`).
 - `SCALE-001`: sharding threshold and multi-shard behavior.
 - `OQ-03`: which tiers are guaranteed and the accepted durable-ack latency; `OQ-02`:
   retention defaults that drive disk; `OQ-11`: durability settings.
+
+## PERF-001 measured-points placeholder (code-first pass)
+
+Harness: `bench/perf001/run.py` (+ `corpus_manifest.json`, README). It measures
+HTTP accepted events/s, duplicate/invalid correctness, ack latency
+p50/p95/p99, per-interval `/metrics` snapshots (WAL bytes, DB sizes, consumer
+lag/freshness, query latency, pool utilization where exported) and writes raw
+artifacts under `benchmarks/results/PERF-001/<run-id>/`. **No measured points
+are published yet** — target run against the release binary and PG18 is
+deferred to final combined verification. Existing EXP-002/EXP-004 coefficients
+remain the only measured inputs; all capacity tiers above remain modelled/
+calculated until PERF-001/PERF-002 runs are recorded.
