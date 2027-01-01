@@ -31,9 +31,10 @@ fn friendly(e: &EngineError) -> String {
         EngineError::Storage(_) | EngineError::Runtime(_) | EngineError::Database(_) => {
             "database error".to_string()
         }
-        EngineError::Io(_) | EngineError::Internal(_) | EngineError::Compaction(_) => {
-            "internal error".to_string()
-        }
+        EngineError::Io(_)
+        | EngineError::Internal(_)
+        | EngineError::Compaction(_)
+        | EngineError::Backfill(_) => "internal error".to_string(),
     }
 }
 

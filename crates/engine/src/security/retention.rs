@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 
 use open_engage_contracts::Config;
+use open_engage_storage::maintenance as partitions;
 use open_engage_storage::security as store;
 
 use super::erasure::actor_type_of;
@@ -57,11 +58,14 @@ async fn retention_candidates(pool: &PgPool, events_days: i64) -> Result<Value> 
     let names = store::event_partition_names(pool)
         .await
         .map_err(SecurityError::from)?;
+    let held = partitions::held_partition_names(pool)
+        .await
+        .map_err(SecurityError::from)?;
     let mut partitions: Vec<String> = Vec::new();
     let mut events_rows: i64 = 0;
     for name in &names {
         if let Some(date) = parse_partition_date(name) {
-            if date < cutoff {
+            if date < cutoff && !held.contains(name) {
                 events_rows += store::count_partition_rows(pool, name)
                     .await
                     .map_err(SecurityError::from)?;
@@ -133,10 +137,25 @@ pub async fn retention_purge(
             if let Some(name) = part.as_str() {
                 if parse_partition_date(name).is_some() {
                     let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-                    store::drop_event_partition(&mut tx, name)
+                    partitions::lock_partitions(&mut tx)
                         .await
                         .map_err(SecurityError::from)?;
-                    tx.commit().await.map_err(SecurityError::from)?;
+                    if partitions::partition_held(&mut tx, name)
+                        .await
+                        .map_err(SecurityError::from)?
+                    {
+                        tracing::info!(partition = %name, "skipping held event partition in retention purge");
+                        tx.rollback().await.map_err(SecurityError::from)?;
+                        continue;
+                    }
+                    match store::drop_event_partition(&mut tx, name).await {
+                        Ok(()) => tx.commit().await.map_err(SecurityError::from)?,
+                        Err(open_engage_storage::StorageError::Conflict(_)) => {
+                            tracing::info!(partition = %name, "skipping held event partition in retention purge");
+                            tx.rollback().await.map_err(SecurityError::from)?;
+                        }
+                        Err(error) => return Err(SecurityError::from(error)),
+                    }
                 }
             }
         }

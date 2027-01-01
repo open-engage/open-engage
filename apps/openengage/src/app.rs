@@ -335,6 +335,14 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     })
                     .name("event-partitions")
                     .immediately();
+                ticks
+                    .every(60.seconds(), || async {
+                        let svc = services().await?;
+                        maintain_backfill(svc).await;
+                        Ok(())
+                    })
+                    .name("compaction-backfill")
+                    .immediately();
             }
         })
     } else {
@@ -389,6 +397,7 @@ static IMPORT: AtomicI64 = AtomicI64::new(0);
 static CONNECTORS: AtomicI64 = AtomicI64::new(0);
 static WORKFLOW: AtomicI64 = AtomicI64::new(0);
 static COMPACTION: AtomicI64 = AtomicI64::new(0);
+static BACKFILL: AtomicI64 = AtomicI64::new(0);
 
 pub(crate) fn workers_ready() -> bool {
     let now = chrono::Utc::now().timestamp();
@@ -445,6 +454,19 @@ fn compaction_ready_at(now: i64, beat: i64, enabled: bool) -> bool {
     !enabled || fresh(now, beat)
 }
 
+pub(crate) fn backfill_ready() -> bool {
+    let enabled = match open_engage_engine::maintenance::backfill_enabled() {
+        Ok(enabled) => enabled,
+        Err(_) => return false,
+    };
+    let now = chrono::Utc::now().timestamp();
+    backfill_ready_at(now, BACKFILL.load(Ordering::Relaxed), enabled)
+}
+
+fn backfill_ready_at(now: i64, beat: i64, enabled: bool) -> bool {
+    !enabled || fresh(now, beat)
+}
+
 #[test]
 fn worker_readiness_requires_a_recent_successful_pass() {
     assert!(!fresh(100, 0));
@@ -469,6 +491,14 @@ fn compaction_readiness_requires_a_recent_beat_only_when_enabled() {
     assert!(compaction_ready_at(100, 40, true));
     assert!(!compaction_ready_at(100, 39, true));
     assert!(!compaction_ready_at(100, 0, true));
+}
+
+#[test]
+fn backfill_readiness_requires_a_recent_beat_only_when_enabled() {
+    assert!(backfill_ready_at(100, 0, false));
+    assert!(backfill_ready_at(100, 40, true));
+    assert!(!backfill_ready_at(100, 39, true));
+    assert!(!backfill_ready_at(100, 0, true));
 }
 
 #[tokio::test]
@@ -543,6 +573,39 @@ async fn maintain_compaction(svc: &crate::services::Services) {
     }
     let result = open_engage_engine::maintenance::maintain_compaction(&svc.pool).await;
     handle_compaction_result(result, emit_compaction_alerts(svc)).await;
+}
+
+async fn maintain_backfill(svc: &crate::services::Services) {
+    match open_engage_engine::maintenance::backfill_enabled() {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(%error, "backfill disabled: invalid configuration");
+            return;
+        }
+    }
+    match open_engage_engine::maintenance::maintain_backfill(&svc.pool).await {
+        Ok(progress) => {
+            BACKFILL.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+            if progress.planned > 0
+                || progress.verified > 0
+                || progress.deferred > 0
+                || progress.failed > 0
+                || progress.aborted > 0
+            {
+                tracing::info!(
+                    planned = progress.planned,
+                    verified = progress.verified,
+                    deferred = progress.deferred,
+                    failed = progress.failed,
+                    aborted = progress.aborted,
+                    holds_released = progress.holds_released,
+                    "backfill pass completed"
+                );
+            }
+        }
+        Err(error) => tracing::warn!(%error, "backfill maintenance failed"),
+    }
 }
 
 async fn handle_compaction_result<F>(

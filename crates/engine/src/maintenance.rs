@@ -5,6 +5,7 @@
 use chrono::{Duration, Utc};
 use sqlx::PgPool;
 
+use open_engage_storage::backfill::{BackfillConfig, BackfillJob, BackfillMode, BackfillProgress};
 use open_engage_storage::compaction::{
     CompactionBudget, CompactionConfig, CompactionRunReport, Compactor,
 };
@@ -168,7 +169,11 @@ fn compaction_invalid(detail: impl AsRef<str>) -> EngineError {
     EngineError::InvalidInput(format!("compaction_config_invalid: {}", detail.as_ref()))
 }
 
-fn parse_compaction_duration(name: &str, raw: &str) -> Result<Duration, EngineError> {
+fn backfill_invalid(detail: impl AsRef<str>) -> EngineError {
+    EngineError::InvalidInput(format!("backfill_config_invalid: {}", detail.as_ref()))
+}
+
+fn parse_duration_text(raw: &str) -> Result<Duration, &'static str> {
     let text = raw.trim();
     let (digits, unit_ms): (&str, i64) = if let Some(prefix) = text.strip_suffix("ms") {
         (prefix, 1)
@@ -181,23 +186,22 @@ fn parse_compaction_duration(name: &str, raw: &str) -> Result<Duration, EngineEr
     } else if let Some(prefix) = text.strip_suffix('d') {
         (prefix, 86_400_000)
     } else {
-        return Err(compaction_invalid(format!(
-            "{name} must be a duration such as 30s, 5m, 1h or 1d"
-        )));
+        return Err("must be a duration such as 30s, 5m, 1h or 1d");
     };
     if digits.is_empty() || !digits.chars().all(|ch| ch.is_ascii_digit()) {
-        return Err(compaction_invalid(format!(
-            "{name} must be a non-negative duration"
-        )));
+        return Err("must be a non-negative duration");
     }
-    let amount: i64 = digits
-        .parse()
-        .map_err(|_| compaction_invalid(format!("{name} is out of range")))?;
-    let millis = amount
-        .checked_mul(unit_ms)
-        .ok_or_else(|| compaction_invalid(format!("{name} is out of range")))?;
-    Duration::try_milliseconds(millis)
-        .ok_or_else(|| compaction_invalid(format!("{name} is out of range")))
+    let amount: i64 = digits.parse().map_err(|_| "is out of range")?;
+    let millis = amount.checked_mul(unit_ms).ok_or("is out of range")?;
+    Duration::try_milliseconds(millis).ok_or("is out of range")
+}
+
+fn parse_compaction_duration(name: &str, raw: &str) -> Result<Duration, EngineError> {
+    parse_duration_text(raw).map_err(|reason| compaction_invalid(format!("{name} {reason}")))
+}
+
+fn parse_backfill_duration(name: &str, raw: &str) -> Result<Duration, EngineError> {
+    parse_duration_text(raw).map_err(|reason| backfill_invalid(format!("{name} {reason}")))
 }
 
 fn duration_from_env<F: Fn(&str) -> Option<String>>(
@@ -423,6 +427,133 @@ pub async fn maintain_compaction(pool: &PgPool) -> Result<CompactionRunReport, E
     let budget = CompactionBudget::new(config.max_jobs_per_run.min(1_000))?;
     let compactor = Compactor::new(pool.clone(), config)?;
     Ok(compactor.run_once(budget).await?)
+}
+
+const OPENENGAGE_BACKFILL_ENABLED: &str = "OPENENGAGE_BACKFILL_ENABLED";
+const OPENENGAGE_BACKFILL_MODE: &str = "OPENENGAGE_BACKFILL_MODE";
+const OPENENGAGE_BACKFILL_OWNER: &str = "OPENENGAGE_BACKFILL_OWNER";
+const OPENENGAGE_BACKFILL_HOLD_REVIEW_DAYS: &str = "OPENENGAGE_BACKFILL_HOLD_REVIEW_DAYS";
+const OPENENGAGE_BACKFILL_HOLD_AFTER_VERIFY: &str = "OPENENGAGE_BACKFILL_HOLD_AFTER_VERIFY";
+const OPENENGAGE_BACKFILL_RETENTION_DAYS: &str = "OPENENGAGE_BACKFILL_RETENTION_DAYS";
+const OPENENGAGE_BACKFILL_MAX_WINDOWS: &str = "OPENENGAGE_BACKFILL_MAX_WINDOWS";
+const OPENENGAGE_BACKFILL_STEP_TIME_BUDGET: &str = "OPENENGAGE_BACKFILL_STEP_TIME_BUDGET";
+
+fn backfill_duration_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: Duration,
+) -> Result<Duration, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => parse_backfill_duration(name, &raw),
+    }
+}
+
+fn backfill_i64_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: i64,
+) -> Result<i64, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| backfill_invalid(format!("{name} must be an integer"))),
+    }
+}
+
+fn backfill_u32_from_env<F: Fn(&str) -> Option<String>>(
+    get: &F,
+    name: &str,
+    default: u32,
+) -> Result<u32, EngineError> {
+    match get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| backfill_invalid(format!("{name} must be an unsigned integer"))),
+    }
+}
+
+/// Build backfill config from an environment lookup with strict validation.
+pub fn backfill_config_from<F: Fn(&str) -> Option<String>>(
+    get: F,
+) -> Result<BackfillConfig, EngineError> {
+    let defaults = BackfillConfig::default();
+    let mode_raw =
+        get(OPENENGAGE_BACKFILL_MODE).unwrap_or_else(|| defaults.mode.as_str().to_string());
+    let mode =
+        BackfillMode::parse(&mode_raw).map_err(|error| backfill_invalid(error.to_string()))?;
+    let compaction =
+        compaction_config_from(&get).map_err(|error| backfill_invalid(error.to_string()))?;
+    let config = BackfillConfig {
+        mode,
+        owner: get(OPENENGAGE_BACKFILL_OWNER).unwrap_or(defaults.owner),
+        retention_days: backfill_i64_from_env(
+            &get,
+            OPENENGAGE_BACKFILL_RETENTION_DAYS,
+            defaults.retention_days,
+        )?,
+        hold_review_days: backfill_i64_from_env(
+            &get,
+            OPENENGAGE_BACKFILL_HOLD_REVIEW_DAYS,
+            defaults.hold_review_days,
+        )?,
+        hold_after_verification: backfill_duration_from_env(
+            &get,
+            OPENENGAGE_BACKFILL_HOLD_AFTER_VERIFY,
+            defaults.hold_after_verification,
+        )?,
+        max_windows: backfill_u32_from_env(
+            &get,
+            OPENENGAGE_BACKFILL_MAX_WINDOWS,
+            defaults.max_windows,
+        )?,
+        step_time_budget: backfill_duration_from_env(
+            &get,
+            OPENENGAGE_BACKFILL_STEP_TIME_BUDGET,
+            defaults.step_time_budget,
+        )?,
+        compaction,
+    };
+    config
+        .validate()
+        .map_err(|error| backfill_invalid(error.to_string()))?;
+    Ok(config)
+}
+
+/// Read backfill config from the process environment.
+pub fn backfill_config() -> Result<BackfillConfig, EngineError> {
+    backfill_config_from(|name| std::env::var(name).ok())
+}
+
+/// Parse the backfill feature flag; defaults off.
+pub fn backfill_enabled_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<bool, EngineError> {
+    match get(OPENENGAGE_BACKFILL_ENABLED) {
+        None => Ok(false),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => Err(backfill_invalid(format!(
+                "{OPENENGAGE_BACKFILL_ENABLED} must be true or false"
+            ))),
+        },
+    }
+}
+
+/// Read the backfill feature flag from the process environment.
+pub fn backfill_enabled() -> Result<bool, EngineError> {
+    backfill_enabled_from(|name| std::env::var(name).ok())
+}
+
+/// Run one bounded, resumable backfill pass when enabled by the caller.
+pub async fn maintain_backfill(pool: &PgPool) -> Result<BackfillProgress, EngineError> {
+    let config = backfill_config()?;
+    let budget = config.budget();
+    let job = BackfillJob::new(pool.clone(), config)?;
+    Ok(job.step(budget).await?)
 }
 
 #[cfg(test)]

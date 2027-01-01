@@ -38,6 +38,8 @@ pub enum EngineError {
     Conflict(String),
     #[error("compaction: {0}")]
     Compaction(#[from] open_engage_storage::compaction::CompactionError),
+    #[error("backfill: {0}")]
+    Backfill(#[from] open_engage_storage::backfill::BackfillError),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -81,7 +83,8 @@ impl From<EngineError> for open_engage_contracts::ProblemDetails {
             | EngineError::Database(_)
             | EngineError::Io(_)
             | EngineError::Internal(_)
-            | EngineError::Compaction(_) => {
+            | EngineError::Compaction(_)
+            | EngineError::Backfill(_) => {
                 tracing::error!(%error, "engine operation failed");
                 open_engage_contracts::ProblemDetails::new(
                     500,

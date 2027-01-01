@@ -17,6 +17,7 @@ pub(super) struct Readiness {
     migration_detail: Option<String>,
     worker: bool,
     compaction: bool,
+    backfill: bool,
 }
 
 impl Readiness {
@@ -27,6 +28,7 @@ impl Readiness {
         }
         if self.role.runs_compaction() {
             checks.push(("compaction", self.compaction));
+            checks.push(("backfill", self.backfill));
         }
         checks
     }
@@ -61,6 +63,9 @@ impl Readiness {
                             .unwrap_or("Required schema could not be verified."),
                         "compaction" => {
                             "The compaction loop has no successful pass in the last 60 seconds."
+                        }
+                        "backfill" => {
+                            "The backfill loop has no successful pass in the last 60 seconds."
                         }
                         _ => "At least one worker has no successful pass in the last 60 seconds.",
                     },
@@ -106,6 +111,7 @@ pub(super) async fn readiness() -> Readiness {
         migration_detail,
         worker: role.runs_workers() && crate::app::workers_ready(),
         compaction: role.runs_compaction() && crate::app::compaction_ready(),
+        backfill: role.runs_compaction() && crate::app::backfill_ready(),
     }
 }
 
@@ -133,6 +139,7 @@ fn readiness_reports_every_failed_check() {
         migration_detail: None,
         worker: false,
         compaction: true,
+        backfill: true,
     };
     assert_eq!(state.snapshot()["status"], "not_ready");
     assert_eq!(
@@ -154,6 +161,7 @@ fn readiness_exposes_migration_mismatch_detail() {
         migration_detail: Some("SchemaMismatch { expected: 15, applied: 14 }".to_string()),
         worker: true,
         compaction: true,
+        backfill: true,
     };
     assert_eq!(state.snapshot()["status"], "not_ready");
     assert_eq!(state.snapshot()["checks"]["migrations"], "error");
@@ -179,6 +187,7 @@ fn readiness_reports_failed_compaction_loop() {
         migration_detail: None,
         worker: true,
         compaction: false,
+        backfill: true,
     };
     assert_eq!(state.snapshot()["status"], "not_ready");
     assert_eq!(state.snapshot()["checks"]["compaction"], "error");
@@ -196,6 +205,7 @@ fn readiness_checks_follow_the_process_role() {
         migration_detail: None,
         worker: false,
         compaction: false,
+        backfill: true,
     };
     assert_eq!(api.snapshot()["status"], "ready");
     assert_eq!(api.snapshot()["role"], "serve-api");
@@ -208,6 +218,7 @@ fn readiness_checks_follow_the_process_role() {
         migration_detail: None,
         worker: false,
         compaction: false,
+        backfill: true,
     };
     assert_eq!(compaction.snapshot()["status"], "not_ready");
     assert_eq!(compaction.errors().len(), 1);

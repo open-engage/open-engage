@@ -42,7 +42,7 @@ pub const DEFAULT_WINDOW_WIDTH_SECONDS: i64 = 86_400;
 /// Default filesystem path measured for headroom reserve.
 pub const DEFAULT_HEADROOM_PATH: &str = ".";
 /// Cumulative dataset manifest scope.
-const MANIFEST_SCOPE: &str = "dataset";
+pub(crate) const MANIFEST_SCOPE: &str = "dataset";
 /// Logical checksum domain separation prefix.
 const LOGICAL_CHECKSUM_PREFIX: &[u8] = b"openengage.compaction.logical.v1\0";
 const STALE_LEASE_CODE: &str = "compaction.stale_lease";
@@ -320,11 +320,11 @@ impl CompactionConfig {
         Ok(())
     }
 
-    fn lease_seconds(&self) -> f64 {
+    pub(crate) fn lease_seconds(&self) -> f64 {
         duration_seconds(self.lease_ttl)
     }
 
-    fn defer_seconds(&self) -> f64 {
+    pub(crate) fn defer_seconds(&self) -> f64 {
         duration_seconds(self.defer_delay)
     }
 
@@ -332,7 +332,7 @@ impl CompactionConfig {
         duration_seconds(self.orphan_grace)
     }
 
-    fn retry_backoff_seconds(&self, attempt: i32) -> f64 {
+    pub(crate) fn retry_backoff_seconds(&self, attempt: i32) -> f64 {
         let exponent = attempt.saturating_sub(1).clamp(0, 30) as u32;
         let cap = MAX_SHORT_DURATION.num_microseconds().unwrap_or(i64::MAX);
         let micros = self
@@ -666,20 +666,20 @@ pub fn logical_checksum(events: &[EventEnvelope]) -> Result<String, CompactionEr
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LogicalSummary {
-    row_count: i64,
-    encoded_bytes: i64,
-    checksum: String,
+pub(crate) struct LogicalSummary {
+    pub(crate) row_count: i64,
+    pub(crate) encoded_bytes: i64,
+    pub(crate) checksum: String,
 }
 
-struct LogicalHasher {
+pub(crate) struct LogicalHasher {
     hasher: Sha256,
     row_count: i64,
     encoded_bytes: i64,
 }
 
 impl LogicalHasher {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut hasher = Sha256::new();
         hasher.update(LOGICAL_CHECKSUM_PREFIX);
         Self {
@@ -689,7 +689,7 @@ impl LogicalHasher {
         }
     }
 
-    fn update(&mut self, event: &EventEnvelope) -> Result<(), CompactionError> {
+    pub(crate) fn update(&mut self, event: &EventEnvelope) -> Result<(), CompactionError> {
         let encoded = EventCodecV1
             .encode(event)
             .map_err(|error| CompactionError::Validation {
@@ -711,7 +711,7 @@ impl LogicalHasher {
         Ok(())
     }
 
-    fn summary(&self) -> LogicalSummary {
+    pub(crate) fn summary(&self) -> LogicalSummary {
         LogicalSummary {
             row_count: self.row_count,
             encoded_bytes: self.encoded_bytes,
@@ -730,7 +730,7 @@ pub fn decode_block_events(bytes: &[u8]) -> Result<Vec<EventEnvelope>, Compactio
     Ok(events)
 }
 
-fn stream_block_events<F>(bytes: &[u8], mut visit: F) -> Result<(), CompactionError>
+pub(crate) fn stream_block_events<F>(bytes: &[u8], mut visit: F) -> Result<(), CompactionError>
 where
     F: FnMut(EventEnvelope) -> Result<(), CompactionError>,
 {
@@ -1105,6 +1105,31 @@ fn job_row_from_pg(row: &PgRow) -> Result<JobRow, CompactionError> {
     })
 }
 
+/// Read-only compaction job state used by backfill coordination.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SealJobState {
+    pub(crate) job_id: Uuid,
+    pub(crate) status: String,
+    pub(crate) lease_live: bool,
+    pub(crate) result: Value,
+}
+
+pub(crate) async fn seal_job_state(
+    pool: &PgPool,
+    job_id: Uuid,
+) -> Result<Option<SealJobState>, CompactionError> {
+    let mut conn = pool.acquire().await?;
+    let Some(job) = fetch_job_row(&mut conn, job_id, false).await? else {
+        return Ok(None);
+    };
+    Ok(Some(SealJobState {
+        job_id: job.job_id,
+        status: job.status,
+        lease_live: job.lease_live,
+        result: job.result,
+    }))
+}
+
 fn log_failure_update_error(
     lease: &CompactionLease,
     stage: &'static str,
@@ -1141,11 +1166,12 @@ fn source_row_invalid() -> CompactionError {
     )
 }
 
-async fn fetch_source_rows(
-    pool: &PgPool,
+async fn fetch_source_rows_in(
+    conn: &mut PgConnection,
     window: CompactionWindow,
     cursor: Option<(DateTime<Utc>, Uuid)>,
     limit: usize,
+    unsealed_only: bool,
 ) -> Result<Vec<EventEnvelope>, CompactionError> {
     let cursor_at = cursor.map(|(occurred_at, _)| occurred_at);
     let cursor_id = cursor.map(|(_, event_id)| event_id);
@@ -1159,7 +1185,8 @@ async fn fetch_source_rows(
         "SELECT occurred_at, event_id, user_id, type, received_at, properties, \
                 message_id, anonymous_id, source, ingest_seq \
            FROM events.events \
-          WHERE occurred_at >= $1 AND occurred_at < $2 AND compacted_seq IS NULL \
+          WHERE occurred_at >= $1 AND occurred_at < $2 \
+            AND (NOT $6 OR compacted_seq IS NULL) \
             AND ($3::timestamptz IS NULL \
                  OR (occurred_at, event_id) > ($3::timestamptz, $4::uuid)) \
           ORDER BY occurred_at ASC, event_id ASC \
@@ -1170,13 +1197,35 @@ async fn fetch_source_rows(
     .bind(cursor_at)
     .bind(cursor_id)
     .bind(limit)
-    .fetch_all(pool)
+    .bind(unsealed_only)
+    .fetch_all(&mut *conn)
     .await?;
     let mut events = Vec::with_capacity(rows.len());
     for row in &rows {
         events.push(event_from_source_row(row)?);
     }
     Ok(events)
+}
+
+async fn fetch_source_rows(
+    pool: &PgPool,
+    window: CompactionWindow,
+    cursor: Option<(DateTime<Utc>, Uuid)>,
+    limit: usize,
+) -> Result<Vec<EventEnvelope>, CompactionError> {
+    let mut conn = pool.acquire().await?;
+    fetch_source_rows_in(&mut conn, window, cursor, limit, true).await
+}
+
+/// Fetch every source row in the window (including rows already retired from
+/// the live log) in bounded key-ordered batches for snapshot verification.
+pub(crate) async fn fetch_source_rows_all_in(
+    conn: &mut PgConnection,
+    window: CompactionWindow,
+    cursor: Option<(DateTime<Utc>, Uuid)>,
+    limit: usize,
+) -> Result<Vec<EventEnvelope>, CompactionError> {
+    fetch_source_rows_in(conn, window, cursor, limit, false).await
 }
 
 fn event_from_source_row(row: &PgRow) -> Result<EventEnvelope, CompactionError> {
@@ -1352,6 +1401,36 @@ fn parse_stored_result(
         source_block_ids,
         mark_expected,
         kind,
+    })
+}
+
+/// Verified seal artifacts stored on a completed compaction job, used by
+/// backfill verification without re-sealing the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SealArtifacts {
+    pub(crate) job_id: Uuid,
+    pub(crate) window: CompactionWindow,
+    pub(crate) generation: i32,
+    pub(crate) manifest_epoch: i64,
+    pub(crate) row_count: i64,
+    pub(crate) output_block_ids: Vec<Uuid>,
+    pub(crate) logical_checksum: String,
+}
+
+pub(crate) fn parse_seal_artifacts(
+    value: &Value,
+    job_id: Uuid,
+    window: CompactionWindow,
+) -> Result<SealArtifacts, CompactionError> {
+    let base = parse_stored_result(value, job_id, window)?;
+    Ok(SealArtifacts {
+        job_id: base.job_id,
+        window: base.window,
+        generation: base.generation,
+        manifest_epoch: base.manifest_epoch,
+        row_count: base.row_count,
+        output_block_ids: base.output_block_ids,
+        logical_checksum: base.logical_checksum,
     })
 }
 
@@ -1583,6 +1662,25 @@ impl Compactor {
     }
 
     pub async fn claim_next(&self) -> Result<Option<CompactionLease>, CompactionError> {
+        self.claim_matching(None).await
+    }
+
+    /// Claim the seal job for one specific window, used by backfill so normal
+    /// compaction and backfill share the same fenced sealer.
+    pub(crate) async fn claim_window(
+        &self,
+        window: CompactionWindow,
+    ) -> Result<Option<CompactionLease>, CompactionError> {
+        window.validate()?;
+        self.claim_matching(Some(window)).await
+    }
+
+    async fn claim_matching(
+        &self,
+        target: Option<CompactionWindow>,
+    ) -> Result<Option<CompactionLease>, CompactionError> {
+        let target_start = target.map(|window| window.window_start);
+        let target_end = target.map(|window| window.window_end);
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('events.compaction.claim', 0))")
             .execute(&mut *tx)
@@ -1597,6 +1695,8 @@ impl Compactor {
                                    'manifest_committed', 'cleanup_pending') \
                     AND lease_until <= clock_timestamp() \
                     AND attempt >= max_attempts \
+                    AND ($1::timestamptz IS NULL \
+                         OR (window_start = $1 AND window_end = $2)) \
              ), expired AS ( \
                  UPDATE ops.compaction_jobs j \
                     SET status = 'dead', lease_id = NULL, lease_until = NULL, \
@@ -1618,6 +1718,8 @@ impl Compactor {
                 AND ((e.kind = 'seal' AND w.state = 'sealing') \
                      OR (e.kind = 'reseal' AND w.state = 'resealing'))",
         )
+        .bind(target_start)
+        .bind(target_end)
         .execute(&mut *tx)
         .await?;
         let active: i64 = sqlx::query_scalar(
@@ -1640,6 +1742,8 @@ impl Compactor {
                         (output_block_id IS NOT NULL) AS committed \
                    FROM ops.compaction_jobs \
                   WHERE tenant_id IS NULL \
+                    AND ($1::timestamptz IS NULL \
+                         OR (window_start = $1 AND window_end = $2)) \
                     AND ( \
                         (status IN ('pending', 'failed') AND due_at <= clock_timestamp()) \
                         OR (status IN ('claimed', 'building', 'verified', \
@@ -1657,8 +1761,10 @@ impl Compactor {
                   LIMIT 1 \
                   FOR UPDATE SKIP LOCKED",
             )
+            .bind(target_start)
+            .bind(target_end)
             .fetch_optional(&mut *tx)
-            .await?;
+        .await?;
         let Some((job_id, kind_text, window_start, window_end, level, committed)) = candidate
         else {
             tx.commit().await?;

@@ -36,6 +36,17 @@ pub async fn drop_event_partition(conn: &mut PgConnection, name: &str) -> Result
             "invalid event partition name: {name}"
         )));
     }
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM events.partition_holds WHERE partition_name = $1)",
+    )
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await?;
+    if held {
+        return Err(StorageError::Conflict(format!(
+            "partition_held: {name} is held for backfill and cannot be dropped"
+        )));
+    }
     let digits = name.trim_start_matches("events_p");
     let day = chrono::NaiveDate::parse_from_str(digits, "%Y%m%d")
         .map_err(|_| StorageError::Invalid(format!("invalid event partition name: {name}")))?;

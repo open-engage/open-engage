@@ -43,7 +43,7 @@ pub fn partition_name(day: NaiveDate) -> String {
     )
 }
 
-fn partition_day(name: &str) -> Option<NaiveDate> {
+pub(crate) fn partition_day(name: &str) -> Option<NaiveDate> {
     let digits = name.strip_prefix("events_p")?;
     if digits.len() != 8 || !digits.chars().all(|c| c.is_ascii_digit()) {
         return None;
@@ -51,7 +51,7 @@ fn partition_day(name: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(digits, "%Y%m%d").ok()
 }
 
-fn day_start(day: NaiveDate) -> DateTime<Utc> {
+pub(crate) fn day_start(day: NaiveDate) -> DateTime<Utc> {
     day.and_time(chrono::NaiveTime::MIN).and_utc()
 }
 
@@ -63,7 +63,7 @@ struct PartitionEnsureOutcome {
 /// Verify a named partition is an exact child of `events.events` whose
 /// catalog bound matches its name-derived UTC day. Returns the actual and
 /// expected bound defs when it is a child, or `None` when it is not.
-async fn partition_bound(
+pub(crate) async fn partition_bound(
     conn: &mut PgConnection,
     name: &str,
     day: NaiveDate,
@@ -241,6 +241,7 @@ pub struct HorizonReport {
 pub enum DropSkipReason {
     NotPartition,
     BoundMismatch,
+    Held,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +263,78 @@ pub struct DropReport {
 }
 
 pub struct PartitionMaintenance;
+
+/// Retention hold preventing partition maintenance from dropping a source
+/// partition while backfill/verification is in progress. Holds always carry an
+/// owner, reason and review date and are released once a window is verified.
+pub async fn partition_held(conn: &mut PgConnection, name: &str) -> Result<bool> {
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM events.partition_holds WHERE partition_name = $1 \
+         )",
+    )
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(held)
+}
+
+/// Names of all partitions currently held from expiry/drop.
+pub async fn held_partition_names(pool: &PgPool) -> Result<std::collections::HashSet<String>> {
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT partition_name FROM events.partition_holds")
+            .fetch_all(pool)
+            .await?;
+    Ok(names.into_iter().collect())
+}
+
+/// Add a retention hold for one source partition. Existing holds are kept so
+/// concurrent owners never silently lose their own hold metadata.
+pub async fn insert_partition_hold(
+    conn: &mut PgConnection,
+    partition: &str,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+    owner: &str,
+    reason: &str,
+    review_at: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO events.partition_holds \
+            (partition_name, window_start, window_end, owner, reason, review_at) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (partition_name) DO NOTHING",
+    )
+    .bind(partition)
+    .bind(window_start)
+    .bind(window_end)
+    .bind(owner)
+    .bind(reason)
+    .bind(review_at)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Release backfill holds for a verified window's source partitions.
+pub async fn release_backfill_holds(
+    conn: &mut PgConnection,
+    owner: &str,
+    partitions: &[String],
+) -> Result<u64> {
+    let deleted = sqlx::query(
+        "DELETE FROM events.partition_holds \
+          WHERE partition_name = ANY($1::text[]) \
+            AND owner = $2 \
+            AND reason LIKE 'backfill:%'",
+    )
+    .bind(partitions)
+    .bind(owner)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok(deleted)
+}
 
 fn validate_horizon_days(days: i64) -> Result<()> {
     if !(MIN_HORIZON_DAYS..=MAX_HORIZON_DAYS).contains(&days) {
@@ -550,6 +623,19 @@ impl PartitionMaintenance {
                 report.skipped.push(SkippedPartition {
                     partition: name,
                     reason: DropSkipReason::BoundMismatch,
+                });
+                tx.rollback().await?;
+                continue;
+            }
+
+            if partition_held(&mut tx, &name).await? {
+                tracing::info!(
+                    partition = %name,
+                    "refusing to drop held event partition"
+                );
+                report.skipped.push(SkippedPartition {
+                    partition: name,
+                    reason: DropSkipReason::Held,
                 });
                 tx.rollback().await?;
                 continue;
