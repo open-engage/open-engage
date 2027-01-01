@@ -1,0 +1,51 @@
+LIFE-004 backup, PITR and restore drill environment
+generated_at: 2027-01-01T10:22:22.371630Z
+run_id: 20270101T102152Z
+artifact_path: benchmarks/results/LIFE-004/20270101T102152Z
+mode: full
+deployment_form: single disposable postgres:18 container (single node, local backup directory + local WAL archive; rust CLI on host via published ports)
+git_commit_at_run: 7d5d53b65600249f04d9edcd5b0c1728433c9488
+git_branch: desxz/life-004-backup-drill
+git_dirty_tree: True
+git_status_porcelain: ['M crates/testkit/Cargo.toml', ' M crates/testkit/src/lib.rs', '?? benchmarks/results/LIFE-004/', '?? crates/testkit/src/bin/', '?? crates/testkit/src/life004.rs', '?? experiments/LIFE-004/']
+harness_source_sha256: e60ff5d2824853018b05d4832ab330c28d47e1e00924f54fba15fcf56542e963
+binary: /Users/muratgun/orca/workspaces/open-engage/melusine/target/debug/life004-drill sha256=b06cf7fdb54456dd50c1e32a26a5761e4baf897bec8bb848570fa21432209e93
+python: 3.12.13
+platform: macOS-26.6.2-arm64-arm-64bit
+uname: uname_result(system='Darwin', node='Murats-MacBook-Pro.local', release='25.6.0', version='Darwin Kernel Version 25.6.0: Fri Jul 31 19:17:12 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8103', machine='arm64')
+machine: arm64
+cpu_count: 8
+docker_version: 29.10.2 / 29.10.2
+docker_containers_before:
+open-engage-app-1 | open-engage-app | Exited (255) 22 hours ago
+open-engage-postgres-1 | postgres:18 | Exited (255) 22 hours ago
+docker_containers_after:
+open-engage-app-1 | open-engage-app | Exited (255) 22 hours ago
+open-engage-postgres-1 | postgres:18 | Exited (255) 22 hours ago
+pg_connection: openengage@127.0.0.1:55520/postgres (disposable test credentials)
+PostgreSQL version: PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+PostgreSQL settings (name|setting|unit):
+  archive_command|test ! -f /var/lib/postgresql/life004/archive/%f && mkdir -p /var/lib/postgresql/life004/archive && cp %p /var/lib/postgresql/life004/archive/%f|
+  archive_mode|on|
+  archive_timeout|0|s
+  autovacuum|on|
+  checkpoint_timeout|300|s
+  fsync|on|
+  full_page_writes|on|
+  maintenance_work_mem|65536|kB
+  max_connections|100|
+  max_wal_size|1024|MB
+  min_wal_size|80|MB
+  server_version|18.7 (Debian 18.7-1.pgdg13+5)|
+  shared_buffers|16384|8kB
+  synchronous_commit|on|
+  wal_compression|off|
+  wal_level|replica|
+  wal_segment_size|16777216|B
+  work_mem|4096|kB
+migrations_count: 24; expected_head: 24; last_file: 0024_compaction.sql
+disk_free_before_bytes: 11790815232
+disk_free_after_bytes: 11203399680
+unit_tests_exit_code: 0
+drill_duration_s: 25.1665
+Limitations: Small deterministic synthetic fixture on one disposable PostgreSQL 18 container (full mode) or an existing CI PostgreSQL 18 service (logical mode); local on-disk backup/WAL archive in full mode with explicit pg_switch_wal() and archive_timeout=0; no production data volume, production hardware/network extrapolation, offsite/encrypted storage, retention expiry, bit-rot, disk-full or failover simulation; logical mode covers only logical backup/restore + fault injection + resume.

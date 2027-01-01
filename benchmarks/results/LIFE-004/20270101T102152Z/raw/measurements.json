@@ -1,0 +1,353 @@
+{
+  "details": {
+    "archived_segments": [
+      "000000010000000000000003",
+      "000000010000000000000004",
+      "000000010000000000000005"
+    ],
+    "good_reader": {
+      "count": 27,
+      "count_estimate": {
+        "block_rows_counted": 10,
+        "capped": false,
+        "estimated_rows": 27,
+        "exact": true,
+        "log_rows_counted": 22,
+        "ok": true,
+        "overlap_rows_counted": 5
+      },
+      "count_estimate_matches": true,
+      "count_estimate_ok": true,
+      "digest": "4b78409e1c7cb755d902206779a73292160a0354d2489419beb2c5b29c5f3a53",
+      "error": null,
+      "event_ids_digest": "7025267819f6aadb6b66077ac87638d89460003118bf24cb0b568849b1c8a9fc",
+      "no_limit_applied": true,
+      "ok": true,
+      "trace": {
+        "block_rows_scanned": 10,
+        "duplicates_deduped": 5,
+        "limit_applied": false,
+        "log_only": false,
+        "log_rows_scanned": 22,
+        "manifest_epoch": 3,
+        "pruned_blocks": 0,
+        "results_returned": 27,
+        "scanned_blocks": 6,
+        "tombstones_filtered": 0,
+        "visible_blocks": 6
+      },
+      "unique_count": 27,
+      "unique_matches": true
+    },
+    "logical_restore": {
+      "logical_fault_block": {
+        "diff_count": 39,
+        "diffs_sample": [
+          "$.blocks.items[9].checksum_match: expected true != actual false",
+          "$.blocks.items[9].data_sha256: expected \"57fb5bb98c119853ea992b178a9c16286892d67a50ebc7600524895395d4db5c\" != actual \"9b772969e41b3268264adae9fc02b4d3e872d2f7c603a9edfee11aeb6771c81d\"",
+          "$.blocks.items[9].decode_ok: expected true != actual false",
+          "$.blocks.items[9].logical_checksum: expected \"740a083f3b7ba2381fe8ecf15ae5ded08e8d35b0a1703dbd0b94cf5f9b718c9e\" != actual null",
+          "$.blocks.items[9].row_count_match: expected true != actual false"
+        ],
+        "expected_failure_observed": true,
+        "fault": "block_payload_byte_flipped",
+        "integrity_all_clear": false,
+        "integrity_failures": [
+          "blocks: checksum=1 bytes=0 decode=1 row_count=0 missing_supersede=0 ready_superseded=0 visible_decode=1",
+          "visible: rows=0 expected=27 overlap=0 decode_failures=1 checksum_present=false",
+          "reader: ok=false limit_applied=true unique=0 count=0 estimate_ok=false estimate_matches=false"
+        ],
+        "verify_exit": 1,
+        "verify_time_s": 0.127
+      },
+      "logical_fault_ledger": {
+        "diff_count": 4,
+        "diffs_sample": [
+          "$.consumers.ledger.by_status.accepted: expected 4 != actual 3",
+          "$.consumers.ledger.total: expected 21 != actual 20",
+          "$.tables.delivery.send_ledger.digest: expected \"35f93d17bbb622ccb6b50bcb25cc9c1ca6d5065a31528325d7a4e874c3369e1a\" != actual \"68a721170de81f7e8f351354874b6331230343f4628e596b832901acb19cdb66\"",
+          "$.tables.delivery.send_ledger.rows: expected 21 != actual 20"
+        ],
+        "expected_failure_observed": true,
+        "fault": "send_ledger_row_deleted",
+        "integrity_all_clear": true,
+        "integrity_failures": [],
+        "verify_exit": 1,
+        "verify_time_s": 0.1528
+      },
+      "logical_fault_manifest": {
+        "diff_count": 27,
+        "diffs_sample": [
+          "$.blocks.summary.bytes_visible: expected 42372 != actual 35248",
+          "$.integrity.all_clear: expected true != actual false",
+          "$.integrity.checks.manifests: expected true != actual false",
+          "$.integrity.checks.visible: expected true != actual false",
+          "$.integrity.failures.length: expected 0 != actual 2"
+        ],
+        "expected_failure_observed": true,
+        "fault": "manifest_visible_set_removed",
+        "integrity_all_clear": false,
+        "integrity_failures": [
+          "manifests: contiguous=true missing=false dangling=0 non_ready=0 ready_superseded=0 unvisible_ready=1 cutoff_violations=0",
+          "visible: rows=25 expected=27 overlap=0 decode_failures=0 checksum_present=true"
+        ],
+        "verify_exit": 1,
+        "verify_time_s": 0.1489
+      },
+      "logical_resume_checks": [
+        {
+          "detail": "restored snapshot matched expected and passed integrity",
+          "name": "pre_resume_verify",
+          "passed": true
+        },
+        {
+          "detail": "outcome=Deduplicated(1) existing_id=Some(1)",
+          "name": "outbox_dedupe_replay",
+          "passed": true
+        },
+        {
+          "detail": "pending_before=6 claimed=6 pending_after=0",
+          "name": "outbox_drain",
+          "passed": true
+        },
+        {
+          "detail": "duplicate_inserted=0 new_inserted=1",
+          "name": "ledger_idempotency",
+          "passed": true
+        },
+        {
+          "detail": "seq=3 key=evt-3 events_before=6 events_after=6",
+          "name": "checkpoint_duplicate_append",
+          "passed": true
+        },
+        {
+          "detail": "generation 4 -> 5 horizon 0 -> 0 metadata={\"life004\":\"resumed\"}",
+          "name": "checkpoint_commit",
+          "passed": true
+        },
+        {
+          "detail": "swept_orphans=0 enqueued=1 claimed=1 sealed=1 outcomes=1",
+          "name": "compaction_sealed",
+          "passed": true
+        },
+        {
+          "detail": "row_count=Some(5) output_blocks=Some(3) manifest_epoch=Some(4) expected_epoch=Some(4)",
+          "name": "compaction_result",
+          "passed": true
+        },
+        {
+          "detail": "before=27 after_consumers=27 after_compaction=27",
+          "name": "reader_unchanged",
+          "passed": true
+        },
+        {
+          "detail": "post-resume snapshot integrity all_clear",
+          "name": "snapshot_after_integrity",
+          "passed": true
+        }
+      ],
+      "logical_resume_compaction": {
+        "claimed": 1,
+        "enqueued": 1,
+        "manifest_epoch_after": 4,
+        "manifest_epoch_before": 3,
+        "outcomes": [
+          {
+            "job_id": "01a2d0c5-760f-7268-92a8-17aad083763a",
+            "kind": "sealed",
+            "logical_checksum": "cf477cbf404a911e0fe888f654d9a2d58cf358d1274c9119d97e11b62c76ace2",
+            "manifest_epoch": 4,
+            "output_block_count": 3,
+            "output_block_ids": [
+              "01a2d0c5-7629-7171-9e11-1651079118b1",
+              "01a2d0c5-763a-72b7-b81b-7c4bde74771c",
+              "01a2d0c5-7648-7466-ae54-09118908d290"
+            ],
+            "row_count": 5,
+            "rows_marked": 5,
+            "window_end": "2027-01-01T09:00:00.000000Z",
+            "window_start": "2027-01-01T08:00:00.000000Z"
+          }
+        ],
+        "output_block_count": 3,
+        "row_count": 5,
+        "sealed": 1,
+        "swept_orphans": 0
+      }
+    },
+    "mode": "full",
+    "modelled": {
+      "backup_policy_notes": "physical base backups + continuous WAL archiving are the PITR primary path; logical pg_dump -Fc is a documented fallback when WAL archiving/PITR is unavailable, with RPO equal to dump interval",
+      "evidence_label": "Modelled (not measured; assumptions stated in runbook)",
+      "logical_rpo": "commits after the last successful pg_dump are lost; production logical fallback RPO equals the dump schedule interval plus dump duration (not measured for production scale)",
+      "physical_latest_rpo": "0 acknowledged commits lost between backup start and last archived WAL segment (bounded by archive shipping latency for the newest segment)",
+      "physical_pitr_rpo": "0 acknowledged commits lost for recovery to any archived LSN; loss window is bounded by archive shipping latency/interval (archive_timeout should be configured in production; this drill used explicit pg_switch_wal with archive_timeout=0)",
+      "rto": "measured fixture restore times cover copy/config/recovery to queryable promotion on one disposable container; production RTO adds detection, host provisioning, network/TLS cutover, verification and data-volume scaling (not extrapolated here)"
+    },
+    "physical_restore": {
+      "backup_start_lsn": "0/2000028",
+      "backup_start_segment": "000000010000000000000002",
+      "bad_archived_segment": "000000010000000000000005",
+      "bad_lsn": "0/5134B90",
+      "bad_wal_guard_added": false,
+      "expected_segments_to_latest": [
+        "000000010000000000000002",
+        "000000010000000000000003",
+        "000000010000000000000004",
+        "000000010000000000000005"
+      ],
+      "expected_segments_to_target": [
+        "000000010000000000000002",
+        "000000010000000000000003",
+        "000000010000000000000004"
+      ],
+      "gap_failure": {
+        "effective_exit_code": 1,
+        "log_excerpt": "2027-01-01 10:22:08.598 UTC [291] FATAL: recovery ended before configured recovery target was reached",
+        "preflight_missing": [
+          "000000010000000000000004"
+        ],
+        "queryable_promoted": false,
+        "removed_segment": "000000010000000000000004",
+        "start_returncode": 1
+      },
+      "good_archived_segment": "000000010000000000000004",
+      "good_target_lsn": "0/40098A0",
+      "good_wal_guard_added": false,
+      "latest": {
+        "config_time_s": 0.044905540999025106,
+        "copy_time_s": 0.04186316695995629,
+        "queryable_promoted": true,
+        "recovery_time_s": 1.1764818751253188,
+        "restore_rto_s": 1.2632505830843002
+      },
+      "pitr": {
+        "config_time_s": 0.04412812483496964,
+        "copy_time_s": 0.039968708995729685,
+        "queryable_promoted": true,
+        "recovery_time_s": 1.2971746250987053,
+        "restore_rto_s": 1.3812714589294046,
+        "target_lsn": "0/40098A0"
+      },
+      "post_backup_archived_segment": "000000010000000000000003",
+      "post_backup_wal_guard_added": true,
+      "resume_checks": [
+        {
+          "detail": "restored snapshot matched expected and passed integrity",
+          "name": "pre_resume_verify",
+          "passed": true
+        },
+        {
+          "detail": "outcome=Deduplicated(1) existing_id=Some(1)",
+          "name": "outbox_dedupe_replay",
+          "passed": true
+        },
+        {
+          "detail": "pending_before=6 claimed=6 pending_after=0",
+          "name": "outbox_drain",
+          "passed": true
+        },
+        {
+          "detail": "duplicate_inserted=0 new_inserted=1",
+          "name": "ledger_idempotency",
+          "passed": true
+        },
+        {
+          "detail": "seq=3 key=evt-3 events_before=6 events_after=6",
+          "name": "checkpoint_duplicate_append",
+          "passed": true
+        },
+        {
+          "detail": "generation 4 -> 5 horizon 0 -> 0 metadata={\"life004\":\"resumed\"}",
+          "name": "checkpoint_commit",
+          "passed": true
+        },
+        {
+          "detail": "swept_orphans=0 enqueued=1 claimed=1 sealed=1 outcomes=1",
+          "name": "compaction_sealed",
+          "passed": true
+        },
+        {
+          "detail": "row_count=Some(5) output_blocks=Some(3) manifest_epoch=Some(4) expected_epoch=Some(4)",
+          "name": "compaction_result",
+          "passed": true
+        },
+        {
+          "detail": "before=27 after_consumers=27 after_compaction=27",
+          "name": "reader_unchanged",
+          "passed": true
+        },
+        {
+          "detail": "post-resume snapshot integrity all_clear",
+          "name": "snapshot_after_integrity",
+          "passed": true
+        }
+      ],
+      "timeline": 1
+    },
+    "postgres_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+    "pre_backup_snapshot": "raw/base-snapshot.json",
+    "seed_anchor": "2027-01-01T10:00:00.000000Z",
+    "seed_windows": {
+      "sealed": {
+        "end": "2027-01-01T08:00:00.000000Z",
+        "start": "2027-01-01T07:00:00.000000Z"
+      },
+      "superseded": {
+        "end": "2027-01-01T07:00:00.000000Z",
+        "start": "2027-01-01T06:00:00.000000Z"
+      },
+      "unsealed": {
+        "end": "2027-01-01T09:00:00.000000Z",
+        "start": "2027-01-01T08:00:00.000000Z"
+      }
+    }
+  },
+  "evidence_label": "Measured (this run): small deterministic LIFE-004 fixture on disposable PostgreSQL 18; production RPO/RTO values are modelled separately, not extrapolated from fixture timings",
+  "experiment": "LIFE-004",
+  "measured": {
+    "base_snapshot_time_s": 0.1459,
+    "block_count": 10,
+    "block_store_bytes_ready": 42372,
+    "block_store_bytes_total": 70717,
+    "block_store_bytes_visible": 42372,
+    "dataset_size_bytes_at_good": 14825151,
+    "drill_duration_s": 25.1665,
+    "good_snapshot_time_s": 0.1495,
+    "latest_restore_config_time_s": 0.0449,
+    "latest_restore_copy_time_s": 0.0419,
+    "latest_restore_recovery_time_s": 1.1765,
+    "latest_restore_rto_s": 1.2633,
+    "latest_verify_time_s": 0.1545,
+    "logical_backup_size_bytes": 358008,
+    "logical_backup_time_s": 0.1092,
+    "logical_restore_time_s": 2.102,
+    "logical_resume_time_s": 0.5834,
+    "logical_verify_time_s": 0.1758,
+    "manifest_count": 3,
+    "pg_verifybackup_time_s": 0.0528,
+    "physical_base_backup_size_bytes": 47892456,
+    "physical_base_backup_time_s": 1.9342,
+    "pitr_config_time_s": 0.0441,
+    "pitr_copy_time_s": 0.04,
+    "pitr_recovery_time_s": 1.2972,
+    "pitr_restore_rto_s": 1.3813,
+    "pitr_restore_throughput_gb_s": 0.0347,
+    "pitr_resume_time_s": 0.5288,
+    "pitr_verify_time_s": 0.1811,
+    "rpo_acked_commits_lost_latest_wal": 0,
+    "rpo_acked_commits_lost_pitr_good": 0,
+    "wal_archive_bytes": 83886080,
+    "wal_archive_segment_count": 5
+  },
+  "mode": "full",
+  "modelled": {
+    "backup_policy_notes": "physical base backups + continuous WAL archiving are the PITR primary path; logical pg_dump -Fc is a documented fallback when WAL archiving/PITR is unavailable, with RPO equal to dump interval",
+    "evidence_label": "Modelled (not measured; assumptions stated in runbook)",
+    "logical_rpo": "commits after the last successful pg_dump are lost; production logical fallback RPO equals the dump schedule interval plus dump duration (not measured for production scale)",
+    "physical_latest_rpo": "0 acknowledged commits lost between backup start and last archived WAL segment (bounded by archive shipping latency for the newest segment)",
+    "physical_pitr_rpo": "0 acknowledged commits lost for recovery to any archived LSN; loss window is bounded by archive shipping latency/interval (archive_timeout should be configured in production; this drill used explicit pg_switch_wal with archive_timeout=0)",
+    "rto": "measured fixture restore times cover copy/config/recovery to queryable promotion on one disposable container; production RTO adds detection, host provisioning, network/TLS cutover, verification and data-volume scaling (not extrapolated here)"
+  },
+  "run_id": "20270101T102152Z"
+}

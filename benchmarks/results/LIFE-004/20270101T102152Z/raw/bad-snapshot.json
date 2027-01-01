@@ -1,0 +1,2041 @@
+{
+  "audit": {
+    "chain_contiguous": true,
+    "entries": 10,
+    "genesis_ok": true,
+    "hash_mismatches": 0,
+    "head_hash": "05e55126a32b81949a577523ba52be4d40783c9ef97b0454af98de1cc177ed53",
+    "link_mismatches": 0,
+    "max_seq": 10,
+    "valid": true
+  },
+  "blocks": {
+    "items": [
+      {
+        "block_id": "01a2d0c5-4649-72ad-bbe8-89303b6ee8a4",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "57fb5bb98c119853ea992b178a9c16286892d67a50ebc7600524895395d4db5c",
+        "codec": "parquet",
+        "compressed_bytes": 7124,
+        "created_at": "2027-01-01T10:21:59.243330Z",
+        "data_sha256": "57fb5bb98c119853ea992b178a9c16286892d67a50ebc7600524895395d4db5c",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 1,
+        "level": 0,
+        "logical_checksum": "740a083f3b7ba2381fe8ecf15ae5ded08e8d35b0a1703dbd0b94cf5f9b718c9e",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.300856Z",
+        "row_count": 2,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "deleted",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "customer_id": {
+              "max": "user-000002",
+              "min": "user-000001",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "67a443baadcd4f0cbcb2d0520352ff57",
+              "min": "2d10a94700254268ae3bbd232004d21b",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 2,
+              "min": 1,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-superseded-1",
+              "min": "life004-msg-superseded-0",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798783500000000,
+              "min": 1798783200000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":1,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "min": "{\"g\":0,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798783500000000,
+              "min": 1798783200000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 2,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "customer_id": {
+                  "max": "user-000002",
+                  "min": "user-000001",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "67a443baadcd4f0cbcb2d0520352ff57",
+                  "min": "2d10a94700254268ae3bbd232004d21b",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 2,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-superseded-1",
+                  "min": "life004-msg-superseded-0",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798783500000000,
+                  "min": 1798783200000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":1,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "min": "{\"g\":0,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798783500000000,
+                  "min": 1798783200000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 2
+            }
+          ]
+        },
+        "superseded_by": "ca90d28a-2d27-4743-b1da-2a6b8b75a3ab",
+        "uncompressed_bytes": 6734,
+        "window_end": "2027-01-01T07:00:00.000000Z",
+        "window_start": "2027-01-01T06:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "01a2d0c5-4657-7641-a270-62c795cf727f",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "036aaf53517e4f9e9c0aa879eaa7c56289f97d1fce6b31cd1c16fcff2a06a528",
+        "codec": "parquet",
+        "compressed_bytes": 7124,
+        "created_at": "2027-01-01T10:21:59.255878Z",
+        "data_sha256": "036aaf53517e4f9e9c0aa879eaa7c56289f97d1fce6b31cd1c16fcff2a06a528",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 1,
+        "level": 0,
+        "logical_checksum": "b339b4656acf210f1454362dbfb58ca907b3836c6c503f0a63477b337fe5b245",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.300856Z",
+        "row_count": 2,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "retiring",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "customer_id": {
+              "max": "user-000004",
+              "min": "user-000003",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "3bade05b33e54753ac7189e4b172a302",
+              "min": "2e1debc5d5604e1ea5a9ba131d34821b",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 4,
+              "min": 3,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-superseded-3",
+              "min": "life004-msg-superseded-2",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798784100000000,
+              "min": 1798783800000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":3,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "min": "{\"g\":2,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798784100000000,
+              "min": 1798783800000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 2,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "customer_id": {
+                  "max": "user-000004",
+                  "min": "user-000003",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "3bade05b33e54753ac7189e4b172a302",
+                  "min": "2e1debc5d5604e1ea5a9ba131d34821b",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 4,
+                  "min": 3,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-superseded-3",
+                  "min": "life004-msg-superseded-2",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798784100000000,
+                  "min": 1798783800000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":3,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "min": "{\"g\":2,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798784100000000,
+                  "min": 1798783800000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 2
+            }
+          ]
+        },
+        "superseded_by": "16b6be9c-fcc6-49a8-a022-219b9041e4e3",
+        "uncompressed_bytes": 6734,
+        "window_end": "2027-01-01T07:00:00.000000Z",
+        "window_start": "2027-01-01T06:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "01a2d0c5-4664-7581-ba51-1347d7fe9e76",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "d0a6e1c6c3b5480b18b4d25e61210e41f1b6fd0ccdfe06c6dce363eb50cacd2d",
+        "codec": "parquet",
+        "compressed_bytes": 7046,
+        "created_at": "2027-01-01T10:21:59.274671Z",
+        "data_sha256": "d0a6e1c6c3b5480b18b4d25e61210e41f1b6fd0ccdfe06c6dce363eb50cacd2d",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 1,
+        "level": 0,
+        "logical_checksum": "fc5af046c267fca45e56298d113ed84434a1ec77f5bb717e3411dc14a6837317",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.300856Z",
+        "row_count": 1,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "retiring",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 1
+            },
+            "customer_id": {
+              "max": "user-000005",
+              "min": "user-000005",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "0109eccbf1e149dab24733fede14ec66",
+              "min": "0109eccbf1e149dab24733fede14ec66",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 1
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 5,
+              "min": 5,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-superseded-4",
+              "min": "life004-msg-superseded-4",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798784400000000,
+              "min": 1798784400000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":4,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "min": "{\"g\":4,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798784400000000,
+              "min": 1798784400000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 1,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 1
+                },
+                "customer_id": {
+                  "max": "user-000005",
+                  "min": "user-000005",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "0109eccbf1e149dab24733fede14ec66",
+                  "min": "0109eccbf1e149dab24733fede14ec66",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 1
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 5,
+                  "min": 5,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-superseded-4",
+                  "min": "life004-msg-superseded-4",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798784400000000,
+                  "min": 1798784400000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":4,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "min": "{\"g\":4,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798784400000000,
+                  "min": 1798784400000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 1
+            }
+          ]
+        },
+        "superseded_by": "b8dba643-095b-469e-94c1-292c470b3649",
+        "uncompressed_bytes": 6623,
+        "window_end": "2027-01-01T07:00:00.000000Z",
+        "window_start": "2027-01-01T06:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "01a2d0c5-46cf-7641-b072-9772e2a8f2ba",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "e061df8da3165d1e281db8c2ace1cb12e72aae4edee8924ec56c99309cd42e35",
+        "codec": "parquet",
+        "compressed_bytes": 7051,
+        "created_at": "2027-01-01T10:21:59.375666Z",
+        "data_sha256": "e061df8da3165d1e281db8c2ace1cb12e72aae4edee8924ec56c99309cd42e35",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 1,
+        "level": 0,
+        "logical_checksum": "8a5d72859e3fd048588a617b32ceb1f2b50012ed8041fb05996cd51703da72d8",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.419992Z",
+        "row_count": 2,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "ready",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "customer_id": {
+              "max": "user-000007",
+              "min": "user-000006",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "3b51a4a9d76b4b14b6eaaca5321fbd49",
+              "min": "1ecd5fa2c2654a93abecb4c6940c080c",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 7,
+              "min": 6,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-sealed-1",
+              "min": "life004-msg-sealed-0",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798787100000000,
+              "min": 1798786800000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":1,\"source\":\"life004\",\"window\":\"sealed\"}",
+              "min": "{\"g\":0,\"source\":\"life004\",\"window\":\"sealed\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798787100000000,
+              "min": 1798786800000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 2,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "customer_id": {
+                  "max": "user-000007",
+                  "min": "user-000006",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "3b51a4a9d76b4b14b6eaaca5321fbd49",
+                  "min": "1ecd5fa2c2654a93abecb4c6940c080c",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 7,
+                  "min": 6,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-sealed-1",
+                  "min": "life004-msg-sealed-0",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798787100000000,
+                  "min": 1798786800000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":1,\"source\":\"life004\",\"window\":\"sealed\"}",
+                  "min": "{\"g\":0,\"source\":\"life004\",\"window\":\"sealed\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798787100000000,
+                  "min": 1798786800000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 2
+            }
+          ]
+        },
+        "superseded_by": null,
+        "uncompressed_bytes": 6734,
+        "window_end": "2027-01-01T08:00:00.000000Z",
+        "window_start": "2027-01-01T07:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "01a2d0c5-46d9-7509-8be0-850656914a25",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "cb554f583a2db8616191e120c4b96391ac81230e6c331f091018733fc663f10e",
+        "codec": "parquet",
+        "compressed_bytes": 7051,
+        "created_at": "2027-01-01T10:21:59.386791Z",
+        "data_sha256": "cb554f583a2db8616191e120c4b96391ac81230e6c331f091018733fc663f10e",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 1,
+        "level": 0,
+        "logical_checksum": "c65e60b67b3f2544ff9bc338ea20387ce1c192acc288309e477e183ccac0ae5a",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.419992Z",
+        "row_count": 2,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "ready",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "customer_id": {
+              "max": "user-000009",
+              "min": "user-000008",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "8212cbe246cc4589a744a54baef0e23b",
+              "min": "73db75ca28c3402f9bd8baae3df615fa",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 9,
+              "min": 8,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-sealed-3",
+              "min": "life004-msg-sealed-2",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798787700000000,
+              "min": 1798787400000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":3,\"source\":\"life004\",\"window\":\"sealed\"}",
+              "min": "{\"g\":2,\"source\":\"life004\",\"window\":\"sealed\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798787700000000,
+              "min": 1798787400000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 2,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "customer_id": {
+                  "max": "user-000009",
+                  "min": "user-000008",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "8212cbe246cc4589a744a54baef0e23b",
+                  "min": "73db75ca28c3402f9bd8baae3df615fa",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 9,
+                  "min": 8,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-sealed-3",
+                  "min": "life004-msg-sealed-2",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798787700000000,
+                  "min": 1798787400000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":3,\"source\":\"life004\",\"window\":\"sealed\"}",
+                  "min": "{\"g\":2,\"source\":\"life004\",\"window\":\"sealed\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798787700000000,
+                  "min": 1798787400000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 2
+            }
+          ]
+        },
+        "superseded_by": null,
+        "uncompressed_bytes": 6734,
+        "window_end": "2027-01-01T08:00:00.000000Z",
+        "window_start": "2027-01-01T07:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "01a2d0c5-46e5-707e-9569-3ae9c7d6b884",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "c87fd4651716effb5804e49746f21933509f118789b5fc6fce712a825ec04a13",
+        "codec": "parquet",
+        "compressed_bytes": 6976,
+        "created_at": "2027-01-01T10:21:59.397502Z",
+        "data_sha256": "c87fd4651716effb5804e49746f21933509f118789b5fc6fce712a825ec04a13",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 1,
+        "level": 0,
+        "logical_checksum": "c833883fd20bdb5e5b3ab79e14de294dd0aed10c3b53111e55ae3426240cc227",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.419992Z",
+        "row_count": 1,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "ready",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 1
+            },
+            "customer_id": {
+              "max": "user-000010",
+              "min": "user-000010",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "e52b53ed4fa44bf59554c93a19ad35ac",
+              "min": "e52b53ed4fa44bf59554c93a19ad35ac",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 1
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 10,
+              "min": 10,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-sealed-4",
+              "min": "life004-msg-sealed-4",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798788000000000,
+              "min": 1798788000000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":4,\"source\":\"life004\",\"window\":\"sealed\"}",
+              "min": "{\"g\":4,\"source\":\"life004\",\"window\":\"sealed\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798788000000000,
+              "min": 1798788000000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 1,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 1
+                },
+                "customer_id": {
+                  "max": "user-000010",
+                  "min": "user-000010",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "e52b53ed4fa44bf59554c93a19ad35ac",
+                  "min": "e52b53ed4fa44bf59554c93a19ad35ac",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 1
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 10,
+                  "min": 10,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-sealed-4",
+                  "min": "life004-msg-sealed-4",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798788000000000,
+                  "min": 1798788000000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":4,\"source\":\"life004\",\"window\":\"sealed\"}",
+                  "min": "{\"g\":4,\"source\":\"life004\",\"window\":\"sealed\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798788000000000,
+                  "min": 1798788000000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 1
+            }
+          ]
+        },
+        "superseded_by": null,
+        "uncompressed_bytes": 6623,
+        "window_end": "2027-01-01T08:00:00.000000Z",
+        "window_start": "2027-01-01T07:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "16b6be9c-fcc6-49a8-a022-219b9041e4e3",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "036aaf53517e4f9e9c0aa879eaa7c56289f97d1fce6b31cd1c16fcff2a06a528",
+        "codec": "parquet",
+        "compressed_bytes": 7124,
+        "created_at": "2027-01-01T10:21:59.469728Z",
+        "data_sha256": "036aaf53517e4f9e9c0aa879eaa7c56289f97d1fce6b31cd1c16fcff2a06a528",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 2,
+        "level": 0,
+        "logical_checksum": "b339b4656acf210f1454362dbfb58ca907b3836c6c503f0a63477b337fe5b245",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.469728Z",
+        "row_count": 2,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "ready",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "customer_id": {
+              "max": "user-000004",
+              "min": "user-000003",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "3bade05b33e54753ac7189e4b172a302",
+              "min": "2e1debc5d5604e1ea5a9ba131d34821b",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 4,
+              "min": 3,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-superseded-3",
+              "min": "life004-msg-superseded-2",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798784100000000,
+              "min": 1798783800000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":3,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "min": "{\"g\":2,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798784100000000,
+              "min": 1798783800000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 2,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "customer_id": {
+                  "max": "user-000004",
+                  "min": "user-000003",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "3bade05b33e54753ac7189e4b172a302",
+                  "min": "2e1debc5d5604e1ea5a9ba131d34821b",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 4,
+                  "min": 3,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-superseded-3",
+                  "min": "life004-msg-superseded-2",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798784100000000,
+                  "min": 1798783800000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":3,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "min": "{\"g\":2,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798784100000000,
+                  "min": 1798783800000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 2
+            }
+          ]
+        },
+        "superseded_by": null,
+        "uncompressed_bytes": 6734,
+        "window_end": "2027-01-01T07:00:00.000000Z",
+        "window_start": "2027-01-01T06:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "9ceab232-3085-4437-bf35-f8c41e6aa243",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "e061df8da3165d1e281db8c2ace1cb12e72aae4edee8924ec56c99309cd42e35",
+        "codec": "parquet",
+        "compressed_bytes": 7051,
+        "created_at": "2027-01-01T10:21:59.478764Z",
+        "data_sha256": "e061df8da3165d1e281db8c2ace1cb12e72aae4edee8924ec56c99309cd42e35",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 1,
+        "level": 0,
+        "logical_checksum": "8a5d72859e3fd048588a617b32ceb1f2b50012ed8041fb05996cd51703da72d8",
+        "promoted_version": 0,
+        "ready_at": null,
+        "row_count": 2,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "building",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "customer_id": {
+              "max": "user-000007",
+              "min": "user-000006",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "3b51a4a9d76b4b14b6eaaca5321fbd49",
+              "min": "1ecd5fa2c2654a93abecb4c6940c080c",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 7,
+              "min": 6,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-sealed-1",
+              "min": "life004-msg-sealed-0",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798787100000000,
+              "min": 1798786800000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":1,\"source\":\"life004\",\"window\":\"sealed\"}",
+              "min": "{\"g\":0,\"source\":\"life004\",\"window\":\"sealed\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798787100000000,
+              "min": 1798786800000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 2,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "customer_id": {
+                  "max": "user-000007",
+                  "min": "user-000006",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "3b51a4a9d76b4b14b6eaaca5321fbd49",
+                  "min": "1ecd5fa2c2654a93abecb4c6940c080c",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 7,
+                  "min": 6,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-sealed-1",
+                  "min": "life004-msg-sealed-0",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798787100000000,
+                  "min": 1798786800000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":1,\"source\":\"life004\",\"window\":\"sealed\"}",
+                  "min": "{\"g\":0,\"source\":\"life004\",\"window\":\"sealed\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798787100000000,
+                  "min": 1798786800000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 2
+            }
+          ]
+        },
+        "superseded_by": null,
+        "uncompressed_bytes": 6734,
+        "window_end": "2027-01-01T09:00:00.000000Z",
+        "window_start": "2027-01-01T08:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "b8dba643-095b-469e-94c1-292c470b3649",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "d0a6e1c6c3b5480b18b4d25e61210e41f1b6fd0ccdfe06c6dce363eb50cacd2d",
+        "codec": "parquet",
+        "compressed_bytes": 7046,
+        "created_at": "2027-01-01T10:21:59.469728Z",
+        "data_sha256": "d0a6e1c6c3b5480b18b4d25e61210e41f1b6fd0ccdfe06c6dce363eb50cacd2d",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 2,
+        "level": 0,
+        "logical_checksum": "fc5af046c267fca45e56298d113ed84434a1ec77f5bb717e3411dc14a6837317",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.469728Z",
+        "row_count": 1,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "ready",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 1
+            },
+            "customer_id": {
+              "max": "user-000005",
+              "min": "user-000005",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "0109eccbf1e149dab24733fede14ec66",
+              "min": "0109eccbf1e149dab24733fede14ec66",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 1
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 5,
+              "min": 5,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-superseded-4",
+              "min": "life004-msg-superseded-4",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798784400000000,
+              "min": 1798784400000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":4,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "min": "{\"g\":4,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798784400000000,
+              "min": 1798784400000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 1,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 1
+                },
+                "customer_id": {
+                  "max": "user-000005",
+                  "min": "user-000005",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "0109eccbf1e149dab24733fede14ec66",
+                  "min": "0109eccbf1e149dab24733fede14ec66",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 1
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 5,
+                  "min": 5,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-superseded-4",
+                  "min": "life004-msg-superseded-4",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798784400000000,
+                  "min": 1798784400000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":4,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "min": "{\"g\":4,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798784400000000,
+                  "min": 1798784400000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 1
+            }
+          ]
+        },
+        "superseded_by": null,
+        "uncompressed_bytes": 6623,
+        "window_end": "2027-01-01T07:00:00.000000Z",
+        "window_start": "2027-01-01T06:00:00.000000Z",
+        "writer_version": "0.1.0"
+      },
+      {
+        "block_id": "ca90d28a-2d27-4743-b1da-2a6b8b75a3ab",
+        "bytes_match": true,
+        "checksum_match": true,
+        "checksum_sha256": "57fb5bb98c119853ea992b178a9c16286892d67a50ebc7600524895395d4db5c",
+        "codec": "parquet",
+        "compressed_bytes": 7124,
+        "created_at": "2027-01-01T10:21:59.469728Z",
+        "data_sha256": "57fb5bb98c119853ea992b178a9c16286892d67a50ebc7600524895395d4db5c",
+        "decode_ok": true,
+        "format_version": 1,
+        "generation": 2,
+        "level": 0,
+        "logical_checksum": "740a083f3b7ba2381fe8ecf15ae5ded08e8d35b0a1703dbd0b94cf5f9b718c9e",
+        "promoted_version": 0,
+        "ready_at": "2027-01-01T10:21:59.469728Z",
+        "row_count": 2,
+        "row_count_match": true,
+        "schema_fingerprint": "0a4c98d1fd93497b1f3272b29081f3c1383e79876ad908c08310cbf3b3f357f2",
+        "state": "ready",
+        "stats": {
+          "columns": {
+            "anonymous_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "customer_id": {
+              "max": "user-000002",
+              "min": "user-000001",
+              "null_count": 0
+            },
+            "event_id": {
+              "max": "67a443baadcd4f0cbcb2d0520352ff57",
+              "min": "2d10a94700254268ae3bbd232004d21b",
+              "null_count": 0
+            },
+            "event_type": {
+              "max": "page_view",
+              "min": "page_view",
+              "null_count": 0
+            },
+            "external_id": {
+              "max": null,
+              "min": null,
+              "null_count": 2
+            },
+            "format_version": {
+              "max": 1,
+              "min": 1,
+              "null_count": 0
+            },
+            "ingest_seq": {
+              "max": 2,
+              "min": 1,
+              "null_count": 0
+            },
+            "message_id": {
+              "max": "life004-msg-superseded-1",
+              "min": "life004-msg-superseded-0",
+              "null_count": 0
+            },
+            "occurred_at": {
+              "max": 1798783500000000,
+              "min": 1798783200000000,
+              "null_count": 0
+            },
+            "properties": {
+              "max": "{\"g\":1,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "min": "{\"g\":0,\"source\":\"life004\",\"window\":\"superseded\"}",
+              "null_count": 0
+            },
+            "received_at": {
+              "max": 1798783500000000,
+              "min": 1798783200000000,
+              "null_count": 0
+            },
+            "schema_version": {
+              "max": 0,
+              "min": 0,
+              "null_count": 0
+            },
+            "source": {
+              "max": "http",
+              "min": "http",
+              "null_count": 0
+            }
+          },
+          "promoted_invalid_counts": {},
+          "row_count": 2,
+          "row_groups": [
+            {
+              "columns": {
+                "anonymous_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "customer_id": {
+                  "max": "user-000002",
+                  "min": "user-000001",
+                  "null_count": 0
+                },
+                "event_id": {
+                  "max": "67a443baadcd4f0cbcb2d0520352ff57",
+                  "min": "2d10a94700254268ae3bbd232004d21b",
+                  "null_count": 0
+                },
+                "event_type": {
+                  "max": "page_view",
+                  "min": "page_view",
+                  "null_count": 0
+                },
+                "external_id": {
+                  "max": null,
+                  "min": null,
+                  "null_count": 2
+                },
+                "format_version": {
+                  "max": 1,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "ingest_seq": {
+                  "max": 2,
+                  "min": 1,
+                  "null_count": 0
+                },
+                "message_id": {
+                  "max": "life004-msg-superseded-1",
+                  "min": "life004-msg-superseded-0",
+                  "null_count": 0
+                },
+                "occurred_at": {
+                  "max": 1798783500000000,
+                  "min": 1798783200000000,
+                  "null_count": 0
+                },
+                "properties": {
+                  "max": "{\"g\":1,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "min": "{\"g\":0,\"source\":\"life004\",\"window\":\"superseded\"}",
+                  "null_count": 0
+                },
+                "received_at": {
+                  "max": 1798783500000000,
+                  "min": 1798783200000000,
+                  "null_count": 0
+                },
+                "schema_version": {
+                  "max": 0,
+                  "min": 0,
+                  "null_count": 0
+                },
+                "source": {
+                  "max": "http",
+                  "min": "http",
+                  "null_count": 0
+                }
+              },
+              "row_count": 2
+            }
+          ]
+        },
+        "superseded_by": null,
+        "uncompressed_bytes": 6734,
+        "window_end": "2027-01-01T07:00:00.000000Z",
+        "window_start": "2027-01-01T06:00:00.000000Z",
+        "writer_version": "0.1.0"
+      }
+    ],
+    "summary": {
+      "by_state": {
+        "building": 1,
+        "deleted": 1,
+        "ready": 6,
+        "retiring": 2
+      },
+      "bytes_mismatches": 0,
+      "bytes_ready": 42372,
+      "bytes_total": 70717,
+      "bytes_visible": 42372,
+      "checksum_mismatches": 0,
+      "count": 10,
+      "decode_failures": 0,
+      "ready_with_superseded": 0,
+      "row_count_mismatches": 0,
+      "superseded_target_missing": 0,
+      "visible_decode_failures": 0
+    }
+  },
+  "compaction": {
+    "building_blocks": 1,
+    "jobs": {
+      "active_lease_violations": 0,
+      "by_status": {
+        "completed": 2
+      },
+      "total": 2
+    },
+    "orphan_building_stale": 0,
+    "unretired_below_latest_cutoff": 0,
+    "unretired_log_rows": 17,
+    "windows": {
+      "count": 2,
+      "items": [
+        {
+          "generation": 1,
+          "sealed_bytes": 21294,
+          "sealed_rows": 5,
+          "state": "sealed",
+          "updated_at": "2027-01-01T10:21:59.305752Z",
+          "visible_manifest_rev": 1,
+          "window_end": "2027-01-01T07:00:00.000000Z",
+          "window_start": "2027-01-01T06:00:00.000000Z"
+        },
+        {
+          "generation": 1,
+          "sealed_bytes": 21078,
+          "sealed_rows": 5,
+          "state": "sealed",
+          "updated_at": "2027-01-01T10:21:59.422414Z",
+          "visible_manifest_rev": 2,
+          "window_end": "2027-01-01T08:00:00.000000Z",
+          "window_start": "2027-01-01T07:00:00.000000Z"
+        }
+      ]
+    }
+  },
+  "consumers": {
+    "checkpoints": {
+      "count": 1,
+      "items": [
+        {
+          "generation": 4,
+          "horizon_xmin": 0,
+          "metadata": {
+            "life004": "good"
+          },
+          "stream": "life004.projection",
+          "updated_at": "2027-01-01T10:22:02.129653Z"
+        }
+      ]
+    },
+    "ledger": {
+      "by_status": {
+        "accepted": 4,
+        "delivered": 4,
+        "failed": 4,
+        "queued": 5,
+        "suppressed": 4
+      },
+      "duplicate_idempotency_keys": 0,
+      "sending_without_lease": 0,
+      "total": 21
+    },
+    "outbox": {
+      "by_status": {
+        "pending": 7,
+        "processed": 1
+      },
+      "lease_violations": 0,
+      "total": 8
+    },
+    "tasks": {
+      "by_status": {
+        "done": 1,
+        "pending": 3
+      },
+      "lease_violations": 0,
+      "total": 4
+    }
+  },
+  "identity": {
+    "kdl_rows": 1,
+    "profiles": 20,
+    "vault_rows": 20,
+    "violations": {
+      "destroyed_vault_missing_applied_kdl": 0,
+      "erased_pointing_live_vault": 0,
+      "erased_without_destroyed_vault": 0,
+      "non_erased_pointing_destroyed_vault": 0,
+      "pii_ref_dangling": 0,
+      "unapplied_kdl_rows": 0,
+      "vault_state_violations": 0
+    }
+  },
+  "integrity": {
+    "all_clear": true,
+    "checks": {
+      "audit": true,
+      "blocks": true,
+      "compaction": true,
+      "consumers": true,
+      "identity": true,
+      "manifests": true,
+      "reader": true,
+      "schema": true,
+      "visible": true
+    },
+    "failures": []
+  },
+  "manifests": {
+    "consistent": true,
+    "cutoff_violations": 0,
+    "dangling_refs": 0,
+    "epochs_contiguous": true,
+    "items": [
+      {
+        "created_at": "2027-01-01T10:21:59.300856Z",
+        "cutoff": "2027-01-01T06:00:00.000000Z",
+        "epoch": 1,
+        "manifest_id": 1,
+        "notes": {
+          "generation": 1,
+          "job_id": "01a2d0c5-462b-76bd-9392-985080f19250",
+          "logical_checksum": "410cd27802e51d8b94f83b18e9b4771d5ffa1f30fb087a617bf4c683848bf631",
+          "row_count": 5,
+          "window_end": "2027-01-01T07:00:00Z",
+          "window_start": "2027-01-01T06:00:00Z"
+        },
+        "scope": "dataset",
+        "visible_block_count": 3,
+        "visible_blocks": [
+          "01a2d0c5-4649-72ad-bbe8-89303b6ee8a4",
+          "01a2d0c5-4657-7641-a270-62c795cf727f",
+          "01a2d0c5-4664-7581-ba51-1347d7fe9e76"
+        ],
+        "visible_blocks_digest": "a84a3cf2b31bfbf959a6ef65179dff2f98b5aca6f2956ecf7cb8cc49fbe6e6d9",
+        "window_end": "2027-01-01T07:00:00.000000Z",
+        "window_start": "2027-01-01T06:00:00.000000Z"
+      },
+      {
+        "created_at": "2027-01-01T10:21:59.419992Z",
+        "cutoff": "2027-01-01T07:00:00.000000Z",
+        "epoch": 2,
+        "manifest_id": 2,
+        "notes": {
+          "generation": 1,
+          "job_id": "01a2d0c5-46ba-7c3b-9d4e-ab7577fd8623",
+          "logical_checksum": "017ce75d3f2eb35816b4fc7cd8e7572eb430b8ad0e95fb3b7dded8c913665216",
+          "row_count": 5,
+          "window_end": "2027-01-01T08:00:00Z",
+          "window_start": "2027-01-01T07:00:00Z"
+        },
+        "scope": "dataset",
+        "visible_block_count": 6,
+        "visible_blocks": [
+          "01a2d0c5-4649-72ad-bbe8-89303b6ee8a4",
+          "01a2d0c5-4657-7641-a270-62c795cf727f",
+          "01a2d0c5-4664-7581-ba51-1347d7fe9e76",
+          "01a2d0c5-46cf-7641-b072-9772e2a8f2ba",
+          "01a2d0c5-46d9-7509-8be0-850656914a25",
+          "01a2d0c5-46e5-707e-9569-3ae9c7d6b884"
+        ],
+        "visible_blocks_digest": "2f96dc4efcf9b3aa536375b9feef6ab2b4657b6e25c9b66584ab2d25797a85e0",
+        "window_end": "2027-01-01T08:00:00.000000Z",
+        "window_start": "2027-01-01T07:00:00.000000Z"
+      },
+      {
+        "created_at": "2027-01-01T10:21:59.469728Z",
+        "cutoff": "2027-01-01T07:00:00.000000Z",
+        "epoch": 3,
+        "manifest_id": 3,
+        "notes": {
+          "life004": "supersede_fixture"
+        },
+        "scope": "dataset",
+        "visible_block_count": 6,
+        "visible_blocks": [
+          "01a2d0c5-46cf-7641-b072-9772e2a8f2ba",
+          "01a2d0c5-46d9-7509-8be0-850656914a25",
+          "01a2d0c5-46e5-707e-9569-3ae9c7d6b884",
+          "16b6be9c-fcc6-49a8-a022-219b9041e4e3",
+          "b8dba643-095b-469e-94c1-292c470b3649",
+          "ca90d28a-2d27-4743-b1da-2a6b8b75a3ab"
+        ],
+        "visible_blocks_digest": "0df4c4e900a2df655b5c56df2f3476a96ab4f70826dba28b17c644df2bc440d8",
+        "window_end": "2027-01-01T07:00:00.000000Z",
+        "window_start": "2027-01-01T06:00:00.000000Z"
+      }
+    ],
+    "latest_epoch": 3,
+    "latest_missing": false,
+    "latest_non_ready_refs": 0,
+    "latest_visible_blocks": 6,
+    "ready_with_superseded": 0,
+    "unvisible_ready_blocks": 0
+  },
+  "reader": {
+    "count": 27,
+    "count_estimate": {
+      "block_rows_counted": 10,
+      "capped": false,
+      "estimated_rows": 27,
+      "exact": true,
+      "log_rows_counted": 22,
+      "ok": true,
+      "overlap_rows_counted": 5
+    },
+    "count_estimate_matches": true,
+    "count_estimate_ok": true,
+    "digest": "7b79b734d7dcb7971c1700d3458a1cdc67e469f7ca0c53472b9aefdd98325e2c",
+    "error": null,
+    "event_ids_digest": "82967cd94584d6e35e7df1d0d3ad676a98cd9951dba70c96017376167e34e233",
+    "no_limit_applied": true,
+    "ok": true,
+    "trace": {
+      "block_rows_scanned": 10,
+      "duplicates_deduped": 5,
+      "limit_applied": false,
+      "log_only": false,
+      "log_rows_scanned": 22,
+      "manifest_epoch": 3,
+      "pruned_blocks": 0,
+      "results_returned": 27,
+      "scanned_blocks": 6,
+      "tombstones_filtered": 0,
+      "visible_blocks": 6
+    },
+    "unique_count": 27,
+    "unique_matches": true
+  },
+  "schema": {
+    "current_version": 24,
+    "expected_head": 24,
+    "head_version": 24,
+    "ready": true,
+    "schema_ok": true,
+    "state": "ready"
+  },
+  "tables": {
+    "analytics.user_daily_features": {
+      "digest": "969e9c41ab08c63d2c56187cf707416b600a30eda45ac9e84e181371b3ac7b24",
+      "rows": 10
+    },
+    "app.audit_log": {
+      "digest": "23c3078a75b20fb9bae031196a8c6afc06600020fd0eb25fedfc8a25719de267",
+      "rows": 10
+    },
+    "delivery.send_ledger": {
+      "digest": "35f93d17bbb622ccb6b50bcb25cc9c1ca6d5065a31528325d7a4e874c3369e1a",
+      "rows": 21
+    },
+    "events.block_manifest": {
+      "digest": "c52d1f4293d6d77fc2a0e0ce862ac2775ade43d26266ab3fd08cb78e26fe2b83",
+      "rows": 3
+    },
+    "events.compaction_windows": {
+      "digest": "8167543c5dd4cc6bb5f62d5dc79523cf293ff4069e8a821a977c3d7fad3581a3",
+      "rows": 2
+    },
+    "events.event_blocks": {
+      "digest": "00c092069117ddeb2b4347a38031afee39df09afd8d56bbf35c7df5e7c82099c",
+      "rows": 10
+    },
+    "events.events": {
+      "digest": "a1cde1235b1cc096ce11d41f5e7c41f514615886db10922cdfbffe8f340fc7df",
+      "rows": 27
+    },
+    "events.ingest_dedupe": {
+      "digest": "8933e4d38ed50a8c70c4ced063538ace74935c5310ad71871856a5b6ae0309b7",
+      "rows": 27
+    },
+    "identity.key_destruction_ledger": {
+      "digest": "0abb652762fb0572796b5f06c0231066a5a562ce5d4bb4566c676ea6b9251843",
+      "rows": 1
+    },
+    "identity.pii_vault": {
+      "digest": "0eb6dc5a7801f9e18eb0d731143ee6939b97c9b1e2a2831cb5ef918625cab890",
+      "rows": 20
+    },
+    "identity.profiles": {
+      "digest": "63efd971c6e9c92e006842d56c0de79b70a400f274a5e6886882e30c68e6a86f",
+      "rows": 20
+    },
+    "ops.checkpoints": {
+      "digest": "71a85c57270892a2f793460b21a81b6108508aa87b8f8dba6af270c779519d6f",
+      "rows": 1
+    },
+    "ops.compaction_jobs": {
+      "digest": "0155f63e9cb2dc24ae423e85823829e82811632ccea4bac2cfa015914072490b",
+      "rows": 2
+    },
+    "ops.outbox": {
+      "digest": "d86c4618fcfee4381b256d3f1b45bbfbde3a6da063d96213559bfe9362d5b2f6",
+      "rows": 8
+    },
+    "ops.stream_events": {
+      "digest": "1ee0e1fcd206e41c28b9136c7d597d9803561bdd0568c3dee66ebed87b6de38d",
+      "rows": 6
+    },
+    "ops.tasks": {
+      "digest": "f6f67f931a395937f7a1a0daae88ddbb7d8713a0443ce8ee2b50cdba4639947c",
+      "rows": 4
+    }
+  },
+  "visible": {
+    "decode_failures": 0,
+    "distinct": 27,
+    "event_ids_digest": "82967cd94584d6e35e7df1d0d3ad676a98cd9951dba70c96017376167e34e233",
+    "expected_rows": 27,
+    "logical_checksum": "7b79b734d7dcb7971c1700d3458a1cdc67e469f7ca0c53472b9aefdd98325e2c",
+    "overlap": 0,
+    "rows": 27,
+    "rows_match_expected_blocks": true
+  }
+}

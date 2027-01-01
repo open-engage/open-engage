@@ -9,6 +9,7 @@
 
 use sqlx::{Connection, PgConnection, PgPool};
 
+pub mod life004;
 pub mod parity;
 pub mod replay;
 

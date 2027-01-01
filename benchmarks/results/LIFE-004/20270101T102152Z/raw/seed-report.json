@@ -1,0 +1,51 @@
+{
+  "anchor": "2027-01-01T10:00:00.000000Z",
+  "block_ids": {
+    "orphan": "9ceab232-3085-4437-bf35-f8c41e6aa243",
+    "sealed": [
+      "01a2d0c5-46cf-7641-b072-9772e2a8f2ba",
+      "01a2d0c5-46d9-7509-8be0-850656914a25",
+      "01a2d0c5-46e5-707e-9569-3ae9c7d6b884"
+    ],
+    "superseded_gen2": [
+      "ca90d28a-2d27-4743-b1da-2a6b8b75a3ab",
+      "16b6be9c-fcc6-49a8-a022-219b9041e4e3",
+      "b8dba643-095b-469e-94c1-292c470b3649"
+    ],
+    "superseded_old": [
+      "01a2d0c5-4649-72ad-bbe8-89303b6ee8a4",
+      "01a2d0c5-4657-7641-a270-62c795cf727f",
+      "01a2d0c5-4664-7581-ba51-1347d7fe9e76"
+    ]
+  },
+  "canary_message_id": "life004-msg-unsealed-4",
+  "counts": {
+    "audit_entries": 10,
+    "blocks": 10,
+    "events": 15,
+    "kdl": 1,
+    "manifests": 3,
+    "outbox": 5,
+    "pii_vault": 20,
+    "profiles": 20,
+    "send_ledger": 20,
+    "stream_events": 5,
+    "tasks": 3,
+    "visible_blocks": 6
+  },
+  "expected_head_version": 24,
+  "windows": {
+    "sealed": {
+      "end": "2027-01-01T08:00:00.000000Z",
+      "start": "2027-01-01T07:00:00.000000Z"
+    },
+    "superseded": {
+      "end": "2027-01-01T07:00:00.000000Z",
+      "start": "2027-01-01T06:00:00.000000Z"
+    },
+    "unsealed": {
+      "end": "2027-01-01T09:00:00.000000Z",
+      "start": "2027-01-01T08:00:00.000000Z"
+    }
+  }
+}

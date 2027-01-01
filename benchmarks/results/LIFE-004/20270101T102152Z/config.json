@@ -1,0 +1,189 @@
+{
+  "artifact_path": "benchmarks/results/LIFE-004/20270101T102152Z",
+  "binary": {
+    "path": "/Users/muratgun/orca/workspaces/open-engage/melusine/target/debug/life004-drill",
+    "sha256": "b06cf7fdb54456dd50c1e32a26a5761e4baf897bec8bb848570fa21432209e93"
+  },
+  "deployment_form": "single disposable postgres:18 container (single node, local backup directory + local WAL archive; rust CLI on host via published ports)",
+  "drill_duration_s": 25.1665,
+  "drill_started_utc": "2027-01-01T10:21:57.008187Z",
+  "evidence_label": "Measured (this run): small deterministic LIFE-004 fixture on disposable PostgreSQL 18; production RPO/RTO values are modelled separately, not extrapolated from fixture timings",
+  "experiment": "LIFE-004",
+  "fixture": {
+    "expected_blocks": 10,
+    "expected_manifests": 3,
+    "expected_reader_rows": 27,
+    "expected_snapshot": "raw/good-snapshot.json",
+    "kind": "deterministic synthetic LIFE-004 lifecycle fixture (no real secrets/PII)",
+    "postgres_migrations": "crates/migrators/migrations (head 24; no schema changes)",
+    "seed_report": "raw/seed-report.json"
+  },
+  "harness_files": {
+    "experiments/LIFE-004/life004_drill/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "experiments/LIFE-004/life004_drill/drill.py": "706a87bc1db3f95433d1f1b818bd3e3b492da050d57fee2be16ae1ac9d504910",
+    "experiments/LIFE-004/life004_drill/pg.py": "be0352e9ce0412440163f36a8303411a9680a30e9e20cd5637c649afffe3a04e",
+    "experiments/LIFE-004/life004_drill/report.py": "586df9fa0caa0c8bd22d574ec3d125cf6d23aff98020690d2bb6fd4d1ff90aaa",
+    "experiments/LIFE-004/life004_drill/util.py": "3c9e0b991606264e045c4f4712301bf406c7e7a5c28077490dcd44cec7682b24",
+    "experiments/LIFE-004/run.py": "6402876b002de869209776202dbad7f2e59363d05a73109ef5e0fceae638afc3",
+    "experiments/LIFE-004/tests/test_life004.py": "174d9059fbadec75eb7662b8294c0872a18ed8b1d2b6ed57b1d7b106627fbfb6"
+  },
+  "harness_source_sha256": "e60ff5d2824853018b05d4832ab330c28d47e1e00924f54fba15fcf56542e963",
+  "limitations": "Small deterministic synthetic fixture on one disposable PostgreSQL 18 container (full mode) or an existing CI PostgreSQL 18 service (logical mode); local on-disk backup/WAL archive in full mode with explicit pg_switch_wal() and archive_timeout=0; no production data volume, production hardware/network extrapolation, offsite/encrypted storage, retention expiry, bit-rot, disk-full or failover simulation; logical mode covers only logical backup/restore + fault injection + resume.",
+  "logical_reproduce_command": "OPENENGAGE_TEST_DATABASE_URL=postgres://openengage:oe_test_pass@localhost:5433/postgres python3 experiments/LIFE-004/run.py --mode logical --out-dir benchmarks/results/LIFE-004/20270101T102152Z --logical-client docker",
+  "migrations": {
+    "count": 24,
+    "directory": "crates/migrators/migrations",
+    "expected_head": 24,
+    "files": [
+      "0001_initial_schema.sql",
+      "0002_journey_webhook.sql",
+      "0003_sweep_cursor.sql",
+      "0004_waiting_sweep_cursor.sql",
+      "0005_scheduled_fanout.sql",
+      "0006_dashboard_parity.sql",
+      "0007_stitch_workflows.sql",
+      "0008_connector_marketplace.sql",
+      "0009_audience_lifecycle.sql",
+      "0010_connector_activation.sql",
+      "0011_governance_roles.sql",
+      "0012_ingest_dedupe_fingerprint.sql",
+      "0013_channel_integrations.sql",
+      "0014_event_volume.sql",
+      "0015_head_reconciliation.sql",
+      "0016_row_log_partition_policy.sql",
+      "0017_durable_runtime_primitives.sql",
+      "0018_entity_search_indexes.sql",
+      "0019_checkpoint_protocol.sql",
+      "0020_block_manifest.sql",
+      "0021_promoted_properties.sql",
+      "0022_segment_planner_mode.sql",
+      "0023_workflow_runtime.sql",
+      "0024_compaction.sql"
+    ],
+    "last_file": "0024_compaction.sql",
+    "production_schema_changes": "none (LIFE-004 is additive harness/docs only)"
+  },
+  "mode": "full",
+  "pg": {
+    "container": "oe-pg18-life004",
+    "container_lifecycle": "fresh labeled postgres:18 container provisioned per drill run and removed in finally",
+    "database": "postgres",
+    "disposable_label_verified": true,
+    "host": "127.0.0.1",
+    "port": 55520,
+    "restore_ports_inside_container": {
+      "gap_failure_injection": 5442,
+      "latest": 5441,
+      "pitr": 5440
+    },
+    "settings": [
+      {
+        "name": "archive_command",
+        "setting": "test ! -f /var/lib/postgresql/life004/archive/%f && mkdir -p /var/lib/postgresql/life004/archive && cp %p /var/lib/postgresql/life004/archive/%f",
+        "unit": ""
+      },
+      {
+        "name": "archive_mode",
+        "setting": "on",
+        "unit": ""
+      },
+      {
+        "name": "archive_timeout",
+        "setting": "0",
+        "unit": "s"
+      },
+      {
+        "name": "autovacuum",
+        "setting": "on",
+        "unit": ""
+      },
+      {
+        "name": "checkpoint_timeout",
+        "setting": "300",
+        "unit": "s"
+      },
+      {
+        "name": "fsync",
+        "setting": "on",
+        "unit": ""
+      },
+      {
+        "name": "full_page_writes",
+        "setting": "on",
+        "unit": ""
+      },
+      {
+        "name": "maintenance_work_mem",
+        "setting": "65536",
+        "unit": "kB"
+      },
+      {
+        "name": "max_connections",
+        "setting": "100",
+        "unit": ""
+      },
+      {
+        "name": "max_wal_size",
+        "setting": "1024",
+        "unit": "MB"
+      },
+      {
+        "name": "min_wal_size",
+        "setting": "80",
+        "unit": "MB"
+      },
+      {
+        "name": "server_version",
+        "setting": "18.7 (Debian 18.7-1.pgdg13+5)",
+        "unit": ""
+      },
+      {
+        "name": "shared_buffers",
+        "setting": "16384",
+        "unit": "8kB"
+      },
+      {
+        "name": "synchronous_commit",
+        "setting": "on",
+        "unit": ""
+      },
+      {
+        "name": "wal_compression",
+        "setting": "off",
+        "unit": ""
+      },
+      {
+        "name": "wal_level",
+        "setting": "replica",
+        "unit": ""
+      },
+      {
+        "name": "wal_segment_size",
+        "setting": "16777216",
+        "unit": "B"
+      },
+      {
+        "name": "work_mem",
+        "setting": "4096",
+        "unit": "kB"
+      }
+    ],
+    "user": "openengage",
+    "version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit"
+  },
+  "raw_files": [
+    "raw/commands.log",
+    "raw/checks.jsonl",
+    "raw/measurements.json",
+    "raw/seed-report.json",
+    "raw/base-snapshot.json",
+    "raw/good-snapshot.json",
+    "raw/bad-snapshot.json",
+    "raw/unit-tests.log"
+  ],
+  "reproduce_command": "cd \"$(git rev-parse --show-toplevel)\" && cargo build --locked -p open-engage-testkit --bin life004-drill && python3 experiments/LIFE-004/run.py --mode full --out-dir benchmarks/results/LIFE-004/20270101T102152Z --pg-container oe-pg18-life004 --pg-port 55520",
+  "run_id": "20270101T102152Z",
+  "started_utc": "2027-01-01T10:21:56.783528Z",
+  "task": "LIFE-004",
+  "unit_test_command": "python3 -m unittest discover -s experiments/LIFE-004/tests -v"
+}
