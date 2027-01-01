@@ -138,7 +138,8 @@ pub fn preview_mapping(mapping_bytes: &[u8], sample: &str) -> Result<Value, Impo
             detail: "mapping validation failed".to_string(),
             errors,
         })?;
-    let mapping_yaml = serde_yaml::to_string(&mapping_json).unwrap_or_default();
+    let mapping_yaml = serde_yaml::to_string(&canonical_sorted_value(&mapping_json))
+        .unwrap_or_default();
     let mut selectors = selectors_for(&mapping);
     let required_identifiers: Vec<Value> = mapping
         .dsl
@@ -429,6 +430,24 @@ pub fn preview_mapping(mapping_bytes: &[u8], sample: &str) -> Result<Value, Impo
         "required_ids_ok": required_ok,
         "sample_bounded": true,
     }))
+}
+
+/// Deterministic JSON key ordering for YAML serialization/hash output,
+/// independent of serde_json's `preserve_order` feature unification.
+fn canonical_sorted_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut sorted: Vec<(&String, &Value)> = map.iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(b.0));
+            let mut out = serde_json::Map::new();
+            for (key, child) in sorted {
+                out.insert(key.clone(), canonical_sorted_value(child));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical_sorted_value).collect()),
+        other => other.clone(),
+    }
 }
 
 fn selectors_for(mapping: &Mapping) -> Vec<Value> {

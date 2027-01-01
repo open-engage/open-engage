@@ -2092,10 +2092,18 @@ async fn exercise_oauth(db: &TestDb, server: &ServerProc) -> anyhow::Result<()> 
         resp.location
     );
 
+    let (error_state, _) = create_oauth_state(
+        &[8u8; 32],
+        "postmark",
+        ChannelKind::Email,
+        "api_key:test",
+        now,
+    )?;
+    let error_encoded = urlencode(&error_state);
     let resp = send(
         &client,
         reqwest::Method::GET,
-        &format!("{callback}?state={encoded}&error=access_denied"),
+        &format!("{callback}?state={error_encoded}&error=access_denied"),
         None,
         None,
     )

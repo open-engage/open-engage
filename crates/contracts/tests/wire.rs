@@ -756,6 +756,7 @@ const V1_ENDPOINT_GROUPS: &[&str] = &[
     "channels",
     "imports",
     "analytics",
+    "search",
 ];
 
 fn v1_endpoint<'a>(fixture: &'a Value, group: &str, method: &str, path: &str) -> &'a Value {
@@ -823,7 +824,7 @@ fn v1_endpoint_groups_preserve_existing_sections_and_cover_every_operation() {
             );
         }
     }
-    assert_eq!(total, 127, "all registered /v1 routes must be present");
+    assert_eq!(total, 128, "all registered /v1 routes must be present");
 
     let spec: Value =
         serde_json::from_str(include_str!("../openapi.json")).expect("openapi.json must parse");
@@ -874,6 +875,7 @@ fn v1_endpoint_groups_preserve_existing_sections_and_cover_every_operation() {
         ("GET", "/v1/connectors/oauth/{provider}/start"),
         ("GET", "/v1/engagement/summary"),
         ("GET", "/v1/imports/presets"),
+        ("GET", "/v1/search/events"),
         ("GET", "/v1/imports/{import_id}/report"),
         ("GET", "/v1/in-app/messages"),
         ("PATCH", "/v1/channels/connections/{connection_id}"),

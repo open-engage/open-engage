@@ -365,12 +365,14 @@ async fn drop_expired_is_bounded_safe_idempotent_and_audited() -> TestResult {
         assert!(table_exists(&db.pool, "events_default").await);
         assert_eq!(default_count(&db.pool).await, 1);
         let (old_bucket,): (i64,) = sqlx::query_as(
-            "SELECT count(*)::bigint FROM analytics.event_volume_hourly WHERE bucket = $1",
+            "SELECT count(*)::bigint FROM analytics.projection_buckets \
+              WHERE bucket_start >= to_timestamp($1) \
+                AND bucket_start < to_timestamp($1 + 86400)",
         )
         .bind(old_hour)
         .fetch_one(&db.pool)
         .await?;
-        assert_eq!(old_bucket, 0, "derived rollup for dropped day is removed");
+        assert_eq!(old_bucket, 0, "derived projection buckets for dropped day are removed");
         let (audited,): (i64,) = sqlx::query_as(
             "SELECT count(*)::bigint FROM events.partition_maintenance_log \
              WHERE action = 'dropped' AND partition_name = $1",

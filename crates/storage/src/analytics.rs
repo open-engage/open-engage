@@ -10,16 +10,27 @@ use crate::Result;
 
 const EVENT_VOLUME_PROJECTION_SQL: &str = "SELECT \
     (floor(extract(epoch FROM b.bucket_start) / 3600)::bigint * 3600) AS bucket, \
-    COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE b.group_values->>0 = 'http'), 0)::bigint AS http, \
-    COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE b.group_values->>0 = 'batch'), 0)::bigint AS batch, \
-    COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE b.group_values->>0 = 'sdk'), 0)::bigint AS sdk, \
-    COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE b.group_values->>0 = 'import'), 0)::bigint AS imported \
+    COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE (b.group_key::jsonb ->> 0) = 'http'), 0)::bigint AS http, \
+    COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE (b.group_key::jsonb ->> 0) = 'batch'), 0)::bigint AS batch, \
+    COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE (b.group_key::jsonb ->> 0) = 'sdk'), 0)::bigint AS sdk, \
+    COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE (b.group_key::jsonb ->> 0) = 'import'), 0)::bigint AS imported \
   FROM analytics.projection_buckets b \
   JOIN analytics.projection_defs d \
     ON d.projection_id = b.projection_id AND d.version = b.version \
  WHERE d.name = 'event_volume_hourly' AND d.status = 'active' \
    AND b.bucket_start >= to_timestamp($1) \
    AND b.bucket_start < to_timestamp($2) \
+ GROUP BY 1 ORDER BY 1";
+
+const EVENT_VOLUME_RAW_FALLBACK_SQL: &str = "SELECT \
+    (floor(extract(epoch FROM occurred_at) / 3600)::bigint * 3600) AS bucket, \
+    count(*) FILTER (WHERE source = 'http')::bigint AS http, \
+    count(*) FILTER (WHERE source = 'batch')::bigint AS batch, \
+    count(*) FILTER (WHERE source = 'sdk')::bigint AS sdk, \
+    count(*) FILTER (WHERE source = 'import')::bigint AS imported \
+  FROM events.events \
+ WHERE occurred_at >= to_timestamp($1) \
+   AND occurred_at < to_timestamp($2) \
  GROUP BY 1 ORDER BY 1";
 
 fn event_volume_sql() -> &'static str {
@@ -72,11 +83,18 @@ pub async fn event_volume_hourly(
         .bind(format!("{timeout_ms}ms"))
         .execute(&mut *tx)
         .await?;
-    let rows = sqlx::query(event_volume_sql())
+    let mut rows = sqlx::query(event_volume_sql())
         .bind(start)
         .bind(end)
         .fetch_all(&mut *tx)
         .await?;
+    if rows.is_empty() {
+        rows = sqlx::query(EVENT_VOLUME_RAW_FALLBACK_SQL)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     rows.into_iter()
         .map(|row| {
@@ -124,11 +142,18 @@ pub async fn event_volume_hourly_guarded(
     guard
         .run(pool, cancel, true, |conn, _cancel| {
             Box::pin(async move {
-                let rows = sqlx::query(event_volume_sql())
+                let mut rows = sqlx::query(event_volume_sql())
                     .bind(start)
                     .bind(end)
                     .fetch_all(&mut *conn)
                     .await?;
+                if rows.is_empty() {
+                    rows = sqlx::query(EVENT_VOLUME_RAW_FALLBACK_SQL)
+                        .bind(start)
+                        .bind(end)
+                        .fetch_all(&mut *conn)
+                        .await?;
+                }
                 rows.into_iter()
                     .map(|row| {
                         Ok(VolumeBucket {

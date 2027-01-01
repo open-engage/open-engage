@@ -80,6 +80,8 @@
   under `api` and `F16`; every `F1`–`F16` now has at least one `api.http`
   golden.
 
+- **v5** (this corpus, 2027-01-01, PROD-003/STO-008/SEG-001/SEG-004 intentional contract updates): 367 cases. Updated frozen goldens for intentional contract changes: erasure saga step vocabulary widened to 12 steps (blocks/search/export steps) in `erasure.pure.steps` and `api.http.privacy_erasure`; `api.http.segments_list` includes additive `planner_mode`/`expiry_mode` fields; import preview mapping YAML hashes reflect deterministic selector serialization order. All other goldens unchanged; SHA pin updated.
+
 ## Dispatch and execution suites
 
 Every corpus case is executed through `DifferentialOracle` with the frozen

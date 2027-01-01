@@ -2259,7 +2259,7 @@
             "provider": "apns",
             "status": "active",
             "token_prefix": "abcd1234",
-            "token_redacted": "abcd1234••••"
+            "token_redacted": "abcd1234\u2022\u2022\u2022\u2022"
           }
         },
         {
@@ -2461,7 +2461,7 @@
                     "secret": true,
                     "required": false,
                     "placeholder": "...",
-                    "help": "Optional override — defaults to OPENENGAGE_GOOGLE_ADS_DEVELOPER_TOKEN on server."
+                    "help": "Optional override \u2014 defaults to OPENENGAGE_GOOGLE_ADS_DEVELOPER_TOKEN on server."
                   }
                 ],
                 "config_fields": [
@@ -2479,7 +2479,7 @@
                     "secret": false,
                     "required": false,
                     "placeholder": "1002218890",
-                    "help": "Optional — manager account ID when accessing via MCC."
+                    "help": "Optional \u2014 manager account ID when accessing via MCC."
                   }
                 ],
                 "data_exchanged": [
@@ -2505,7 +2505,7 @@
                 "provider_label": "TikTok Ads",
                 "category": "Ads & audiences",
                 "accent": "#FAFAFA",
-                "short": "♪",
+                "short": "\u266a",
                 "capabilities": [
                   {
                     "kind": "audience_sync",
@@ -2537,7 +2537,7 @@
                     "secret": false,
                     "required": true,
                     "placeholder": "7291840012",
-                    "help": "Required — TikTok API calls and tests scope to this advertiser."
+                    "help": "Required \u2014 TikTok API calls and tests scope to this advertiser."
                   },
                   {
                     "key": "pixel_code",
@@ -2554,7 +2554,7 @@
                 ],
                 "prerequisites": [
                   "TikTok rejects audience updates that leave fewer than 1,000 users.",
-                  "Advertiser ID is required — API calls and tests scope to this advertiser.",
+                  "Advertiser ID is required \u2014 API calls and tests scope to this advertiser.",
                   "Pixel code required for Events API flows."
                 ],
                 "instructions": [
@@ -2587,7 +2587,7 @@
                     "secret": true,
                     "required": true,
                     "placeholder": "...",
-                    "help": "Created in GA4 Admin → Data Streams → Measurement Protocol API secrets."
+                    "help": "Created in GA4 Admin \u2192 Data Streams \u2192 Measurement Protocol API secrets."
                   }
                 ],
                 "config_fields": [
@@ -2605,7 +2605,7 @@
                 ],
                 "prerequisites": [
                   "GA4 property with a web data stream and a Measurement Protocol API secret.",
-                  "Measurement ID (G-…) for the data stream."
+                  "Measurement ID (G-\u2026) for the data stream."
                 ],
                 "instructions": [
                   "In GA4 Admin, open the data stream and create a Measurement Protocol API secret.",
@@ -2732,7 +2732,7 @@
                 "auth_fields": [
                   {
                     "key": "access_token",
-                    "label": "Bot User OAuth Token (xoxb-…)",
+                    "label": "Bot User OAuth Token (xoxb-\u2026)",
                     "secret": true,
                     "required": true,
                     "placeholder": "xoxb-...",
@@ -3306,7 +3306,7 @@
                 "verified": true,
                 "test_passed": true,
                 "builtin": true,
-                "detail": "Built in — stored and served by Open-Engage",
+                "detail": "Built in \u2014 stored and served by Open-Engage",
                 "connected_providers": 1,
                 "active_connections": 0,
                 "pending_connections": 0,
@@ -5468,6 +5468,29 @@
               "live_tail_merged": false,
               "degraded": false,
               "cached": false
+            }
+          }
+        }
+      ]
+    },
+    "search": {
+      "prefix": "/v1",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/search/events",
+          "status": 200,
+          "response": {
+            "data": {
+              "hits": [],
+              "next_cursor": null,
+              "freshness": {
+                "indexed_through": null,
+                "lag_ms": null,
+                "degraded": true,
+                "source": "columnar_fallback"
+              },
+              "strategy": "columnar"
             }
           }
         }

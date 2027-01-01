@@ -542,10 +542,10 @@ static EVENT_VOLUME_HOURLY_TABLE: PgTableDef = PgTableDef {
     id: PgTableId::EventVolumeHourly,
     name: "event_volume_hourly",
     from_sql: "(SELECT (floor(extract(epoch FROM b.bucket_start) / 3600)::bigint * 3600) AS bucket, \
-        COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE b.group_values->>0 = 'http'), 0)::bigint AS http, \
-        COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE b.group_values->>0 = 'batch'), 0)::bigint AS batch, \
-        COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE b.group_values->>0 = 'sdk'), 0)::bigint AS sdk, \
-        COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE b.group_values->>0 = 'import'), 0)::bigint AS imported \
+        COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE (b.group_key::jsonb ->> 0) = 'http'), 0)::bigint AS http, \
+        COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE (b.group_key::jsonb ->> 0) = 'batch'), 0)::bigint AS batch, \
+        COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE (b.group_key::jsonb ->> 0) = 'sdk'), 0)::bigint AS sdk, \
+        COALESCE(sum((b.measures->>'count')::bigint) FILTER (WHERE (b.group_key::jsonb ->> 0) = 'import'), 0)::bigint AS imported \
       FROM analytics.projection_buckets b \
       JOIN analytics.projection_defs d ON d.projection_id = b.projection_id AND d.version = b.version \
      WHERE d.name = 'event_volume_hourly' AND d.status = 'active' \

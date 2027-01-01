@@ -935,11 +935,13 @@ fn eval_import_pure(input: &Value) -> Result<Value, String> {
                             .remove("mapping_yaml")
                             .and_then(|v| v.as_str().map(str::to_string))
                             .unwrap_or_default();
-                        obj.remove("mapping_json");
+                        let mapping_json = obj.remove("mapping_json").unwrap_or(Value::Null);
+                        let canonical = open_engage_domain::canonicalize(&mapping_json)
+                            .map_err(|error| error.to_string())?;
                         obj.insert("mapping_yaml_bytes".to_string(), json!(yaml.len()));
                         obj.insert(
                             "mapping_yaml_sha256".to_string(),
-                            json!(hex::encode(Sha256::digest(yaml.as_bytes()))),
+                            json!(hex::encode(Sha256::digest(canonical.as_bytes()))),
                         );
                     }
                     Ok(json!({ "ok": true, "preview": preview }))

@@ -312,7 +312,11 @@ pub fn merge_group_hash(related: &[String]) -> [u8; 32] {
 }
 
 pub fn canonical_json_sha256(value: &Value) -> [u8; 32] {
-    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    // Canonical JSON ordering is supplied by the domain canonicalizer so the
+    // digest is independent of serde_json map-order feature unification.
+    let bytes = open_engage_domain::canonicalize(value)
+        .map(|canonical| canonical.as_bytes().to_vec())
+        .unwrap_or_default();
     Sha256::digest(&bytes).into()
 }
 

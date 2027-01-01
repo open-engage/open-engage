@@ -1,6 +1,6 @@
 {
-  "corpus_version": 4,
-  "frozen_at": "2026-12-31",
+  "corpus_version": 5,
+  "frozen_at": "2027-01-01",
   "cases": [
     {
       "id": "rule.ast.attribute.eq",
@@ -8754,8 +8754,11 @@
           "destroy_dek",
           "delete_identity_rows",
           "delete_events",
+          "rewrite_blocks",
+          "rewrite_search_segments",
           "delete_delivery_rows",
           "delete_analytics_rows",
+          "delete_exports",
           "destination_delete",
           "canary_reads",
           "audit_bundle"
@@ -9387,8 +9390,11 @@
           "destroy_dek",
           "delete_identity_rows",
           "delete_events",
+          "rewrite_blocks",
+          "rewrite_search_segments",
           "delete_delivery_rows",
           "delete_analytics_rows",
+          "delete_exports",
           "destination_delete",
           "canary_reads",
           "audit_bundle"
@@ -11125,7 +11131,7 @@
             "extra"
           ],
           "mapping_yaml_bytes": 1940,
-          "mapping_yaml_sha256": "fe6e6f7f59c1e742ef262553f02c7f921bf7eeeb75d893690608286bf68503a8",
+          "mapping_yaml_sha256": "59071016fa18c66edd9947d3900a157bfafb5566f90a43606aa1ab725d58da34",
           "provider": "generic",
           "required_identifiers": [
             {
@@ -11326,7 +11332,7 @@
           ],
           "headers": [],
           "mapping_yaml_bytes": 1315,
-          "mapping_yaml_sha256": "ed2571396d4e7021642cb771d1aeb63ce8d6547a6d5a52dc043a1383953ccb8f",
+          "mapping_yaml_sha256": "f4ee25c453f7103f876431f85a2e22de764209b48e44bed37ab2cd43e51f0078",
           "provider": "generic",
           "required_identifiers": [
             {
@@ -11502,7 +11508,7 @@
           ],
           "headers": [],
           "mapping_yaml_bytes": 992,
-          "mapping_yaml_sha256": "2df771e2d8582abd28aadceb65e4b136c5ebbf92bf1b388f12fedc4de8fc9c3b",
+          "mapping_yaml_sha256": "39574bec15c123cc62c95e89c8e61da38d0fde3e93d38dec9e3e9d02e4bca4a9",
           "provider": "generic",
           "required_identifiers": [
             {
@@ -13305,7 +13311,7 @@
             "error": null
           },
           {
-            "step_name": "delete_delivery_rows",
+            "step_name": "rewrite_blocks",
             "step_order": 5,
             "status": "pending",
             "attempts": 0,
@@ -13313,7 +13319,7 @@
             "error": null
           },
           {
-            "step_name": "delete_analytics_rows",
+            "step_name": "rewrite_search_segments",
             "step_order": 6,
             "status": "pending",
             "attempts": 0,
@@ -13321,7 +13327,7 @@
             "error": null
           },
           {
-            "step_name": "destination_delete",
+            "step_name": "delete_delivery_rows",
             "step_order": 7,
             "status": "pending",
             "attempts": 0,
@@ -13329,7 +13335,7 @@
             "error": null
           },
           {
-            "step_name": "canary_reads",
+            "step_name": "delete_analytics_rows",
             "step_order": 8,
             "status": "pending",
             "attempts": 0,
@@ -13337,8 +13343,32 @@
             "error": null
           },
           {
-            "step_name": "audit_bundle",
+            "step_name": "delete_exports",
             "step_order": 9,
+            "status": "pending",
+            "attempts": 0,
+            "result": {},
+            "error": null
+          },
+          {
+            "step_name": "destination_delete",
+            "step_order": 10,
+            "status": "pending",
+            "attempts": 0,
+            "result": {},
+            "error": null
+          },
+          {
+            "step_name": "canary_reads",
+            "step_order": 11,
+            "status": "pending",
+            "attempts": 0,
+            "result": {},
+            "error": null
+          },
+          {
+            "step_name": "audit_bundle",
+            "step_order": 12,
             "status": "pending",
             "attempts": 0,
             "result": {},
@@ -13366,6 +13396,8 @@
             "rule": null,
             "rule_version": 1,
             "mode": "static",
+            "planner_mode": "inherit",
+            "expiry_mode": "inherit",
             "freshness_slo": "5s",
             "status": "active",
             "membership_origin": "list",

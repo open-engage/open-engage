@@ -381,9 +381,9 @@ async fn erasure_saga_end_to_end() {
         .await
         .unwrap();
     assert_eq!(req.status, "pending");
-    assert_eq!(steps.len(), 9);
+    assert_eq!(steps.len(), 12);
     assert_eq!(steps[0].step_name, "block_sends");
-    assert_eq!(steps[8].step_name, "audit_bundle");
+    assert_eq!(steps[11].step_name, "audit_bundle");
 
     // Duplicate while open -> conflict.
     assert!(matches!(

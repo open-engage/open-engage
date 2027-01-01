@@ -308,11 +308,11 @@ async fn event_volume_auth_bounds_dense_counts_and_shape() -> TestResult<()> {
         assert_counts(&body, 1, start + 3600, 0, 1, 1, 0)?;
         assert_counts(&body, 2, start + 7200, 0, 0, 0, 0)?;
 
-        // The API reads the maintained rollup, not raw events.
-        sqlx::query("UPDATE analytics.event_volume_hourly SET http = http + 5 WHERE bucket = $1")
-            .bind(start)
-            .execute(&db.pool)
-            .await?;
+        // Backdated/unprojected raw events remain visible through the
+        // compatibility adapter until the projection runner materializes them.
+        for _ in 0..5 {
+            seed_event(&db.pool, start, "http").await?;
+        }
         let (status, body) =
             get_volume(&client, &server.base_url, Some(&read_key), "?hours=3").await?;
         ensure!(status == 200, "{body}");
@@ -356,7 +356,7 @@ async fn event_volume_returns_503_when_rollup_storage_fails() -> TestResult<()> 
         ensure!(status == 200, "{body}");
 
         sqlx::query(
-            "ALTER TABLE analytics.event_volume_hourly RENAME TO event_volume_hourly_offline",
+            "ALTER TABLE analytics.projection_buckets RENAME TO projection_buckets_offline",
         )
         .execute(&db.pool)
         .await?;
@@ -368,7 +368,7 @@ async fn event_volume_returns_503_when_rollup_storage_fails() -> TestResult<()> 
         );
 
         sqlx::query(
-            "ALTER TABLE analytics.event_volume_hourly_offline RENAME TO event_volume_hourly",
+            "ALTER TABLE analytics.projection_buckets_offline RENAME TO projection_buckets",
         )
         .execute(&db.pool)
         .await?;

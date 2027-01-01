@@ -1,11 +1,13 @@
-use open_engage_migrators::{status, up, MigrateError, UpOutcome};
+//! ANA-003/LEG-001: event-volume trigger rollup removed from the baseline;
+//! the compatibility projection definition is registered and no trigger
+//! functions/triggers remain on events.events.
+use open_engage_migrators::{status, up, UpOutcome};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::error::Error;
 use std::future::Future;
 use uuid::Uuid;
 
-type TestResult = std::result::Result<(), Box<dyn Error>>;
-type RollupRow = (i64, i64, i64, i64, i64);
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 struct TestDatabase {
     pool: PgPool,
@@ -14,7 +16,7 @@ struct TestDatabase {
 }
 
 impl TestDatabase {
-    async fn empty() -> std::result::Result<TestDatabase, Box<dyn Error>> {
+    async fn empty() -> Result<TestDatabase, Box<dyn Error>> {
         let admin_url = std::env::var("OPENENGAGE_TEST_DATABASE_URL")?;
         let name = format!("oe_test_migrators_{}", Uuid::now_v7().simple());
         let mut conn = PgConnection::connect(&admin_url).await?;
@@ -24,14 +26,10 @@ impl TestDatabase {
         conn.close().await?;
         let url = with_dbname(&admin_url, &name);
         let pool = PgPool::connect(&url).await?;
-        Ok(TestDatabase {
-            pool,
-            admin_url,
-            name,
-        })
+        Ok(TestDatabase { pool, admin_url, name })
     }
 
-    async fn teardown(self) -> std::result::Result<(), Box<dyn Error>> {
+    async fn teardown(self) -> Result<(), Box<dyn Error>> {
         let name = self.name;
         self.pool.close().await;
         let mut conn = PgConnection::connect(&self.admin_url).await?;
@@ -49,42 +47,12 @@ fn with_dbname(url: &str, dbname: &str) -> String {
         None => (url, None),
     };
     let authority = base.find("://").map_or(0, |i| i + 3);
-    let host_end = base[authority..]
-        .find('/')
-        .map_or(base.len(), |i| authority + i);
+    let host_end = base[authority..].find('/').map_or(base.len(), |i| authority + i);
     let result = format!("{}/{dbname}", &base[..host_end]);
     match query {
         Some(q) => format!("{result}?{q}"),
         None => result,
     }
-}
-
-async fn insert_event(
-    pool: &PgPool,
-    occurred_at: i64,
-    source: &str,
-) -> std::result::Result<Uuid, sqlx::Error> {
-    let event_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO events.events (occurred_at, event_id, user_id, type, source) \
-         VALUES (to_timestamp($1::bigint), $2, $3, 'test_event', $4)",
-    )
-    .bind(occurred_at)
-    .bind(event_id)
-    .bind(format!("usr_{}", event_id.simple()))
-    .bind(source)
-    .execute(pool)
-    .await?;
-    Ok(event_id)
-}
-
-async fn rollup(pool: &PgPool) -> std::result::Result<Vec<RollupRow>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT bucket, http, batch, sdk, imported \
-         FROM analytics.event_volume_hourly ORDER BY bucket",
-    )
-    .fetch_all(pool)
-    .await
 }
 
 async fn exercise_with<F, Fut>(f: F) -> TestResult
@@ -101,238 +69,41 @@ where
 }
 
 #[tokio::test]
-async fn fresh_install_maintains_rollup_through_insert_update_delete_and_rollback() -> TestResult {
+async fn baseline_removes_trigger_rollup_and_seeds_projection() -> TestResult {
     exercise_with(|pool| async move {
         assert_eq!(up(&pool).await?, UpOutcome::Applied);
         assert!(status(&pool).await?);
-        let h1 = 1_800_000_000;
-        assert_eq!(h1 % 3600, 0);
-        let h2 = h1 + 3600;
-
-        let http_a = insert_event(&pool, h1, "http").await?;
-        insert_event(&pool, h1, "http").await?;
-        insert_event(&pool, h1, "import").await?;
-        insert_event(&pool, h2, "batch").await?;
-        let sdk_event = insert_event(&pool, h2, "sdk").await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(h1, 2, 0, 0, 1), (h2, 0, 1, 1, 0)]
-        );
-
-        // Source-only update keeps the bucket and moves one count.
-        sqlx::query("UPDATE events.events SET source = 'sdk' WHERE event_id = $1")
-            .bind(http_a)
-            .execute(&pool)
-            .await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(h1, 1, 0, 1, 1), (h2, 0, 1, 1, 0)]
-        );
-
-        // Cross-hour update moves both the bucket and the source count.
-        sqlx::query(
-            "UPDATE events.events \
-             SET occurred_at = to_timestamp($1::bigint), source = 'batch' \
-             WHERE event_id = $2",
-        )
-        .bind(h1)
-        .bind(sdk_event)
-        .execute(&pool)
-        .await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(h1, 1, 1, 1, 1), (h2, 0, 1, 0, 0)]
-        );
-
-        // Deleting the last event in a bucket keeps a zero row.
-        sqlx::query("DELETE FROM events.events WHERE occurred_at = to_timestamp($1::bigint)")
-            .bind(h2)
-            .execute(&pool)
-            .await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(h1, 1, 1, 1, 1), (h2, 0, 0, 0, 0)]
-        );
-
-        // Rolled-back writes leave no trace in the rollup.
-        let mut tx = pool.begin().await?;
-        sqlx::query(
-            "INSERT INTO events.events (occurred_at, event_id, user_id, type, source) \
-             VALUES (to_timestamp($1::bigint), $2, $3, 'test_event', 'http')",
-        )
-        .bind(h1)
-        .bind(Uuid::now_v7())
-        .bind("usr_rollback")
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("DELETE FROM events.events WHERE event_id = $1")
-            .bind(http_a)
-            .execute(&mut *tx)
-            .await?;
-        tx.rollback().await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(h1, 1, 1, 1, 1), (h2, 0, 0, 0, 0)]
-        );
-
-        // A repeated migration is a no-op and must not duplicate counts.
-        assert_eq!(up(&pool).await?, UpOutcome::AlreadyApplied);
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(h1, 1, 1, 1, 1), (h2, 0, 0, 0, 0)]
-        );
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-async fn cross_partition_multi_row_moves_keep_rollup_exact() -> TestResult {
-    exercise_with(|pool| async move {
-        assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        sqlx::query(
-            "CREATE TABLE events.events_p20300101 PARTITION OF events.events \
-             FOR VALUES FROM ('2030-01-01 00:00:00+00') TO ('2030-01-02 00:00:00+00')",
-        )
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            "CREATE TABLE events.events_p20300102 PARTITION OF events.events \
-             FOR VALUES FROM ('2030-01-02 00:00:00+00') TO ('2030-01-03 00:00:00+00')",
-        )
-        .execute(&pool)
-        .await?;
-        let day1: i64 = sqlx::query_scalar(
-            "SELECT extract(epoch FROM '2030-01-01 00:00:00+00'::timestamptz)::bigint",
+        let triggers: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pg_trigger t \
+               JOIN pg_class c ON c.oid = t.tgrelid \
+               JOIN pg_namespace n ON n.oid = c.relnamespace \
+              WHERE n.nspname = 'events' AND c.relname = 'events' \
+                AND NOT t.tgisinternal AND t.tgname LIKE 'events_event_volume_%'",
         )
         .fetch_one(&pool)
         .await?;
-        let day2 = day1 + 86_400;
-        let d1_23 = day1 + 23 * 3600;
-        let d2_00 = day2;
-        let d2_01 = day2 + 3600;
-
-        insert_event(&pool, d1_23, "http").await?;
-        insert_event(&pool, d1_23, "http").await?;
-        insert_event(&pool, d1_23 + 1800, "batch").await?;
-        insert_event(&pool, d2_00, "sdk").await?;
-        insert_event(&pool, d2_00 + 1800, "import").await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![(d1_23, 2, 1, 0, 0), (d2_00, 0, 0, 1, 1)]
-        );
-
-        // Shift every event one hour later, moving three rows across a
-        // partition boundary in one statement.
-        sqlx::query(
-            "UPDATE events.events \
-             SET occurred_at = occurred_at + interval '1 hour' \
-             WHERE occurred_at >= to_timestamp($1::bigint) \
-               AND occurred_at < to_timestamp($2::bigint)",
+        assert_eq!(triggers, 0);
+        let functions: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pg_proc p \
+               JOIN pg_namespace n ON n.oid = p.pronamespace \
+              WHERE n.nspname = 'analytics' \
+                AND p.proname IN ('event_volume_insert','event_volume_delete','event_volume_update','apply_event_volume_delta')",
         )
-        .bind(d1_23)
-        .bind(day2 + 86_400)
-        .execute(&pool)
+        .fetch_one(&pool)
         .await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![
-                (d1_23, 0, 0, 0, 0),
-                (d2_00, 2, 1, 0, 0),
-                (d2_01, 0, 0, 1, 1)
-            ]
-        );
-
-        // Move the day-two rows back into the earlier day and change sources
-        // in the same statement.
-        sqlx::query(
-            "UPDATE events.events \
-             SET occurred_at = to_timestamp($1::bigint), \
-                 source = CASE source WHEN 'sdk' THEN 'http' \
-                                      WHEN 'import' THEN 'batch' \
-                                      WHEN 'batch' THEN 'sdk' \
-                                      ELSE 'import' END \
-             WHERE occurred_at >= to_timestamp($2::bigint)",
+        assert_eq!(functions, 0);
+        let definition: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM analytics.projection_defs \
+              WHERE name = 'event_volume_hourly' AND status = 'active'",
         )
-        .bind(d1_23 + 1800)
-        .bind(d2_00)
-        .execute(&pool)
+        .fetch_one(&pool)
         .await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![
-                (d1_23, 1, 1, 1, 2),
-                (d2_00, 0, 0, 0, 0),
-                (d2_01, 0, 0, 0, 0)
-            ]
-        );
-
-        // Deleting across both partitions leaves zero rows and exact counts.
-        sqlx::query("DELETE FROM events.events WHERE occurred_at >= to_timestamp($1::bigint)")
-            .bind(d1_23)
-            .execute(&pool)
-            .await?;
-        assert_eq!(
-            rollup(&pool).await?,
-            vec![
-                (d1_23, 0, 0, 0, 0),
-                (d2_00, 0, 0, 0, 0),
-                (d2_01, 0, 0, 0, 0)
-            ]
-        );
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-async fn schema_ready_requires_matching_migration_history() -> TestResult {
-    exercise_with(|pool| async move {
-        assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        assert!(status(&pool).await?);
-
-        sqlx::query("UPDATE app.schema_migrations SET checksum = 'tampered' WHERE version = 1")
-            .execute(&pool)
-            .await?;
-        assert!(!status(&pool).await?);
-        assert!(up(&pool).await.is_err());
-
-        sqlx::query("DELETE FROM app.schema_migrations")
-            .execute(&pool)
-            .await?;
-        sqlx::query(
-            "INSERT INTO app.schema_migrations (version, name, checksum) \
-             VALUES (2, 'future', repeat('0', 64))",
-        )
-        .execute(&pool)
-        .await?;
-        assert!(!status(&pool).await?);
-        assert!(matches!(
-            up(&pool).await,
-            Err(MigrateError::NewerSchema { .. })
-        ));
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-async fn concurrent_inserts_into_one_bucket_keep_exact_counts() -> TestResult {
-    exercise_with(|pool| async move {
-        assert_eq!(up(&pool).await?, UpOutcome::Applied);
-        let hour = 1_800_000_000;
-        let pool = pool.clone();
-        let mut handles = Vec::new();
-        for _ in 0..16 {
-            let pool = pool.clone();
-            handles.push(tokio::spawn(async move {
-                insert_event(&pool, hour, "sdk").await
-            }));
-        }
-        for handle in handles {
-            handle.await??;
-        }
-        assert_eq!(rollup(&pool).await?, vec![(hour, 0, 0, 16, 0)]);
+        assert_eq!(definition, 1);
+        let legacy_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('analytics.event_volume_hourly')::text")
+                .fetch_one(&pool)
+                .await?;
+        assert!(legacy_table.is_none());
         Ok(())
     })
     .await

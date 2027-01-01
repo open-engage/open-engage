@@ -731,7 +731,7 @@ async fn erasure_saga_queues_hashed_removals_cleans_connector_rows_and_reports_o
         };
 
         let (req, steps) = create_erasure(pool, "api_key:test", "usr_erase", "user_request").await?;
-        assert_eq!(steps.len(), 9);
+        assert_eq!(steps.len(), 12);
         for _ in 0..40 {
             security_tick(pool, &cfg).await?;
             if let Some((current, _)) = secstore::get_request(pool, req.request_id).await? {
