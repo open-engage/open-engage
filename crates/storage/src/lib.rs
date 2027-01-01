@@ -57,6 +57,7 @@ pub async fn schema_ready(pool: &PgPool) -> Result<bool> {
 pub mod accounts;
 pub mod advisory;
 pub mod analytics;
+pub mod analytics_read;
 pub mod backfill;
 pub mod backpressure;
 pub mod blocks;

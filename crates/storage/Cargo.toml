@@ -9,6 +9,7 @@ open-engage-domain = { path = "../domain" }
 open-engage-formats = { path = "../formats" }
 open-engage-migrators = { path = "../migrators" }
 futures-util = { workspace = true }
+tokio = { workspace = true }
 aes-gcm = { workspace = true }
 rand = { workspace = true }
 sqlx = { workspace = true }
@@ -22,7 +23,6 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 hex = { workspace = true }
 subtle = { workspace = true }
-tokio = { workspace = true }
 arrow-array = { workspace = true }
 libc = { workspace = true }
 

@@ -6,6 +6,7 @@ members = [
     "crates/contracts",
     "crates/formats",
     "crates/storage",
+    "crates/analytics",
     "crates/engine",
     "crates/migrators",
     "crates/connectors",
@@ -19,8 +20,11 @@ edition = "2021"
 license = "Apache-2.0"
 [workspace.dependencies]
 arrow-array = "60.3.0"
+arrow-cast = "60.3.0"
 arrow-schema = "60.3.0"
+async-trait = "0.1"
 bytes = "1"
+datafusion = { version = "=56.1.0", default-features = false, features = ["sql"] }
 parquet = { version = "60.3.0", default-features = false, features = ["arrow", "zstd", "crc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
