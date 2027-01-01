@@ -2,8 +2,10 @@ use super::*;
 use chrono::{DateTime, Utc};
 use laravel::inertia::{self, props};
 use open_engage_engine::ingestion::{
-    DEFAULT_BATCH_REQUESTS_PER_MINUTE, DEFAULT_EVENTS_PER_HOUR, DEFAULT_EVENTS_PER_MINUTE,
-    DEFAULT_EVENTS_PER_SECOND, DEFAULT_SINGLE_REQUESTS_PER_MINUTE,
+    DEFAULT_BATCH_REQUESTS_PER_MINUTE, DEFAULT_BATCH_REQUESTS_PER_SECOND,
+    DEFAULT_EVENTS_PER_HOUR, DEFAULT_EVENTS_PER_MINUTE, DEFAULT_EVENTS_PER_SECOND,
+    DEFAULT_INGEST_BYTES_PER_SECOND, DEFAULT_SINGLE_REQUESTS_PER_MINUTE,
+    DEFAULT_SINGLE_REQUESTS_PER_SECOND,
 };
 use open_engage_storage::accounts as acctstore;
 use open_engage_storage::dashboard as dashstore;
@@ -105,7 +107,7 @@ async fn role_matrix_with_overrides(svc: &super::Services) -> Vec<Value> {
     build_role_matrix(&overrides)
 }
 
-const MUTABLE_LIMIT_META: [(&str, &str, &str, i64, &str); 5] = [
+const MUTABLE_LIMIT_META: [(&str, &str, &str, i64, &str); 8] = [
     (
         "ingest.events_per_second",
         "Ingest",
@@ -128,6 +130,13 @@ const MUTABLE_LIMIT_META: [(&str, &str, &str, i64, &str); 5] = [
         "events/hour",
     ),
     (
+        "ingest.single_requests_per_second",
+        "Ingest",
+        "Single requests per second",
+        DEFAULT_SINGLE_REQUESTS_PER_SECOND,
+        "requests/s",
+    ),
+    (
         "ingest.single_requests_per_minute",
         "Ingest",
         "Single requests per minute",
@@ -135,11 +144,25 @@ const MUTABLE_LIMIT_META: [(&str, &str, &str, i64, &str); 5] = [
         "requests/min",
     ),
     (
+        "ingest.batch_requests_per_second",
+        "Ingest",
+        "Batch requests per second",
+        DEFAULT_BATCH_REQUESTS_PER_SECOND,
+        "requests/s",
+    ),
+    (
         "ingest.batch_requests_per_minute",
         "Ingest",
         "Batch requests per minute",
         DEFAULT_BATCH_REQUESTS_PER_MINUTE,
         "requests/min",
+    ),
+    (
+        "ingest.bytes_per_second",
+        "Ingest",
+        "Ingest bytes per second",
+        DEFAULT_INGEST_BYTES_PER_SECOND,
+        "bytes/s",
     ),
 ];
 

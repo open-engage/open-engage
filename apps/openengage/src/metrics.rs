@@ -172,6 +172,17 @@ pub fn record_ingest_outbox_rows(n: u64) {
     inc_by("openengage_ingest_outbox_rows_total", &[], n);
 }
 
+pub fn record_ingest_bytes(n: u64) {
+    inc_by("openengage_ingest_bytes_total", &[], n);
+}
+
+pub fn record_admission_rejected(reason: &str) {
+    inc(
+        "openengage_ingest_admission_rejected_total",
+        &[("reason", reason)],
+    );
+}
+
 pub fn observe_profile_read(duration: Duration) {
     observe(
         "openengage_profile_read_duration_seconds",
@@ -660,6 +671,44 @@ fn render_with(snapshot: &DbSnapshot) -> String {
         &counters,
         "openengage_ingest_outbox_rows_total",
         "Outbox rows emitted by unified ingestion chunks",
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_ingest_bytes_total",
+        "Ingest request body bytes read",
+    );
+    write_registered_counters(
+        &mut out,
+        &counters,
+        "openengage_ingest_admission_rejected_total",
+        "Ingest requests rejected by admission control by problem code",
+    );
+    let (in_flight_requests, in_flight_bytes) =
+        open_engage_engine::ingestion::global_in_flight_snapshot();
+    header(
+        &mut out,
+        "openengage_admission_in_flight",
+        "Ingest requests currently in flight",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_admission_in_flight",
+        &[("work_class", "ingest")],
+        in_flight_requests as f64,
+    );
+    header(
+        &mut out,
+        "openengage_ingest_in_flight_bytes",
+        "Bytes reserved by in-flight ingest requests",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_ingest_in_flight_bytes",
+        &[],
+        in_flight_bytes as f64,
     );
     write_registered_histogram(
         &mut out,

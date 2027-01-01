@@ -7,10 +7,12 @@ use open_engage_storage::ingestion as gdb;
 
 use crate::identity::IdentityKeys;
 
+use super::admission::record_committed_events_at;
 use super::records::{
     process_record, release_savepoint, rollback_savepoint, savepoint, set_tx_timeouts,
     RecordOutcome,
 };
+use super::types::record_encoded_size;
 use super::*;
 
 // ---------------------------------------------------------------- single
@@ -48,10 +50,11 @@ pub async fn ingest_single(
 
     // A failed admission transaction commits no charge, so retrying it is
     // safe. Once it succeeds the request is charged exactly once.
+    let cost_bytes = record_encoded_size(raw) as i64;
     let mut attempt: u32 = 0;
     let rate = loop {
         attempt += 1;
-        match admit(pool, 1, false).await {
+        match admit_cost(pool, 1, cost_bytes, false).await {
             Err(e) if e.is_retryable() && attempt < TX_RETRY_MAX_ATTEMPTS => {
                 backoff(attempt).await;
             }
@@ -129,6 +132,9 @@ async fn ingest_single_record(
         } => {
             release_savepoint(&mut tx, "sp_single").await?;
             let received_at = gdb::now(&mut tx).await?;
+            if parsed.call_type.writes_event() {
+                record_committed_events_at(&mut tx, received_at, 1).await?;
+            }
             tx.commit().await?;
             Ok(SingleAck {
                 status: 200,

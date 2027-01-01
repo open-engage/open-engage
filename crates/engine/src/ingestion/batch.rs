@@ -11,12 +11,14 @@ use open_engage_storage::ingestion::{self as gdb, TrackEventInsert};
 
 use crate::identity::{prepare_external_id, IdentityKeys};
 
+use super::admission::record_committed_events_at;
 use super::content::content_fingerprint;
 use super::parsing::{contains_classified_key, snake_ok};
 use super::records::{
     process_record, release_savepoint, rollback_savepoint, savepoint, set_tx_timeouts,
     RecordOutcome,
 };
+use super::types::record_encoded_size;
 use super::*;
 
 // ---------------------------------------------------------------- batch
@@ -284,6 +286,7 @@ async fn fast_chunk_body(
     let dirty_users: Vec<&str> = profile_ids.iter().map(String::as_str).collect();
     open_engage_storage::segments::upsert_dirty_batch(&mut **tx, &dirty_users, &[], "event")
         .await?;
+    record_committed_events_at(tx, stamped_at, rows.len() as i64).await?;
     Ok(FastChunkOutcome::Committed(ids))
 }
 
@@ -371,6 +374,7 @@ async fn process_original_chunk(
         results: Vec::with_capacity(chunk.len()),
         ..BatchAccumulator::default()
     };
+    let mut committed_events: i64 = 0;
 
     for item in chunk {
         let index = item.index;
@@ -512,6 +516,9 @@ async fn process_original_chunk(
             } => {
                 release_savepoint(conn, &sp_name).await?;
                 chunk_acc.accepted += 1;
+                if item.parsed.call_type.writes_event() {
+                    committed_events += 1;
+                }
                 chunk_acc.results.push(BatchItemResult {
                     index,
                     message_id: item_message_id.clone(),
@@ -531,6 +538,10 @@ async fn process_original_chunk(
                 }
             }
         }
+    }
+    if committed_events > 0 {
+        let now = gdb::now(&mut tx).await?;
+        record_committed_events_at(&mut tx, now, committed_events).await?;
     }
     tx.commit().await?;
     acc.accepted += chunk_acc.accepted;
@@ -557,7 +568,8 @@ pub async fn ingest_batch_versioned(
     items: &[Value],
     receipt_v2: bool,
 ) -> Result<BatchOutcome> {
-    let rate = admit(pool, items.len() as i64, true).await?;
+    let total_bytes: usize = items.iter().map(record_encoded_size).sum();
+    let rate = admit_cost(pool, items.len() as i64, total_bytes as i64, true).await?;
     let retention_days = event_retention_days();
     let received = items.len();
     let mut acc = BatchAccumulator {

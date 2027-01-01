@@ -35,6 +35,7 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 miniz_oxide = { workspace = true }
+zstd = { workspace = true }
 crc32fast = { workspace = true }
 rand = { workspace = true }
 ring = { workspace = true }

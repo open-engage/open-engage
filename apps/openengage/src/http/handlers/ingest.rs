@@ -24,6 +24,7 @@ use super::common::{
 use crate::http::auth::{Principal, authorize};
 use crate::services::services;
 
+mod decompress;
 mod financial;
 
 fn financial_source_forbidden(req: &str) -> Response {
@@ -88,6 +89,7 @@ fn map_ingest_error(e: &IngestError, req: &str) -> Response {
             }],
         ),
         IngestError::RateLimited { code, detail, rate } => {
+            crate::metrics::record_admission_rejected(code);
             let retry_after = rate.retry_after.max(1).to_string();
             add_rate_headers(
                 req_problem(429, code, "Too Many Requests", detail, req, Vec::new()),
@@ -133,6 +135,38 @@ fn check_content_type(request: &Request, req: &str) -> Result<(), Response> {
             }],
         )),
     }
+}
+
+fn decompression_problem(error: &decompress::DecompressionError, req: &str) -> Response {
+    let (status, code, title, message) = match error {
+        decompress::DecompressionError::Unsupported(message) => {
+            (415, "unsupported_media_type", "Unsupported Media Type", message)
+        }
+        decompress::DecompressionError::TooLarge(message) => {
+            (413, "payload_too_large", "Payload Too Large", message)
+        }
+        decompress::DecompressionError::Malformed(message) => {
+            (400, "invalid_payload", "Bad Request", message)
+        }
+    };
+    req_problem(
+        status,
+        code,
+        title,
+        message,
+        req,
+        vec![FieldError {
+            field: "Content-Encoding".to_string(),
+            code: code.to_string(),
+            message: message.clone(),
+        }],
+    )
+}
+
+fn content_length(request: &Request) -> Option<usize> {
+    request
+        .header("content-length")
+        .and_then(|value| value.trim().parse::<usize>().ok())
 }
 
 fn too_large(req: &str, limit: usize, got: usize) -> Response {
@@ -200,6 +234,26 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
     if let Err(resp) = check_content_type(&request, &req_id) {
         return resp;
     }
+    let decompression = decompress::DecompressionConfig::from_env();
+    let encoding = match decompress::parse_encoding(
+        request.header("content-encoding"),
+        decompression,
+    ) {
+        Ok(encoding) => encoding,
+        Err(error) => return decompression_problem(&error, &req_id),
+    };
+    let declared = content_length(&request);
+    if let Some(cl) = declared
+        && cl > SINGLE_MAX_BYTES
+    {
+        return too_large(&req_id, SINGLE_MAX_BYTES, cl);
+    }
+    let _permit = match ingestion::acquire_in_flight(
+        declared.unwrap_or(SINGLE_MAX_BYTES).min(SINGLE_MAX_BYTES),
+    ) {
+        Ok(permit) => permit,
+        Err(limited) => return map_ingest_error(&IngestError::from(limited), &req_id),
+    };
     let svc = match services().await {
         Ok(svc) => svc,
         Err(_) => return req_internal(&req_id),
@@ -207,6 +261,14 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
     let body = match read_body(request, SINGLE_MAX_BYTES).await {
         Ok(b) => b,
         Err(got) => return too_large(&req_id, SINGLE_MAX_BYTES, got),
+    };
+    crate::metrics::record_ingest_bytes(body.len() as u64);
+    let body = match encoding {
+        None => body,
+        Some(encoding) => match decompress::decode(&body, encoding, decompression) {
+            Ok(decoded) => decoded,
+            Err(error) => return decompression_problem(&error, &req_id),
+        },
     };
     let value = match parse_json(&body, &req_id) {
         Ok(v) => v,
@@ -283,6 +345,26 @@ async fn handle_batch_inner(request: Request) -> Response {
     if let Err(resp) = check_content_type(&request, &req_id) {
         return resp;
     }
+    let decompression = decompress::DecompressionConfig::from_env();
+    let encoding = match decompress::parse_encoding(
+        request.header("content-encoding"),
+        decompression,
+    ) {
+        Ok(encoding) => encoding,
+        Err(error) => return decompression_problem(&error, &req_id),
+    };
+    let declared = content_length(&request);
+    if let Some(cl) = declared
+        && cl > BATCH_MAX_BYTES
+    {
+        return too_large(&req_id, BATCH_MAX_BYTES, cl);
+    }
+    let _permit = match ingestion::acquire_in_flight(
+        declared.unwrap_or(BATCH_MAX_BYTES).min(BATCH_MAX_BYTES),
+    ) {
+        Ok(permit) => permit,
+        Err(limited) => return map_ingest_error(&IngestError::from(limited), &req_id),
+    };
     let svc = match services().await {
         Ok(svc) => svc,
         Err(_) => return req_internal(&req_id),
@@ -290,6 +372,14 @@ async fn handle_batch_inner(request: Request) -> Response {
     let body = match read_body(request, BATCH_MAX_BYTES).await {
         Ok(b) => b,
         Err(got) => return too_large(&req_id, BATCH_MAX_BYTES, got),
+    };
+    crate::metrics::record_ingest_bytes(body.len() as u64);
+    let body = match encoding {
+        None => body,
+        Some(encoding) => match decompress::decode(&body, encoding, decompression) {
+            Ok(decoded) => decoded,
+            Err(error) => return decompression_problem(&error, &req_id),
+        },
     };
     let value = match parse_json(&body, &req_id) {
         Ok(v) => v,

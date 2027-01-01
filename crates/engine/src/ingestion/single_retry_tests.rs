@@ -67,10 +67,13 @@ async fn retryable_record_failure_charges_quota_once() -> BoxErr {
 
     let totals = usage_totals(&db.pool).await?;
     let expected: Vec<(String, String, i64)> = vec![
+        ("ingest.bytes".to_string(), "1s".to_string(), 99),
         ("ingest.events".to_string(), "1h".to_string(), 1),
         ("ingest.events".to_string(), "1m".to_string(), 1),
         ("ingest.events".to_string(), "1s".to_string(), 1),
+        ("ingest.events.committed".to_string(), "1m".to_string(), 1),
         ("rl.ingest.single".to_string(), "1m".to_string(), 1),
+        ("rl.ingest.single".to_string(), "1s".to_string(), 1),
     ];
     assert_eq!(totals, expected);
     db.teardown().await?;

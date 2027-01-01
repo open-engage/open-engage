@@ -15,8 +15,20 @@ pub const FUTURE_SKEW_SECONDS: i64 = 300;
 pub const DEFAULT_EVENTS_PER_SECOND: i64 = 5_000;
 pub const DEFAULT_EVENTS_PER_MINUTE: i64 = 300_000;
 pub const DEFAULT_EVENTS_PER_HOUR: i64 = 3_600_000;
+pub const DEFAULT_BATCH_REQUESTS_PER_SECOND: i64 = 120;
 pub const DEFAULT_BATCH_REQUESTS_PER_MINUTE: i64 = 120;
+pub const DEFAULT_SINGLE_REQUESTS_PER_SECOND: i64 = 1_200;
 pub const DEFAULT_SINGLE_REQUESTS_PER_MINUTE: i64 = 1_200;
+/// Provisional deployment-wide byte budget (10 MB/s) [A, pending EXP-008].
+pub const DEFAULT_INGEST_BYTES_PER_SECOND: i64 = 10_000_000;
+/// In-flight request/byte caps bounded before body allocation.
+pub const DEFAULT_MAX_IN_FLIGHT_REQUESTS: i64 = 64;
+pub const DEFAULT_MAX_IN_FLIGHT_BYTES: i64 = 16 * 1024 * 1024;
+/// Decompression guard defaults (decoding is off unless enabled).
+pub const DEFAULT_DECOMPRESSION_MAX_BYTES: usize = 5 * 1024 * 1024;
+pub const DEFAULT_DECOMPRESSION_MAX_RATIO: usize = 200;
+/// Accurate usage key updated inside commit transactions (not admission).
+pub const COMMITTED_EVENTS_COUNTER: &str = "ingest.events.committed";
 /// Shard fan-out for sharded usage counters (schema-notes §8).
 pub const USAGE_COUNTER_SHARDS: i64 = 10;
 /// Fresh-transaction retry budget for transient lock/deadlock conflicts.
@@ -313,12 +325,15 @@ pub(super) fn record_encoded_size(record: &Value) -> usize {
 /// Limits currently enforced live by ingestion admission and mutable from the
 /// owner console (versioned app.limits overrides). Other registry values stay
 /// read-only until an enforcement path consumes them.
-pub const MUTABLE_LIMIT_KEYS: [&str; 5] = [
+pub const MUTABLE_LIMIT_KEYS: [&str; 8] = [
     "ingest.events_per_second",
     "ingest.events_per_minute",
     "ingest.events_per_hour",
+    "ingest.single_requests_per_second",
     "ingest.single_requests_per_minute",
+    "ingest.batch_requests_per_second",
     "ingest.batch_requests_per_minute",
+    "ingest.bytes_per_second",
 ];
 
 pub fn is_mutable_limit_key(key: &str) -> bool {

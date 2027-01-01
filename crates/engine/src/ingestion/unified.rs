@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::identity::IdentityKeys;
 
+use super::admission::record_committed_events_at;
 use super::batch::{
     fast_path_ineligible_reason, raw_message_id, try_fast_ingest_chunk_with_results,
     BatchItemResult, BatchOutcome, BatchRecordError, FastChunkAttempt,
@@ -248,7 +249,13 @@ impl PgIngestor {
         let sizes: Vec<usize> = batch.records.iter().map(record_encoded_size).collect();
         let total_bytes: usize = sizes.iter().sum();
         validate_batch_request_caps(batch.records.len(), total_bytes)?;
-        let rate = admit(&self.pool, batch.records.len() as i64, true).await?;
+        let rate = admit_cost(
+            &self.pool,
+            batch.records.len() as i64,
+            total_bytes as i64,
+            true,
+        )
+        .await?;
         let received = batch.records.len();
         let mut results: Vec<Option<RecordResult>> = (0..received).map(|_| None).collect();
         let mut prepared: Vec<ReadyRecord> = Vec::new();
@@ -600,6 +607,7 @@ impl PgIngestor {
         chunk: &[&ReadyRecord],
     ) -> Result<Vec<RecordResult>> {
         let mut chunk_results = Vec::with_capacity(chunk.len());
+        let mut committed_events: i64 = 0;
         let mut sp_counter = 0usize;
         for item in chunk {
             let item = *item;
@@ -637,7 +645,16 @@ impl PgIngestor {
             } else {
                 release_savepoint(conn, &sp_name).await?;
             }
+            if matches!(&outcome, RecordOutcome::Accepted { .. })
+                && item.parsed.call_type.writes_event()
+            {
+                committed_events += 1;
+            }
             chunk_results.push(outcome_result(item, protocol, outcome, event_id));
+        }
+        if committed_events > 0 {
+            let now = gdb::now(tx).await?;
+            record_committed_events_at(tx, now, committed_events).await?;
         }
         Ok(chunk_results)
     }
