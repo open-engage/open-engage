@@ -252,3 +252,16 @@ by contract drift is fixed in the adapter/backend, not by weakening the test.
 - **R-11** (dashboard breakage from response drift) and **R-12** (segment evaluator
   divergence) remain open until `PROD-001`/`PROD-002`/`SEG-006` evidence and shadow
   comparisons exist; this plan defines the guard, not the proof.
+
+## PROD-002 verification guard (code-first pass)
+
+- Added frozen page/state fixture `apps/openengage/tests/fixtures/dashboard_pages.json`
+  covering every `resources/js/pages/Dashboard/*.tsx` page with required props and
+  loading/empty-or-validation/error/permission states, accepted contract-only diffs = none.
+- Added `apps/openengage/tests/dashboard_migration_guard.rs` guard test that fails when
+  pages or state coverage drift or accepted diffs are added without review; asserts the
+  client API layer surfaces problem-details/errors rather than substituting empty results.
+- Dashboard remains visually/structurally unchanged (no files under `resources/js` modified).
+- Deferred in code-first pass: running `npm run test:unit`, `types:check`, build and the
+  PG-backed server parity suites (`dashboard_parity.rs`, `dashboard_reads.rs`,
+  `overview_usage_http.rs`) plus browser smoke; no contract diffs reported yet.
