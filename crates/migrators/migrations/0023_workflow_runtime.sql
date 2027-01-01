@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS workflow.runs (
     input             jsonb NOT NULL DEFAULT '{}'::jsonb
                         CHECK (jsonb_typeof(input) = 'object'
                                AND octet_length(input::text) <= 65536),
+    correlation_id    text CHECK (correlation_id IS NULL
+                                  OR (char_length(correlation_id) BETWEEN 1 AND 128
+                                      AND correlation_id ~ '^[A-Za-z0-9._:-]+$')),
     status            text NOT NULL DEFAULT 'running'
                         CHECK (status IN
                             ('running','waiting','completed','exited','cancelled','failed')),
@@ -68,8 +71,9 @@ CREATE TABLE IF NOT EXISTS workflow.runs (
 
 CREATE INDEX IF NOT EXISTS workflow_runs_claim_idx
     ON workflow.runs (updated_at, run_id) WHERE status = 'running';
+DROP INDEX IF EXISTS workflow_runs_lease_expiry_idx;
 CREATE INDEX IF NOT EXISTS workflow_runs_lease_expiry_idx
-    ON workflow.runs (lease_until) WHERE status = 'running';
+    ON workflow.runs (lease_until) WHERE status IN ('running','waiting');
 CREATE INDEX IF NOT EXISTS workflow_runs_waiting_idx
     ON workflow.runs (updated_at, run_id) WHERE status = 'waiting';
 
@@ -92,6 +96,9 @@ CREATE TABLE IF NOT EXISTS workflow.signals (
     run_id         uuid NOT NULL REFERENCES workflow.runs (run_id) ON DELETE RESTRICT,
     signal_name    text NOT NULL CHECK (char_length(signal_name) BETWEEN 1 AND 128),
     dedupe_key     text NOT NULL UNIQUE CHECK (char_length(dedupe_key) BETWEEN 1 AND 255),
+    correlation_id text CHECK (correlation_id IS NULL
+                               OR (char_length(correlation_id) BETWEEN 1 AND 128
+                                   AND correlation_id ~ '^[A-Za-z0-9._:-]+$')),
     payload        jsonb NOT NULL DEFAULT '{}'::jsonb
                      CHECK (jsonb_typeof(payload) = 'object'
                             AND octet_length(payload::text) <= 65536),
@@ -106,6 +113,17 @@ CREATE TABLE IF NOT EXISTS workflow.signals (
 CREATE INDEX IF NOT EXISTS workflow_signals_pending_idx
     ON workflow.signals (run_id, signal_name, received_at, signal_id)
     WHERE status = 'pending';
+
+-- Dead workflow tasks stay observable in ops.tasks (status = 'dead'); this
+-- marker makes the dead-task sweep idempotent without erasing the row.
+CREATE TABLE IF NOT EXISTS workflow.dead_task_handling (
+    task_id     bigint PRIMARY KEY
+                    REFERENCES ops.tasks (id) ON DELETE RESTRICT,
+    task_kind   text NOT NULL
+                    CHECK (task_kind IN ('workflow.timer','workflow.activity')),
+    reason      text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 128),
+    handled_at  timestamptz NOT NULL DEFAULT now()
+);
 
 DO $$
 BEGIN
@@ -255,3 +273,5 @@ COMMENT ON TABLE workflow.history_events IS
   'WF-001 append-only, contiguous per-run history; replay source of truth.';
 COMMENT ON TABLE workflow.signals IS
   'WF-001 deduped durable signals delivered to waiting runs.';
+COMMENT ON TABLE workflow.dead_task_handling IS
+  'WF-001 marker for dead workflow tasks already handled by the sweep; ops.tasks rows remain status = dead for observability.';

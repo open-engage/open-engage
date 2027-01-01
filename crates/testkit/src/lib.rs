@@ -10,6 +10,7 @@
 use sqlx::{Connection, PgConnection, PgPool};
 
 pub mod parity;
+pub mod replay;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TestkitError {

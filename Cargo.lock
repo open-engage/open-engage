@@ -3273,6 +3273,7 @@ dependencies = [
 name = "open-engage-testkit"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "hex",
  "open-engage-migrators",
  "open-engage-storage",

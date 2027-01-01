@@ -6,10 +6,11 @@ mod runtime;
 
 pub use model::{
     activity_idempotency_key, command_id, decide, definition_checksum, event_for_command,
-    parse_definition, retry_delay_ms, run_started_payload, validate_revision_compatibility,
-    Decision, HistoryEvent, HistoryKind, ParsedDefinition, ReplayContext, RetryPolicy, RunCommand,
-    RunStatus, StepSpec, WorkflowError, WorkflowSpec, MAX_ACTIVITY_INPUT_BYTES,
-    MAX_DEFINITION_BYTES, MAX_HISTORY_PAYLOAD_BYTES, MAX_STEPS, MAX_TIMER_DELAY_SECS,
+    extract_correlation_id, parse_definition, retry_delay_ms, run_started_payload,
+    strip_sensitive_value, valid_correlation_id, validate_revision_compatibility, Decision,
+    HistoryEvent, HistoryKind, ParsedDefinition, ReplayContext, RetryPolicy, RunCommand, RunStatus,
+    StepSpec, WorkflowError, WorkflowSpec, MAX_ACTIVITY_INPUT_BYTES, MAX_DEFINITION_BYTES,
+    MAX_HISTORY_PAYLOAD_BYTES, MAX_STEPS, MAX_TIMER_DELAY_SECS,
 };
 pub use open_engage_storage::workflow::{
     ClaimedRun, DefinitionRecord, DefinitionRevisionRecord, RunLease, RunRecord, SignalRecord,

@@ -57,7 +57,9 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
             open_engage_engine::journeys::JourneyRuntime::Legacy
         };
         let workflow_runtime = if crate::config::runtime::workflow_runtime_enabled() {
-            match open_engage_engine::workflow_runtime::WorkflowRuntime::new(Default::default()) {
+            match open_engage_engine::workflow_runtime::WorkflowRuntime::new(
+                workflow_runtime_config(),
+            ) {
                 Ok(runtime) => Some(Arc::new(runtime)),
                 Err(error) => {
                     tracing::warn!(worker = "workflow", %error, "workflow runtime disabled");
@@ -180,6 +182,16 @@ fn workflow_ready(now: i64, enabled: bool, beat: i64) -> bool {
     !enabled || fresh(now, beat)
 }
 
+/// Enabled app worker ticks run state but registers no activity handlers, so
+/// activity dispatch is disabled to keep tasks pending instead of failing them.
+pub(crate) fn workflow_runtime_config()
+-> open_engage_engine::workflow_runtime::WorkflowRuntimeConfig {
+    open_engage_engine::workflow_runtime::WorkflowRuntimeConfig {
+        activity_dispatch: false,
+        ..Default::default()
+    }
+}
+
 fn fresh(now: i64, beat: i64) -> bool {
     beat > 0 && (0..=60).contains(&now.saturating_sub(beat))
 }
@@ -193,6 +205,11 @@ fn worker_readiness_requires_a_recent_successful_pass() {
     assert!(workflow_ready(100, false, 0));
     assert!(!workflow_ready(100, true, 0));
     assert!(workflow_ready(100, true, 40));
+}
+
+#[test]
+fn enabled_workflow_worker_disables_activity_dispatch_without_handlers() {
+    assert!(!workflow_runtime_config().activity_dispatch);
 }
 
 /// Hourly events-partition maintenance cadence (idempotent lookahead).

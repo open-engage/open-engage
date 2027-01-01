@@ -6,11 +6,15 @@
 use chrono::{TimeZone, Utc};
 use open_engage_engine::workflow_runtime::{
     activity_idempotency_key, command_id, decide, definition_checksum, event_for_command,
-    parse_definition, retry_delay_ms, run_started_payload, validate_revision_compatibility,
-    HistoryEvent, HistoryKind, ReplayContext, RetryPolicy, RunCommand, RunStatus, StepSpec,
-    WorkflowError, WorkflowSpec,
+    extract_correlation_id, parse_definition, retry_delay_ms, run_started_payload,
+    strip_sensitive_value, valid_correlation_id, validate_revision_compatibility, HistoryEvent,
+    HistoryKind, ReplayContext, RetryPolicy, RunCommand, RunStatus, StepSpec, WorkflowError,
+    WorkflowSpec,
 };
+use open_engage_storage::durable::{backoff_delay, BackoffPolicy};
+use open_engage_testkit::replay::{DeterministicRng, ReplayHarness, TestClock};
 use serde_json::{json, Value};
+use std::time::Duration;
 use uuid::Uuid;
 
 fn spec_timer_complete() -> Value {
@@ -627,6 +631,7 @@ fn replay_activity_retries_then_completes_or_fails_terminally() {
             "activity_kind": "send",
             "attempt": 1,
             "terminal": false,
+            "permanent": false,
             "error": "transient"
         }),
         None,
@@ -656,6 +661,7 @@ fn replay_activity_retries_then_completes_or_fails_terminally() {
             "activity_kind": "send",
             "attempt": 2,
             "terminal": true,
+            "permanent": false,
             "error": "permanent"
         }),
         None,
@@ -752,4 +758,321 @@ fn step_spec_accessors_and_serialization_are_stable() {
     ));
     let json = serde_json::to_value(&spec).unwrap();
     assert_eq!(parse_definition(&json, "generic").unwrap().spec, spec);
+}
+
+#[test]
+fn testkit_replay_harness_replays_engine_decisions_deterministically() {
+    let run_id = Uuid::now_v7();
+    let definition_id = Uuid::now_v7();
+    let (spec, checksum) = parsed(spec_timer_complete());
+    let input = json!({"customer": "c1"});
+    let start = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let clock = TestClock::new(start);
+    let rng = DeterministicRng::new(11);
+    let mut harness: ReplayHarness<RunCommand, HistoryEvent> =
+        ReplayHarness::new(clock, rng, vec![]);
+    harness.record_event(started_event(
+        run_id,
+        definition_id,
+        &spec,
+        &checksum,
+        &input,
+    ));
+    let decision = harness
+        .replay_twice(|clock, _rng, _commands, events| {
+            let ctx = context(
+                run_id,
+                definition_id,
+                spec.clone(),
+                checksum,
+                input.clone(),
+                clock.now(),
+            );
+            decide(&ctx, events).map_err(|error| error.to_string())
+        })
+        .expect("deterministic replay");
+    assert_eq!(decision.status, RunStatus::Waiting);
+    assert_eq!(decision.commands.len(), 2);
+    for command in decision.commands {
+        harness
+            .apply_command(command, |command, events| {
+                let (kind, payload, command_id) = event_for_command(run_id, command);
+                let seq = events.len() as i64 + 1;
+                events.push(event(seq, kind, payload, command_id));
+            })
+            .unwrap();
+    }
+    assert_eq!(harness.commands().len(), 2);
+    assert_eq!(harness.events().len(), 3);
+    let waiting = harness
+        .replay_twice(|clock, _rng, _commands, events| {
+            let ctx = context(
+                run_id,
+                definition_id,
+                spec.clone(),
+                checksum,
+                input.clone(),
+                clock.now(),
+            );
+            decide(&ctx, events).map_err(|error| error.to_string())
+        })
+        .unwrap();
+    assert_eq!(waiting.status, RunStatus::Waiting);
+    assert!(waiting.commands.is_empty());
+}
+
+#[test]
+fn retry_delay_matches_durable_backoff_policy() {
+    let policy = RetryPolicy {
+        max_attempts: 5,
+        base_ms: 100,
+        cap_ms: 350,
+    };
+    let durable = BackoffPolicy {
+        base: Duration::from_millis(100),
+        cap: Duration::from_millis(350),
+    };
+    for attempt in 0..45 {
+        let expected =
+            u64::try_from(backoff_delay(attempt, durable).as_millis()).unwrap_or(u64::MAX);
+        assert_eq!(retry_delay_ms(attempt, &policy), expected);
+    }
+}
+
+#[test]
+fn replay_activity_failure_policy_is_strict() {
+    let run_id = Uuid::now_v7();
+    let definition_id = Uuid::now_v7();
+    let (spec, checksum) = parsed(spec_activity_complete());
+    let input = json!({});
+    let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let ctx = context(run_id, definition_id, spec, checksum, input.clone(), now);
+    let mut history = vec![started_event(
+        run_id,
+        definition_id,
+        &ctx.spec(),
+        &checksum,
+        &input,
+    )];
+    let first = decide(&ctx, &history).unwrap();
+    apply_commands(run_id, &mut history, &first.commands);
+
+    let base_payload = |attempt: i64, terminal: bool, permanent: bool, error: &str| {
+        json!({
+            "node_id": "work",
+            "activity_kind": "send",
+            "attempt": attempt,
+            "terminal": terminal,
+            "permanent": permanent,
+            "error": error,
+        })
+    };
+    for bad in [
+        base_payload(1, true, false, "x"),
+        base_payload(2, true, false, "x"),
+        base_payload(1, false, true, "x"),
+        base_payload(0, false, false, "x"),
+        base_payload(3, true, true, "x"),
+        json!({
+            "node_id": "work",
+            "activity_kind": "send",
+            "attempt": 1,
+            "terminal": false,
+            "error": "x"
+        }),
+        base_payload(1, false, false, ""),
+    ] {
+        let mut corrupted = history.clone();
+        corrupted.push(event(4, HistoryKind::ActivityFailed, bad, None));
+        let error = decide(&ctx, &corrupted).unwrap_err();
+        assert_eq!(error.code(), "workflow.replay_mismatch");
+    }
+
+    history.push(event(
+        4,
+        HistoryKind::ActivityFailed,
+        base_payload(1, false, false, "transient"),
+        None,
+    ));
+    let retried = decide(&ctx, &history).unwrap();
+    assert_eq!(retried.status, RunStatus::Waiting);
+
+    let mut permanent_history = history.clone();
+    let _ = permanent_history.pop();
+    permanent_history.push(event(
+        4,
+        HistoryKind::ActivityFailed,
+        base_payload(1, true, true, "denied"),
+        None,
+    ));
+    let failed = decide(&ctx, &permanent_history).unwrap();
+    assert_eq!(failed.status, RunStatus::Failed);
+    assert_eq!(failed.end_reason.as_deref(), Some("activity_failed:work"));
+}
+
+#[test]
+fn runtime_run_failed_history_is_terminal_even_over_corrupted_prefix() {
+    let run_id = Uuid::now_v7();
+    let definition_id = Uuid::now_v7();
+    let (spec, checksum) = parsed(spec_timer_complete());
+    let input = json!({});
+    let now = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let ctx = context(run_id, definition_id, spec, checksum, input.clone(), now);
+
+    let mut poisoned = vec![started_event(
+        run_id,
+        definition_id,
+        &ctx.spec(),
+        &checksum,
+        &input,
+    )];
+    poisoned[0].payload["checksum"] = json!("bad");
+    poisoned.push(event(
+        2,
+        HistoryKind::ReplayMismatch,
+        json!({"expected": "run_started.checksum", "actual": "definition_checksum_mismatch", "detected_at_seq": 1}),
+        None,
+    ));
+    poisoned.push(event(
+        3,
+        HistoryKind::RunFailed,
+        json!({
+            "reason": "replay_mismatch",
+            "error": "workflow.replay_mismatch",
+            "node_id": "wait",
+            "correlation_id": "corr-1"
+        }),
+        None,
+    ));
+    let terminal = decide(&ctx, &poisoned).unwrap();
+    assert_eq!(terminal.status, RunStatus::Failed);
+    assert_eq!(terminal.end_reason.as_deref(), Some("replay_mismatch"));
+    assert_eq!(terminal.current_node_id.as_deref(), Some("wait"));
+    assert!(terminal.commands.is_empty());
+
+    let mut dead_timer = vec![started_event(
+        run_id,
+        definition_id,
+        &ctx.spec(),
+        &checksum,
+        &input,
+    )];
+    dead_timer.push(event(
+        2,
+        HistoryKind::RunFailed,
+        json!({
+            "reason": "timer_failed:wait",
+            "error": "timer_task_dead",
+            "node_id": "wait"
+        }),
+        None,
+    ));
+    let failed = decide(&ctx, &dead_timer).unwrap();
+    assert_eq!(failed.status, RunStatus::Failed);
+    assert_eq!(failed.end_reason.as_deref(), Some("timer_failed:wait"));
+
+    let mut after_terminal = poisoned.clone();
+    after_terminal.push(event(
+        4,
+        HistoryKind::NodeEntered,
+        json!({"node_id": "wait"}),
+        None,
+    ));
+    let error = decide(&ctx, &after_terminal).unwrap_err();
+    assert_eq!(error.code(), "workflow.replay_mismatch");
+}
+
+#[test]
+fn classified_and_sensitive_keys_are_rejected_in_definitions_and_stripped() {
+    let mut spec = spec_activity_complete();
+    spec["steps"][0]["input"] = json!({"order": 1, "email": "person@example.com"});
+    let error = parse_definition(&spec, "generic").unwrap_err();
+    assert_eq!(error.code(), "workflow.classified_pii_not_allowed");
+
+    for forbidden in [
+        json!({"nested": {"phone_number": "555"}}),
+        json!({"properties": {"properties": {"full_name": "Ada"}}}),
+        json!({"secrets": [{"password": "hunter2"}]}),
+        json!({"meta": {"api_key": "k"}}),
+    ] {
+        let mut spec = spec_activity_complete();
+        spec["steps"][0]["input"] = forbidden;
+        let error = parse_definition(&spec, "generic").unwrap_err();
+        assert_eq!(error.code(), "workflow.classified_pii_not_allowed");
+    }
+
+    let stripped = strip_sensitive_value(&json!({
+        "customer": "c1",
+        "email": "person@example.com",
+        "profile": {
+            "phone": "555",
+            "name": "Ada",
+            "password": "hunter2",
+            "note": "keep"
+        },
+        "properties": {
+            "token": "abc",
+            "authorization": "Bearer x",
+            "cookie": "sid",
+            "card_number": "4111111111111111",
+            "keep": true
+        },
+        "signal_name": "go",
+        "correlation_id": "corr_1:DEF-2",
+        "list": [{"secret": "s"}, {"safe": 1}]
+    }));
+    assert_eq!(stripped["customer"], json!("c1"));
+    assert_eq!(stripped["profile"]["note"], json!("keep"));
+    assert_eq!(stripped["properties"]["keep"], json!(true));
+    assert_eq!(stripped["signal_name"], json!("go"));
+    assert_eq!(stripped["correlation_id"], json!("corr_1:DEF-2"));
+    assert_eq!(stripped["list"], json!([{}, {"safe": 1}]));
+    for key in [
+        "email",
+        "phone",
+        "name",
+        "password",
+        "token",
+        "authorization",
+        "cookie",
+        "card_number",
+        "secret",
+    ] {
+        assert!(
+            !stripped.to_string().contains(&format!("\"{key}\"")),
+            "{key} must be stripped"
+        );
+    }
+    for value in [
+        "person@example.com",
+        "Ada",
+        "hunter2",
+        "abc",
+        "4111111111111111",
+    ] {
+        assert!(!stripped.to_string().contains(value));
+    }
+
+    assert!(valid_correlation_id("corr_1:abc.DEF-2"));
+    for invalid in [
+        "",
+        "with space",
+        "x".repeat(129).as_str(),
+        "semi;colon",
+        "line\nbreak",
+    ] {
+        assert!(!valid_correlation_id(invalid));
+    }
+    assert_eq!(
+        extract_correlation_id(&json!({"correlation_id": "corr-1", "trace_id": "trace-2"})),
+        Some("corr-1".to_string())
+    );
+    assert_eq!(
+        extract_correlation_id(&json!({"trace_id": "trace-2"})),
+        Some("trace-2".to_string())
+    );
+    assert_eq!(
+        extract_correlation_id(&json!({"trace_id": "bad value"})),
+        None
+    );
 }

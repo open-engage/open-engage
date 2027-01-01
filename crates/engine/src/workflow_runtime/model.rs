@@ -7,10 +7,13 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use open_engage_domain::canonical::canonicalize;
+use open_engage_storage::durable::{backoff_delay, BackoffPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::ingestion::{is_classified_key, strip_classified_value};
 
 pub const MAX_DEFINITION_BYTES: usize = 262_144;
 pub const MAX_HISTORY_PAYLOAD_BYTES: usize = 65_536;
@@ -21,8 +24,25 @@ pub const MAX_REASON_CHARS: usize = 256;
 const MAX_RETRY_ATTEMPTS: i32 = 50;
 const MAX_RETRY_BASE_MS: u64 = 3_600_000;
 const MAX_RETRY_CAP_MS: u64 = 86_400_000;
-const MAX_BACKOFF_EXPONENT: i32 = 30;
 const ENTRY_EPOCH: i32 = 1;
+
+const SENSITIVE_KEY_FRAGMENTS: [&str; 15] = [
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "authorization",
+    "cookie",
+    "api_key",
+    "apikey",
+    "master_key",
+    "pii_hash_key",
+    "credit_card",
+    "card_number",
+    "private_key",
+    "cvv",
+    "cvc",
+];
 
 /// Typed, sanitized workflow error with stable codes and explicit retryability.
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +90,33 @@ impl WorkflowError {
             | WorkflowError::Conflict { .. }
             | WorkflowError::ReplayMismatch { .. }
             | WorkflowError::HistoryLimit { .. } => false,
+        }
+    }
+
+    /// Short safe run-failure reason recorded in `RunFailed` history.
+    pub fn failure_reason(&self) -> &'static str {
+        match self {
+            WorkflowError::ReplayMismatch { .. } => "replay_mismatch",
+            WorkflowError::HistoryLimit { .. } => "history_limit_exceeded",
+            WorkflowError::StaleLease { .. } => "stale_lease",
+            WorkflowError::Db { .. } => "storage_error",
+            WorkflowError::InvalidInput { code, .. }
+            | WorkflowError::NotFound { code, .. }
+            | WorkflowError::Conflict { code, .. } => match *code {
+                "workflow.payload_too_large" | "runtime.invalid_payload_size" => {
+                    "payload_too_large"
+                }
+                "workflow.invalid_correlation_id" => "invalid_correlation_id",
+                "workflow.invalid_run_status" => "invalid_run_status",
+                "workflow.revision_not_found" => "missing_revision",
+                "workflow.run_not_found" => "missing_run",
+                "workflow.revision_checksum_mismatch" => "checksum_mismatch",
+                "workflow.constraint_violation" => "constraint_violation",
+                "workflow.unknown_history_kind" => "unknown_history_kind",
+                "workflow.conflict" => "conflict",
+                "workflow.not_found" => "not_found",
+                _ => "runtime_error",
+            },
         }
     }
 
@@ -255,14 +302,95 @@ impl RetryPolicy {
     }
 }
 
-/// Deterministic exponential backoff aligned with DUR-001's formula.
+/// Deterministic exponential backoff delegated to DUR-001's shared policy.
 pub fn retry_delay_ms(attempt: i32, policy: &RetryPolicy) -> u64 {
-    let exponent = (attempt.max(1) - 1).min(MAX_BACKOFF_EXPONENT) as u32;
-    let multiplier = 1_u128 << exponent;
-    let delay = u128::from(policy.base_ms)
-        .saturating_mul(multiplier)
-        .min(u128::from(policy.cap_ms));
-    u64::try_from(delay).unwrap_or(u64::MAX)
+    let delay = backoff_delay(
+        attempt,
+        BackoffPolicy {
+            base: std::time::Duration::from_millis(policy.base_ms),
+            cap: std::time::Duration::from_millis(policy.cap_ms),
+        },
+    );
+    u64::try_from(delay.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    if SENSITIVE_KEY_FRAGMENTS
+        .iter()
+        .any(|fragment| lower.contains(fragment))
+    {
+        return true;
+    }
+    lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|segment| segment == "card")
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    is_classified_key(key) || is_secret_key(key)
+}
+
+fn contains_sensitive_key(value: &Value) -> bool {
+    let mut pending = vec![value];
+    while let Some(node) = pending.pop() {
+        match node {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    if is_sensitive_key(key) {
+                        return true;
+                    }
+                    pending.push(child);
+                }
+            }
+            Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    false
+}
+
+fn strip_sensitive_recursive(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut result = serde_json::Map::new();
+            for (key, child) in map {
+                if !is_sensitive_key(key) {
+                    result.insert(key.clone(), strip_sensitive_recursive(child));
+                }
+            }
+            Value::Object(result)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(strip_sensitive_recursive).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Remove PII-classified and secret-style keys recursively before persistence.
+pub fn strip_sensitive_value(value: &Value) -> Value {
+    let classified = strip_classified_value(value);
+    strip_sensitive_recursive(&classified)
+}
+
+/// Correlation identifiers must be safe bounded labels for logs and indexes.
+pub fn valid_correlation_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+/// Extract a validated correlation id from `correlation_id` or `trace_id`.
+pub fn extract_correlation_id(payload: &Value) -> Option<String> {
+    for key in ["correlation_id", "trace_id"] {
+        if let Some(raw) = payload.get(key).and_then(Value::as_str) {
+            if valid_correlation_id(raw) {
+                return Some(raw.to_string());
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -535,6 +663,12 @@ pub fn parse_definition(
             "definition exceeds 256 KiB",
         ));
     }
+    if contains_sensitive_key(spec) {
+        return Err(WorkflowError::invalid(
+            "workflow.classified_pii_not_allowed",
+            "definition must not contain classified or sensitive keys",
+        ));
+    }
     let parsed: WorkflowSpec = serde_json::from_value(spec.clone())
         .map_err(|_| WorkflowError::invalid("workflow.invalid_spec", "spec shape is invalid"))?;
     if parsed.schema_version != 1 {
@@ -712,6 +846,7 @@ pub struct ReplayContext {
     checksum: [u8; 32],
     input: Value,
     now: DateTime<Utc>,
+    correlation_id: Option<String>,
 }
 
 impl ReplayContext {
@@ -753,7 +888,17 @@ impl ReplayContext {
             checksum,
             input,
             now,
+            correlation_id: None,
         })
+    }
+
+    pub fn with_correlation_id(mut self, correlation_id: Option<String>) -> Self {
+        self.correlation_id = correlation_id.filter(|value| valid_correlation_id(value));
+        self
+    }
+
+    pub fn correlation_id(&self) -> Option<&str> {
+        self.correlation_id.as_deref()
     }
 
     pub fn run_id(&self) -> Uuid {
@@ -815,6 +960,7 @@ enum Phase {
         node: String,
         activity_kind: String,
         next: String,
+        attempt: i32,
     },
     NeedFailAfterActivity {
         node: String,
@@ -1059,6 +1205,73 @@ fn waiting_decision(node: String, waiting_on: &str) -> Decision {
     }
 }
 
+/// Runtime-recorded terminal failure (payload carries `error`) is final even
+/// when the prefix is poisoned; normal replay validates step failures.
+fn runtime_failed_terminal_decision(
+    ctx: &ReplayContext,
+    history: &[HistoryEvent],
+) -> Result<Option<Decision>, WorkflowError> {
+    let Some(last) = history.last() else {
+        return Ok(None);
+    };
+    if last.kind != HistoryKind::RunFailed {
+        return Ok(None);
+    }
+    let Some(payload) = last.payload.as_object() else {
+        return Ok(None);
+    };
+    let Some(error) = payload.get("error").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    if error.is_empty() {
+        return Ok(None);
+    }
+    let Some(reason) = payload.get("reason").and_then(Value::as_str) else {
+        return Err(WorkflowError::mismatch(
+            ctx.run_id,
+            last.seq,
+            "run_failed.reason",
+            "invalid_payload",
+        ));
+    };
+    if !valid_reason(reason) {
+        return Err(WorkflowError::mismatch(
+            ctx.run_id,
+            last.seq,
+            "run_failed.reason",
+            "invalid_payload",
+        ));
+    }
+    for event in &history[..history.len() - 1] {
+        let terminal = match event.kind {
+            HistoryKind::RunCompleted | HistoryKind::RunCancelled | HistoryKind::RunFailed => true,
+            HistoryKind::ActivityFailed => {
+                event.payload.get("terminal").and_then(Value::as_bool) == Some(true)
+            }
+            _ => false,
+        };
+        if terminal {
+            return Err(WorkflowError::mismatch(
+                ctx.run_id,
+                event.seq,
+                "no_earlier_terminal_event",
+                event.kind.as_str(),
+            ));
+        }
+    }
+    let node = payload
+        .get("node_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok(Some(Decision {
+        commands: Vec::new(),
+        status: RunStatus::Failed,
+        current_node_id: node.clone(),
+        state: decision_state(RunStatus::Failed, node.as_deref(), None),
+        end_reason: Some(reason.to_string()),
+    }))
+}
+
 /// Deterministic replay/decision function.
 pub fn decide(ctx: &ReplayContext, history: &[HistoryEvent]) -> Result<Decision, WorkflowError> {
     if history.is_empty() {
@@ -1079,6 +1292,17 @@ pub fn decide(ctx: &ReplayContext, history: &[HistoryEvent]) -> Result<Decision,
                 format!("seq_{}", event.seq),
             ));
         }
+    }
+    if history[0].kind != HistoryKind::RunStarted {
+        return Err(WorkflowError::mismatch(
+            ctx.run_id,
+            1,
+            "run_started",
+            history[0].kind.as_str(),
+        ));
+    }
+    if let Some(terminal) = runtime_failed_terminal_decision(ctx, history)? {
+        return Ok(terminal);
     }
     verify_run_started(ctx, &history[0])?;
 
@@ -1282,6 +1506,7 @@ pub fn decide(ctx: &ReplayContext, history: &[HistoryEvent]) -> Result<Decision,
                             node,
                             activity_kind: activity_kind.clone(),
                             next: next.clone(),
+                            attempt: 1,
                         }
                     }
                     StepSpec::Complete { reason, .. } => {
@@ -1356,6 +1581,7 @@ pub fn decide(ctx: &ReplayContext, history: &[HistoryEvent]) -> Result<Decision,
                 node,
                 activity_kind,
                 next,
+                attempt,
             } => match event.kind {
                 HistoryKind::ActivityCompleted => {
                     check_node_event(ctx, event, HistoryKind::ActivityCompleted, &node, None)?;
@@ -1383,6 +1609,16 @@ pub fn decide(ctx: &ReplayContext, history: &[HistoryEvent]) -> Result<Decision,
                             "activity_kind_mismatch",
                         ));
                     }
+                    let Some(recorded_attempt) =
+                        event.payload.get("attempt").and_then(Value::as_i64)
+                    else {
+                        return Err(WorkflowError::mismatch(
+                            ctx.run_id,
+                            event.seq,
+                            "activity_failed.attempt",
+                            "invalid_payload",
+                        ));
+                    };
                     let Some(terminal) = event.payload.get("terminal").and_then(Value::as_bool)
                     else {
                         return Err(WorkflowError::mismatch(
@@ -1392,6 +1628,45 @@ pub fn decide(ctx: &ReplayContext, history: &[HistoryEvent]) -> Result<Decision,
                             "invalid_payload",
                         ));
                     };
+                    let Some(permanent) = event.payload.get("permanent").and_then(Value::as_bool)
+                    else {
+                        return Err(WorkflowError::mismatch(
+                            ctx.run_id,
+                            event.seq,
+                            "activity_failed.permanent",
+                            "invalid_payload",
+                        ));
+                    };
+                    if payload_string(&event.payload, "error")
+                        .is_none_or(|error| error.trim().is_empty())
+                    {
+                        return Err(WorkflowError::mismatch(
+                            ctx.run_id,
+                            event.seq,
+                            "activity_failed.error",
+                            "invalid_payload",
+                        ));
+                    }
+                    let max_attempts = i64::from(ctx.spec.retry.max_attempts);
+                    if recorded_attempt != i64::from(attempt)
+                        || recorded_attempt < 1
+                        || recorded_attempt > max_attempts
+                    {
+                        return Err(WorkflowError::mismatch(
+                            ctx.run_id,
+                            event.seq,
+                            "activity_failed.attempt",
+                            "attempt_mismatch",
+                        ));
+                    }
+                    if terminal != (permanent || recorded_attempt >= max_attempts) {
+                        return Err(WorkflowError::mismatch(
+                            ctx.run_id,
+                            event.seq,
+                            "activity_failed.terminal_policy",
+                            "policy_mismatch",
+                        ));
+                    }
                     if terminal {
                         Phase::NeedFailAfterActivity { node }
                     } else {
@@ -1399,6 +1674,7 @@ pub fn decide(ctx: &ReplayContext, history: &[HistoryEvent]) -> Result<Decision,
                             node,
                             activity_kind,
                             next,
+                            attempt: attempt + 1,
                         }
                     }
                 }

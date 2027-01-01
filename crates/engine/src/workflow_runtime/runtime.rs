@@ -7,12 +7,13 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_util::future::join_all;
 use open_engage_storage::durable::{
-    BackoffPolicy, Completion, FailOutcome, Failure, NewTask, RuntimeConfig, RuntimeError,
+    BackoffPolicy, Completion, FailOutcome, Failure, Lease, NewTask, RuntimeConfig, RuntimeError,
     TaskQueue, MAX_LEASE_TTL,
 };
 use open_engage_storage::security::{append_audit, NewAudit};
@@ -28,7 +29,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::model::{
-    command_id, decide, event_for_command, parse_definition, run_started_payload,
+    command_id, decide, event_for_command, extract_correlation_id, parse_definition,
+    run_started_payload, strip_sensitive_value, valid_correlation_id,
     validate_revision_compatibility, Decision, HistoryEvent, HistoryKind, ReplayContext,
     RetryPolicy, RunCommand, RunStatus, StepSpec, WorkflowError, MAX_REASON_CHARS,
 };
@@ -37,6 +39,17 @@ const MAX_TICK_BUDGET: usize = 1_000;
 const MAX_HISTORY_EVENTS_LIMIT: usize = 1_000_000;
 const TIMER_TASK_MAX_ATTEMPTS: i32 = 3;
 const TIMER_FIRED_COMMAND: &str = "timer_fired";
+const HISTORY_LATENCY_BUCKETS: usize = 8;
+const HISTORY_LATENCY_UPPER_NANOS: [u64; HISTORY_LATENCY_BUCKETS] = [
+    100_000,
+    250_000,
+    500_000,
+    1_000_000,
+    2_500_000,
+    5_000_000,
+    10_000_000,
+    u64::MAX,
+];
 
 /// Runtime configuration for leases, batching and bounded replay reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +58,9 @@ pub struct WorkflowRuntimeConfig {
     pub tick_budget: usize,
     pub max_history_events: usize,
     pub history_page_size: usize,
+    /// Dispatch due activity tasks. Disable when the hosting process has no
+    /// registered activity handlers so tasks stay pending instead of failing.
+    pub activity_dispatch: bool,
 }
 
 impl Default for WorkflowRuntimeConfig {
@@ -54,11 +70,12 @@ impl Default for WorkflowRuntimeConfig {
             tick_budget: 32,
             max_history_events: 10_000,
             history_page_size: 256,
+            activity_dispatch: true,
         }
     }
 }
 
-/// Snapshot of runtime observability counters.
+/// Snapshot of runtime observability counters and latest tick gauges.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkflowMetrics {
     pub runs_started: u64,
@@ -71,6 +88,9 @@ pub struct WorkflowMetrics {
     pub history_events_appended: u64,
     pub history_appends: u64,
     pub history_append_nanos_total: u64,
+    /// Cumulative 8-bucket latency histogram (upper bounds 0.1/0.25/0.5/1/
+    /// 2.5/5/10 ms and +Inf, nanoseconds, inclusive).
+    pub history_append_latency_buckets: [u64; HISTORY_LATENCY_BUCKETS],
     pub signals_received: u64,
     pub signals_deduplicated: u64,
     pub signals_processed: u64,
@@ -78,9 +98,20 @@ pub struct WorkflowMetrics {
     pub timers_fired: u64,
     pub activities_completed: u64,
     pub activities_failed: u64,
+    pub dead_timers_failed: u64,
+    pub dead_activities_failed: u64,
+    pub runtime_errors: u64,
+    pub task_lag_seconds: i64,
+    pub timer_task_lag_seconds: i64,
+    pub activity_task_lag_seconds: i64,
+    pub outbox_lag_seconds: i64,
+    pub signals_pending: i64,
+    pub stuck_waiting_runs: i64,
+    /// Counts ordered running, waiting, completed, exited, cancelled, failed.
+    pub runs_by_status: [u64; 6],
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct MetricCounters {
     runs_started: AtomicU64,
     runs_completed: AtomicU64,
@@ -92,6 +123,7 @@ struct MetricCounters {
     history_events_appended: AtomicU64,
     history_appends: AtomicU64,
     history_append_nanos_total: AtomicU64,
+    history_append_latency_buckets: [AtomicU64; HISTORY_LATENCY_BUCKETS],
     signals_received: AtomicU64,
     signals_deduplicated: AtomicU64,
     signals_processed: AtomicU64,
@@ -99,30 +131,176 @@ struct MetricCounters {
     timers_fired: AtomicU64,
     activities_completed: AtomicU64,
     activities_failed: AtomicU64,
+    dead_timers_failed: AtomicU64,
+    dead_activities_failed: AtomicU64,
+    runtime_errors: AtomicU64,
+    task_lag_seconds: AtomicI64,
+    timer_task_lag_seconds: AtomicI64,
+    activity_task_lag_seconds: AtomicI64,
+    outbox_lag_seconds: AtomicI64,
+    signals_pending: AtomicI64,
+    stuck_waiting_runs: AtomicI64,
+    runs_by_status: [AtomicU64; 6],
+}
+
+impl Default for MetricCounters {
+    fn default() -> Self {
+        Self {
+            runs_started: AtomicU64::new(0),
+            runs_completed: AtomicU64::new(0),
+            runs_failed: AtomicU64::new(0),
+            runs_cancelled: AtomicU64::new(0),
+            replay_mismatches: AtomicU64::new(0),
+            lease_reclaims: AtomicU64::new(0),
+            activity_retries: AtomicU64::new(0),
+            history_events_appended: AtomicU64::new(0),
+            history_appends: AtomicU64::new(0),
+            history_append_nanos_total: AtomicU64::new(0),
+            history_append_latency_buckets: std::array::from_fn(|_| AtomicU64::new(0)),
+            signals_received: AtomicU64::new(0),
+            signals_deduplicated: AtomicU64::new(0),
+            signals_processed: AtomicU64::new(0),
+            signals_ignored: AtomicU64::new(0),
+            timers_fired: AtomicU64::new(0),
+            activities_completed: AtomicU64::new(0),
+            activities_failed: AtomicU64::new(0),
+            dead_timers_failed: AtomicU64::new(0),
+            dead_activities_failed: AtomicU64::new(0),
+            runtime_errors: AtomicU64::new(0),
+            task_lag_seconds: AtomicI64::new(0),
+            timer_task_lag_seconds: AtomicI64::new(0),
+            activity_task_lag_seconds: AtomicI64::new(0),
+            outbox_lag_seconds: AtomicI64::new(0),
+            signals_pending: AtomicI64::new(0),
+            stuck_waiting_runs: AtomicI64::new(0),
+            runs_by_status: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+}
+
+/// Metrics staged inside a transaction and applied only after commit.
+#[derive(Debug, Clone, Default)]
+struct MetricDelta {
+    runs_started: u64,
+    runs_completed: u64,
+    runs_failed: u64,
+    runs_cancelled: u64,
+    replay_mismatches: u64,
+    activity_retries: u64,
+    history_events_appended: u64,
+    history_appends: u64,
+    history_append_nanos_total: u64,
+    history_append_latency_buckets: [u64; HISTORY_LATENCY_BUCKETS],
+    signals_processed: u64,
+    signals_ignored: u64,
+    timers_fired: u64,
+    activities_completed: u64,
+    activities_failed: u64,
+    dead_timers_failed: u64,
+    dead_activities_failed: u64,
+    runtime_errors: u64,
+}
+
+impl MetricDelta {
+    fn record_history_append(&mut self, nanos: u64) {
+        self.history_appends = self.history_appends.saturating_add(1);
+        self.history_events_appended = self.history_events_appended.saturating_add(1);
+        self.history_append_nanos_total = self.history_append_nanos_total.saturating_add(nanos);
+        for (index, upper) in HISTORY_LATENCY_UPPER_NANOS.iter().enumerate() {
+            if nanos <= *upper {
+                self.history_append_latency_buckets[index] =
+                    self.history_append_latency_buckets[index].saturating_add(1);
+            }
+        }
+    }
+
+    fn record_terminal(&mut self, status: RunStatus) {
+        match status {
+            RunStatus::Completed => self.runs_completed = self.runs_completed.saturating_add(1),
+            RunStatus::Failed => self.runs_failed = self.runs_failed.saturating_add(1),
+            RunStatus::Cancelled => self.runs_cancelled = self.runs_cancelled.saturating_add(1),
+            RunStatus::Running | RunStatus::Waiting | RunStatus::Exited => {}
+        }
+    }
 }
 
 impl MetricCounters {
+    fn apply(&self, delta: &MetricDelta) {
+        add(&self.runs_started, delta.runs_started);
+        add(&self.runs_completed, delta.runs_completed);
+        add(&self.runs_failed, delta.runs_failed);
+        add(&self.runs_cancelled, delta.runs_cancelled);
+        add(&self.replay_mismatches, delta.replay_mismatches);
+        add(&self.activity_retries, delta.activity_retries);
+        add(&self.history_events_appended, delta.history_events_appended);
+        add(&self.history_appends, delta.history_appends);
+        add(
+            &self.history_append_nanos_total,
+            delta.history_append_nanos_total,
+        );
+        for (counter, increment) in self
+            .history_append_latency_buckets
+            .iter()
+            .zip(delta.history_append_latency_buckets)
+        {
+            add(counter, increment);
+        }
+        add(&self.signals_processed, delta.signals_processed);
+        add(&self.signals_ignored, delta.signals_ignored);
+        add(&self.timers_fired, delta.timers_fired);
+        add(&self.activities_completed, delta.activities_completed);
+        add(&self.activities_failed, delta.activities_failed);
+        add(&self.dead_timers_failed, delta.dead_timers_failed);
+        add(&self.dead_activities_failed, delta.dead_activities_failed);
+        add(&self.runtime_errors, delta.runtime_errors);
+    }
+
     fn snapshot(&self) -> WorkflowMetrics {
         WorkflowMetrics {
-            runs_started: self.runs_started.load(Ordering::Relaxed),
-            runs_completed: self.runs_completed.load(Ordering::Relaxed),
-            runs_failed: self.runs_failed.load(Ordering::Relaxed),
-            runs_cancelled: self.runs_cancelled.load(Ordering::Relaxed),
-            replay_mismatches: self.replay_mismatches.load(Ordering::Relaxed),
-            lease_reclaims: self.lease_reclaims.load(Ordering::Relaxed),
-            activity_retries: self.activity_retries.load(Ordering::Relaxed),
-            history_events_appended: self.history_events_appended.load(Ordering::Relaxed),
-            history_appends: self.history_appends.load(Ordering::Relaxed),
-            history_append_nanos_total: self.history_append_nanos_total.load(Ordering::Relaxed),
-            signals_received: self.signals_received.load(Ordering::Relaxed),
-            signals_deduplicated: self.signals_deduplicated.load(Ordering::Relaxed),
-            signals_processed: self.signals_processed.load(Ordering::Relaxed),
-            signals_ignored: self.signals_ignored.load(Ordering::Relaxed),
-            timers_fired: self.timers_fired.load(Ordering::Relaxed),
-            activities_completed: self.activities_completed.load(Ordering::Relaxed),
-            activities_failed: self.activities_failed.load(Ordering::Relaxed),
+            runs_started: load(&self.runs_started),
+            runs_completed: load(&self.runs_completed),
+            runs_failed: load(&self.runs_failed),
+            runs_cancelled: load(&self.runs_cancelled),
+            replay_mismatches: load(&self.replay_mismatches),
+            lease_reclaims: load(&self.lease_reclaims),
+            activity_retries: load(&self.activity_retries),
+            history_events_appended: load(&self.history_events_appended),
+            history_appends: load(&self.history_appends),
+            history_append_nanos_total: load(&self.history_append_nanos_total),
+            history_append_latency_buckets: std::array::from_fn(|index| {
+                load(&self.history_append_latency_buckets[index])
+            }),
+            signals_received: load(&self.signals_received),
+            signals_deduplicated: load(&self.signals_deduplicated),
+            signals_processed: load(&self.signals_processed),
+            signals_ignored: load(&self.signals_ignored),
+            timers_fired: load(&self.timers_fired),
+            activities_completed: load(&self.activities_completed),
+            activities_failed: load(&self.activities_failed),
+            dead_timers_failed: load(&self.dead_timers_failed),
+            dead_activities_failed: load(&self.dead_activities_failed),
+            runtime_errors: load(&self.runtime_errors),
+            task_lag_seconds: self.task_lag_seconds.load(Ordering::Relaxed),
+            timer_task_lag_seconds: self.timer_task_lag_seconds.load(Ordering::Relaxed),
+            activity_task_lag_seconds: self.activity_task_lag_seconds.load(Ordering::Relaxed),
+            outbox_lag_seconds: self.outbox_lag_seconds.load(Ordering::Relaxed),
+            signals_pending: self.signals_pending.load(Ordering::Relaxed),
+            stuck_waiting_runs: self.stuck_waiting_runs.load(Ordering::Relaxed),
+            runs_by_status: std::array::from_fn(|index| {
+                self.runs_by_status[index].load(Ordering::Relaxed)
+            }),
         }
     }
+}
+
+fn add(counter: &AtomicU64, increment: u64) {
+    if increment != 0 {
+        counter.fetch_add(increment, Ordering::Relaxed);
+    }
+}
+
+fn load(counter: &AtomicU64) -> u64 {
+    counter.load(Ordering::Relaxed)
 }
 
 /// Bounded summary of one tick.
@@ -135,12 +313,27 @@ pub struct TickReport {
     pub signals_ignored: u64,
     pub activities_completed: u64,
     pub activities_failed: u64,
+    pub dead_timers_failed: u64,
     pub dead_activities_failed: u64,
     pub tasks_reclaimed: u64,
     pub runs_reclaimed: u64,
     pub skipped: u64,
+    pub item_errors: u64,
     pub replay_mismatches: u64,
     pub task_lag_seconds: i64,
+    pub timer_task_lag_seconds: i64,
+    pub activity_task_lag_seconds: i64,
+    pub outbox_lag_seconds: i64,
+    pub signals_pending: i64,
+    pub stuck_waiting_runs: i64,
+    pub runs_by_status: [u64; 6],
+}
+
+fn count_tick_error(report: &mut TickReport, error: &WorkflowError) {
+    report.item_errors += 1;
+    if matches!(error, WorkflowError::ReplayMismatch { .. }) {
+        report.replay_mismatches += 1;
+    }
 }
 
 /// Result of advancing one claimed run.
@@ -166,6 +359,7 @@ pub struct ActivityInput {
     pub activity_kind: String,
     pub idempotency_key: String,
     pub input: Value,
+    pub correlation_id: Option<String>,
 }
 
 /// Sanitized activity failure. No raw error messages or PII are accepted.
@@ -271,8 +465,9 @@ enum ActivityStep {
     Empty,
 }
 
-enum DeadActivityStep {
-    Processed,
+enum DeadTaskStep {
+    HandledTimer,
+    HandledActivity,
     Skipped,
 }
 
@@ -282,6 +477,7 @@ struct ActivityPayload {
     activity_kind: String,
     idempotency_key: String,
     input: Value,
+    correlation_id: Option<String>,
 }
 
 impl WorkflowRuntime {
@@ -510,6 +706,8 @@ impl WorkflowRuntime {
         definition_id: Uuid,
         input: Value,
     ) -> Result<RunRecord, WorkflowError> {
+        let correlation_id = extract_validated_correlation(&input)?;
+        let input = strip_sensitive_value(&input);
         let mut tx = pool.begin().await.map_err(db_error)?;
         let definition = store::lock_definition(&mut tx, definition_id)
             .await
@@ -550,11 +748,30 @@ impl WorkflowRuntime {
             parsed.spec.clone(),
             input.clone(),
             now,
-        )?;
-        let run = store::create_run(&mut tx, run_id, definition_id, revision_number, &input)
-            .await
-            .map_err(store_error)?;
-        let payload = run_started_payload(definition_id, revision_number, &parsed.checksum, &input);
+        )?
+        .with_correlation_id(correlation_id.clone());
+        let payload = with_correlation(
+            run_started_payload(definition_id, revision_number, &parsed.checksum, &input),
+            correlation_id.as_deref(),
+        );
+        store::ensure_jsonb_payload_size(
+            &mut tx,
+            &payload,
+            store::MAX_PAYLOAD_BYTES,
+            "run_started history payload",
+        )
+        .await
+        .map_err(store_error)?;
+        let run = store::create_run(
+            &mut tx,
+            run_id,
+            definition_id,
+            revision_number,
+            &input,
+            correlation_id.as_deref(),
+        )
+        .await
+        .map_err(store_error)?;
         let command = command_id(run_id, "start", "run_started", 1);
         let started = Instant::now();
         store::append_history(
@@ -567,9 +784,11 @@ impl WorkflowRuntime {
         )
         .await
         .map_err(store_error)?;
-        self.note_history_append(elapsed_nanos(started));
+        let mut delta = MetricDelta::default();
+        delta.record_history_append(elapsed_nanos(started));
+        delta.runs_started += 1;
         tx.commit().await.map_err(db_error)?;
-        self.metrics.runs_started.fetch_add(1, Ordering::Relaxed);
+        self.metrics.apply(&delta);
         Ok(run)
     }
 
@@ -599,7 +818,17 @@ impl WorkflowRuntime {
                 "signal payload must be a JSON object",
             ));
         }
+        let correlation_id = extract_validated_correlation(&payload)?;
+        let payload = strip_sensitive_value(&payload);
         let mut tx = pool.begin().await.map_err(db_error)?;
+        store::ensure_jsonb_payload_size(
+            &mut tx,
+            &payload,
+            store::MAX_PAYLOAD_BYTES,
+            "signal payload",
+        )
+        .await
+        .map_err(store_error)?;
         let (record, deduplicated) = store::insert_signal(
             &mut tx,
             Uuid::now_v7(),
@@ -607,6 +836,7 @@ impl WorkflowRuntime {
             signal_name,
             dedupe_key,
             &payload,
+            correlation_id.as_deref(),
         )
         .await
         .map_err(|error| match error {
@@ -669,8 +899,9 @@ impl WorkflowRuntime {
                 })?;
         let (ctx, mut history) = self.load_run_context(&mut tx, &claimed.run).await?;
         let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
-        let payload = json!({"reason": reason});
+        let payload = with_correlation(json!({"reason": reason}), ctx.correlation_id());
         let command = Some(command_id(run_id, "cancel", "run_cancelled", 1));
+        let mut delta = MetricDelta::default();
         self.append_history_fenced(
             &mut tx,
             &claimed.lease,
@@ -678,6 +909,7 @@ impl WorkflowRuntime {
             HistoryKind::RunCancelled,
             &payload,
             command,
+            &mut delta,
         )
         .await?;
         history.push(HistoryEvent {
@@ -698,6 +930,7 @@ impl WorkflowRuntime {
         )
         .await
         .map_err(store_error)?;
+        delta.record_terminal(decision.status);
         let _cancelled_tasks = store::cancel_run_tasks(&mut tx, run_id)
             .await
             .map_err(store_error)?;
@@ -705,6 +938,7 @@ impl WorkflowRuntime {
             store::ignore_pending_signals_for_run(&mut tx, run_id, "run_cancelled")
                 .await
                 .map_err(store_error)?;
+        delta.signals_ignored += ignored_signals;
         write_audit(
             &mut tx,
             "workflow.run.cancelled",
@@ -714,12 +948,7 @@ impl WorkflowRuntime {
         )
         .await?;
         tx.commit().await.map_err(db_error)?;
-        self.record_terminal(RunStatus::Cancelled);
-        if ignored_signals > 0 {
-            self.metrics
-                .signals_ignored
-                .fetch_add(ignored_signals, Ordering::Relaxed);
-        }
+        self.metrics.apply(&delta);
         Ok(updated)
     }
 
@@ -793,9 +1022,11 @@ impl WorkflowRuntime {
             }
             tx.commit().await.map_err(db_error)?;
             report.tasks_reclaimed = reclaimed;
-            self.metrics
-                .lease_reclaims
-                .fetch_add(reclaimed, Ordering::Relaxed);
+            if reclaimed > 0 {
+                self.metrics
+                    .lease_reclaims
+                    .fetch_add(reclaimed, Ordering::Relaxed);
+            }
         }
 
         // 2. Reclaim expired run leases and fence stale workers.
@@ -806,9 +1037,11 @@ impl WorkflowRuntime {
                 .map_err(store_error)?;
             tx.commit().await.map_err(db_error)?;
             report.runs_reclaimed = reclaimed;
-            self.metrics
-                .lease_reclaims
-                .fetch_add(reclaimed, Ordering::Relaxed);
+            if reclaimed > 0 {
+                self.metrics
+                    .lease_reclaims
+                    .fetch_add(reclaimed, Ordering::Relaxed);
+            }
         }
 
         // 3. Claim and advance running runs.
@@ -825,7 +1058,7 @@ impl WorkflowRuntime {
             match self.advance_claimed_run(pool, &claimed_run.lease).await {
                 Ok(_) => report.runs_advanced += 1,
                 Err(WorkflowError::StaleLease { .. }) => report.skipped += 1,
-                Err(error) => return Err(error),
+                Err(error) => count_tick_error(&mut report, &error),
             }
         }
 
@@ -837,56 +1070,111 @@ impl WorkflowRuntime {
                 .map_err(store_error)?
         };
         for signal_id in pending_signals {
-            match self.process_one_signal(pool, signal_id).await? {
-                SignalStep::Processed => report.signals_processed += 1,
-                SignalStep::Ignored => report.signals_ignored += 1,
-                SignalStep::Deferred => {}
+            match self.process_one_signal(pool, signal_id).await {
+                Ok(SignalStep::Processed) => report.signals_processed += 1,
+                Ok(SignalStep::Ignored) => report.signals_ignored += 1,
+                Ok(SignalStep::Deferred) => {}
+                Err(WorkflowError::StaleLease { .. }) => report.skipped += 1,
+                Err(error) => count_tick_error(&mut report, &error),
             }
         }
 
         // 5. Fire due timers.
         for _ in 0..budget {
-            match self.process_one_timer(pool).await? {
-                TimerStep::Fired => {
+            match self.process_one_timer(pool).await {
+                Ok(TimerStep::Fired) => {
                     report.timers_fired += 1;
                     self.metrics.timers_fired.fetch_add(1, Ordering::Relaxed);
                 }
-                TimerStep::Busy => break,
-                TimerStep::Skipped => {}
-                TimerStep::Empty => break,
+                Ok(TimerStep::Busy) | Ok(TimerStep::Empty) => break,
+                Ok(TimerStep::Skipped) => {}
+                Err(WorkflowError::StaleLease { .. }) => report.skipped += 1,
+                Err(error) => count_tick_error(&mut report, &error),
             }
         }
 
-        // 6. Dispatch due activities.
-        for _ in 0..budget {
-            match self.process_one_activity(pool).await? {
-                ActivityStep::Completed => report.activities_completed += 1,
-                ActivityStep::Failed => report.activities_failed += 1,
-                ActivityStep::Busy => break,
-                ActivityStep::Skipped => {}
-                ActivityStep::Empty => break,
+        // 6. Dispatch due activities concurrently; disabled when this host has
+        // no registered activity handlers.
+        if self.config.activity_dispatch {
+            let results = join_all((0..budget).map(|_| self.process_one_activity(pool))).await;
+            for result in results {
+                match result {
+                    Ok(ActivityStep::Completed) => report.activities_completed += 1,
+                    Ok(ActivityStep::Failed) => report.activities_failed += 1,
+                    Ok(ActivityStep::Busy)
+                    | Ok(ActivityStep::Skipped)
+                    | Ok(ActivityStep::Empty) => {}
+                    Err(WorkflowError::StaleLease { .. }) => report.skipped += 1,
+                    Err(error) => count_tick_error(&mut report, &error),
+                }
             }
         }
 
-        // 7. Fail nonterminal runs whose activity task exhausted its leases.
-        let dead_tasks = {
+        // 7. Handle dead timer/activity tasks; dead rows remain observable.
+        let dead_task_ids = {
             let mut conn = pool.acquire().await.map_err(db_error)?;
-            store::list_dead_activity_task_ids(&mut conn, budget)
+            store::list_dead_workflow_task_ids(&mut conn, budget)
                 .await
                 .map_err(store_error)?
         };
-        for task_id in dead_tasks {
-            match self.process_dead_activity(pool, task_id).await? {
-                DeadActivityStep::Processed => report.dead_activities_failed += 1,
-                DeadActivityStep::Skipped => {}
+        for task_id in dead_task_ids {
+            match self.process_dead_task(pool, task_id).await {
+                Ok(DeadTaskStep::HandledTimer) => report.dead_timers_failed += 1,
+                Ok(DeadTaskStep::HandledActivity) => report.dead_activities_failed += 1,
+                Ok(DeadTaskStep::Skipped) => {}
+                Err(WorkflowError::StaleLease { .. }) => report.skipped += 1,
+                Err(error) => count_tick_error(&mut report, &error),
             }
         }
 
-        // 8. Report oldest due task lag for observability.
-        let mut conn = pool.acquire().await.map_err(db_error)?;
-        report.task_lag_seconds = store::oldest_due_task_lag_seconds(&mut conn)
-            .await
-            .map_err(store_error)?;
+        // 8. Refresh observability gauges.
+        {
+            let mut conn = pool.acquire().await.map_err(db_error)?;
+            report.task_lag_seconds = store::oldest_due_task_lag_seconds(&mut conn)
+                .await
+                .map_err(store_error)?;
+            report.timer_task_lag_seconds =
+                store::oldest_due_task_lag_seconds_for_kind(&mut conn, WORKFLOW_TIMER_TASK)
+                    .await
+                    .map_err(store_error)?;
+            report.activity_task_lag_seconds =
+                store::oldest_due_task_lag_seconds_for_kind(&mut conn, WORKFLOW_ACTIVITY_TASK)
+                    .await
+                    .map_err(store_error)?;
+            report.outbox_lag_seconds = store::outbox_lag_seconds(&mut conn)
+                .await
+                .map_err(store_error)?;
+            report.signals_pending = store::signals_pending_count(&mut conn)
+                .await
+                .map_err(store_error)?;
+            report.stuck_waiting_runs = store::stuck_waiting_runs_count(&mut conn)
+                .await
+                .map_err(store_error)?;
+            report.runs_by_status = store::runs_by_status_counts(&mut conn)
+                .await
+                .map_err(store_error)?;
+        }
+        self.metrics
+            .task_lag_seconds
+            .store(report.task_lag_seconds, Ordering::Relaxed);
+        self.metrics
+            .timer_task_lag_seconds
+            .store(report.timer_task_lag_seconds, Ordering::Relaxed);
+        self.metrics
+            .activity_task_lag_seconds
+            .store(report.activity_task_lag_seconds, Ordering::Relaxed);
+        self.metrics
+            .outbox_lag_seconds
+            .store(report.outbox_lag_seconds, Ordering::Relaxed);
+        self.metrics
+            .signals_pending
+            .store(report.signals_pending, Ordering::Relaxed);
+        self.metrics
+            .stuck_waiting_runs
+            .store(report.stuck_waiting_runs, Ordering::Relaxed);
+        for (index, count) in report.runs_by_status.iter().enumerate() {
+            self.metrics.runs_by_status[index].store(*count, Ordering::Relaxed);
+        }
         Ok(report)
     }
 
@@ -896,13 +1184,37 @@ impl WorkflowRuntime {
         lease: &RunLease,
     ) -> Result<AdvanceOutcome, WorkflowError> {
         let mut tx = pool.begin().await.map_err(db_error)?;
-        let run = store::lock_run(&mut tx, lease.run_id)
+        let mut delta = MetricDelta::default();
+        let result = self
+            .advance_claimed_run_tx(&mut tx, lease, &mut delta)
+            .await;
+        match result {
+            Ok(outcome) => {
+                tx.commit().await.map_err(db_error)?;
+                self.metrics.apply(&delta);
+                Ok(outcome)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                self.record_run_failure(pool, lease, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn advance_claimed_run_tx(
+        &self,
+        conn: &mut PgConnection,
+        lease: &RunLease,
+        delta: &mut MetricDelta,
+    ) -> Result<AdvanceOutcome, WorkflowError> {
+        let run = store::lock_run(&mut *conn, lease.run_id)
             .await
             .map_err(store_error)?
             .ok_or_else(|| {
                 WorkflowError::not_found("workflow.run_not_found", "run does not exist")
             })?;
-        let now = store::database_now(&mut tx).await.map_err(store_error)?;
+        let now = store::database_now(&mut *conn).await.map_err(store_error)?;
         let status = RunStatus::parse(&run.status).ok_or_else(|| {
             WorkflowError::invalid(
                 "workflow.invalid_run_status",
@@ -919,21 +1231,11 @@ impl WorkflowRuntime {
                 id: lease.run_id.to_string(),
             });
         }
-        let (ctx, mut history) = self.load_run_context(&mut tx, &run).await?;
-        let decision = match decide(&ctx, &history) {
-            Ok(decision) => decision,
-            Err(mismatch @ WorkflowError::ReplayMismatch { .. }) => {
-                self.record_replay_mismatch_failure(&mut tx, lease, &history, &mismatch)
-                    .await?;
-                tx.commit().await.map_err(db_error)?;
-                return Err(mismatch);
-            }
-            Err(other) => return Err(other),
-        };
+        let (ctx, mut history) = self.load_run_context(&mut *conn, &run).await?;
+        let decision = decide(&ctx, &history)?;
         let (updated_run, appended_events) = self
-            .apply_decision(&mut tx, lease, &mut history, &ctx, decision)
+            .apply_decision(&mut *conn, lease, &mut history, &ctx, decision, delta)
             .await?;
-        tx.commit().await.map_err(db_error)?;
         Ok(AdvanceOutcome {
             run: updated_run,
             appended_events,
@@ -973,7 +1275,8 @@ impl WorkflowRuntime {
             parsed.spec,
             run.input.clone(),
             now,
-        )?;
+        )?
+        .with_correlation_id(run.correlation_id.clone());
         let history = load_history_bounded(
             &mut *conn,
             run.run_id,
@@ -984,6 +1287,7 @@ impl WorkflowRuntime {
         Ok((ctx, history))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn append_history_fenced(
         &self,
         conn: &mut PgConnection,
@@ -992,38 +1296,14 @@ impl WorkflowRuntime {
         kind: HistoryKind,
         payload: &Value,
         command_id: Option<Uuid>,
+        delta: &mut MetricDelta,
     ) -> Result<(), WorkflowError> {
         let started = Instant::now();
         store::append_history_fenced(&mut *conn, lease, seq, kind.as_str(), payload, command_id)
             .await
             .map_err(store_error)?;
-        self.note_history_append(elapsed_nanos(started));
+        delta.record_history_append(elapsed_nanos(started));
         Ok(())
-    }
-
-    fn note_history_append(&self, nanos: u64) {
-        self.metrics.history_appends.fetch_add(1, Ordering::Relaxed);
-        self.metrics
-            .history_events_appended
-            .fetch_add(1, Ordering::Relaxed);
-        self.metrics
-            .history_append_nanos_total
-            .fetch_add(nanos, Ordering::Relaxed);
-    }
-
-    fn record_terminal(&self, status: RunStatus) {
-        match status {
-            RunStatus::Completed => {
-                self.metrics.runs_completed.fetch_add(1, Ordering::Relaxed);
-            }
-            RunStatus::Failed => {
-                self.metrics.runs_failed.fetch_add(1, Ordering::Relaxed);
-            }
-            RunStatus::Cancelled => {
-                self.metrics.runs_cancelled.fetch_add(1, Ordering::Relaxed);
-            }
-            RunStatus::Running | RunStatus::Waiting | RunStatus::Exited => {}
-        }
     }
 
     async fn apply_decision(
@@ -1033,13 +1313,15 @@ impl WorkflowRuntime {
         history: &mut Vec<HistoryEvent>,
         ctx: &ReplayContext,
         decision: Decision,
+        delta: &mut MetricDelta,
     ) -> Result<(RunRecord, usize), WorkflowError> {
         let spec = ctx.spec();
         let first_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
         let mut appended = 0_usize;
         for (seq, command) in (first_seq..).zip(decision.commands.iter()) {
             let (kind, payload, command_uuid) = event_for_command(lease.run_id, command);
-            self.append_history_fenced(conn, lease, seq, kind, &payload, command_uuid)
+            let payload = with_correlation(payload, ctx.correlation_id());
+            self.append_history_fenced(conn, lease, seq, kind, &payload, command_uuid, delta)
                 .await?;
             history.push(HistoryEvent {
                 seq,
@@ -1053,10 +1335,13 @@ impl WorkflowRuntime {
                 RunCommand::ScheduleTimer { node_id, due_at } => {
                     let task = NewTask::new(
                         WORKFLOW_TIMER_TASK,
-                        json!({
-                            "run_id": lease.run_id.to_string(),
-                            "node_id": node_id,
-                        }),
+                        with_correlation(
+                            json!({
+                                "run_id": lease.run_id.to_string(),
+                                "node_id": node_id,
+                            }),
+                            ctx.correlation_id(),
+                        ),
                     )
                     .dedupe_key(format!("{}:timer:{}", lease.run_id, node_id))
                     .due_at(due_at.to_owned())
@@ -1074,13 +1359,16 @@ impl WorkflowRuntime {
                 } => {
                     let task = NewTask::new(
                         WORKFLOW_ACTIVITY_TASK,
-                        json!({
-                            "run_id": lease.run_id.to_string(),
-                            "node_id": node_id,
-                            "activity_kind": activity_kind,
-                            "idempotency_key": idempotency_key,
-                            "input": input,
-                        }),
+                        with_correlation(
+                            json!({
+                                "run_id": lease.run_id.to_string(),
+                                "node_id": node_id,
+                                "activity_kind": activity_kind,
+                                "idempotency_key": idempotency_key,
+                                "input": input,
+                            }),
+                            ctx.correlation_id(),
+                        ),
                     )
                     .dedupe_key(idempotency_key.clone())
                     .max_attempts(spec.retry.max_attempts);
@@ -1107,78 +1395,163 @@ impl WorkflowRuntime {
         .await
         .map_err(store_error)?;
         if status.is_terminal() {
-            self.record_terminal(status);
+            delta.record_terminal(status);
         }
         Ok((run, appended))
     }
 
-    async fn record_replay_mismatch_failure(
+    async fn record_run_failure(&self, pool: &PgPool, lease: &RunLease, error: &WorkflowError) {
+        if matches!(error, WorkflowError::StaleLease { .. }) {
+            return;
+        }
+        let mut delta = MetricDelta::default();
+        let mut tx = match pool.begin().await {
+            Ok(tx) => tx,
+            Err(_) => return,
+        };
+        let result = self
+            .record_run_failure_tx(&mut tx, lease, error, &mut delta)
+            .await;
+        match result {
+            Ok(Some((correlation_id, node_id))) => {
+                if tx.commit().await.is_ok() {
+                    self.metrics.apply(&delta);
+                    tracing::warn!(
+                        run_id = %lease.run_id,
+                        node_id = node_id.as_deref().unwrap_or(""),
+                        correlation_id = correlation_id.as_deref().unwrap_or(""),
+                        reason = error.failure_reason(),
+                        error = error.code(),
+                        "workflow run failed"
+                    );
+                }
+            }
+            _ => {
+                let _ = tx.rollback().await;
+            }
+        }
+    }
+
+    async fn record_run_failure_tx(
         &self,
         conn: &mut PgConnection,
         lease: &RunLease,
-        history: &[HistoryEvent],
-        mismatch: &WorkflowError,
-    ) -> Result<RunRecord, WorkflowError> {
-        let (detected_seq, expected, actual) = match mismatch {
-            WorkflowError::ReplayMismatch {
-                seq,
-                expected,
-                actual,
-                ..
-            } => (*seq, expected.clone(), actual.clone()),
-            _ => {
-                return Err(WorkflowError::invalid(
-                    "workflow.replay_mismatch",
-                    "expected a replay mismatch error",
-                ))
-            }
+        error: &WorkflowError,
+        delta: &mut MetricDelta,
+    ) -> Result<Option<(Option<String>, Option<String>)>, WorkflowError> {
+        let Some(run) = store::lock_run(&mut *conn, lease.run_id)
+            .await
+            .map_err(store_error)?
+        else {
+            return Ok(None);
         };
-        let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
-        let mismatch_payload = json!({
-            "expected": expected,
-            "actual": actual,
-            "detected_at_seq": detected_seq,
+        let Some(status) = RunStatus::parse(&run.status) else {
+            return Ok(None);
+        };
+        if status.is_terminal() {
+            return Ok(None);
+        }
+        let now = store::database_now(&mut *conn).await.map_err(store_error)?;
+        let our_lease = run.lease_id == Some(lease.lease_id)
+            && run.fencing_token == lease.fencing_token
+            && run.lease_until.is_some_and(|until| until > now);
+        let effective_lease = if our_lease {
+            lease.clone()
+        } else {
+            if run.lease_id.is_some() && run.lease_until.is_some_and(|until| until > now) {
+                return Ok(None);
+            }
+            let Some(claimed) = store::claim_run_for_event(
+                &mut *conn,
+                run.run_id,
+                Uuid::now_v7(),
+                self.config.lease_ttl,
+            )
+            .await
+            .map_err(store_error)?
+            else {
+                return Ok(None);
+            };
+            claimed.lease
+        };
+        let lease = &effective_lease;
+        let correlation_id = run.correlation_id.clone();
+        if let WorkflowError::ReplayMismatch {
+            seq: detected_seq,
+            expected,
+            actual,
+            ..
+        } = error
+        {
+            let next_seq = store::next_history_seq(&mut *conn, lease.run_id)
+                .await
+                .map_err(store_error)?;
+            let mismatch_payload = with_correlation(
+                json!({
+                    "expected": expected,
+                    "actual": actual,
+                    "detected_at_seq": detected_seq,
+                }),
+                correlation_id.as_deref(),
+            );
+            self.append_history_fenced(
+                conn,
+                lease,
+                next_seq,
+                HistoryKind::ReplayMismatch,
+                &mismatch_payload,
+                Some(command_id(
+                    lease.run_id,
+                    "replay_mismatch",
+                    "replay_mismatch",
+                    1,
+                )),
+                delta,
+            )
+            .await?;
+            delta.replay_mismatches += 1;
+        }
+        let reason = error.failure_reason();
+        let next_seq = store::next_history_seq(&mut *conn, lease.run_id)
+            .await
+            .map_err(store_error)?;
+        let node_id = run.current_node_id.clone();
+        let mut fail_payload = json!({
+            "reason": reason,
+            "error": error.code(),
         });
+        if let Some(node) = node_id.as_deref() {
+            fail_payload["node_id"] = json!(node);
+        }
+        let fail_payload = with_correlation(fail_payload, correlation_id.as_deref());
         self.append_history_fenced(
             conn,
             lease,
             next_seq,
-            HistoryKind::ReplayMismatch,
-            &mismatch_payload,
-            Some(command_id(
-                lease.run_id,
-                "replay_mismatch",
-                "replay_mismatch",
-                1,
-            )),
-        )
-        .await?;
-        let fail_payload = json!({"reason": "replay_mismatch"});
-        self.append_history_fenced(
-            conn,
-            lease,
-            next_seq + 1,
             HistoryKind::RunFailed,
             &fail_payload,
-            Some(command_id(lease.run_id, "replay_mismatch", "run_failed", 1)),
+            Some(command_id(
+                lease.run_id,
+                node_id.as_deref().unwrap_or("run"),
+                "run_failed",
+                1,
+            )),
+            delta,
         )
         .await?;
-        let state = json!({"status": "failed", "reason": "replay_mismatch"});
-        let run = store::update_run_fenced(
+        store::update_run_fenced(
             &mut *conn,
             lease,
             RunStatus::Failed.as_str(),
-            None,
-            &state,
-            Some("replay_mismatch"),
+            node_id.as_deref(),
+            &run.state,
+            Some(reason),
         )
         .await
         .map_err(store_error)?;
-        self.metrics
-            .replay_mismatches
-            .fetch_add(1, Ordering::Relaxed);
-        self.metrics.runs_failed.fetch_add(1, Ordering::Relaxed);
-        Ok(run)
+        delta.record_terminal(RunStatus::Failed);
+        delta.runtime_errors += 1;
+        Ok(Some((correlation_id, node_id)))
     }
 
     async fn process_one_signal(
@@ -1228,6 +1601,13 @@ impl WorkflowRuntime {
             self.metrics.signals_ignored.fetch_add(1, Ordering::Relaxed);
             return Ok(SignalStep::Ignored);
         }
+        store::set_run_correlation_if_missing(
+            &mut tx,
+            signal.run_id,
+            signal.correlation_id.as_deref(),
+        )
+        .await
+        .map_err(store_error)?;
         let Some(claimed) = store::claim_run_for_event(
             &mut tx,
             signal.run_id,
@@ -1240,49 +1620,69 @@ impl WorkflowRuntime {
             tx.rollback().await.map_err(db_error)?;
             return Ok(SignalStep::Deferred);
         };
-        let (ctx, mut history) = self.load_run_context(&mut tx, &claimed.run).await?;
-        let baseline = match decide(&ctx, &history) {
-            Ok(decision) => decision,
-            Err(mismatch @ WorkflowError::ReplayMismatch { .. }) => {
-                self.record_replay_mismatch_failure(&mut tx, &claimed.lease, &history, &mismatch)
-                    .await?;
+        let mut delta = MetricDelta::default();
+        let delivery = self
+            .signal_delivered_tx(&mut tx, &signal, &claimed, &mut delta)
+            .await;
+        match delivery {
+            Ok(SignalStep::Processed) => {
                 tx.commit().await.map_err(db_error)?;
-                return Err(mismatch);
+                self.metrics.apply(&delta);
+                Ok(SignalStep::Processed)
             }
-            Err(other) => return Err(other),
-        };
+            Ok(step) => {
+                tx.rollback().await.map_err(db_error)?;
+                Ok(step)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                self.record_run_failure(pool, &claimed.lease, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn signal_delivered_tx(
+        &self,
+        conn: &mut PgConnection,
+        signal: &open_engage_storage::workflow::SignalRecord,
+        claimed: &open_engage_storage::workflow::ClaimedRun,
+        delta: &mut MetricDelta,
+    ) -> Result<SignalStep, WorkflowError> {
+        let (ctx, mut history) = self.load_run_context(&mut *conn, &claimed.run).await?;
+        let baseline = decide(&ctx, &history)?;
         let Some(node_id) = baseline.current_node_id.clone() else {
-            tx.rollback().await.map_err(db_error)?;
             return Ok(SignalStep::Deferred);
         };
         let spec = ctx.spec();
         let expected_name = match spec.step(&node_id) {
             Some(StepSpec::Signal { signal_name, .. }) => signal_name.clone(),
-            _ => {
-                tx.rollback().await.map_err(db_error)?;
-                return Ok(SignalStep::Deferred);
-            }
+            _ => return Ok(SignalStep::Deferred),
         };
         if baseline.state.get("waiting_on").and_then(Value::as_str) != Some("signal")
             || expected_name != signal.signal_name
         {
-            tx.rollback().await.map_err(db_error)?;
             return Ok(SignalStep::Deferred);
         }
         let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
         let command = Some(command_id(signal.run_id, &node_id, "signal_received", 1));
-        let payload = json!({
-            "node_id": node_id,
-            "signal_name": signal.signal_name,
-            "signal_id": signal.signal_id.to_string(),
-        });
+        let effective_correlation = signal.correlation_id.as_deref().or(ctx.correlation_id());
+        let payload = with_correlation(
+            json!({
+                "node_id": node_id,
+                "signal_name": signal.signal_name,
+                "signal_id": signal.signal_id.to_string(),
+            }),
+            effective_correlation,
+        );
         self.append_history_fenced(
-            &mut tx,
+            conn,
             &claimed.lease,
             next_seq,
             HistoryKind::SignalReceived,
             &payload,
             command,
+            delta,
         )
         .await?;
         history.push(HistoryEvent {
@@ -1292,17 +1692,21 @@ impl WorkflowRuntime {
             payload,
             recorded_at: ctx.now(),
         });
-        store::mark_signal_processed(&mut tx, signal.signal_id)
+        store::mark_signal_processed(&mut *conn, signal.signal_id)
             .await
             .map_err(store_error)?;
         let decision = decide(&ctx, &history)?;
         let _ = self
-            .apply_decision(&mut tx, &claimed.lease, &mut history, &ctx, decision)
+            .apply_decision(
+                &mut *conn,
+                &claimed.lease,
+                &mut history,
+                &ctx,
+                decision,
+                delta,
+            )
             .await?;
-        tx.commit().await.map_err(db_error)?;
-        self.metrics
-            .signals_processed
-            .fetch_add(1, Ordering::Relaxed);
+        delta.signals_processed += 1;
         Ok(SignalStep::Processed)
     }
 
@@ -1317,20 +1721,13 @@ impl WorkflowRuntime {
             tx.rollback().await.map_err(db_error)?;
             return Ok(TimerStep::Empty);
         };
-        let Some(run_id) = payload_uuid(&task.payload, "run_id") else {
-            self.queue
-                .fail(&mut tx, &task.lease, Failure::permanent("invalid_payload"))
-                .await
-                .map_err(runtime_error)?;
-            tx.commit().await.map_err(db_error)?;
-            return Ok(TimerStep::Skipped);
-        };
-        let Some(node_id) = task
-            .payload
-            .get("node_id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        else {
+        let (Some(run_id), Some(node_id)) = (
+            payload_uuid(&task.payload, "run_id"),
+            task.payload
+                .get("node_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        ) else {
             self.queue
                 .fail(&mut tx, &task.lease, Failure::permanent("invalid_payload"))
                 .await
@@ -1343,30 +1740,62 @@ impl WorkflowRuntime {
                 .await
                 .map_err(store_error)?
         else {
-            tx.rollback().await.map_err(db_error)?;
-            return Ok(TimerStep::Busy);
-        };
-        let (ctx, mut history) = self.load_run_context(&mut tx, &claimed.run).await?;
-        let baseline = match decide(&ctx, &history) {
-            Ok(decision) => decision,
-            Err(mismatch @ WorkflowError::ReplayMismatch { .. }) => {
-                self.record_replay_mismatch_failure(&mut tx, &claimed.lease, &history, &mismatch)
-                    .await?;
-                self.queue
-                    .complete(&mut tx, &task.lease, Completion::done())
-                    .await
-                    .map_err(runtime_error)?;
-                tx.commit().await.map_err(db_error)?;
-                return Err(mismatch);
+            let busy = match store::get_run(&mut tx, run_id).await.map_err(store_error)? {
+                Some(run) => {
+                    RunStatus::parse(&run.status).is_some_and(|status| !status.is_terminal())
+                }
+                None => false,
+            };
+            if busy {
+                tx.rollback().await.map_err(db_error)?;
+                return Ok(TimerStep::Busy);
             }
-            Err(other) => return Err(other),
+            self.queue
+                .complete(&mut tx, &task.lease, Completion::done())
+                .await
+                .map_err(runtime_error)?;
+            tx.commit().await.map_err(db_error)?;
+            return Ok(TimerStep::Skipped);
         };
+        let mut delta = MetricDelta::default();
+        let result = self
+            .timer_tx(&mut tx, &task, &claimed, &run_id, &node_id, &mut delta)
+            .await;
+        match result {
+            Ok(TimerStep::Fired) | Ok(TimerStep::Skipped) => {
+                tx.commit().await.map_err(db_error)?;
+                self.metrics.apply(&delta);
+                result
+            }
+            Ok(step) => {
+                tx.rollback().await.map_err(db_error)?;
+                Ok(step)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                self.record_run_failure(pool, &claimed.lease, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn timer_tx(
+        &self,
+        conn: &mut PgConnection,
+        task: &open_engage_storage::durable::ClaimedTask,
+        claimed: &open_engage_storage::workflow::ClaimedRun,
+        run_id: &Uuid,
+        node_id: &str,
+        delta: &mut MetricDelta,
+    ) -> Result<TimerStep, WorkflowError> {
+        let (ctx, mut history) = self.load_run_context(&mut *conn, &claimed.run).await?;
+        let baseline = decide(&ctx, &history)?;
         let waiting_here = baseline.state.get("waiting_on").and_then(Value::as_str)
             == Some("timer")
-            && baseline.current_node_id.as_deref() == Some(node_id.as_str());
+            && baseline.current_node_id.as_deref() == Some(node_id);
         if !waiting_here {
             let _released = store::update_run_fenced(
-                &mut tx,
+                &mut *conn,
                 &claimed.lease,
                 baseline.status.as_str(),
                 baseline.current_node_id.as_deref(),
@@ -1376,22 +1805,22 @@ impl WorkflowRuntime {
             .await
             .map_err(store_error)?;
             self.queue
-                .complete(&mut tx, &task.lease, Completion::done())
+                .complete(&mut *conn, &task.lease, Completion::done())
                 .await
                 .map_err(runtime_error)?;
-            tx.commit().await.map_err(db_error)?;
             return Ok(TimerStep::Skipped);
         }
         let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
-        let payload = json!({"node_id": node_id});
-        let command = Some(command_id(run_id, &node_id, TIMER_FIRED_COMMAND, 1));
+        let payload = with_correlation(json!({"node_id": node_id}), ctx.correlation_id());
+        let command = Some(command_id(*run_id, node_id, TIMER_FIRED_COMMAND, 1));
         self.append_history_fenced(
-            &mut tx,
+            conn,
             &claimed.lease,
             next_seq,
             HistoryKind::TimerFired,
             &payload,
             command,
+            delta,
         )
         .await?;
         history.push(HistoryEvent {
@@ -1403,13 +1832,19 @@ impl WorkflowRuntime {
         });
         let decision = decide(&ctx, &history)?;
         let _ = self
-            .apply_decision(&mut tx, &claimed.lease, &mut history, &ctx, decision)
+            .apply_decision(
+                &mut *conn,
+                &claimed.lease,
+                &mut history,
+                &ctx,
+                decision,
+                delta,
+            )
             .await?;
         self.queue
-            .complete(&mut tx, &task.lease, Completion::done())
+            .complete(&mut *conn, &task.lease, Completion::done())
             .await
             .map_err(runtime_error)?;
-        tx.commit().await.map_err(db_error)?;
         Ok(TimerStep::Fired)
     }
 
@@ -1441,27 +1876,123 @@ impl WorkflowRuntime {
         .await
         .map_err(store_error)?
         else {
-            tx.rollback().await.map_err(db_error)?;
-            return Ok(ActivityStep::Busy);
-        };
-        let (ctx, mut history) = self.load_run_context(&mut tx, &claimed.run).await?;
-        let baseline = match decide(&ctx, &history) {
-            Ok(decision) => decision,
-            Err(mismatch @ WorkflowError::ReplayMismatch { .. }) => {
-                self.record_replay_mismatch_failure(&mut tx, &claimed.lease, &history, &mismatch)
-                    .await?;
-                self.queue
-                    .complete(&mut tx, &task.lease, Completion::done())
-                    .await
-                    .map_err(runtime_error)?;
-                tx.commit().await.map_err(db_error)?;
-                return Err(mismatch);
+            let busy = match store::get_run(&mut tx, payload.run_id)
+                .await
+                .map_err(store_error)?
+            {
+                Some(run) => {
+                    RunStatus::parse(&run.status).is_some_and(|status| !status.is_terminal())
+                }
+                None => false,
+            };
+            if busy {
+                tx.rollback().await.map_err(db_error)?;
+                return Ok(ActivityStep::Busy);
             }
-            Err(other) => return Err(other),
+            self.queue
+                .complete(&mut tx, &task.lease, Completion::done())
+                .await
+                .map_err(runtime_error)?;
+            tx.commit().await.map_err(db_error)?;
+            return Ok(ActivityStep::Skipped);
         };
+        let prepared = self
+            .activity_prepare_tx(&mut tx, &task, &payload, &claimed)
+            .await;
+        let (ctx, mut history) = match prepared {
+            Ok(Some(prepared)) => {
+                tx.commit().await.map_err(db_error)?;
+                prepared
+            }
+            Ok(None) => {
+                tx.commit().await.map_err(db_error)?;
+                return Ok(ActivityStep::Skipped);
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                self.record_run_failure(pool, &claimed.lease, &error).await;
+                return Err(error);
+            }
+        };
+        let correlation_id = payload
+            .correlation_id
+            .clone()
+            .or_else(|| claimed.run.correlation_id.clone());
+        let handler = self.activities.get(&payload.activity_kind).cloned();
+        let input = ActivityInput {
+            run_id: payload.run_id,
+            node_id: payload.node_id.clone(),
+            activity_kind: payload.activity_kind.clone(),
+            idempotency_key: payload.idempotency_key.clone(),
+            input: payload.input.clone(),
+            correlation_id: correlation_id.clone(),
+        };
+        let handler_future = async {
+            match handler {
+                Some(handler) => handler.execute(input).await,
+                None => Err(ActivityFailure::permanent("handler_missing")),
+            }
+        };
+        tokio::pin!(handler_future);
+        let period = (self.config.lease_ttl / 3).max(Duration::from_millis(10));
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        let outcome: Result<Result<Value, ActivityFailure>, WorkflowError> = loop {
+            tokio::select! {
+                result = &mut handler_future => break Ok(result),
+                _ = ticker.tick() => {
+                    if let Err(error) = self
+                        .renew_activity_leases(pool, &task.lease, &claimed.lease)
+                        .await
+                    {
+                        break Err(error);
+                    }
+                }
+            }
+        };
+        let handler_result = match outcome {
+            Ok(result) => result,
+            Err(error) => return Err(error),
+        };
+        let mut tx = pool.begin().await.map_err(db_error)?;
+        let mut delta = MetricDelta::default();
+        let result = self
+            .finish_activity_tx(
+                &mut tx,
+                &task.lease,
+                &claimed.lease,
+                &payload,
+                &ctx,
+                &mut history,
+                handler_result,
+                &mut delta,
+            )
+            .await;
+        match result {
+            Ok(step) => {
+                tx.commit().await.map_err(db_error)?;
+                self.metrics.apply(&delta);
+                Ok(step)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                self.record_run_failure(pool, &claimed.lease, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn activity_prepare_tx(
+        &self,
+        conn: &mut PgConnection,
+        task: &open_engage_storage::durable::ClaimedTask,
+        payload: &ActivityPayload,
+        claimed: &open_engage_storage::workflow::ClaimedRun,
+    ) -> Result<Option<(ReplayContext, Vec<HistoryEvent>)>, WorkflowError> {
+        let (ctx, history) = self.load_run_context(&mut *conn, &claimed.run).await?;
+        let baseline = decide(&ctx, &history)?;
         if !waiting_activity_matches(&ctx, &baseline, &payload.node_id, &payload.activity_kind) {
             let _released = store::update_run_fenced(
-                &mut tx,
+                &mut *conn,
                 &claimed.lease,
                 baseline.status.as_str(),
                 baseline.current_node_id.as_deref(),
@@ -1471,35 +2002,59 @@ impl WorkflowRuntime {
             .await
             .map_err(store_error)?;
             self.queue
-                .complete(&mut tx, &task.lease, Completion::done())
+                .complete(&mut *conn, &task.lease, Completion::done())
                 .await
                 .map_err(runtime_error)?;
-            tx.commit().await.map_err(db_error)?;
-            return Ok(ActivityStep::Skipped);
+            return Ok(None);
         }
-        let handler = self.activities.get(&payload.activity_kind).cloned();
-        let task_lease = task.lease;
-        let task_attempts = task.attempts;
-        tx.commit().await.map_err(db_error)?;
+        Ok(Some((ctx, history)))
+    }
 
-        let result = match handler {
-            Some(handler) => {
-                handler
-                    .execute(ActivityInput {
-                        run_id: payload.run_id,
-                        node_id: payload.node_id.clone(),
-                        activity_kind: payload.activity_kind.clone(),
-                        idempotency_key: payload.idempotency_key.clone(),
-                        input: payload.input.clone(),
-                    })
-                    .await
-            }
-            None => Err(ActivityFailure::permanent("handler_missing")),
-        };
-
+    async fn renew_activity_leases(
+        &self,
+        pool: &PgPool,
+        task_lease: &Lease,
+        run_lease: &RunLease,
+    ) -> Result<(), WorkflowError> {
         let mut tx = pool.begin().await.map_err(db_error)?;
+        let result: Result<(), WorkflowError> = async {
+            self.queue
+                .extend(&mut tx, task_lease, self.config.lease_ttl)
+                .await
+                .map_err(runtime_error)?;
+            store::extend_run_lease(&mut tx, run_lease, self.config.lease_ttl)
+                .await
+                .map_err(store_error)?;
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                tx.commit().await.map_err(db_error)?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_activity_tx(
+        &self,
+        conn: &mut PgConnection,
+        task_lease: &Lease,
+        run_lease: &RunLease,
+        payload: &ActivityPayload,
+        ctx: &ReplayContext,
+        history: &mut Vec<HistoryEvent>,
+        result: Result<Value, ActivityFailure>,
+        delta: &mut MetricDelta,
+    ) -> Result<ActivityStep, WorkflowError> {
         match result {
             Ok(output) => {
+                let safe_output = strip_sensitive_value(&output);
                 let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
                 let command = Some(command_id(
                     payload.run_id,
@@ -1507,18 +2062,51 @@ impl WorkflowRuntime {
                     "activity_completed",
                     1,
                 ));
-                let payload_event = json!({
-                    "node_id": payload.node_id.clone(),
-                    "activity_kind": payload.activity_kind.clone(),
-                    "output": output,
-                });
+                let payload_event = with_correlation(
+                    json!({
+                        "node_id": payload.node_id.clone(),
+                        "activity_kind": payload.activity_kind.clone(),
+                        "output": safe_output,
+                    }),
+                    ctx.correlation_id(),
+                );
+                let too_large = match store::ensure_jsonb_payload_size(
+                    &mut *conn,
+                    &payload_event,
+                    store::MAX_PAYLOAD_BYTES,
+                    "activity completion history payload",
+                )
+                .await
+                {
+                    Ok(()) => false,
+                    Err(WorkflowStoreError::InvalidInput {
+                        code: "workflow.payload_too_large",
+                        ..
+                    }) => true,
+                    Err(other) => return Err(store_error(other)),
+                };
+                if too_large {
+                    return self
+                        .finish_activity_failure_tx(
+                            conn,
+                            task_lease,
+                            run_lease,
+                            payload,
+                            ctx,
+                            history,
+                            ActivityFailure::permanent("output_too_large"),
+                            delta,
+                        )
+                        .await;
+                }
                 self.append_history_fenced(
-                    &mut tx,
-                    &claimed.lease,
+                    conn,
+                    run_lease,
                     next_seq,
                     HistoryKind::ActivityCompleted,
                     &payload_event,
                     command,
+                    delta,
                 )
                 .await?;
                 history.push(HistoryEvent {
@@ -1528,142 +2116,290 @@ impl WorkflowRuntime {
                     payload: payload_event,
                     recorded_at: ctx.now(),
                 });
-                let decision = decide(&ctx, &history)?;
+                let decision = decide(ctx, history)?;
                 let _ = self
-                    .apply_decision(&mut tx, &claimed.lease, &mut history, &ctx, decision)
+                    .apply_decision(conn, run_lease, history, ctx, decision, delta)
                     .await?;
                 self.queue
-                    .complete(&mut tx, &task_lease, Completion::done())
+                    .complete(&mut *conn, task_lease, Completion::done())
                     .await
                     .map_err(runtime_error)?;
-                tx.commit().await.map_err(db_error)?;
-                self.metrics
-                    .activities_completed
-                    .fetch_add(1, Ordering::Relaxed);
+                delta.activities_completed += 1;
                 Ok(ActivityStep::Completed)
             }
             Err(failure) => {
-                let spec = ctx.spec();
-                let policy_queue = queue_for_policy(&spec.retry)?;
-                let outcome = policy_queue
-                    .fail(
-                        &mut tx,
-                        &task_lease,
-                        Failure {
-                            error: failure.code.clone(),
-                            permanent: failure.permanent,
-                        },
-                    )
-                    .await
-                    .map_err(runtime_error)?;
-                let terminal = matches!(outcome, FailOutcome::Dead);
-                let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
-                let command = Some(command_id(
-                    payload.run_id,
-                    &payload.node_id,
-                    "activity_failed",
-                    1,
-                ));
-                let payload_event = json!({
-                    "node_id": payload.node_id.clone(),
-                    "activity_kind": payload.activity_kind.clone(),
-                    "terminal": terminal,
-                    "error": failure.code,
-                    "attempt": task_attempts,
-                });
-                self.append_history_fenced(
-                    &mut tx,
-                    &claimed.lease,
-                    next_seq,
-                    HistoryKind::ActivityFailed,
-                    &payload_event,
-                    command,
+                self.finish_activity_failure_tx(
+                    conn, task_lease, run_lease, payload, ctx, history, failure, delta,
                 )
-                .await?;
-                history.push(HistoryEvent {
-                    seq: next_seq,
-                    kind: HistoryKind::ActivityFailed,
-                    command_id: command,
-                    payload: payload_event,
-                    recorded_at: ctx.now(),
-                });
-                let decision = decide(&ctx, &history)?;
-                let _ = self
-                    .apply_decision(&mut tx, &claimed.lease, &mut history, &ctx, decision)
-                    .await?;
-                tx.commit().await.map_err(db_error)?;
-                self.metrics
-                    .activities_failed
-                    .fetch_add(1, Ordering::Relaxed);
-                if !terminal {
-                    self.metrics
-                        .activity_retries
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                Ok(ActivityStep::Failed)
+                .await
             }
         }
     }
 
-    async fn process_dead_activity(
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_activity_failure_tx(
+        &self,
+        conn: &mut PgConnection,
+        task_lease: &Lease,
+        run_lease: &RunLease,
+        payload: &ActivityPayload,
+        ctx: &ReplayContext,
+        history: &mut Vec<HistoryEvent>,
+        failure: ActivityFailure,
+        delta: &mut MetricDelta,
+    ) -> Result<ActivityStep, WorkflowError> {
+        let spec = ctx.spec();
+        let max_attempts = spec.retry.max_attempts;
+        let assigned_attempt = current_activity_attempt(history, &payload.node_id);
+        let queue_permanent = failure.permanent || assigned_attempt >= max_attempts;
+        let policy_queue = queue_for_policy(&spec.retry)?;
+        let outcome = policy_queue
+            .fail(
+                &mut *conn,
+                task_lease,
+                Failure {
+                    error: failure.code.clone(),
+                    permanent: queue_permanent,
+                },
+            )
+            .await
+            .map_err(runtime_error)?;
+        let outcome_dead = matches!(outcome, FailOutcome::Dead);
+        let history_permanent = failure.permanent || outcome_dead;
+        let terminal = history_permanent || assigned_attempt >= max_attempts;
+        let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
+        let command = Some(command_id(
+            payload.run_id,
+            &payload.node_id,
+            "activity_failed",
+            1,
+        ));
+        let payload_event = with_correlation(
+            json!({
+                "node_id": payload.node_id.clone(),
+                "activity_kind": payload.activity_kind.clone(),
+                "terminal": terminal,
+                "permanent": history_permanent,
+                "error": failure.code,
+                "attempt": assigned_attempt,
+            }),
+            ctx.correlation_id(),
+        );
+        self.append_history_fenced(
+            conn,
+            run_lease,
+            next_seq,
+            HistoryKind::ActivityFailed,
+            &payload_event,
+            command,
+            delta,
+        )
+        .await?;
+        history.push(HistoryEvent {
+            seq: next_seq,
+            kind: HistoryKind::ActivityFailed,
+            command_id: command,
+            payload: payload_event,
+            recorded_at: ctx.now(),
+        });
+        let decision = decide(ctx, history)?;
+        let _ = self
+            .apply_decision(conn, run_lease, history, ctx, decision, delta)
+            .await?;
+        delta.activities_failed += 1;
+        if !terminal {
+            delta.activity_retries += 1;
+        }
+        Ok(ActivityStep::Failed)
+    }
+
+    async fn process_dead_task(
         &self,
         pool: &PgPool,
         task_id: i64,
-    ) -> Result<DeadActivityStep, WorkflowError> {
+    ) -> Result<DeadTaskStep, WorkflowError> {
         let mut tx = pool.begin().await.map_err(db_error)?;
-        let Some(payload) = store::lock_dead_activity_task(&mut tx, task_id)
+        let Some(dead) = store::lock_dead_workflow_task(&mut tx, task_id)
             .await
             .map_err(store_error)?
         else {
             tx.rollback().await.map_err(db_error)?;
-            return Ok(DeadActivityStep::Skipped);
+            return Ok(DeadTaskStep::Skipped);
         };
-        let Some(run_id) = payload_uuid(&payload, "run_id") else {
-            store::consume_dead_task(&mut tx, task_id)
+        let Some(run_id) = payload_uuid(&dead.payload, "run_id") else {
+            store::mark_dead_task_handled(&mut tx, task_id, &dead.task_kind, "invalid_payload")
                 .await
                 .map_err(store_error)?;
             tx.commit().await.map_err(db_error)?;
-            return Ok(DeadActivityStep::Skipped);
+            return Ok(DeadTaskStep::Skipped);
         };
         let Some(claimed) =
             store::claim_run_for_event(&mut tx, run_id, Uuid::now_v7(), self.config.lease_ttl)
                 .await
                 .map_err(store_error)?
         else {
-            tx.rollback().await.map_err(db_error)?;
-            return Ok(DeadActivityStep::Skipped);
-        };
-        let (ctx, mut history) = self.load_run_context(&mut tx, &claimed.run).await?;
-        let baseline = match decide(&ctx, &history) {
-            Ok(decision) => decision,
-            Err(mismatch @ WorkflowError::ReplayMismatch { .. }) => {
-                self.record_replay_mismatch_failure(&mut tx, &claimed.lease, &history, &mismatch)
-                    .await?;
-                store::consume_dead_task(&mut tx, task_id)
-                    .await
-                    .map_err(store_error)?;
-                tx.commit().await.map_err(db_error)?;
-                return Err(mismatch);
+            let run = store::get_run(&mut tx, run_id).await.map_err(store_error)?;
+            let busy = match &run {
+                Some(run) => {
+                    RunStatus::parse(&run.status).is_some_and(|status| !status.is_terminal())
+                }
+                None => false,
+            };
+            if busy {
+                tx.rollback().await.map_err(db_error)?;
+                return Ok(DeadTaskStep::Skipped);
             }
-            Err(other) => return Err(other),
+            let reason = if run.is_some() {
+                "run_terminal"
+            } else {
+                "run_missing"
+            };
+            store::mark_dead_task_handled(&mut tx, task_id, &dead.task_kind, reason)
+                .await
+                .map_err(store_error)?;
+            tx.commit().await.map_err(db_error)?;
+            return Ok(DeadTaskStep::Skipped);
         };
-        let node_id = payload
+        let mut delta = MetricDelta::default();
+        let result = self
+            .dead_task_tx(&mut tx, &dead, &claimed, &mut delta)
+            .await;
+        match result {
+            Ok(DeadTaskStep::HandledTimer) => {
+                tx.commit().await.map_err(db_error)?;
+                self.metrics.apply(&delta);
+                Ok(DeadTaskStep::HandledTimer)
+            }
+            Ok(DeadTaskStep::HandledActivity) => {
+                tx.commit().await.map_err(db_error)?;
+                self.metrics.apply(&delta);
+                Ok(DeadTaskStep::HandledActivity)
+            }
+            Ok(DeadTaskStep::Skipped) => {
+                tx.commit().await.map_err(db_error)?;
+                self.metrics.apply(&delta);
+                Ok(DeadTaskStep::Skipped)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                self.record_run_failure(pool, &claimed.lease, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn dead_task_tx(
+        &self,
+        conn: &mut PgConnection,
+        dead: &open_engage_storage::workflow::DeadTaskRecord,
+        claimed: &open_engage_storage::workflow::ClaimedRun,
+        delta: &mut MetricDelta,
+    ) -> Result<DeadTaskStep, WorkflowError> {
+        let (ctx, mut history) = self.load_run_context(&mut *conn, &claimed.run).await?;
+        let baseline = decide(&ctx, &history)?;
+        let node_id = dead
+            .payload
             .get("node_id")
             .and_then(Value::as_str)
             .map(str::to_string);
-        let activity_kind = payload
+        let Some(node_id) = node_id else {
+            store::mark_dead_task_handled(
+                &mut *conn,
+                dead.task_id,
+                &dead.task_kind,
+                "invalid_payload",
+            )
+            .await
+            .map_err(store_error)?;
+            return Ok(DeadTaskStep::Skipped);
+        };
+        if dead.task_kind == WORKFLOW_TIMER_TASK {
+            let waiting_here = baseline.state.get("waiting_on").and_then(Value::as_str)
+                == Some("timer")
+                && baseline.current_node_id.as_deref() == Some(node_id.as_str());
+            if !waiting_here {
+                let _released = store::update_run_fenced(
+                    &mut *conn,
+                    &claimed.lease,
+                    baseline.status.as_str(),
+                    baseline.current_node_id.as_deref(),
+                    &baseline.state,
+                    baseline.end_reason.as_deref(),
+                )
+                .await
+                .map_err(store_error)?;
+                store::mark_dead_task_handled(
+                    &mut *conn,
+                    dead.task_id,
+                    &dead.task_kind,
+                    "not_waiting",
+                )
+                .await
+                .map_err(store_error)?;
+                return Ok(DeadTaskStep::Skipped);
+            }
+            let reason = format!("timer_failed:{node_id}");
+            let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
+            let payload = with_correlation(
+                json!({
+                    "reason": reason,
+                    "error": "timer_task_dead",
+                    "node_id": node_id,
+                }),
+                ctx.correlation_id(),
+            );
+            self.append_history_fenced(
+                conn,
+                &claimed.lease,
+                next_seq,
+                HistoryKind::RunFailed,
+                &payload,
+                Some(command_id(claimed.run.run_id, &node_id, "timer_failed", 1)),
+                delta,
+            )
+            .await?;
+            let state = json!({"status": "failed", "current_node_id": node_id});
+            store::update_run_fenced(
+                &mut *conn,
+                &claimed.lease,
+                RunStatus::Failed.as_str(),
+                Some(&node_id),
+                &state,
+                Some(&reason),
+            )
+            .await
+            .map_err(store_error)?;
+            store::mark_dead_task_handled(
+                &mut *conn,
+                dead.task_id,
+                &dead.task_kind,
+                "dead_timer_failed",
+            )
+            .await
+            .map_err(store_error)?;
+            delta.record_terminal(RunStatus::Failed);
+            delta.dead_timers_failed += 1;
+            return Ok(DeadTaskStep::HandledTimer);
+        }
+        let Some(activity_kind) = dead
+            .payload
             .get("activity_kind")
             .and_then(Value::as_str)
-            .map(str::to_string);
-        let matches_wait = match (&node_id, &activity_kind) {
-            (Some(node_id), Some(activity_kind)) => {
-                waiting_activity_matches(&ctx, &baseline, node_id, activity_kind)
-            }
-            _ => false,
+            .map(str::to_string)
+        else {
+            store::mark_dead_task_handled(
+                &mut *conn,
+                dead.task_id,
+                &dead.task_kind,
+                "invalid_payload",
+            )
+            .await
+            .map_err(store_error)?;
+            return Ok(DeadTaskStep::Skipped);
         };
-        if !matches_wait {
+        if !waiting_activity_matches(&ctx, &baseline, &node_id, &activity_kind) {
             let _released = store::update_run_fenced(
-                &mut tx,
+                &mut *conn,
                 &claimed.lease,
                 baseline.status.as_str(),
                 baseline.current_node_id.as_deref(),
@@ -1672,32 +2408,40 @@ impl WorkflowRuntime {
             )
             .await
             .map_err(store_error)?;
-            store::consume_dead_task(&mut tx, task_id)
+            store::mark_dead_task_handled(&mut *conn, dead.task_id, &dead.task_kind, "not_waiting")
                 .await
                 .map_err(store_error)?;
-            tx.commit().await.map_err(db_error)?;
-            return Ok(DeadActivityStep::Skipped);
+            return Ok(DeadTaskStep::Skipped);
         }
+        let max_attempts = ctx.spec().retry.max_attempts;
+        let assigned_attempt = current_activity_attempt(&history, &node_id);
+        let permanent = assigned_attempt < max_attempts;
         let next_seq = history.last().map(|event| event.seq).unwrap_or(0) + 1;
         let command = Some(command_id(
-            run_id,
-            node_id.as_deref().unwrap_or("unknown"),
+            claimed.run.run_id,
+            &node_id,
             "activity_failed",
             1,
         ));
-        let payload_event = json!({
-            "node_id": node_id,
-            "activity_kind": activity_kind,
-            "terminal": true,
-            "error": "lease_expired",
-        });
+        let payload_event = with_correlation(
+            json!({
+                "node_id": node_id,
+                "activity_kind": activity_kind,
+                "attempt": assigned_attempt,
+                "terminal": true,
+                "permanent": permanent,
+                "error": "lease_expired",
+            }),
+            ctx.correlation_id(),
+        );
         self.append_history_fenced(
-            &mut tx,
+            conn,
             &claimed.lease,
             next_seq,
             HistoryKind::ActivityFailed,
             &payload_event,
             command,
+            delta,
         )
         .await?;
         history.push(HistoryEvent {
@@ -1709,16 +2453,25 @@ impl WorkflowRuntime {
         });
         let decision = decide(&ctx, &history)?;
         let _ = self
-            .apply_decision(&mut tx, &claimed.lease, &mut history, &ctx, decision)
+            .apply_decision(
+                &mut *conn,
+                &claimed.lease,
+                &mut history,
+                &ctx,
+                decision,
+                delta,
+            )
             .await?;
-        store::consume_dead_task(&mut tx, task_id)
-            .await
-            .map_err(store_error)?;
-        tx.commit().await.map_err(db_error)?;
-        self.metrics
-            .activities_failed
-            .fetch_add(1, Ordering::Relaxed);
-        Ok(DeadActivityStep::Processed)
+        store::mark_dead_task_handled(
+            &mut *conn,
+            dead.task_id,
+            &dead.task_kind,
+            "dead_activity_failed",
+        )
+        .await
+        .map_err(store_error)?;
+        delta.dead_activities_failed += 1;
+        Ok(DeadTaskStep::HandledActivity)
     }
 }
 
@@ -1786,6 +2539,45 @@ fn waiting_activity_matches(
     )
 }
 
+fn current_activity_attempt(history: &[HistoryEvent], node_id: &str) -> i32 {
+    let count = history
+        .iter()
+        .filter(|event| {
+            event.kind == HistoryKind::ActivityFailed
+                && event.payload.get("node_id").and_then(Value::as_str) == Some(node_id)
+        })
+        .count();
+    i32::try_from(count.saturating_add(1)).unwrap_or(i32::MAX)
+}
+
+fn extract_validated_correlation(payload: &Value) -> Result<Option<String>, WorkflowError> {
+    for key in ["correlation_id", "trace_id"] {
+        if let Some(raw) = payload.get(key).and_then(Value::as_str) {
+            if !valid_correlation_id(raw) {
+                return Err(WorkflowError::invalid(
+                    "workflow.invalid_correlation_id",
+                    format!("{key} must be a bounded ASCII label"),
+                ));
+            }
+        }
+    }
+    Ok(extract_correlation_id(payload))
+}
+
+fn with_correlation(payload: Value, correlation_id: Option<&str>) -> Value {
+    let Some(correlation_id) = correlation_id.filter(|value| valid_correlation_id(value)) else {
+        return payload;
+    };
+    let mut payload = payload;
+    if let Some(map) = payload.as_object_mut() {
+        map.insert(
+            "correlation_id".to_string(),
+            Value::String(correlation_id.to_string()),
+        );
+    }
+    payload
+}
+
 fn parse_activity_payload(payload: &Value) -> Option<ActivityPayload> {
     Some(ActivityPayload {
         run_id: payload_uuid(payload, "run_id")?,
@@ -1799,6 +2591,11 @@ fn parse_activity_payload(payload: &Value) -> Option<ActivityPayload> {
             .and_then(Value::as_str)?
             .to_string(),
         input: payload.get("input").cloned().unwrap_or(Value::Null),
+        correlation_id: payload
+            .get("correlation_id")
+            .and_then(Value::as_str)
+            .filter(|value| valid_correlation_id(value))
+            .map(str::to_string),
     })
 }
 
