@@ -11,7 +11,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::dedupe::{DedupeOutcome, DedupeStore};
-use crate::Result;
+use crate::{Result, StorageError};
 
 #[derive(Debug, Clone)]
 pub struct EventRow {
@@ -359,6 +359,25 @@ pub async fn insert_track_events_and_signals(
     conn: &mut PgConnection,
     rows: &[TrackEventInsert],
 ) -> Result<(u64, u64)> {
+    let mut subjects: Vec<String> = rows.iter().map(|row| row.user_id.clone()).collect();
+    subjects.sort();
+    subjects.dedup();
+    for subject in &subjects {
+        crate::advisory::xact_lock_shared(&mut *conn, &crate::erasure::subject_lock_key(subject))
+            .await?;
+    }
+    if !subjects.is_empty() {
+        let erased: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM identity.erased_subjects \
+             WHERE subject_id = ANY($1::text[]))",
+        )
+        .bind(&subjects)
+        .fetch_one(&mut *conn)
+        .await?;
+        if erased {
+            return Err(StorageError::Conflict("subject_erased".to_string()));
+        }
+    }
     let event_ids: Vec<Uuid> = rows.iter().map(|row| row.event_id).collect();
     let message_ids: Vec<Option<String>> = rows.iter().map(|row| row.message_id.clone()).collect();
     let user_ids: Vec<String> = rows.iter().map(|row| row.user_id.clone()).collect();
@@ -440,6 +459,27 @@ pub async fn insert_event(
     anonymous_id: Option<&str>,
     source: &str,
 ) -> Result<DateTime<Utc>> {
+    // Defense in depth: ingestion paths lock shared and reject tombstoned
+    // subjects before reaching this repository.
+    let mut subjects: Vec<String> = vec![user_id.to_string()];
+    if let Some(anonymous) = anonymous_id {
+        subjects.push(anonymous.to_string());
+    }
+    subjects.sort();
+    for subject in &subjects {
+        crate::advisory::xact_lock_shared(&mut *conn, &crate::erasure::subject_lock_key(subject))
+            .await?;
+    }
+    let erased: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM identity.erased_subjects \
+         WHERE subject_id = ANY($1::text[]))",
+    )
+    .bind(&subjects)
+    .fetch_one(&mut *conn)
+    .await?;
+    if erased {
+        return Err(StorageError::Conflict("subject_erased".to_string()));
+    }
     let row: (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
         "INSERT INTO events.events \
          (occurred_at, event_id, user_id, type, properties, message_id, anonymous_id, source) \

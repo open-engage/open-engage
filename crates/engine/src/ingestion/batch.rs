@@ -237,6 +237,31 @@ async fn fast_chunk_body(
         .into_iter()
         .collect();
 
+    // STO-008: tombstoned subjects fall back to the per-record path so the
+    // affected events can be rejected with `subject_erased` while others commit.
+    let mut subject_keys: Vec<String> = profile_ids.clone();
+    subject_keys.sort();
+    subject_keys.dedup();
+    for subject in &subject_keys {
+        open_engage_storage::advisory::xact_lock_shared(
+            &mut **tx,
+            &open_engage_storage::erasure::subject_lock_key(subject),
+        )
+        .await?;
+    }
+    if !subject_keys.is_empty() {
+        let erased: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM identity.erased_subjects \
+             WHERE subject_id = ANY($1::text[]))",
+        )
+        .bind(&subject_keys)
+        .fetch_one(&mut **tx)
+        .await?;
+        if erased {
+            return Ok(FastChunkOutcome::Fallback("subject_erased"));
+        }
+    }
+
     let values: Vec<String> = values_users.keys().cloned().collect();
     let value_users: Vec<String> = values_users.values().cloned().collect();
     let refreshed = gdb::refresh_external_identifiers_batch(tx, &values, &value_users).await?;

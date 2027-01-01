@@ -22,3 +22,9 @@ pub use limits::*;
 pub use retention::*;
 pub use usage::*;
 pub use vault::*;
+
+// STO-008 block-aware erasure public surface.
+pub use crate::erasure::{
+    BlockRewriter, BlockScanSummary, ErasureConfig, ErasureError, MaterializeCounts,
+    RewriteSummary,
+};

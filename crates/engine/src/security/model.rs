@@ -39,6 +39,22 @@ impl From<open_engage_storage::StorageError> for SecurityError {
     }
 }
 
+impl From<open_engage_storage::erasure::ErasureError> for SecurityError {
+    fn from(e: open_engage_storage::erasure::ErasureError) -> Self {
+        match e {
+            open_engage_storage::erasure::ErasureError::Validation { .. }
+            | open_engage_storage::erasure::ErasureError::NotFound { .. } => {
+                SecurityError::InvalidInput(e.to_string())
+            }
+            open_engage_storage::erasure::ErasureError::Conflict { .. }
+            | open_engage_storage::erasure::ErasureError::StaleLease { .. } => {
+                SecurityError::Conflict(e.to_string())
+            }
+            other => SecurityError::Storage(other.to_string()),
+        }
+    }
+}
+
 impl From<open_engage_storage::durable::RuntimeError> for SecurityError {
     fn from(e: open_engage_storage::durable::RuntimeError) -> Self {
         SecurityError::Storage(e.to_string())

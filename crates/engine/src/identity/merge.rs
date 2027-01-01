@@ -87,6 +87,15 @@ pub(super) async fn execute_merge(
             "source and target are the same profile".into(),
         ));
     }
+    // STO-008: erase tombstones prevent merging into or from an erased subject.
+    if open_engage_storage::erasure::any_subject_erased(
+        conn,
+        &[source.to_string(), target.to_string()],
+    )
+    .await?
+    {
+        return Err(IdentityError::UserErased);
+    }
     // Serialize static capture/upload against canonical identity changes under
     // the same privacy gate used by erasure. Acquisition happens before any
     // profile lock so captures never snapshot a mid-merge identity.
@@ -263,6 +272,14 @@ pub(crate) async fn merge_in_tx(
         .await?
         .ok_or(IdentityError::ProfileNotFound)?;
     if src.status == "erased" || tgt.status == "erased" {
+        return Err(IdentityError::UserErased);
+    }
+    if open_engage_storage::erasure::any_subject_erased(
+        conn,
+        &[source.to_string(), target.to_string()],
+    )
+    .await?
+    {
         return Err(IdentityError::UserErased);
     }
     if src.status == "merged" || tgt.status == "merged" {

@@ -693,19 +693,22 @@ CREATE INDEX deletion_requests_open_idx
 -- ----------------------------------------------------------------------------
 -- identity.deletion_request_steps
 -- Owner: apps/worker (one transaction per step; idempotent by (request_id, step_name)).
--- Step vocabulary (saga order is step_order):
---   1 block_sends           suppress all channels, cancel open journey runs/waiters
+-- Step vocabulary (saga order is step_order; STO-008 widened to 12):
+--   1 block_sends           tombstones, suppress channels, cancel open journey runs/waiters
 --   2 destroy_dek           wipe pii_vault ciphertext+wrapped DEK, write key destruction
 --                             ledger (outside backup set) -- target <= 60 s
 --   3 delete_identity_rows  profiles, identifiers, consents, merge_log, pii_vault,
 --                             segment membership/dirty rows -- hot tables <= 5 min
 --   4 delete_events         DELETE from events partitions where user_id = ANY(related)
---   5 delete_delivery_rows  send_ledger, provider_events, jobs payloads,
+--   5 rewrite_blocks        copy-on-write block generations excluding subject rows
+--   6 rewrite_search_segments rebuild/retire derived search rows for the subject
+--   7 delete_delivery_rows  send_ledger, provider_events, jobs payloads,
 --                             outbound_webhook_events, journey runs/waiters/signals/goals
---   6 delete_analytics_rows user_daily_features, user-keyed usage_counters, exports
---   7 destination_delete    enqueue Destination.Delete (webhook/mock in v0.1)
---   8 canary_reads          run canary queries; results stored in deletion_requests
---   9 audit_bundle          audit_log entry + completion bundle
+--   8 delete_analytics_rows user-keyed features, usage counters, projection buckets
+--   9 delete_exports        unlink export files inside OPENENGAGE_EXPORT_DIR, then rows
+--  10 destination_delete    enqueue Destination.Delete (webhook/mock in v0.1)
+--  11 canary_reads          run canary queries; results stored in deletion_requests
+--  12 audit_bundle          audit_log entry + completion bundle
 -- status vocabulary: pending | in_progress | completed | failed | skipped
 -- Full saga target <= 24 h (00-SPEC-INDEX section 7).
 -- ----------------------------------------------------------------------------
@@ -1984,8 +1987,9 @@ CREATE INDEX export_jobs_pending_idx
 -- identity.deletion_requests.status    : pending, in_progress, completed, failed, cancelled
 -- identity.deletion_requests.reason    : user_request, legal, admin
 -- identity.deletion_request_steps.step_name:
---   block_sends, destroy_dek, delete_identity_rows, delete_events, delete_delivery_rows,
---   delete_analytics_rows, destination_delete, canary_reads, audit_bundle
+--   block_sends, destroy_dek, delete_identity_rows, delete_events, rewrite_blocks,
+--   rewrite_search_segments, delete_delivery_rows, delete_analytics_rows, delete_exports,
+--   destination_delete, canary_reads, audit_bundle
 -- identity.deletion_request_steps.status: pending, in_progress, completed, failed, skipped
 -- events.events.type                   : snake_case ^[a-z][a-z0-9_]*$, <=100 chars
 -- events.events.source                 : http, batch, sdk, import
@@ -5496,6 +5500,160 @@ SELECT projection_id, version, 'building'
   FROM analytics.projection_defs
  WHERE name = 'event_volume_hourly' AND version = 1
 ON CONFLICT (projection_id, version) DO NOTHING;
+
+-- ============================================================================
+-- Former migration: 0028_block_erasure.sql (STO-008)
+-- ============================================================================
+
+-- STO-008: block-aware customer erasure. Additive and idempotent: tombstones,
+-- erasure targets (leases/fencing), per-window erasure locks, rewrite
+-- generations and the deletion evidence ledger. Step vocabulary is widened in
+-- place to the 12-step saga order.
+
+ALTER TABLE identity.deletion_request_steps
+    DROP CONSTRAINT IF EXISTS deletion_request_steps_step_name_check;
+ALTER TABLE identity.deletion_request_steps
+    ADD CONSTRAINT deletion_request_steps_step_name_check
+    CHECK (step_name IN (
+        'block_sends', 'destroy_dek', 'delete_identity_rows', 'delete_events',
+        'rewrite_blocks', 'rewrite_search_segments', 'delete_delivery_rows',
+        'delete_analytics_rows', 'delete_exports', 'destination_delete',
+        'canary_reads', 'audit_bundle'
+    ));
+
+CREATE TABLE IF NOT EXISTS identity.erased_subjects (
+    subject_id        text        NOT NULL CHECK (char_length(subject_id) BETWEEN 1 AND 128),
+    request_id        uuid        NOT NULL REFERENCES identity.deletion_requests (request_id),
+    merge_group       text[]      NOT NULL,
+    masked_email_hash bytea,
+    erased_at         timestamptz NOT NULL DEFAULT now(),
+    completed_at      timestamptz,
+    PRIMARY KEY (subject_id)
+);
+
+CREATE INDEX IF NOT EXISTS erased_subjects_request_idx
+    ON identity.erased_subjects (request_id);
+
+CREATE TABLE IF NOT EXISTS ops.erasure_targets (
+    target_id        uuid PRIMARY KEY DEFAULT uuidv7(),
+    request_id       uuid NOT NULL REFERENCES identity.deletion_requests (request_id) ON DELETE CASCADE,
+    kind             text NOT NULL CHECK (kind IN
+                       ('event_block','search_segment','projection_bucket','export_file','log_partition')),
+    object_id        text NOT NULL,
+    window_start     timestamptz,
+    window_end       timestamptz,
+    state            text NOT NULL DEFAULT 'pending'
+                       CHECK (state IN ('pending','claimed','rewriting','verified','done','failed','skipped')),
+    output_object_id text,
+    lease_id         uuid,
+    lease_until      timestamptz,
+    fencing_token    bigint NOT NULL DEFAULT 0,
+    attempts         integer NOT NULL DEFAULT 0,
+    rows_removed     bigint NOT NULL DEFAULT 0,
+    result           jsonb NOT NULL DEFAULT '{}'::jsonb
+                       CHECK (jsonb_typeof(result) = 'object'),
+    last_error       text,
+    updated_at       timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (request_id, kind, object_id)
+);
+
+CREATE INDEX IF NOT EXISTS erasure_targets_open_idx
+    ON ops.erasure_targets (state, request_id)
+    WHERE state IN ('pending','claimed','rewriting','failed');
+
+CREATE TABLE IF NOT EXISTS events.erasure_window_locks (
+    window_start timestamptz NOT NULL,
+    window_end   timestamptz NOT NULL,
+    request_id   uuid NOT NULL,
+    locked_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (window_start, window_end, request_id)
+);
+
+-- Projection erasure policy registry: verification knows which derived tables
+-- must be purged per subject and which aggregates are retained aggregate-only.
+CREATE TABLE IF NOT EXISTS ops.projection_erasure_policies (
+    projection     text PRIMARY KEY,
+    table_schema   text NOT NULL,
+    table_name     text NOT NULL,
+    subject_column text,
+    policy         text NOT NULL CHECK (policy IN ('subject_delete','aggregate_retain')),
+    updated_at     timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO ops.projection_erasure_policies
+    (projection, table_schema, table_name, subject_column, policy)
+VALUES
+    ('profile_attributes', 'identity',  'profile_attributes',  'user_id',     'subject_delete'),
+    ('profile_tags',       'identity',  'profile_tags',        'user_id',     'subject_delete'),
+    ('customer_features',  'identity',  'customer_features',   'customer_id', 'subject_delete'),
+    ('user_daily_features', 'analytics', 'user_daily_features', 'user_id',    'subject_delete'),
+    ('usage_counters',     'app',       'usage_counters',      'user_id',     'subject_delete'),
+    ('segment_counts_daily', 'analytics', 'segment_counts_daily', NULL,       'aggregate_retain')
+ON CONFLICT (projection) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS ops.erasure_epochs (
+    name       text PRIMARY KEY,
+    epoch      bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO ops.erasure_epochs (name, epoch) VALUES ('search_projections', 0)
+ON CONFLICT (name) DO NOTHING;
+
+-- Copy-on-write rewrite generations: one row per rewritten source block.
+CREATE TABLE IF NOT EXISTS ops.erasure_rewrites (
+    rewrite_id             uuid PRIMARY KEY DEFAULT uuidv7(),
+    request_id             uuid REFERENCES identity.deletion_requests (request_id) ON DELETE CASCADE,
+    target_id              uuid REFERENCES ops.erasure_targets (target_id) ON DELETE SET NULL,
+    source_block_id        uuid NOT NULL,
+    output_block_id        uuid,
+    source_generation      integer NOT NULL,
+    output_generation      integer,
+    source_checksum_sha256 bytea NOT NULL,
+    output_checksum_sha256 bytea,
+    input_rows             bigint NOT NULL CHECK (input_rows >= 0),
+    removed_rows           bigint NOT NULL CHECK (removed_rows >= 0),
+    output_rows            bigint NOT NULL CHECK (output_rows >= 0),
+    manifest_epoch         bigint,
+    created_at             timestamptz NOT NULL DEFAULT now(),
+    CHECK (input_rows = removed_rows + output_rows),
+    CHECK ((output_block_id IS NULL) = (output_checksum_sha256 IS NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS erasure_rewrites_request_source_uidx
+    ON ops.erasure_rewrites (
+        COALESCE(request_id, '00000000-0000-0000-0000-000000000000'::uuid),
+        source_block_id
+    );
+
+CREATE TABLE IF NOT EXISTS ops.erasure_evidence (
+    evidence_id    uuid PRIMARY KEY DEFAULT uuidv7(),
+    request_id     uuid NOT NULL REFERENCES identity.deletion_requests (request_id) ON DELETE CASCADE,
+    step_name      text NOT NULL,
+    evidence_kind  text NOT NULL,
+    subject_hash   bytea NOT NULL,
+    object_id      text,
+    payload        jsonb NOT NULL DEFAULT '{}'::jsonb
+                     CHECK (jsonb_typeof(payload) = 'object'),
+    payload_sha256 bytea NOT NULL,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS erasure_evidence_request_idx
+    ON ops.erasure_evidence (request_id, created_at);
+
+COMMENT ON TABLE identity.erased_subjects IS
+  'STO-008 durable subject tombstone preventing late ingestion/merge resurrection.';
+COMMENT ON TABLE ops.erasure_targets IS
+  'STO-008 per-artefact erasure rewrite/purge targets with leases and fencing.';
+COMMENT ON TABLE events.erasure_window_locks IS
+  'STO-008 per-window erasure locks blocking concurrent compaction/retention.';
+COMMENT ON TABLE ops.projection_erasure_policies IS
+  'STO-008 derived projection erasure policy registry.';
+COMMENT ON TABLE ops.erasure_rewrites IS
+  'STO-008 copy-on-write block rewrite generation evidence.';
+COMMENT ON TABLE ops.erasure_evidence IS
+  'STO-008 deletion evidence ledger with payload digests.';
 
 -- ============================================================================
 -- End of baseline schema

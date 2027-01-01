@@ -92,12 +92,14 @@ impl AppendLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppendRejectCode {
     IdConflict,
+    SubjectErased,
 }
 
 impl AppendRejectCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::IdConflict => "id_conflict",
+            Self::SubjectErased => "subject_erased",
         }
     }
 }
@@ -374,11 +376,55 @@ async fn append_rows(
     ordered: &[usize],
     dedupe: DedupeStore,
 ) -> Result<Vec<AppendEventResult>, AppendError> {
+    // STO-008: lock every touched subject shared (sorted, bounded chunk) and
+    // read tombstones before any dedupe reservation or event write.
+    let mut subjects: Vec<String> = Vec::new();
+    for event in events {
+        subjects.push(event.user_id.clone());
+        if let Some(anonymous) = &event.anonymous_id {
+            subjects.push(anonymous.clone());
+        }
+    }
+    subjects.sort();
+    subjects.dedup();
+    for subject in &subjects {
+        crate::advisory::xact_lock_shared(tx, &crate::erasure::subject_lock_key(subject))
+            .await
+            .map_err(AppendError::from_storage)?;
+    }
+    let erased_rows: Vec<(String,)> = if subjects.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT subject_id FROM identity.erased_subjects \
+             WHERE subject_id = ANY($1::text[])",
+        )
+        .bind(&subjects)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(AppendError::from_sqlx_error)?
+    };
+    let erased: std::collections::HashSet<String> =
+        erased_rows.into_iter().map(|(id,)| id).collect();
+
     let mut results = Vec::with_capacity(ordered.len());
     let mut accepted_users: Vec<&str> = Vec::new();
     let mut outbox: Vec<ingestion::EventOutboxIntent<'_>> = Vec::new();
     for &index in ordered {
         let event = &events[index];
+        if erased.contains(&event.user_id)
+            || event
+                .anonymous_id
+                .as_deref()
+                .is_some_and(|id| erased.contains(id))
+        {
+            results.push(AppendEventResult {
+                event_id: event.event_id,
+                input_index: index,
+                disposition: AppendDisposition::Rejected(AppendRejectCode::SubjectErased),
+            });
+            continue;
+        }
         let outcome = dedupe
             .check_and_insert(tx, event.clone())
             .await

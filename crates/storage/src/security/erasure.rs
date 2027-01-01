@@ -147,13 +147,16 @@ pub async fn cancel_open_runs(
 // Deletion requests + steps
 // ---------------------------------------------------------------------------
 
-pub const STEP_NAMES: [&str; 9] = [
+pub const STEP_NAMES: [&str; 12] = [
     "block_sends",
     "destroy_dek",
     "delete_identity_rows",
     "delete_events",
+    "rewrite_blocks",
+    "rewrite_search_segments",
     "delete_delivery_rows",
     "delete_analytics_rows",
+    "delete_exports",
     "destination_delete",
     "canary_reads",
     "audit_bundle",
@@ -308,7 +311,7 @@ pub async fn list_requests(
     Ok(out)
 }
 
-/// Insert request + 9 steps in the caller's transaction.
+/// Insert request + 12 saga steps in the caller's transaction.
 pub async fn insert_request(
     conn: &mut PgConnection,
     user_id: &str,
@@ -479,6 +482,61 @@ pub async fn claim_next_step(pool: &PgPool) -> Result<Option<ClaimedStep>> {
          ORDER BY s.step_order ASC, r.requested_at ASC LIMIT 1 \
          FOR UPDATE OF s SKIP LOCKED",
     )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((request_id, step_name)) = row else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let (attempt,): (i32,) = sqlx::query_as(
+        "UPDATE identity.deletion_request_steps SET status='in_progress', \
+         attempts=attempts+1, started_at=clock_timestamp(), updated_at=clock_timestamp() \
+         WHERE request_id=$1 AND step_name=$2 RETURNING attempts",
+    )
+    .bind(request_id)
+    .bind(&step_name)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE identity.deletion_requests SET status='in_progress', \
+         started_at=COALESCE(started_at, clock_timestamp()), updated_at=clock_timestamp() \
+         WHERE request_id=$1 AND status='pending'",
+    )
+    .bind(request_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(ClaimedStep {
+        request_id,
+        step_name,
+        attempt,
+    }))
+}
+
+/// Atomically claim the next uncompleted sag step for one specific request.
+/// Mirrors `claim_next_step` ordering, stale-claim recovery and `SKIP LOCKED`
+/// semantics while scoping the work to `request_id`.
+pub async fn claim_next_step_for_request(
+    pool: &PgPool,
+    request_id: uuid::Uuid,
+) -> Result<Option<ClaimedStep>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(uuid::Uuid, String)> = sqlx::query_as(
+        "SELECT s.request_id, s.step_name \
+         FROM identity.deletion_request_steps s \
+         JOIN identity.deletion_requests r ON r.request_id = s.request_id \
+         WHERE s.request_id = $1 \
+           AND r.status IN ('pending','in_progress') \
+           AND (s.status = 'pending' OR (s.status = 'in_progress' \
+             AND s.started_at < clock_timestamp() - interval '60 seconds')) \
+           AND NOT EXISTS (\
+             SELECT 1 FROM identity.deletion_request_steps p \
+             WHERE p.request_id = s.request_id AND p.step_order < s.step_order \
+               AND p.status <> 'completed') \
+         ORDER BY s.step_order ASC LIMIT 1 \
+         FOR UPDATE OF s SKIP LOCKED",
+    )
+    .bind(request_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((request_id, step_name)) = row else {
@@ -850,34 +908,22 @@ pub async fn delete_analytics_rows(
         related,
     )
     .await?;
-    let file_paths: Vec<(String,)> = sqlx::query_as(
-        "SELECT file_path FROM analytics.export_jobs \
-         WHERE file_path IS NOT NULL AND params->>'user_id' = ANY($1::text[])",
-    )
-    .bind(related)
-    .fetch_all(&mut *conn)
-    .await?;
-    let export_jobs =
-        sqlx::query("DELETE FROM analytics.export_jobs WHERE params->>'user_id' = ANY($1::text[])")
-            .bind(related)
-            .execute(&mut *conn)
-            .await?
-            .rows_affected() as i64;
     let projection_buckets = delete_where(
         conn,
         "DELETE FROM analytics.projection_buckets WHERE subject_key = ANY($1::text[])",
         related,
     )
     .await?;
-    let files: Vec<String> = file_paths.into_iter().map(|(p,)| p).collect();
+    // STO-008: export rows/files are handled by the dedicated `delete_exports`
+    // step after unlinking the file; analytics only purges user-keyed rows.
     Ok((
         AnalyticsDeleteCounts {
             user_daily_features: udf,
             usage_counters: usage,
-            export_jobs,
+            export_jobs: 0,
             projection_buckets,
         },
-        files,
+        Vec::new(),
     ))
 }
 
@@ -946,6 +992,9 @@ pub async fn canary_counts(
          UNION ALL SELECT 'user_daily_features', count(*) FROM analytics.user_daily_features WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'usage_counters', count(*) FROM app.usage_counters WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'projection_buckets', count(*) FROM analytics.projection_buckets WHERE subject_key = ANY($1::text[]) \
+         UNION ALL SELECT 'profile_attributes', count(*) FROM identity.profile_attributes WHERE user_id = ANY($1::text[]) \
+         UNION ALL SELECT 'profile_tags', count(*) FROM identity.profile_tags WHERE user_id = ANY($1::text[]) \
+         UNION ALL SELECT 'customer_features', count(*) FROM identity.customer_features WHERE customer_id = ANY($1::text[]) \
          UNION ALL SELECT 'erasure_suppressions', count(*) FROM delivery.suppressions WHERE encode(recipient_hash,'hex') = ANY($2::text[]) AND reason='erasure'",
     )
     .bind(related)

@@ -197,9 +197,19 @@ async fn step_block_sends(
     let connector_outcome =
         super::erasure_connectors::apply_plan(&mut tx, &connector_plan, &req.related_user_ids)
             .await?;
+    open_engage_storage::erasure::lock_subjects_exclusive(&mut tx, &req.related_user_ids)
+        .await?;
+    let tombstones = open_engage_storage::erasure::insert_tombstones(
+        &mut tx,
+        req.request_id,
+        &req.related_user_ids,
+        None,
+    )
+    .await?;
     tx.commit().await.map_err(SecurityError::from)?;
     let mut result = json!({
         "suppressions": entries.len(),
+        "tombstones": tombstones,
         "recipient_hashes_hex": entries.iter().map(|(_, d)| hex::encode(d)).collect::<Vec<_>>(),
         "runs_cancelled": runs,
         "waiters_cancelled": waiters,
@@ -277,6 +287,86 @@ async fn execute_step(
             }
             Ok(json!({"events": total}))
         }
+        "rewrite_blocks" => {
+            let config = open_engage_storage::erasure::ErasureConfig::from_env();
+            let summary = open_engage_storage::erasure::rewrite_blocks_for_request(
+                pool,
+                req.request_id,
+                &req.related_user_ids,
+                &config,
+            )
+            .await?;
+            let subject_hash =
+                open_engage_storage::erasure::merge_group_hash(&req.related_user_ids);
+            let payload = json!({
+                "blocks_scanned": summary.blocks_scanned,
+                "targets_processed": summary.targets_processed,
+                "blocks_rewritten": summary.blocks_rewritten,
+                "blocks_retired": summary.blocks_retired,
+                "rows_removed": summary.rows_removed,
+                "rows_remaining": summary.rows_remaining,
+            });
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            open_engage_storage::erasure::insert_erasure_evidence(
+                &mut tx,
+                req.request_id,
+                "rewrite_blocks",
+                "block_rewrite",
+                &subject_hash,
+                None,
+                &payload,
+            )
+            .await?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            Ok(json!({
+                "blocks_scanned": summary.blocks_scanned,
+                "targets_processed": summary.targets_processed,
+                "blocks_rewritten": summary.blocks_rewritten,
+                "blocks_retired": summary.blocks_retired,
+                "rows_removed": summary.rows_removed,
+                "rows_remaining": summary.rows_remaining,
+                "output_block_ids": summary
+                    .outputs
+                    .iter()
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>(),
+            }))
+        }
+        "rewrite_search_segments" => {
+            let config = open_engage_storage::erasure::ErasureConfig::from_env();
+            let search = open_engage_storage::erasure::purge_derived_targets(
+                pool,
+                req.request_id,
+                &req.related_user_ids,
+                "search_segment",
+                &config,
+            )
+            .await?;
+            let projection = open_engage_storage::erasure::purge_derived_targets(
+                pool,
+                req.request_id,
+                &req.related_user_ids,
+                "projection_bucket",
+                &config,
+            )
+            .await?;
+            let subject_hash =
+                open_engage_storage::erasure::merge_group_hash(&req.related_user_ids);
+            let payload = json!({"search": search, "projection": projection});
+            let mut tx = pool.begin().await.map_err(SecurityError::from)?;
+            open_engage_storage::erasure::insert_erasure_evidence(
+                &mut tx,
+                req.request_id,
+                "rewrite_search_segments",
+                "derived_purge",
+                &subject_hash,
+                None,
+                &payload,
+            )
+            .await?;
+            tx.commit().await.map_err(SecurityError::from)?;
+            Ok(payload)
+        }
         "delete_delivery_rows" => {
             let hashes =
                 hashes_hex_for_step(pool, cfg, req.request_id, &req.related_user_ids).await?;
@@ -294,22 +384,28 @@ async fn execute_step(
         }
         "delete_analytics_rows" => {
             let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-            let (c, files) = store::delete_analytics_rows(&mut tx, &req.related_user_ids)
+            let (c, _files) = store::delete_analytics_rows(&mut tx, &req.related_user_ids)
                 .await
                 .map_err(SecurityError::from)?;
             tx.commit().await.map_err(SecurityError::from)?;
-            for path in &files {
-                let full = format!("{}/{}", cfg_export_dir(cfg), path.trim_start_matches('/'));
-                // std::fs: engine has no direct tokio dep (v0.1 export
-                // files are small; blocking call is brief).
-                let _ = std::fs::remove_file(&full);
-            }
             Ok(json!({
                 "user_daily_features": c.user_daily_features,
                 "usage_counters": c.usage_counters,
                 "export_jobs": c.export_jobs,
                 "projection_buckets": c.projection_buckets,
             }))
+        }
+        "delete_exports" => {
+            let config = open_engage_storage::erasure::ErasureConfig::from_env();
+            let result = open_engage_storage::erasure::delete_exports_for_request(
+                pool,
+                req.request_id,
+                &req.related_user_ids,
+                &cfg_export_dir(cfg),
+                &config,
+            )
+            .await?;
+            Ok(result)
         }
         "destination_delete" => {
             let destinations = store::active_destination_ids(pool)
@@ -364,6 +460,35 @@ async fn execute_step(
             );
             if connector_refs != 0 {
                 failures.push("connector_delivery_user_refs".to_string());
+            }
+            let block_scan = open_engage_storage::erasure::scan_visible_blocks_for_subjects(
+                pool,
+                &req.related_user_ids,
+            )
+            .await?;
+            canary.insert("blocks_scanned".to_string(), json!(block_scan.blocks_scanned));
+            canary.insert(
+                "block_rows_matching".to_string(),
+                json!(block_scan.matching_rows),
+            );
+            if block_scan.matching_rows != 0 {
+                failures.push("block_rows_matching".to_string());
+            }
+            let open_targets =
+                open_engage_storage::erasure::count_open_targets(pool, req.request_id).await?;
+            canary.insert("erasure_targets_open".to_string(), json!(open_targets));
+            if open_targets != 0 {
+                failures.push("erasure_targets_open".to_string());
+            }
+            let export_files = open_engage_storage::erasure::existing_export_file_count(
+                pool,
+                req.request_id,
+                &cfg_export_dir(cfg),
+            )
+            .await?;
+            canary.insert("export_files_existing".to_string(), json!(export_files));
+            if export_files != 0 {
+                failures.push("export_files_existing".to_string());
             }
             // PII must be unreadable: vault row absent/destroyed, or decrypt fails.
             let pii_state = match store::get_vault(pool, &req.user_id).await {
@@ -480,6 +605,23 @@ async fn execute_step(
             )
             .await
             .map_err(SecurityError::from)?;
+            open_engage_storage::erasure::complete_tombstones(
+                &mut tx,
+                &req.related_user_ids,
+            )
+            .await?;
+            let subject_hash =
+                open_engage_storage::erasure::merge_group_hash(&req.related_user_ids);
+            open_engage_storage::erasure::insert_erasure_evidence(
+                &mut tx,
+                req.request_id,
+                "audit_bundle",
+                "completion_bundle",
+                &subject_hash,
+                None,
+                &bundle,
+            )
+            .await?;
             store::complete_request(&mut tx, req.request_id, &bundle)
                 .await
                 .map_err(SecurityError::from)?;
@@ -492,6 +634,28 @@ async fn execute_step(
 
 pub(super) fn cfg_export_dir(cfg: &Config) -> String {
     cfg.export_dir.clone()
+}
+
+/// Single-step resumable saga interface: claims and executes the next pending
+/// step for one request, returning the executed step name when present.
+pub struct ErasureSaga;
+
+impl ErasureSaga {
+    pub async fn step(
+        pool: &PgPool,
+        kdl: &PgPool,
+        cfg: &Config,
+        req_id: uuid::Uuid,
+    ) -> Result<Option<String>> {
+        let Some(claim) = store::claim_next_step_for_request(pool, req_id)
+            .await
+            .map_err(SecurityError::from)?
+        else {
+            return Ok(None);
+        };
+        run_one_step(pool, kdl, cfg, &claim).await?;
+        Ok(Some(claim.step_name))
+    }
 }
 
 /// Execute one previously claimed saga step and record completion/failure

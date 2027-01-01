@@ -357,6 +357,42 @@ pub(super) async fn process_record(
     let (resolution, props_clean) =
         resolve_identity_and_properties(conn, keys, parsed, &evaluated.pre_strip).await?;
 
+    // STO-008: tombstoned subjects are rejected before any event/side effect.
+    let mut subject_keys = vec![resolution.user_id.clone()];
+    if let Some(anonymous) = &parsed.anonymous_id {
+        subject_keys.push(anonymous.clone());
+    }
+    subject_keys.sort();
+    subject_keys.dedup();
+    for subject in &subject_keys {
+        open_engage_storage::advisory::xact_lock_shared(
+            &mut *conn,
+            &open_engage_storage::erasure::subject_lock_key(subject),
+        )
+        .await
+        .map_err(IngestError::from)?;
+    }
+    let erased: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM identity.erased_subjects \
+         WHERE subject_id = ANY($1::text[]))",
+    )
+    .bind(&subject_keys)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(IngestError::from)?;
+    if erased {
+        return Ok((
+            RecordOutcome::Invalid(RecordError::new(
+                422,
+                "subject_erased",
+                "userId",
+                "subject has been erased",
+            )),
+            event_id,
+            message_id,
+        ));
+    }
+
     let received_at = gdb::now(conn).await?;
     if parsed.call_type.writes_event() {
         let et = event_type_of(parsed).unwrap_or_default();
@@ -586,6 +622,14 @@ pub(super) async fn process_record_via_repo(
         AppendDisposition::Rejected(AppendRejectCode::IdConflict) => RecordOutcome::Conflict {
             event_id: result.event_id,
         },
+        AppendDisposition::Rejected(AppendRejectCode::SubjectErased) => {
+            RecordOutcome::Invalid(RecordError::new(
+                422,
+                "subject_erased",
+                "userId",
+                "subject has been erased",
+            ))
+        }
     };
     Ok((outcome, result.event_id, message_id))
 }

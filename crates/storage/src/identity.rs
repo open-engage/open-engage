@@ -215,6 +215,17 @@ pub async fn touch_profile(conn: &mut PgConnection, user_id: &str) -> Result<()>
 }
 
 pub async fn mark_merged(conn: &mut PgConnection, user_id: &str, target: &str) -> Result<()> {
+    // STO-008: never merge into or from an erased subject.
+    let erased: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM identity.erased_subjects \
+         WHERE subject_id = ANY($1::text[]))",
+    )
+    .bind(vec![user_id.to_string(), target.to_string()])
+    .fetch_one(&mut *conn)
+    .await?;
+    if erased {
+        return Err(crate::StorageError::Conflict("subject_erased".to_string()));
+    }
     sqlx::query(
         "UPDATE identity.profiles SET status = 'merged', merged_into = $2, \
          updated_at = clock_timestamp() WHERE user_id = $1",

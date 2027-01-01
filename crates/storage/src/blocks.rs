@@ -738,7 +738,7 @@ impl BlockRepo for PgBlockRepo {
     }
 }
 
-async fn query_load_block(
+pub(crate) async fn query_load_block(
     conn: &mut PgConnection,
     block_id: Uuid,
 ) -> Result<BlockRecord, BlockError> {
@@ -1214,7 +1214,7 @@ async fn lock_block_states(
     Ok(states)
 }
 
-async fn query_visible_blocks(
+pub(crate) async fn query_visible_blocks(
     conn: &mut PgConnection,
     snapshot: &ReadSnapshot,
 ) -> Result<Vec<BlockMeta>, BlockError> {
