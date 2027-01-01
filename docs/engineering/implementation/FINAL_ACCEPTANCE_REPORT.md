@@ -57,3 +57,22 @@ rollback paths and checks in place. **No-go for production/mission sign-off**
 until the deferred verification list above passes and owner sign-off is
 recorded in OWNER_APPROVAL.md. No fabricated measured claims or hidden waivers
 are recorded.
+
+## Final verification run (2027-01-01)
+
+- `cargo check --workspace --tests --offline`: pass.
+- `cargo test --workspace --tests --offline --no-fail-fast` against disposable
+  PostgreSQL 18, single-threaded (`RUST_TEST_THREADS=1`), `CARGO_INCREMENTAL=0`,
+  `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`,
+  `RUST_MIN_STACK=16777216`: **exit 0, 110 test targets ok, 0 failed**.
+- `apps/openengage`: `npm run types:check` pass; `npm run test:unit` pass
+  (27 files, 272 tests).
+- Fixed during final verification: event-volume projection SQL/fallback,
+  legacy trigger-rollup tests migrated to projection path, erasure 12-step
+  contract tests, parity corpus v5 intentional contract updates and
+  feature-independent canonical hashes, wire fixture `GET /v1/search/events`,
+  OAuth single-use callback test isolation, single-baseline migration history
+  test, journey scheduled fanout test isolation from cron materialization.
+- Still deferred: measured EXP-005/EXP-006/PERF-001/PERF-002 runs, populated
+  upgrade/rollback and production-shaped restore drills, `cargo fmt --check`
+  (pre-existing repo-wide drift), clippy gate.

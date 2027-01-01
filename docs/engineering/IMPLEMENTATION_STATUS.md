@@ -421,3 +421,14 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
 Continue executing ready tasks until the approved mission is complete or a genuine external
 blocker (missing credential/infrastructure, owner-only decision, or destructive/production
 authorization) prevents further progress.
+
+## Final verification (2027-01-01)
+
+- `cargo check --workspace --tests --offline`: pass.
+- `cargo test --workspace --tests --offline --no-fail-fast` (disposable PG18,
+  single-threaded, debug info off): **110 test targets ok, 0 failed**.
+- `apps/openengage`: `npm run types:check` pass; `npm run test:unit` pass
+  (27 files / 272 tests).
+- Remaining deferred: measured EXP-005/006 + PERF-001/002 runs, populated
+  upgrade/rollback and production restore drills, repo-wide `cargo fmt --check`
+  drift, clippy gate.
