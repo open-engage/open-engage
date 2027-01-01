@@ -165,6 +165,7 @@ pub async fn import_static_members(
         sqlx::query(
             "INSERT INTO segments.segment_membership (segment_id, user_id, rule_version, source) \
              SELECT $1, u, $3, 'static_import' FROM unnest($2::text[]) AS t(u) \
+             WHERE char_length(u) BETWEEN 1 AND 128 AND u !~ '\\s' \
              ON CONFLICT (segment_id, user_id) DO NOTHING",
         )
         .bind(segment_id)

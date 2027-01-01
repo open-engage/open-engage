@@ -131,6 +131,15 @@ pub(crate) async fn unmerge_in_tx(
             .unwrap_or_else(|| Value::Object(Map::new()))
     };
 
+    // Restore static/snapshot membership provenance before the profile status
+    // trigger fires; the trigger remains a fallback for direct updates.
+    open_engage_storage::segments::restore_static_membership(
+        conn,
+        &original.source_user_id,
+        &original.target_user_id,
+    )
+    .await?;
+
     // Restore the source profile from its snapshot.
     idb::restore_profile(
         conn,

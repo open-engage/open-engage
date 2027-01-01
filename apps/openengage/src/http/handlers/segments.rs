@@ -661,10 +661,13 @@ async fn snapshot_segment(Params(params): Params<SegmentPath>, request: Request)
             None => format!("{} snapshot {}", seg.name, eng::rfc3339(chrono::Utc::now())),
         };
         let created_by = principal.actor.clone();
-        let snap = store::snapshot_segment(&svc.pool, id, &name, Some(&created_by))
+        let snap = eng::SnapshotService::new(&svc.pool)
+            .snapshot_membership(id, &name, Some(&created_by))
             .await
             .map_err(|error| match error {
-                open_engage_storage::StorageError::Conflict(message) => {
+                open_engage_engine::EngineError::Storage(
+                    open_engage_storage::StorageError::Conflict(message),
+                ) => {
                     if message.starts_with("segment_not_ready") {
                         pd_problem(
                             409,
@@ -686,9 +689,9 @@ async fn snapshot_segment(Params(params): Params<SegmentPath>, request: Request)
                         pd_problem(409, "conflict", "Conflict", "snapshot could not be created")
                     }
                 }
-                open_engage_storage::StorageError::Db(sqlx::Error::Database(cause))
-                    if cause.constraint() == Some("segment_defs_name_uidx") =>
-                {
+                open_engage_engine::EngineError::Storage(
+                    open_engage_storage::StorageError::Db(sqlx::Error::Database(cause)),
+                ) if cause.constraint() == Some("segment_defs_name_uidx") => {
                     pd_invalid_payload(vec![field_error(
                         "name",
                         "invalid_payload",

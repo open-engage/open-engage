@@ -143,6 +143,10 @@ pub(super) async fn execute_merge(
         src.phone_hash.as_deref(),
     )
     .await?;
+    // Static/snapshot membership moves happen in this transaction before the
+    // profile status trigger fires; the trigger remains a fallback for direct
+    // profile updates outside the identity service.
+    open_engage_storage::segments::move_static_membership(conn, source, target).await?;
     idb::mark_merged(conn, source, target).await?;
     idb::touch_profile(conn, target).await?;
     open_engage_storage::identity_projection::merge_customer_features(

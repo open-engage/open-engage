@@ -8,6 +8,7 @@ mod exports;
 mod planned;
 mod reconcile;
 mod rules;
+mod snapshot_service;
 mod static_csv;
 mod views;
 
@@ -23,6 +24,7 @@ pub use reconcile::{
     tick_with_mode_batch, tick_with_runtime, tick_with_runtime_batch,
 };
 pub use rules::*;
+pub use snapshot_service::SnapshotService;
 pub use static_csv::*;
 pub use views::*;
 

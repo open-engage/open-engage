@@ -24,6 +24,18 @@ pub struct StaticImportOutcome {
     pub errors: Vec<CsvRowError>,
 }
 
+/// Mirrors the `segment_membership.user_id` check: 1-128 characters and no
+/// whitespace. Rejected at row level before any insert can fail the upload.
+fn invalid_static_user_id(uid: &str) -> Option<&'static str> {
+    if uid.chars().any(char::is_whitespace) {
+        Some("user_id must not contain whitespace")
+    } else if uid.chars().count() > 128 {
+        Some("user_id must be at most 128 characters")
+    } else {
+        None
+    }
+}
+
 /// Parses a `text/csv` body with a `user_id` header column (extra columns
 /// ignored). Returns rows in file order on a well-formed header.
 pub fn parse_static_csv(body: &str) -> std::result::Result<Vec<String>, String> {
@@ -82,6 +94,16 @@ pub async fn import_static_members(
             });
             continue;
         }
+        if let Some(message) = invalid_static_user_id(&uid) {
+            outcome.rejected += 1;
+            outcome.errors.push(CsvRowError {
+                index: i,
+                field: "user_id".into(),
+                code: "invalid_payload".into(),
+                message: message.into(),
+            });
+            continue;
+        }
         if !seen.insert(uid.clone()) {
             outcome.duplicates += 1;
             continue;
@@ -134,4 +156,18 @@ pub async fn import_static_members(
         }
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::invalid_static_user_id;
+
+    #[test]
+    fn rejects_ids_outside_membership_check_constraints() {
+        assert_eq!(invalid_static_user_id("usr_1"), None);
+        assert_eq!(invalid_static_user_id(&"x".repeat(128)), None);
+        assert!(invalid_static_user_id(&"x".repeat(129)).is_some());
+        assert!(invalid_static_user_id("has space").is_some());
+        assert!(invalid_static_user_id("tab\tid").is_some());
+    }
 }
