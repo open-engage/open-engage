@@ -46,7 +46,7 @@ async fn profile_vault_value(pool: &PgPool, cur: &Config, user_id: &str) -> Opti
 }
 
 /// Resolve (normalized address, canonical address hash) for a user+channel.
-async fn resolve_recipient(
+pub(super) async fn resolve_recipient(
     pool: &PgPool,
     cur: &Config,
     user_id: &str,
@@ -87,7 +87,7 @@ async fn run_context(pool: &PgPool, run_id: Option<Uuid>) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-async fn render_context(
+pub(super) async fn render_context(
     pool: &PgPool,
     cur: &Config,
     ledger: &store::LedgerRecord,

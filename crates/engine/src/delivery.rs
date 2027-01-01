@@ -26,6 +26,7 @@ pub use open_engage_connectors::webhooks::{
 
 mod adapters;
 mod dispatch;
+mod ledger_adapter;
 mod message;
 mod policy;
 mod provider_events;
@@ -36,6 +37,10 @@ mod webhooks;
 pub use adapters::*;
 pub(crate) use dispatch::enqueue_message_event;
 pub use dispatch::exit_user_runs;
+pub use ledger_adapter::{
+    delivery_ledger_enabled, delivery_ledger_enabled_from, tick_with_ledger,
+    DeliveryLedgerAdapter, DeliveryProviderAdapter,
+};
 pub use message::*;
 pub use open_engage_connectors::push::{PushAdapter, PushError, PushSendRequest};
 pub(crate) use provider_events::apply_suppression_for_recipients;

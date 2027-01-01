@@ -20,7 +20,7 @@ use super::webhooks::process_webhook_job;
 /// Process-wide legacy adapters for the pre-routing provider dispatch path.
 /// Built once so the HTTP clients (and their connection pools) are reused
 /// across ticks and sends instead of being reconstructed every second.
-fn default_adapters() -> (&'static SesChannelAdapter, &'static TwilioChannelAdapter) {
+pub(super) fn default_adapters() -> (&'static SesChannelAdapter, &'static TwilioChannelAdapter) {
     static EMAIL: std::sync::OnceLock<SesChannelAdapter> = std::sync::OnceLock::new();
     static SMS: std::sync::OnceLock<TwilioChannelAdapter> = std::sync::OnceLock::new();
     (
@@ -63,6 +63,9 @@ pub async fn tick_with_mode_batch(
     runtime: DeliveryRuntime,
     max_jobs: usize,
 ) -> Result<()> {
+    if super::delivery_ledger_enabled() {
+        return super::tick_with_ledger(pool, cfg, max_jobs).await;
+    }
     let registry = crate::channels::build_registry(pool).await?;
     let (email, sms) = default_adapters();
     match runtime {

@@ -5501,6 +5501,24 @@ COMMENT ON TABLE ops.erasure_rewrites IS
 COMMENT ON TABLE ops.erasure_evidence IS
   'STO-008 deletion evidence ledger with payload digests.';
 
+
+-- ============================================================================
+-- INT-002 delivery channel ledger bridge
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS integration.delivery_bridge (
+    message_id      text PRIMARY KEY,
+    side_effect_id  uuid NOT NULL REFERENCES integration.side_effects (side_effect_id) ON DELETE CASCADE,
+    bridged_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS delivery_bridge_side_effect_idx
+    ON integration.delivery_bridge (side_effect_id);
+
+COMMENT ON TABLE integration.delivery_bridge IS
+  'INT-002 mapping from legacy delivery.send_ledger.message_id to the unified side-effect ledger intent for resumable drain and rollback.';
+
 -- ============================================================================
 -- End of baseline schema
 -- ============================================================================
