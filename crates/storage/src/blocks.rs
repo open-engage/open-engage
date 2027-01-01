@@ -135,8 +135,12 @@ pub struct ManifestEpoch {
 }
 
 /// Reader snapshot: latest or pinned manifest epoch, bounded result size.
-/// Use `visible_blocks_in` inside a REPEATABLE READ transaction for a
-/// consistent multi-statement snapshot.
+/// `visible_blocks_in` resolves the manifest in the caller's REPEATABLE READ
+/// transaction so one call is snapshot-consistent. A single hybrid scan uses
+/// one transaction/snapshot, but repeated scans with the same `ReadSnapshot`
+/// (multi-call pagination) do not share a PostgreSQL snapshot handle and may
+/// observe newer manifest epochs between calls; pin the returned manifest
+/// epoch explicitly when paginating across snapshots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadSnapshot {
     pub scope: String,
@@ -322,6 +326,12 @@ pub trait BlockRepo: Send + Sync {
 
     fn load_block<'a>(&'a self, block_id: Uuid) -> BoxFuture<'a, Result<BlockRecord, BlockError>>;
 
+    fn load_block_in<'a>(
+        &'a self,
+        conn: &'a mut PgConnection,
+        block_id: Uuid,
+    ) -> BoxFuture<'a, Result<BlockRecord, BlockError>>;
+
     fn visible_blocks<'a>(
         &'a self,
         snapshot: &'a ReadSnapshot,
@@ -335,6 +345,13 @@ pub trait BlockRepo: Send + Sync {
 
     fn manifest_epoch<'a>(
         &'a self,
+        scope: &'a str,
+        pinned_epoch: Option<i64>,
+    ) -> BoxFuture<'a, Result<Option<ManifestEpoch>, BlockError>>;
+
+    fn manifest_epoch_in<'a>(
+        &'a self,
+        conn: &'a mut PgConnection,
         scope: &'a str,
         pinned_epoch: Option<i64>,
     ) -> BoxFuture<'a, Result<Option<ManifestEpoch>, BlockError>>;
@@ -559,7 +576,7 @@ impl BlockRepo for PgBlockRepo {
 
             let next_epoch: i64 = sqlx::query_scalar(
                 "SELECT COALESCE(MAX(epoch), 0) + 1 \
-                   FROM events.block_manifest WHERE scope = $1",
+                   FROM events.block_manifest WHERE scope COLLATE \"C\" = $1",
             )
             .bind(&scope)
             .fetch_one(&mut *tx)
@@ -665,53 +682,17 @@ impl BlockRepo for PgBlockRepo {
 
     fn load_block<'a>(&'a self, block_id: Uuid) -> BoxFuture<'a, Result<BlockRecord, BlockError>> {
         Box::pin(async move {
-            if block_id.is_nil() {
-                return Err(BlockError::validation(
-                    "block.invalid_block_id",
-                    "block id must not be nil",
-                ));
-            }
-            let row = sqlx::query_as::<_, BlockRecordRow>(
-                "SELECT block_id, format_version, writer_version, schema_fingerprint, \
-                        promoted_version, level, window_start, window_end, row_count, \
-                        uncompressed_bytes, compressed_bytes, codec, checksum_sha256, \
-                        stats, generation, state, superseded_by, data, created_at, ready_at \
-                   FROM events.event_blocks WHERE block_id = $1",
-            )
-            .bind(block_id)
-            .fetch_optional(&self.pool)
-            .await?;
-            let Some(row) = row else {
-                return Err(BlockError::not_found(
-                    "block.not_found",
-                    "block row missing",
-                ));
-            };
-            let record = row.into_record()?;
-            if record.data.len() as i64 != record.meta.compressed_bytes {
-                tracing::warn!(block_id = %block_id, "stored block size mismatch");
-                return Err(BlockError::corrupt(
-                    "block.size_mismatch",
-                    "stored block size does not match metadata",
-                ));
-            }
-            if record.data.len() > MAX_BLOCK_BYTES {
-                tracing::warn!(block_id = %block_id, "stored block exceeds size bound");
-                return Err(BlockError::corrupt(
-                    "block.bytes_too_large",
-                    "stored block exceeds the size bound",
-                ));
-            }
-            let digest: [u8; 32] = Sha256::digest(&record.data).into();
-            if digest != record.meta.checksum_sha256 {
-                tracing::warn!(block_id = %block_id, "stored block checksum mismatch");
-                return Err(BlockError::corrupt(
-                    "block.checksum_mismatch",
-                    "stored block checksum mismatch",
-                ));
-            }
-            Ok(record)
+            let mut conn = self.pool.acquire().await?;
+            query_load_block(&mut conn, block_id).await
         })
+    }
+
+    fn load_block_in<'a>(
+        &'a self,
+        conn: &'a mut PgConnection,
+        block_id: Uuid,
+    ) -> BoxFuture<'a, Result<BlockRecord, BlockError>> {
+        Box::pin(async move { query_load_block(conn, block_id).await })
     }
 
     fn visible_blocks<'a>(
@@ -742,28 +723,98 @@ impl BlockRepo for PgBlockRepo {
         pinned_epoch: Option<i64>,
     ) -> BoxFuture<'a, Result<Option<ManifestEpoch>, BlockError>> {
         Box::pin(async move {
-            validate_scope(scope)?;
-            if pinned_epoch.is_some_and(|epoch| epoch < 1) {
-                return Err(BlockError::validation(
-                    "manifest.invalid_snapshot",
-                    "pinned epoch must be at least 1",
-                ));
-            }
-            let row = sqlx::query_as::<_, ManifestEpochRow>(
-                "SELECT manifest_id, scope, epoch, window_start, window_end, \
-                        visible_blocks, cutoff, notes, created_at \
-                   FROM events.block_manifest \
-                  WHERE scope = $1 AND ($2::bigint IS NULL OR epoch <= $2) \
-                  ORDER BY epoch DESC \
-                  LIMIT 1",
-            )
-            .bind(scope)
-            .bind(pinned_epoch)
-            .fetch_optional(&self.pool)
-            .await?;
-            Ok(row.map(manifest_from_row))
+            let mut conn = self.pool.acquire().await?;
+            query_manifest_epoch(&mut conn, scope, pinned_epoch).await
         })
     }
+
+    fn manifest_epoch_in<'a>(
+        &'a self,
+        conn: &'a mut PgConnection,
+        scope: &'a str,
+        pinned_epoch: Option<i64>,
+    ) -> BoxFuture<'a, Result<Option<ManifestEpoch>, BlockError>> {
+        Box::pin(async move { query_manifest_epoch(conn, scope, pinned_epoch).await })
+    }
+}
+
+async fn query_load_block(
+    conn: &mut PgConnection,
+    block_id: Uuid,
+) -> Result<BlockRecord, BlockError> {
+    if block_id.is_nil() {
+        return Err(BlockError::validation(
+            "block.invalid_block_id",
+            "block id must not be nil",
+        ));
+    }
+    let row = sqlx::query_as::<_, BlockRecordRow>(
+        "SELECT block_id, format_version, writer_version, schema_fingerprint, \
+                promoted_version, level, window_start, window_end, row_count, \
+                uncompressed_bytes, compressed_bytes, codec, checksum_sha256, \
+                stats, generation, state, superseded_by, data, created_at, ready_at \
+           FROM events.event_blocks WHERE block_id = $1",
+    )
+    .bind(block_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else {
+        return Err(BlockError::not_found(
+            "block.not_found",
+            "block row missing",
+        ));
+    };
+    let record = row.into_record()?;
+    if record.data.len() as i64 != record.meta.compressed_bytes {
+        tracing::warn!(block_id = %block_id, "stored block size mismatch");
+        return Err(BlockError::corrupt(
+            "block.size_mismatch",
+            "stored block size does not match metadata",
+        ));
+    }
+    if record.data.len() > MAX_BLOCK_BYTES {
+        tracing::warn!(block_id = %block_id, "stored block exceeds size bound");
+        return Err(BlockError::corrupt(
+            "block.bytes_too_large",
+            "stored block exceeds the size bound",
+        ));
+    }
+    let digest: [u8; 32] = Sha256::digest(&record.data).into();
+    if digest != record.meta.checksum_sha256 {
+        tracing::warn!(block_id = %block_id, "stored block checksum mismatch");
+        return Err(BlockError::corrupt(
+            "block.checksum_mismatch",
+            "stored block checksum mismatch",
+        ));
+    }
+    Ok(record)
+}
+
+async fn query_manifest_epoch(
+    conn: &mut PgConnection,
+    scope: &str,
+    pinned_epoch: Option<i64>,
+) -> Result<Option<ManifestEpoch>, BlockError> {
+    validate_scope(scope)?;
+    if pinned_epoch.is_some_and(|epoch| epoch < 1) {
+        return Err(BlockError::validation(
+            "manifest.invalid_snapshot",
+            "pinned epoch must be at least 1",
+        ));
+    }
+    let row = sqlx::query_as::<_, ManifestEpochRow>(
+        "SELECT manifest_id, scope, epoch, window_start, window_end, \
+                visible_blocks, cutoff, notes, created_at \
+           FROM events.block_manifest \
+          WHERE scope COLLATE \"C\" = $1 AND ($2::bigint IS NULL OR epoch <= $2) \
+          ORDER BY epoch DESC \
+          LIMIT 1",
+    )
+    .bind(scope)
+    .bind(pinned_epoch)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(manifest_from_row))
 }
 
 type BlockMetaRow = (
@@ -1167,29 +1218,19 @@ async fn query_visible_blocks(
     conn: &mut PgConnection,
     snapshot: &ReadSnapshot,
 ) -> Result<Vec<BlockMeta>, BlockError> {
-    let limit = snapshot.max_blocks as i64 + 1;
-    let rows = sqlx::query_as::<_, BlockMetaRow>(
-        "WITH manifest AS ( \
-             SELECT visible_blocks FROM events.block_manifest \
-              WHERE scope = $1 AND ($2::bigint IS NULL OR epoch <= $2) \
-              ORDER BY epoch DESC LIMIT 1 \
-         ) \
-         SELECT b.block_id, b.format_version, b.writer_version, b.schema_fingerprint, \
-                b.promoted_version, b.level, b.window_start, b.window_end, b.row_count, \
-                b.uncompressed_bytes, b.compressed_bytes, b.codec, b.checksum_sha256, \
-                b.stats, b.generation \
-           FROM manifest m \
-           CROSS JOIN LATERAL unnest(m.visible_blocks) WITH ORDINALITY AS v(block_id, ord) \
-           JOIN events.event_blocks b ON b.block_id = v.block_id AND b.state = 'ready' \
-          ORDER BY v.ord \
-          LIMIT $3",
+    let manifest: Option<Vec<Uuid>> = sqlx::query_scalar(
+        "SELECT visible_blocks FROM events.block_manifest \
+          WHERE scope COLLATE \"C\" = $1 AND ($2::bigint IS NULL OR epoch <= $2) \
+          ORDER BY epoch DESC LIMIT 1",
     )
     .bind(&snapshot.scope)
     .bind(snapshot.pinned_epoch)
-    .bind(limit)
-    .fetch_all(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    if rows.len() > snapshot.max_blocks {
+    let Some(visible_ids) = manifest else {
+        return Ok(Vec::new());
+    };
+    if visible_ids.len() > snapshot.max_blocks {
         return Err(BlockError::validation(
             "manifest.visible_blocks_limit_exceeded",
             format!(
@@ -1198,5 +1239,65 @@ async fn query_visible_blocks(
             ),
         ));
     }
-    rows.into_iter().map(meta_from_row).collect()
+    let mut seen = HashSet::with_capacity(visible_ids.len());
+    for id in &visible_ids {
+        if id.is_nil() || !seen.insert(*id) {
+            return Err(BlockError::corrupt(
+                "block.manifest_block_duplicate",
+                "manifest visible blocks must be non-nil and unique",
+            ));
+        }
+    }
+    if visible_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let meta_rows = sqlx::query_as::<_, BlockMetaRow>(
+        "SELECT block_id, format_version, writer_version, schema_fingerprint, \
+                promoted_version, level, window_start, window_end, row_count, \
+                uncompressed_bytes, compressed_bytes, codec, checksum_sha256, \
+                stats, generation \
+           FROM events.event_blocks WHERE block_id = ANY($1::uuid[])",
+    )
+    .bind(&visible_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let state_rows = sqlx::query_as::<_, (Uuid, String, Option<Uuid>)>(
+        "SELECT block_id, state, superseded_by FROM events.event_blocks \
+          WHERE block_id = ANY($1::uuid[])",
+    )
+    .bind(&visible_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut metas = HashMap::with_capacity(meta_rows.len());
+    for row in meta_rows {
+        let meta = meta_from_row(row)?;
+        metas.insert(meta.block_id, meta);
+    }
+    let mut states = HashMap::with_capacity(state_rows.len());
+    for (id, state, superseded_by) in state_rows {
+        states.insert(id, (state, superseded_by));
+    }
+    let mut visible = Vec::with_capacity(visible_ids.len());
+    for id in visible_ids {
+        let Some(meta) = metas.remove(&id) else {
+            return Err(BlockError::corrupt(
+                "block.manifest_block_missing",
+                "manifest visible block metadata missing",
+            ));
+        };
+        let Some((state, superseded_by)) = states.remove(&id) else {
+            return Err(BlockError::corrupt(
+                "block.manifest_block_missing",
+                "manifest visible block state missing",
+            ));
+        };
+        if state != "ready" || superseded_by.is_some() {
+            return Err(BlockError::corrupt(
+                "block.manifest_block_unavailable",
+                "manifest visible block is not ready",
+            ));
+        }
+        visible.push(meta);
+    }
+    Ok(visible)
 }

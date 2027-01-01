@@ -63,6 +63,7 @@ pub mod dedupe;
 pub mod delivery;
 pub mod durable;
 pub mod event_log;
+pub mod hybrid;
 pub mod idempotency;
 pub mod identity;
 pub mod imports;

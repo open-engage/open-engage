@@ -4,6 +4,7 @@
 //! HTTP dependencies.
 
 pub mod block_codec;
+pub mod block_rows;
 pub mod event_codec;
 pub mod promoted;
 
@@ -12,6 +13,9 @@ pub use block_codec::{
     BlockStream, BlockWriteOptions, BlockWriteResult, CancellationToken, ColumnProjection,
     ColumnStats, PromotedColumn, PromotedSchema, PromotedType, RowGroupStats,
     BLOCK_FORMAT_VERSION_V1, MAX_BLOCK_BYTES,
+};
+pub use block_rows::{
+    decode_block_batch, DecodedBlockRow, ProjectedBlockKey, ProjectedBlockRows,
 };
 pub use event_codec::{
     CodecError, EncodedEvent, EventCodec, EventCodecV1, EventFormatVersion, EVENT_V1_HEADER_LEN,

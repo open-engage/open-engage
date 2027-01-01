@@ -1,0 +1,39 @@
+{
+  "base_time": "2026-12-31T10:00:00Z",
+  "sealed_indices": [11, 12, 13],
+  "deleted_log_indices": [11, 12],
+  "cutoff_offset_seconds": 35,
+  "row_group_rows": 2,
+  "events": [
+    {"index": 11, "offset_seconds": 10, "event_type": "page_view", "customer_id": "cust-11", "anonymous_id": "anon-11", "message_id": "msg-11", "source": "http", "properties": {"path": "/a", "n": 1, "flag": true}},
+    {"index": 12, "offset_seconds": 20, "event_type": "order_completed", "customer_id": "cust-12", "anonymous_id": "anon-12", "message_id": "msg-12", "source": "batch", "properties": {"path": "/b", "n": 2}},
+    {"index": 13, "offset_seconds": 30, "event_type": "page_view", "customer_id": "cust-13", "anonymous_id": "anon-13", "message_id": "msg-13", "source": "sdk", "properties": {"path": "/c", "n": 3, "nested": {"k": "v"}}},
+    {"index": 14, "offset_seconds": 40, "event_type": "page_view", "customer_id": "cust-14", "anonymous_id": "anon-14", "message_id": "msg-14", "source": "http", "properties": {"path": "/d", "n": 4}},
+    {"index": 15, "offset_seconds": 50, "event_type": "order_completed", "customer_id": "cust-14", "anonymous_id": "anon-15", "message_id": "msg-15", "source": "import", "properties": {"path": "/e", "n": 5}},
+    {"index": 16, "offset_seconds": 60, "event_type": "page_view", "customer_id": "cust-15", "anonymous_id": "anon-16", "message_id": "msg-16", "source": "http", "properties": {"path": "/f", "n": 6}}
+  ],
+  "point": [
+    {"event_id_index": 11, "expected_index": 11},
+    {"event_id_index": 13, "expected_index": 13},
+    {"event_id_index": 99, "expected_index": null}
+  ],
+  "timeline": [
+    {"name": "customer_log_tail", "customer_id": "cust-14", "time_range_offsets": [0, 120], "limit": 5, "expected_indices": [14, 15]},
+    {"name": "customer_sealed_only", "customer_id": "cust-11", "time_range_offsets": [0, 120], "limit": 5, "expected_indices": [11]},
+    {"name": "customer_time_window", "customer_id": "cust-13", "time_range_offsets": [0, 35], "limit": null, "expected_indices": [13]}
+  ],
+  "analytical": [
+    {"name": "all_events", "time_range_offsets": null, "customer_id": null, "event_types": [], "filter": null, "projection": null, "limit": null, "expected_indices": [11, 12, 13, 14, 15, 16]},
+    {"name": "sealed_time_range_exclusive_end", "time_range_offsets": [10, 40], "customer_id": null, "event_types": [], "filter": null, "projection": null, "limit": null, "expected_indices": [11, 12, 13]},
+    {"name": "order_completed", "time_range_offsets": null, "customer_id": null, "event_types": ["order_completed"], "filter": null, "projection": null, "limit": null, "expected_indices": [12, 15]},
+    {"name": "properties_equality_log", "time_range_offsets": null, "customer_id": null, "event_types": [], "filter": {"column": "properties", "eq": {"path": "/d", "n": 4}}, "projection": null, "limit": null, "expected_indices": [14]},
+    {"name": "properties_equality_block", "time_range_offsets": null, "customer_id": null, "event_types": [], "filter": {"column": "properties", "eq": {"path": "/b", "n": 2}}, "projection": null, "limit": null, "expected_indices": [12]},
+    {"name": "customer_and_event_type", "time_range_offsets": null, "customer_id": null, "event_types": [], "filter": {"and": [{"column": "customer_id", "eq": "cust-13"}, {"column": "event_type", "eq": "page_view"}]}, "projection": null, "limit": null, "expected_indices": [13]},
+    {"name": "projection_and_limit", "time_range_offsets": null, "customer_id": null, "event_types": ["page_view"], "filter": null, "projection": ["event_type", "customer_id", "properties"], "limit": 3, "expected_indices": [11, 13, 14], "expected_limit_applied": true}
+  ],
+  "count_estimates": [
+    {"name": "all_events", "time_range_offsets": null, "customer_id": null, "event_types": [], "filter": null, "limit": null, "expected_estimated_rows": 6, "expected_capped": false, "expected_exact": true, "expected_log_rows_counted": 3, "expected_block_rows_counted": 3, "expected_overlap_rows_counted": 0},
+    {"name": "page_views_capped", "time_range_offsets": null, "customer_id": null, "event_types": ["page_view"], "filter": null, "limit": 2, "expected_estimated_rows": 2, "expected_capped": true, "expected_exact": false, "expected_log_rows_counted": 0, "expected_block_rows_counted": 2, "expected_overlap_rows_counted": 0},
+    {"name": "customer_14", "time_range_offsets": null, "customer_id": "cust-14", "event_types": [], "filter": null, "limit": 10, "expected_estimated_rows": 2, "expected_capped": false, "expected_exact": true, "expected_log_rows_counted": 2, "expected_block_rows_counted": 0, "expected_overlap_rows_counted": 0}
+  ]
+}

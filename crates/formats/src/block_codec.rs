@@ -497,6 +497,23 @@ impl BlockCodecV1 {
     pub fn inspect(&self, bytes: &[u8]) -> Result<BlockMetadata, CodecError> {
         parse_block(bytes, MAX_BLOCK_BYTES, None).map(|parsed| parsed.metadata)
     }
+
+    pub fn inspect_with_options(
+        &self,
+        bytes: &[u8],
+        options: &BlockReadOptions,
+    ) -> Result<BlockMetadata, CodecError> {
+        validate_read_options(options)?;
+        if options.cancellation.is_cancelled() {
+            return Err(CodecError::Cancelled);
+        }
+        parse_block(
+            bytes,
+            options.max_compressed_bytes,
+            Some(options.max_uncompressed_bytes),
+        )
+        .map(|parsed| parsed.metadata)
+    }
 }
 
 impl BlockCodec for BlockCodecV1 {
@@ -1799,9 +1816,10 @@ fn validate_stats(
             ));
         }
         for (name, column) in &group.columns {
-            if column.min.is_some() != column.max.is_some() {
-                return Err(CodecError::CorruptMetadata("inconsistent column stats"));
-            }
+            let field = schema
+                .field_with_name(name)
+                .map_err(|_| CodecError::CorruptMetadata("stats column missing from schema"))?;
+            validate_column_stats(column, field, group.row_count)?;
             if let Some(total) = null_totals.get_mut(name) {
                 *total = total
                     .checked_add(column.null_count)
@@ -1813,9 +1831,10 @@ fn validate_stats(
         return Err(CodecError::CorruptMetadata("stats row count mismatch"));
     }
     for (name, column) in &stats.columns {
-        if column.min.is_some() != column.max.is_some() {
-            return Err(CodecError::CorruptMetadata("inconsistent column stats"));
-        }
+        let field = schema
+            .field_with_name(name)
+            .map_err(|_| CodecError::CorruptMetadata("stats column missing from schema"))?;
+        validate_column_stats(column, field, row_count)?;
         if let Some(total) = null_totals.get(name) {
             if column.null_count != *total {
                 return Err(CodecError::CorruptMetadata("block null count mismatch"));
@@ -1823,6 +1842,44 @@ fn validate_stats(
         }
     }
     Ok(())
+}
+
+fn validate_column_stats(
+    column: &ColumnStats,
+    field: &Field,
+    row_count: u64,
+) -> Result<(), CodecError> {
+    if column.null_count > row_count {
+        return Err(CodecError::CorruptMetadata("null count exceeds row count"));
+    }
+    if !field.is_nullable() && column.null_count != 0 {
+        return Err(CodecError::CorruptMetadata(
+            "null count on non-nullable column",
+        ));
+    }
+    if column.min.is_some() != column.max.is_some() {
+        return Err(CodecError::CorruptMetadata("inconsistent column stats"));
+    }
+    let expects_bounds = column.null_count < row_count;
+    if column.min.is_some() != expects_bounds {
+        return Err(CodecError::CorruptMetadata(
+            "column bounds presence mismatch",
+        ));
+    }
+    let (Some(min_json), Some(max_json)) = (&column.min, &column.max) else {
+        return Ok(());
+    };
+    let min = parse_scalar(min_json, field.data_type())
+        .ok_or(CodecError::CorruptMetadata("invalid column statistics"))?;
+    let max = parse_scalar(max_json, field.data_type())
+        .ok_or(CodecError::CorruptMetadata("invalid column statistics"))?;
+    match min.partial_cmp(&max) {
+        Some(Ordering::Greater) => {
+            Err(CodecError::CorruptMetadata("inverted column stats bounds"))
+        }
+        Some(_) => Ok(()),
+        None => Err(CodecError::CorruptMetadata("invalid column statistics")),
+    }
 }
 
 struct ResolvedProjection {

@@ -1725,3 +1725,206 @@ fn predicate_pushdown_prunes_row_groups() {
         .err();
     assert!(matches!(bad_bound, Some(CodecError::InvalidOptions(_))));
 }
+
+fn bounds_fragment(column: &open_engage_formats::ColumnStats) -> String {
+    format!(
+        r#""min":{},"max":{}"#,
+        serde_json::to_string(&column.min).unwrap(),
+        serde_json::to_string(&column.max).unwrap()
+    )
+}
+
+fn replace_substring_nth(
+    bytes: &[u8],
+    expected: &str,
+    replacement: &str,
+    occurrence: usize,
+) -> Vec<u8> {
+    assert_eq!(expected.len(), replacement.len());
+    let start = metadata_start(bytes);
+    let mut seen = 0usize;
+    let mut relative = None;
+    for index in 0..=bytes[start..].len().saturating_sub(expected.len()) {
+        if bytes[start + index..].starts_with(expected.as_bytes()) {
+            if seen == occurrence {
+                relative = Some(index);
+                break;
+            }
+            seen += 1;
+        }
+    }
+    let index = relative.unwrap_or_else(|| panic!("missing substring occurrence {occurrence}"));
+    let absolute = start + index;
+    let mut out = bytes.to_vec();
+    out[absolute..absolute + replacement.len()].copy_from_slice(replacement.as_bytes());
+    out
+}
+
+fn padded_null_bounds(expected_len: usize) -> String {
+    let mut replacement = r#""min":null,"max":null"#.to_string();
+    assert!(
+        expected_len >= replacement.len(),
+        "expected substring too short for null bounds: {expected_len}"
+    );
+    replacement.push_str(&" ".repeat(expected_len - replacement.len()));
+    replacement
+}
+
+#[test]
+fn stats_contract_rejects_bounds_for_all_null_nullable_columns() {
+    let opts = BlockWriteOptions {
+        row_group_rows: 4,
+        ..BlockWriteOptions::default()
+    };
+    let event = sample_event(3);
+    assert!(event.subject.customer_id.is_none());
+    let result = BlockCodecV1
+        .write(std::iter::once(Ok(event)), &opts)
+        .unwrap();
+    let expected = bounds_fragment(&result.stats.columns["customer_id"]);
+    assert_eq!(expected, r#""min":null,"max":null"#);
+
+    let replacement = r#""min":"","max":""    "#;
+    assert_eq!(expected.len(), replacement.len());
+    for occurrence in 0..2 {
+        let tampered =
+            replace_substring_nth(&result.bytes, &expected, replacement, occurrence);
+        assert!(
+            matches!(
+                BlockCodecV1.inspect(&tampered),
+                Err(CodecError::CorruptMetadata(_))
+            ),
+            "bounds on all-null nullable column must be rejected at occurrence {occurrence}"
+        );
+    }
+}
+
+#[test]
+fn stats_contract_rejects_missing_bounds_for_non_nullable_columns() {
+    let opts = BlockWriteOptions {
+        row_group_rows: 4,
+        ..BlockWriteOptions::default()
+    };
+    let event = sample_event(0);
+    let result = BlockCodecV1
+        .write(std::iter::once(Ok(event)), &opts)
+        .unwrap();
+    for column in ["event_id", "occurred_at", "event_type", "source", "properties"] {
+        let expected = bounds_fragment(&result.stats.columns[column]);
+        let replacement = padded_null_bounds(expected.len());
+        for occurrence in 0..2 {
+            let tampered =
+                replace_substring_nth(&result.bytes, &expected, &replacement, occurrence);
+            assert!(
+                matches!(
+                    BlockCodecV1.inspect(&tampered),
+                    Err(CodecError::CorruptMetadata(_))
+                ),
+                "missing bounds for non-nullable {column} must be rejected at occurrence {occurrence}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stats_contract_rejects_row_group_tampering() {
+    let opts = BlockWriteOptions {
+        row_group_rows: 4,
+        ..BlockWriteOptions::default()
+    };
+    let events: Vec<EventEnvelope> = (0..10).map(sample_event).collect();
+    let result = BlockCodecV1
+        .write(events.into_iter().map(Ok), &opts)
+        .unwrap();
+    let group = &result.stats.row_groups[0];
+    let column = &group.columns["occurred_at"];
+    let expected = bounds_fragment(column);
+    let min = serde_json::to_string(&column.min).unwrap();
+    let max = serde_json::to_string(&column.max).unwrap();
+    let swapped = format!(r#""min":{max},"max":{min}"#);
+    assert_eq!(expected.len(), swapped.len());
+    let tampered = replace_substring_nth(&result.bytes, &expected, &swapped, 0);
+    assert!(matches!(
+        BlockCodecV1.inspect(&tampered),
+        Err(CodecError::CorruptMetadata(_))
+    ));
+
+    let block_column = &result.stats.columns["occurred_at"];
+    let expected_block = bounds_fragment(block_column);
+    let nulled = padded_null_bounds(expected_block.len());
+    let block_index = 0;
+    // Find block-level occurrence after row-group occurrences by replacing from the end.
+    let tampered = replace_last_substring(&result.bytes, &expected_block, &nulled);
+    assert!(block_index == 0);
+    assert!(matches!(
+        BlockCodecV1.inspect(&tampered),
+        Err(CodecError::CorruptMetadata(_))
+    ));
+}
+
+fn replace_last_substring(bytes: &[u8], expected: &str, replacement: &str) -> Vec<u8> {
+    assert_eq!(expected.len(), replacement.len());
+    let start = metadata_start(bytes);
+    let mut found = None;
+    for index in 0..=bytes[start..].len().saturating_sub(expected.len()) {
+        if bytes[start + index..].starts_with(expected.as_bytes()) {
+            found = Some(start + index);
+        }
+    }
+    let absolute = found.expect("missing substring");
+    let mut out = bytes.to_vec();
+    out[absolute..absolute + replacement.len()].copy_from_slice(replacement.as_bytes());
+    out
+}
+
+#[test]
+fn inspect_with_options_honors_limits_and_cancellation() {
+    let result = write_sample(4, &BlockWriteOptions::default());
+    let inspected = BlockCodecV1
+        .inspect_with_options(&result.bytes, &BlockReadOptions::default())
+        .unwrap();
+    assert_eq!(inspected.stats, result.stats);
+
+    let compressed = BlockReadOptions {
+        max_compressed_bytes: result.bytes.len() - 1,
+        ..BlockReadOptions::default()
+    };
+    assert_eq!(
+        BlockCodecV1
+            .inspect_with_options(&result.bytes, &compressed)
+            .err(),
+        Some(CodecError::MemoryLimitExceeded {
+            limit: result.bytes.len() - 1
+        })
+    );
+
+    let uncompressed = BlockReadOptions {
+        max_uncompressed_bytes: (result.uncompressed_bytes as usize).saturating_sub(1),
+        ..BlockReadOptions::default()
+    };
+    assert!(matches!(
+        BlockCodecV1.inspect_with_options(&result.bytes, &uncompressed),
+        Err(CodecError::MemoryLimitExceeded { .. })
+    ));
+
+    let token = CancellationToken::new();
+    token.cancel();
+    let cancelled = BlockReadOptions {
+        cancellation: token,
+        ..BlockReadOptions::default()
+    };
+    assert_eq!(
+        BlockCodecV1
+            .inspect_with_options(&result.bytes, &cancelled)
+            .err(),
+        Some(CodecError::Cancelled)
+    );
+    let invalid = BlockReadOptions {
+        batch_rows: 0,
+        ..BlockReadOptions::default()
+    };
+    assert!(matches!(
+        BlockCodecV1.inspect_with_options(&result.bytes, &invalid),
+        Err(CodecError::InvalidOptions(_))
+    ));
+}
