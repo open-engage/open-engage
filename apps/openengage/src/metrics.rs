@@ -376,6 +376,8 @@ struct DbSnapshot {
     compaction_write_amp: f64,
     compaction_headroom_bytes: u64,
     compaction_deferred: Vec<(String, i64)>,
+    compaction_reseal_total: i64,
+    compaction_late_rows_uncompacted: i64,
 }
 
 struct QueryHealth {
@@ -483,6 +485,12 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
             db::compaction_deferred_counts(pool),
         )
         .await;
+    let compaction_reseal = health
+        .query_if_up(
+            "compaction_reseal_metrics",
+            db::compaction_reseal_metrics(pool),
+        )
+        .await;
     let compaction_headroom_bytes = match headroom(&config.headroom_path) {
         Ok(h) => h.free_bytes,
         Err(error) => {
@@ -538,6 +546,8 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         compaction_write_amp: amplification.write_amplification,
         compaction_headroom_bytes,
         compaction_deferred,
+        compaction_reseal_total: compaction_reseal.reseal_total,
+        compaction_late_rows_uncompacted: compaction_reseal.late_rows_uncompacted,
     }
 }
 
@@ -1521,6 +1531,30 @@ fn render_with(snapshot: &DbSnapshot) -> String {
             );
         }
     }
+    header(
+        &mut out,
+        "openengage_reseal_total",
+        "Completed late-event re-seal jobs",
+        "counter",
+    );
+    sample(
+        &mut out,
+        "openengage_reseal_total",
+        &[],
+        snapshot.compaction_reseal_total as f64,
+    );
+    header(
+        &mut out,
+        "openengage_late_rows_uncompacted",
+        "Late event rows awaiting re-seal",
+        "gauge",
+    );
+    sample(
+        &mut out,
+        "openengage_late_rows_uncompacted",
+        &[],
+        snapshot.compaction_late_rows_uncompacted as f64,
+    );
 
     out
 }
@@ -1669,6 +1703,8 @@ mod tests {
         assert!(text.contains("openengage_compaction_write_amplification 0.45"));
         assert!(text.contains("openengage_compaction_headroom_bytes 123456"));
         assert!(text.contains("openengage_compaction_deferred_total{reason=\"headroom\"} 2"));
+        assert!(text.contains("openengage_reseal_total 0"));
+        assert!(text.contains("openengage_late_rows_uncompacted 0"));
 
         let defaulted = render_with(&DbSnapshot::default());
         assert!(defaulted.contains("openengage_compaction_metrics_up 0"));

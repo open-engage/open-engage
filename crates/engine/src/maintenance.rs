@@ -152,6 +152,17 @@ const OPENENGAGE_COMPACTION_SWEEP_LIMIT: &str = "OPENENGAGE_COMPACTION_SWEEP_LIM
 const OPENENGAGE_COMPACTION_HEADROOM_FRACTION: &str = "OPENENGAGE_COMPACTION_HEADROOM_FRACTION";
 const OPENENGAGE_COMPACTION_HEADROOM_PATH: &str = "OPENENGAGE_COMPACTION_HEADROOM_PATH";
 const OPENENGAGE_COMPACTION_MAX_JOBS_PER_RUN: &str = "OPENENGAGE_COMPACTION_MAX_JOBS_PER_RUN";
+const OPENENGAGE_COMPACTION_LEVEL_RATIO: &str = "OPENENGAGE_COMPACTION_LEVEL_RATIO";
+const OPENENGAGE_COMPACTION_SIZE_TIER_FANOUT: &str = "OPENENGAGE_COMPACTION_SIZE_TIER_FANOUT";
+const OPENENGAGE_COMPACTION_TARGET_BLOCK_BYTES: &str = "OPENENGAGE_COMPACTION_TARGET_BLOCK_BYTES";
+const OPENENGAGE_COMPACTION_MAX_MERGE_BLOCKS: &str = "OPENENGAGE_COMPACTION_MAX_MERGE_BLOCKS";
+const OPENENGAGE_COMPACTION_MAX_MERGE_BYTES: &str = "OPENENGAGE_COMPACTION_MAX_MERGE_BYTES";
+const OPENENGAGE_COMPACTION_RESEAL_GRACE: &str = "OPENENGAGE_COMPACTION_RESEAL_GRACE";
+const OPENENGAGE_COMPACTION_MAX_RESEALS_PER_HOUR: &str =
+    "OPENENGAGE_COMPACTION_MAX_RESEALS_PER_HOUR";
+const OPENENGAGE_COMPACTION_RESEAL_BACKOFF_BASE: &str = "OPENENGAGE_COMPACTION_RESEAL_BACKOFF_BASE";
+const OPENENGAGE_COMPACTION_RESEAL_BACKOFF_CAP: &str = "OPENENGAGE_COMPACTION_RESEAL_BACKOFF_CAP";
+const OPENENGAGE_COMPACTION_MAX_CONCURRENT_JOBS: &str = "OPENENGAGE_COMPACTION_MAX_CONCURRENT_JOBS";
 
 fn compaction_invalid(detail: impl AsRef<str>) -> EngineError {
     EngineError::InvalidInput(format!("compaction_config_invalid: {}", detail.as_ref()))
@@ -324,6 +335,56 @@ pub fn compaction_config_from<F: Fn(&str) -> Option<String>>(
             &get,
             OPENENGAGE_COMPACTION_MAX_JOBS_PER_RUN,
             defaults.max_jobs_per_run,
+        )?,
+        level_ratio: f64_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_LEVEL_RATIO,
+            defaults.level_ratio,
+        )?,
+        size_tier_fanout: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_SIZE_TIER_FANOUT,
+            defaults.size_tier_fanout,
+        )?,
+        target_block_bytes: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_TARGET_BLOCK_BYTES,
+            defaults.target_block_bytes,
+        )?,
+        max_merge_blocks: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_MERGE_BLOCKS,
+            defaults.max_merge_blocks,
+        )?,
+        max_merge_bytes: usize_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_MERGE_BYTES,
+            defaults.max_merge_bytes,
+        )?,
+        reseal_grace: duration_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_RESEAL_GRACE,
+            defaults.reseal_grace,
+        )?,
+        max_reseals_per_hour: u32_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_RESEALS_PER_HOUR,
+            defaults.max_reseals_per_hour,
+        )?,
+        reseal_backoff_base: duration_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_RESEAL_BACKOFF_BASE,
+            defaults.reseal_backoff_base,
+        )?,
+        reseal_backoff_cap: duration_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_RESEAL_BACKOFF_CAP,
+            defaults.reseal_backoff_cap,
+        )?,
+        max_concurrent_jobs: u32_from_env(
+            &get,
+            OPENENGAGE_COMPACTION_MAX_CONCURRENT_JOBS,
+            defaults.max_concurrent_jobs,
         )?,
     };
     config

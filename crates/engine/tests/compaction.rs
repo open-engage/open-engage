@@ -85,6 +85,16 @@ fn test_config() -> CompactionConfig {
         headroom_reserve_fraction: 0.0,
         headroom_path: DEFAULT_HEADROOM_PATH.to_string(),
         max_jobs_per_run: 10,
+        level_ratio: 10.0,
+        size_tier_fanout: 8,
+        target_block_bytes: 64 * 1024 * 1024,
+        max_merge_blocks: 16,
+        max_merge_bytes: 512 * 1024 * 1024,
+        reseal_grace: Duration::minutes(5),
+        max_reseals_per_hour: 6,
+        reseal_backoff_base: Duration::minutes(1),
+        reseal_backoff_cap: Duration::hours(1),
+        max_concurrent_jobs: 10,
     }
 }
 
@@ -1525,6 +1535,16 @@ fn compaction_config_env_parsing_defaults_and_validation() {
     assert_eq!(defaults.headroom_reserve_fraction, 0.1);
     assert_eq!(defaults.headroom_path, ".");
     assert_eq!(defaults.max_jobs_per_run, 10);
+    assert_eq!(defaults.level_ratio, 10.0);
+    assert_eq!(defaults.size_tier_fanout, 8);
+    assert_eq!(defaults.target_block_bytes, 64 * 1024 * 1024);
+    assert_eq!(defaults.max_merge_blocks, 16);
+    assert_eq!(defaults.max_merge_bytes, 512 * 1024 * 1024);
+    assert_eq!(defaults.reseal_grace, Duration::minutes(5));
+    assert_eq!(defaults.max_reseals_per_hour, 6);
+    assert_eq!(defaults.reseal_backoff_base, Duration::minutes(1));
+    assert_eq!(defaults.reseal_backoff_cap, Duration::hours(1));
+    assert_eq!(defaults.max_concurrent_jobs, 1);
 
     let env: HashMap<&str, &str> = HashMap::from([
         ("OPENENGAGE_COMPACTION_WINDOW_WIDTH", "1h"),
@@ -1542,6 +1562,16 @@ fn compaction_config_env_parsing_defaults_and_validation() {
         ("OPENENGAGE_COMPACTION_HEADROOM_FRACTION", "0.25"),
         ("OPENENGAGE_COMPACTION_HEADROOM_PATH", "/tmp"),
         ("OPENENGAGE_COMPACTION_MAX_JOBS_PER_RUN", "3"),
+        ("OPENENGAGE_COMPACTION_LEVEL_RATIO", "4.5"),
+        ("OPENENGAGE_COMPACTION_SIZE_TIER_FANOUT", "4"),
+        ("OPENENGAGE_COMPACTION_TARGET_BLOCK_BYTES", "1024"),
+        ("OPENENGAGE_COMPACTION_MAX_MERGE_BLOCKS", "3"),
+        ("OPENENGAGE_COMPACTION_MAX_MERGE_BYTES", "2048"),
+        ("OPENENGAGE_COMPACTION_RESEAL_GRACE", "2m"),
+        ("OPENENGAGE_COMPACTION_MAX_RESEALS_PER_HOUR", "3"),
+        ("OPENENGAGE_COMPACTION_RESEAL_BACKOFF_BASE", "30s"),
+        ("OPENENGAGE_COMPACTION_RESEAL_BACKOFF_CAP", "10m"),
+        ("OPENENGAGE_COMPACTION_MAX_CONCURRENT_JOBS", "2"),
     ]);
     let parsed = compaction_config_from(|key| env.get(key).map(|value| value.to_string()))
         .expect("parsed config");
@@ -1560,6 +1590,16 @@ fn compaction_config_env_parsing_defaults_and_validation() {
     assert_eq!(parsed.headroom_reserve_fraction, 0.25);
     assert_eq!(parsed.headroom_path, "/tmp");
     assert_eq!(parsed.max_jobs_per_run, 3);
+    assert_eq!(parsed.level_ratio, 4.5);
+    assert_eq!(parsed.size_tier_fanout, 4);
+    assert_eq!(parsed.target_block_bytes, 1024);
+    assert_eq!(parsed.max_merge_blocks, 3);
+    assert_eq!(parsed.max_merge_bytes, 2048);
+    assert_eq!(parsed.reseal_grace, Duration::minutes(2));
+    assert_eq!(parsed.max_reseals_per_hour, 3);
+    assert_eq!(parsed.reseal_backoff_base, Duration::seconds(30));
+    assert_eq!(parsed.reseal_backoff_cap, Duration::minutes(10));
+    assert_eq!(parsed.max_concurrent_jobs, 2);
 
     for (key, value) in [
         ("OPENENGAGE_COMPACTION_WINDOW_WIDTH", "abc"),
@@ -1586,6 +1626,17 @@ fn compaction_config_env_parsing_defaults_and_validation() {
         ("OPENENGAGE_COMPACTION_ORPHAN_GRACE", "8d"),
         ("OPENENGAGE_COMPACTION_SWEEP_LIMIT", "10001"),
         ("OPENENGAGE_COMPACTION_MAX_JOBS_PER_RUN", "1001"),
+        ("OPENENGAGE_COMPACTION_LEVEL_RATIO", "0.5"),
+        ("OPENENGAGE_COMPACTION_LEVEL_RATIO", "NaN"),
+        ("OPENENGAGE_COMPACTION_SIZE_TIER_FANOUT", "0"),
+        ("OPENENGAGE_COMPACTION_TARGET_BLOCK_BYTES", "0"),
+        ("OPENENGAGE_COMPACTION_MAX_MERGE_BLOCKS", "1"),
+        ("OPENENGAGE_COMPACTION_MAX_MERGE_BYTES", "0"),
+        ("OPENENGAGE_COMPACTION_RESEAL_GRACE", "25h"),
+        ("OPENENGAGE_COMPACTION_MAX_RESEALS_PER_HOUR", "0"),
+        ("OPENENGAGE_COMPACTION_RESEAL_BACKOFF_BASE", "25h"),
+        ("OPENENGAGE_COMPACTION_RESEAL_BACKOFF_CAP", "8d"),
+        ("OPENENGAGE_COMPACTION_MAX_CONCURRENT_JOBS", "0"),
     ] {
         let error =
             compaction_config_from(|requested| (requested == key).then(|| value.to_string()))

@@ -291,7 +291,7 @@ pub struct CompactionAmplification {
     pub write_amplification: f64,
 }
 
-/// Amplification counters summed over completed seal jobs.
+/// Amplification counters summed over completed compaction jobs (all kinds).
 pub async fn compaction_amplification(pool: &PgPool) -> Result<CompactionAmplification> {
     let (input, output, wal, temp, read_bytes): (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT COALESCE(SUM((result->>'logical_input_bytes')::bigint), 0)::bigint, \
@@ -300,7 +300,7 @@ pub async fn compaction_amplification(pool: &PgPool) -> Result<CompactionAmplifi
                 COALESCE(SUM((result->>'temp_bytes_peak')::bigint), 0)::bigint, \
                 COALESCE(SUM((result->>'bytes_read')::bigint), 0)::bigint \
            FROM ops.compaction_jobs \
-          WHERE kind = 'seal' AND status = 'completed' \
+          WHERE status = 'completed' \
             AND result->>'phase' = 'completed' \
             AND result->>'logical_input_bytes' ~ '^[0-9]+$' \
             AND result->>'bytes_written' ~ '^[0-9]+$' \
@@ -326,6 +326,31 @@ pub async fn compaction_amplification(pool: &PgPool) -> Result<CompactionAmplifi
         temp_bytes_peak: temp,
         read_amplification,
         write_amplification,
+    })
+}
+
+#[derive(Default)]
+pub struct ResealMetrics {
+    pub reseal_total: i64,
+    pub late_rows_uncompacted: i64,
+}
+
+/// Completed re-seal count and outstanding late rows awaiting re-seal.
+pub async fn compaction_reseal_metrics(pool: &PgPool) -> Result<ResealMetrics> {
+    let (reseal_total,): (i64,) = sqlx::query_as(
+        "SELECT count(*)::bigint FROM ops.compaction_jobs \
+          WHERE kind = 'reseal' AND status = 'completed'",
+    )
+    .fetch_one(pool)
+    .await?;
+    let (late_rows_uncompacted,): (i64,) = sqlx::query_as(
+        "SELECT COALESCE(SUM(late_rows), 0)::bigint FROM events.compaction_late_marks",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(ResealMetrics {
+        reseal_total,
+        late_rows_uncompacted,
     })
 }
 
