@@ -608,3 +608,186 @@ fn adapter_result(error: AdapterError) -> AttemptResult {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// INT-004 provider capability matrix and retry decision (OQ-15)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    Supported,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiptGranularity {
+    AcceptedOnly,
+    AcceptedAndProcessed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackKind {
+    SignatureVerified,
+    None,
+    Unknown,
+}
+
+/// Declared external-provider guarantees (see
+/// `docs/engineering/provider-capability-matrix.md`, OQ-15). Missing primary
+/// documentation is recorded as `Unknown`, never assumed supported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderCapabilities {
+    pub idempotency_keys: Capability,
+    pub remote_deletion: Capability,
+    pub receipts: ReceiptGranularity,
+    pub callback_verification: CallbackKind,
+}
+
+pub trait ProviderContract {
+    fn capabilities(&self) -> ProviderCapabilities;
+    /// Timeout during execute after dispatch is Unknown unless the adapter
+    /// can prove the request was never sent or provider idempotency verified.
+    fn classify_timeout(&self) -> OutcomeClass {
+        OutcomeClass::Unknown
+    }
+}
+
+/// Conservative capability matrix per provider key. Unlisted providers are
+/// Unknown for every dimension (fails closed to manual review).
+pub fn provider_capabilities(provider_key: &str) -> ProviderCapabilities {
+    let unknown = ProviderCapabilities {
+        idempotency_keys: Capability::Unknown,
+        remote_deletion: Capability::Unknown,
+        receipts: ReceiptGranularity::Unknown,
+        callback_verification: CallbackKind::Unknown,
+    };
+    match provider_key {
+        "ses" => ProviderCapabilities {
+            idempotency_keys: Capability::Unsupported,
+            remote_deletion: Capability::Unsupported,
+            receipts: ReceiptGranularity::AcceptedOnly,
+            callback_verification: CallbackKind::SignatureVerified,
+        },
+        "twilio" => ProviderCapabilities {
+            idempotency_keys: Capability::Unsupported,
+            remote_deletion: Capability::Unsupported,
+            receipts: ReceiptGranularity::AcceptedAndProcessed,
+            callback_verification: CallbackKind::SignatureVerified,
+        },
+        "fcm" | "apns" => ProviderCapabilities {
+            idempotency_keys: Capability::Unknown,
+            remote_deletion: Capability::Unknown,
+            receipts: ReceiptGranularity::Unknown,
+            callback_verification: CallbackKind::None,
+        },
+        "webhook" => ProviderCapabilities {
+            idempotency_keys: Capability::Unsupported,
+            remote_deletion: Capability::Unknown,
+            receipts: ReceiptGranularity::AcceptedOnly,
+            callback_verification: CallbackKind::SignatureVerified,
+        },
+        "meta" | "google_ads" | "tiktok" | "google_analytics" | "hubspot"
+        | "mailchimp" | "slack" => ProviderCapabilities {
+            idempotency_keys: Capability::Unknown,
+            remote_deletion: Capability::Unknown,
+            receipts: ReceiptGranularity::Unknown,
+            callback_verification: CallbackKind::None,
+        },
+        _ => unknown,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryDecision {
+    /// Explicitly retryable and safe (no side effect occurred or verified
+    /// idempotency proof exists).
+    Retry,
+    /// Not safe to retry automatically; route to manual review/unknown.
+    ManualReview,
+    /// Permanent failure, no retry.
+    Fail,
+}
+
+/// Central retry decision consumed by ledger/adapters. Unsafe automatic
+/// retries are impossible by construction:
+/// - unknown outcome retries ONLY with verified idempotency capability;
+/// - missing/unknown capability fails closed to manual review.
+pub fn decide_retry(
+    capabilities: &ProviderCapabilities,
+    outcome: OutcomeClass,
+    idempotency_verified: bool,
+) -> RetryDecision {
+    match outcome {
+        OutcomeClass::Processed | OutcomeClass::Accepted => RetryDecision::Fail,
+        OutcomeClass::PermanentFailure => RetryDecision::Fail,
+        OutcomeClass::RetryableFailure => match capabilities.idempotency_keys {
+            Capability::Supported if idempotency_verified => RetryDecision::Retry,
+            Capability::Unsupported => RetryDecision::Retry,
+            Capability::Unknown => RetryDecision::ManualReview,
+            Capability::Supported => RetryDecision::ManualReview,
+        },
+        OutcomeClass::Unknown => match capabilities.idempotency_keys {
+            Capability::Supported if idempotency_verified => RetryDecision::Retry,
+            _ => RetryDecision::ManualReview,
+        },
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_provider_fails_closed_and_timeout_is_unknown() {
+        let caps = provider_capabilities("mystery_provider");
+        assert_eq!(caps.idempotency_keys, Capability::Unknown);
+        assert_eq!(
+            decide_retry(&caps, OutcomeClass::Unknown, true),
+            RetryDecision::ManualReview
+        );
+        assert_eq!(
+            decide_retry(&caps, OutcomeClass::RetryableFailure, false),
+            RetryDecision::ManualReview
+        );
+    }
+
+    #[test]
+    fn retry_table_never_retries_unknown_without_verified_idempotency() {
+        for provider in ["ses", "twilio", "webhook", "meta", "unknown"] {
+            let caps = provider_capabilities(provider);
+            assert_eq!(
+                decide_retry(&caps, OutcomeClass::Unknown, false),
+                RetryDecision::ManualReview,
+                "{provider}"
+            );
+            if caps.idempotency_keys != Capability::Supported {
+                assert_eq!(
+                    decide_retry(&caps, OutcomeClass::Unknown, true),
+                    RetryDecision::ManualReview,
+                    "{provider}"
+                );
+            }
+            assert_eq!(
+                decide_retry(&caps, OutcomeClass::PermanentFailure, true),
+                RetryDecision::Fail
+            );
+        }
+        let supported = ProviderCapabilities {
+            idempotency_keys: Capability::Supported,
+            remote_deletion: Capability::Unsupported,
+            receipts: ReceiptGranularity::AcceptedAndProcessed,
+            callback_verification: CallbackKind::SignatureVerified,
+        };
+        assert_eq!(
+            decide_retry(&supported, OutcomeClass::Unknown, true),
+            RetryDecision::Retry
+        );
+        assert_eq!(
+            decide_retry(&supported, OutcomeClass::Unknown, false),
+            RetryDecision::ManualReview
+        );
+    }
+}
