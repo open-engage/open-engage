@@ -436,6 +436,23 @@ pub async fn quarantine_segment(
     Ok(updated == 1)
 }
 
+/// Mark a segment retiring and point `superseded_by` at the replacement.
+pub async fn retire_segment(
+    pool: &PgPool,
+    segment_id: Uuid,
+    superseded_by: Option<Uuid>,
+) -> Result<bool, SearchSegmentError> {
+    let updated = sqlx::query(
+        "UPDATE search.segments             SET state = 'retiring', superseded_by = COALESCE($2, superseded_by),                 retired_at = COALESCE(retired_at, clock_timestamp())           WHERE segment_id = $1 AND state IN ('ready', 'building')",
+    )
+    .bind(segment_id)
+    .bind(superseded_by)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(updated == 1)
+}
+
 pub async fn delete_segment(
     pool: &PgPool,
     segment_id: Uuid,

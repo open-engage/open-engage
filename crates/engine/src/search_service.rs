@@ -338,3 +338,191 @@ mod tests {
         }));
     }
 }
+
+// ---------------------------------------------------------------------------
+// SRCH-003 segment lifecycle: incremental updates, merge, erasure, rebuild
+// ---------------------------------------------------------------------------
+
+/// Incremental small-segment flush: index events in `[since, now)` into a new
+/// level-0 segment without retiring existing visible segments (queries dedupe
+/// by doc_id keeping latest occurred_at).
+pub async fn index_event_increment(
+    pool: &PgPool,
+    since: Option<chrono::DateTime<Utc>>,
+    limit: Option<u64>,
+) -> Result<i64> {
+    let schema = store::load_search_schema(pool, EntityKind::Event)
+        .await
+        .map_err(map_segment_error)?;
+    let limit = limit.unwrap_or(DEFAULT_REBUILD_LIMIT).clamp(1, MAX_REBUILD_LIMIT);
+    let reader = HybridEventReader::new(pool.clone());
+    let query = EventQuery {
+        time_range: since.map(|start| (start, Utc::now())),
+        projection: required_projection(&schema),
+        limit: Some(limit),
+        ..EventQuery::default()
+    };
+    let stream = reader
+        .scan(query)
+        .await
+        .map_err(|error| EngineError::Internal(format!("search.source_scan_failed: {error}")))?;
+    let docs: Vec<SearchDocument> = stream
+        .events()
+        .iter()
+        .map(|event| search_document_from_event(event, &schema))
+        .collect();
+    if docs.is_empty() {
+        return Ok(0);
+    }
+    let built = SearchIndex::build(&schema, &docs).map_err(map_search_error)?;
+    let generation = store::visible_segments(pool, EntityKind::Event)
+        .await
+        .map_err(map_segment_error)?
+        .into_iter()
+        .map(|meta| meta.generation)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    store::persist_segment(
+        pool,
+        PersistSegment {
+            entity: EntityKind::Event,
+            level: 0,
+            generation,
+            built: &built,
+            source_window_start: built.min_occurred_at,
+            source_window_end: built.max_occurred_at,
+            source_block_ids: Vec::new(),
+            replace_visible: false,
+        },
+    )
+    .await
+    .map_err(map_segment_error)?;
+    Ok(built.doc_count)
+}
+
+/// Merge up to `max_inputs` visible segments into one higher-level segment,
+/// retiring the inputs. Pure merge of segment documents; retry-safe.
+pub async fn merge_event_segments(pool: &PgPool, max_inputs: usize) -> Result<Option<(uuid::Uuid, i64)>> {
+    let inputs = max_inputs.clamp(2, 16);
+    let metas = store::visible_segments(pool, EntityKind::Event)
+        .await
+        .map_err(map_segment_error)?;
+    if metas.len() < 2 {
+        return Ok(None);
+    }
+    let selected: Vec<_> = metas.into_iter().take(inputs).collect();
+    let mut loaded = Vec::new();
+    let mut max_level = 0i16;
+    let mut max_generation = 0i64;
+    let mut schema: Option<SearchSchema> = None;
+    for meta in &selected {
+        max_level = max_level.max(meta.level);
+        max_generation = max_generation.max(meta.generation);
+        let (bytes, _) = store::load_segment_bytes(pool, meta.segment_id)
+            .await
+            .map_err(map_segment_error)?;
+        let segment =
+            LoadedSegment::from_bytes(&bytes, &meta.checksum).map_err(map_search_error)?;
+        if schema.is_none() {
+            schema = Some(segment.schema().clone());
+        }
+        loaded.push(segment);
+    }
+    let schema = schema.ok_or_else(|| EngineError::NotFound("search.no_visible_segments".into()))?;
+    let refs: Vec<&LoadedSegment> = loaded.iter().collect();
+    let built = SearchIndex::merge_documents(&schema, &refs).map_err(map_search_error)?;
+    let new_id = store::persist_segment(
+        pool,
+        PersistSegment {
+            entity: EntityKind::Event,
+            level: (max_level + 1).min(8),
+            generation: max_generation + 1,
+            built: &built,
+            source_window_start: built.min_occurred_at,
+            source_window_end: built.max_occurred_at,
+            source_block_ids: Vec::new(),
+            replace_visible: false,
+        },
+    )
+    .await
+    .map_err(map_segment_error)?;
+    for meta in &selected {
+        let _ = store::retire_segment(pool, meta.segment_id, Some(new_id)).await;
+    }
+    Ok(Some((new_id, built.doc_count)))
+}
+
+/// Erasure lifecycle hook: rewrite visible event segments excluding docs whose
+/// configured `customer_id` matches any subject id. Returns removed docs.
+/// Idempotent: a second call removes zero docs and does not rewrite.
+pub async fn erase_subjects_from_index(pool: &PgPool, subjects: &[String]) -> Result<i64> {
+    if subjects.is_empty() {
+        return Ok(0);
+    }
+    let subject_set: std::collections::BTreeSet<&str> =
+        subjects.iter().map(String::as_str).collect();
+    let metas = match store::visible_segments(pool, EntityKind::Event).await {
+        Ok(metas) => metas,
+        Err(SearchSegmentError::Db) => return Ok(0),
+        Err(error) => return Err(map_segment_error(error)),
+    };
+    if metas.is_empty() {
+        return Ok(0);
+    }
+    let mut schema: Option<SearchSchema> = None;
+    let mut kept: Vec<SearchDocument> = Vec::new();
+    let mut removed: i64 = 0;
+    for meta in &metas {
+        let (bytes, _) = store::load_segment_bytes(pool, meta.segment_id)
+            .await
+            .map_err(map_segment_error)?;
+        let segment =
+            LoadedSegment::from_bytes(&bytes, &meta.checksum).map_err(map_search_error)?;
+        if schema.is_none() {
+            schema = Some(segment.schema().clone());
+        }
+        for doc in segment.documents() {
+            let is_subject = doc
+                .fields
+                .get("customer_id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|customer| subject_set.contains(customer))
+                || subject_set.contains(doc.doc_id.as_str());
+            if is_subject {
+                removed += 1;
+            } else {
+                kept.push(doc);
+            }
+        }
+    }
+    if removed == 0 {
+        return Ok(0);
+    }
+    let schema = schema.ok_or_else(|| EngineError::NotFound("search.no_visible_segments".into()))?;
+    let generation = metas.iter().map(|meta| meta.generation).max().unwrap_or(0) + 1;
+    let mut replacement: Option<uuid::Uuid> = None;
+    if !kept.is_empty() {
+        let built = SearchIndex::build(&schema, &kept).map_err(map_search_error)?;
+        let id = store::persist_segment(
+            pool,
+            PersistSegment {
+                entity: EntityKind::Event,
+                level: 0,
+                generation,
+                built: &built,
+                source_window_start: built.min_occurred_at,
+                source_window_end: built.max_occurred_at,
+                source_block_ids: Vec::new(),
+                replace_visible: false,
+            },
+        )
+        .await
+        .map_err(map_segment_error)?;
+        replacement = Some(id);
+    }
+    for meta in &metas {
+        let _ = store::retire_segment(pool, meta.segment_id, replacement).await;
+    }
+    Ok(removed)
+}

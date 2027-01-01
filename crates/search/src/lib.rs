@@ -370,6 +370,18 @@ impl SearchIndex {
             max_occurred_at: max_ts,
         })
     }
+    /// Merge documents from multiple visible segments into one deterministic
+    /// segment (same doc_id keeps latest occurred_at). Pure function of inputs.
+    pub fn merge_documents(
+        schema: &SearchSchema,
+        segments: &[&LoadedSegment],
+    ) -> Result<BuiltSegment, SearchError> {
+        let mut docs = Vec::new();
+        for segment in segments {
+            docs.extend(segment.documents());
+        }
+        Self::build(schema, &docs)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -467,6 +479,25 @@ impl LoadedSegment {
 
     pub fn schema(&self) -> &SearchSchema {
         &self.schema
+    }
+
+    /// Reconstruct canonical documents from a loaded segment for merge/rebuild.
+    /// Stored values are strings (configured fields only); canonical values are
+    /// re-read from source for rebuild when richer types are needed.
+    pub fn documents(&self) -> Vec<SearchDocument> {
+        self.file
+            .docs
+            .iter()
+            .map(|doc| SearchDocument {
+                doc_id: doc.doc_id.clone(),
+                occurred_at: doc.occurred_at,
+                fields: doc
+                    .fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                    .collect(),
+            })
+            .collect()
     }
 
     pub fn query(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, SearchError> {
@@ -747,6 +778,51 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(err.code(), "search.invalid_limit");
+    }
+
+    #[test]
+    fn merge_deduplicates_docs_keeping_latest_and_is_order_independent() {
+        let schema = schema();
+        let mut early = docs();
+        early[0].fields.insert("note".into(), json!("early note"));
+        let late = SearchDocument {
+            doc_id: "evt_1".into(),
+            occurred_at: Some("2026-12-02T00:00:00Z".parse().unwrap()),
+            fields: BTreeMap::from([("note".to_string(), json!("late shipped note"))]),
+        };
+        let a = SearchIndex::build(&schema, &early).unwrap();
+        let b = SearchIndex::build(&schema, &[late]).unwrap();
+        let la = LoadedSegment::from_bytes(&a.bytes, &a.checksum).unwrap();
+        let lb = LoadedSegment::from_bytes(&b.bytes, &b.checksum).unwrap();
+        let merged_ab = SearchIndex::merge_documents(&schema, &[&la, &lb]).unwrap();
+        let merged_ba = SearchIndex::merge_documents(&schema, &[&lb, &la]).unwrap();
+        assert_eq!(merged_ab.bytes, merged_ba.bytes);
+        let loaded = LoadedSegment::from_bytes(&merged_ab.bytes, &merged_ab.checksum).unwrap();
+        let hits = loaded
+            .query(&SearchQuery {
+                text: Some("shipped".into()),
+                limit: 10,
+                ..SearchQuery::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].doc_id, "evt_1");
+        let late_only = loaded
+            .query(&SearchQuery {
+                text: Some("late".into()),
+                limit: 10,
+                ..SearchQuery::default()
+            })
+            .unwrap();
+        assert_eq!(late_only.len(), 1);
+        let early_only = loaded
+            .query(&SearchQuery {
+                text: Some("early".into()),
+                limit: 10,
+                ..SearchQuery::default()
+            })
+            .unwrap();
+        assert!(early_only.is_empty());
     }
 
     #[test]

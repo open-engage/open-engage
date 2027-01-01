@@ -350,9 +350,19 @@ async fn execute_step(
                 &config,
             )
             .await?;
+            let search_erased = crate::search_service::erase_subjects_from_index(
+                pool,
+                &req.related_user_ids,
+            )
+            .await
+            .map_err(|error| SecurityError::Storage(error.to_string()))?;
             let subject_hash =
                 open_engage_storage::erasure::merge_group_hash(&req.related_user_ids);
-            let payload = json!({"search": search, "projection": projection});
+            let payload = json!({
+                "search": search,
+                "projection": projection,
+                "search_segment_docs_erased": search_erased,
+            });
             let mut tx = pool.begin().await.map_err(SecurityError::from)?;
             open_engage_storage::erasure::insert_erasure_evidence(
                 &mut tx,
