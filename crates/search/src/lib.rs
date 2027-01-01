@@ -545,36 +545,30 @@ impl LoadedSegment {
                     detail: format!("text exceeds {MAX_QUERY_TERMS} terms"),
                 });
             }
+            // PERF-002: iterate each field's posting list once per term instead
+            // of scanning ordinal lists per candidate (linear-membership check
+            // removal); exact same result set and matched-field attribution.
             for token in tokens {
                 let mut set = BTreeSet::new();
                 for field in &named_fields {
-                    if let Some(postings) = self.file.postings.get(field) {
-                        if let Some(list) = postings.get(&token) {
-                            for ordinal in list {
-                                set.insert(*ordinal);
-                            }
-                        }
+                    let Some(list) = self
+                        .file
+                        .postings
+                        .get(field)
+                        .and_then(|postings| postings.get(&token))
+                    else {
+                        continue;
+                    };
+                    for ordinal in list {
+                        set.insert(*ordinal);
+                        matched_fields_by_ordinal
+                            .entry(*ordinal)
+                            .or_default()
+                            .insert(field.clone());
                     }
                 }
                 if set.is_empty() {
                     return Ok(Vec::new());
-                }
-                for ordinal in &set {
-                    // Record which fields matched this term for the response.
-                    for field in &named_fields {
-                        if self
-                            .file
-                            .postings
-                            .get(field)
-                            .and_then(|p| p.get(&token))
-                            .is_some_and(|list| list.contains(ordinal))
-                        {
-                            matched_fields_by_ordinal
-                                .entry(*ordinal)
-                                .or_default()
-                                .insert(field.clone());
-                        }
-                    }
                 }
                 term_sets.push(set);
             }
