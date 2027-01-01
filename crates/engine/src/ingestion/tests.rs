@@ -13,6 +13,9 @@ mod dedupe_tests;
 
 #[path = "unified_tests.rs"]
 mod unified_tests;
+
+#[path = "receipt_tests.rs"]
+mod receipt_tests;
 use crate::identity as idmod;
 use crate::identity::IdentityKeys;
 use chrono::{Duration, Utc};

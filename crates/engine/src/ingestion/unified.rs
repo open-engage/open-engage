@@ -1,8 +1,8 @@
 //! ING-001 unified ingestion engine: bounded chunk planning, transactional
 //! chunk commits through `EventLogRepo`, explicit fast-path predicate with
-//! fallback, and per-record receipt v2 results. Routing is flag-controlled
-//! (`OPENENGAGE_INGEST_UNIFIED_ENDPOINTS`); the legacy path stays retained
-//! until ING-004/LEG-002 cut over and remove it.
+//! fallback, and per-record receipt v2 results. Routing defaults to unified;
+//! `OPENENGAGE_INGEST_LEGACY_ENDPOINTS` rolls an endpoint back to the retained
+//! legacy path until LEG-002 removes it.
 
 use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;
@@ -821,9 +821,13 @@ pub fn endpoint_enabled_in(raw: &str, endpoint: &str) -> bool {
     !endpoint.is_empty() && parse_endpoint_flags(raw).contains(&endpoint)
 }
 
-/// True when `OPENENGAGE_INGEST_UNIFIED_ENDPOINTS` lists `endpoint`.
-/// Default (unset/blank) keeps the legacy path.
+/// True unless `OPENENGAGE_INGEST_LEGACY_ENDPOINTS` lists `endpoint`.
+/// Unified is the default; the flag is the rollback to the legacy path.
 pub fn unified_endpoint_enabled(endpoint: &str) -> bool {
-    let raw = std::env::var("OPENENGAGE_INGEST_UNIFIED_ENDPOINTS").unwrap_or_default();
-    endpoint_enabled_in(&raw, endpoint)
+    let endpoint = endpoint.trim().to_ascii_lowercase();
+    if endpoint.is_empty() {
+        return false;
+    }
+    let raw = std::env::var("OPENENGAGE_INGEST_LEGACY_ENDPOINTS").unwrap_or_default();
+    !endpoint_enabled_in(&raw, &endpoint)
 }

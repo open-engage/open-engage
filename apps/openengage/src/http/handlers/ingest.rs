@@ -14,6 +14,7 @@ use open_engage_domain::Scope;
 use open_engage_engine::ingestion::{
     self, BATCH_MAX_BYTES, CallType, IngestBatch, IngestError, Ingestor, PgIngestor,
     ProtocolVersion, RateInfo, RequestCtx, SINGLE_MAX_BYTES,
+    receipt::{Negotiation, ReceiptV1, ReceiptV2 as WireReceiptV2},
 };
 use serde_json::Value;
 
@@ -274,13 +275,7 @@ async fn handle_batch(request: Request) -> Response {
 
 async fn handle_batch_inner(request: Request) -> Response {
     let req_id = request_id(&request);
-    // Negotiated receipts: only an exact "2" opts in; anything else (or a
-    // missing header) keeps the v1 response shape unchanged.
-    let negotiated_v2 = request
-        .header("x-openengage-receipt-version")
-        .unwrap_or("")
-        .trim()
-        == "2";
+    let protocol = Negotiation::parse(request.header("x-openengage-receipt-version"));
     let principal = match require_ingest(&request, &req_id).await {
         Ok(principal) => principal,
         Err(resp) => return resp,
@@ -323,7 +318,7 @@ async fn handle_batch_inner(request: Request) -> Response {
     // Envelope validation: every item must be an object with a known type.
     // Negotiated v2 clients instead get per-index rejections for such
     // items from the engine, so compatible items are still recovered.
-    if !negotiated_v2 {
+    if matches!(protocol, ProtocolVersion::V1) {
         for item in items {
             let ok = item.is_object()
                 && item
@@ -351,11 +346,6 @@ async fn handle_batch_inner(request: Request) -> Response {
     }
     let keys = identity_keys(svc).await;
     let outcome_with_telemetry = if ingestion::unified_endpoint_enabled("batch") {
-        let protocol = if negotiated_v2 {
-            ProtocolVersion::V2
-        } else {
-            ProtocolVersion::V1
-        };
         let ingestor = PgIngestor::new(svc.pool.clone(), keys);
         ingestor
             .ingest(
@@ -368,9 +358,14 @@ async fn handle_batch_inner(request: Request) -> Response {
                 (receipt.into_batch_outcome(), Some(telemetry))
             })
     } else {
-        ingestion::ingest_batch_versioned(&svc.pool, &keys, items, negotiated_v2)
-            .await
-            .map(|outcome| (outcome, None))
+        ingestion::ingest_batch_versioned(
+            &svc.pool,
+            &keys,
+            items,
+            matches!(protocol, ProtocolVersion::V2),
+        )
+        .await
+        .map(|outcome| (outcome, None))
     };
     if let Ok((_, Some(telemetry))) = &outcome_with_telemetry {
         for chunk in &telemetry.chunks {
@@ -400,43 +395,10 @@ async fn handle_batch_inner(request: Request) -> Response {
                 .map(|e| e.index)
                 .collect();
             crate::metrics::record_ingest_events("batch", "quarantined", quarantined.len() as u64);
-            let errs: Vec<Value> = out
-                .errors
-                .iter()
-                .map(|e| {
-                    serde_json::json!({
-                        "index": e.index,
-                        "messageId": e.message_id,
-                        "field": e.field,
-                        "code": e.code,
-                        "message": e.message,
-                    })
-                })
-                .collect();
-            let mut body_json = serde_json::json!({
-                "request_id": req_id,
-                "received": out.received,
-                "accepted": out.accepted,
-                "duplicates": out.duplicates,
-                "rejected": out.rejected,
-                "errors": errs,
-            });
-            if negotiated_v2 {
-                body_json["receipt_version"] = serde_json::json!(2);
-                body_json["results"] = Value::Array(
-                    out.results
-                        .iter()
-                        .map(|r| {
-                            serde_json::json!({
-                                "index": r.index,
-                                "messageId": r.message_id,
-                                "status": r.status,
-                                "code": r.code,
-                            })
-                        })
-                        .collect(),
-                );
-            }
+            let body_json = match protocol {
+                ProtocolVersion::V1 => ReceiptV1::map(&out, &req_id),
+                ProtocolVersion::V2 => WireReceiptV2::map(&out, &req_id),
+            };
             add_rate_headers(Response::new(Json(body_json)).with_status(202), &out.rate)
         }
         Err(e) => {

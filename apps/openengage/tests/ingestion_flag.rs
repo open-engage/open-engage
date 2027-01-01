@@ -1,6 +1,6 @@
-//! ING-001 routing flag over real HTTP: the unified batch engine behind
-//! `OPENENGAGE_INGEST_UNIFIED_ENDPOINTS=batch` produces the same frozen wire
-//! contract and side effects as the retained legacy path.
+//! ING-004 default routing over real HTTP: the unified batch engine produces
+//! the same frozen wire contract and side effects as the retained legacy path
+//! selected with `OPENENGAGE_INGEST_LEGACY_ENDPOINTS=batch`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -13,12 +13,12 @@ use tokio::process::{Child, Command};
 
 type TestResult<T = ()> = anyhow::Result<T>;
 
-fn command(db: &TestDb, origin: &str, unified: bool) -> Command {
+fn command(db: &TestDb, origin: &str, legacy: bool) -> Command {
     use base64::Engine;
     let mut command = Command::new(env!("CARGO_BIN_EXE_openengage"));
     command
         .kill_on_drop(true)
-        .env_remove("OPENENGAGE_INGEST_UNIFIED_ENDPOINTS")
+        .env_remove("OPENENGAGE_INGEST_LEGACY_ENDPOINTS")
         .env("DATABASE_URL", db.url())
         .env("OPENENGAGE_DATABASE_URL", db.url())
         .env("APP_ENV", "local")
@@ -41,8 +41,8 @@ fn command(db: &TestDb, origin: &str, unified: bool) -> Command {
         )
         .env("OPENENGAGE_KDL_DSN", "")
         .env("SESSION_DRIVER", "cookie");
-    if unified {
-        command.env("OPENENGAGE_INGEST_UNIFIED_ENDPOINTS", "batch");
+    if legacy {
+        command.env("OPENENGAGE_INGEST_LEGACY_ENDPOINTS", "batch");
     }
     command
 }
@@ -70,13 +70,13 @@ async fn post_batch(
     Ok(resp.json().await?)
 }
 
-async fn start_server(db: &TestDb, unified: bool) -> TestResult<(Child, String, String)> {
+async fn start_server(db: &TestDb, legacy: bool) -> TestResult<(Child, String, String)> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
     let origin = format!("http://127.0.0.1:{port}");
     anyhow::ensure!(
-        command(db, &origin, unified)
+        command(db, &origin, legacy)
             .args(["migrate", "--force"])
             .status()
             .await?
@@ -104,7 +104,7 @@ async fn start_server(db: &TestDb, unified: bool) -> TestResult<(Child, String, 
     )
     .execute(&db.pool)
     .await?;
-    let server = command(db, &origin, unified)
+    let server = command(db, &origin, legacy)
         .args(["serve", "--host=127.0.0.1", &format!("--port={port}")])
         .spawn()?;
     let client = reqwest::Client::builder()
@@ -132,8 +132,8 @@ fn without_request_id(body: &Value) -> Value {
     body
 }
 
-async fn run_scenario(db: &TestDb, unified: bool) -> TestResult<(Value, Value, Value)> {
-    let (mut server, origin, key) = start_server(db, unified).await?;
+async fn run_scenario(db: &TestDb, legacy: bool) -> TestResult<(Value, Value, Value)> {
+    let (mut server, origin, key) = start_server(db, legacy).await?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()?;
@@ -233,12 +233,13 @@ async fn side_effect_summary(db: &TestDb) -> TestResult<Value> {
 }
 
 #[tokio::test]
-async fn unified_batch_flag_matches_legacy_wire_contract_and_side_effects() -> TestResult<()> {
+async fn default_unified_batch_matches_legacy_fallback_wire_contract_and_side_effects()
+-> TestResult<()> {
     let legacy_db = TestDb::empty().await?;
     let unified_db = TestDb::empty().await?;
     let result: anyhow::Result<()> = async {
-        let legacy = run_scenario(&legacy_db, false).await?;
-        let unified = run_scenario(&unified_db, true).await?;
+        let legacy = run_scenario(&legacy_db, true).await?;
+        let unified = run_scenario(&unified_db, false).await?;
 
         anyhow::ensure!(
             legacy.0 == unified.0 && legacy.1 == unified.1 && legacy.2 == unified.2,
@@ -324,7 +325,7 @@ async fn unified_batch_flag_matches_legacy_wire_contract_and_side_effects() -> T
 async fn unified_retryable_internal_returns_503_with_retry_after() -> TestResult<()> {
     let db = TestDb::empty().await?;
     let result: anyhow::Result<()> = async {
-        let (mut server, origin, key) = start_server(&db, true).await?;
+        let (mut server, origin, key) = start_server(&db, false).await?;
         sqlx::query(
             "CREATE FUNCTION public.oe_flag_retryable_fail() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'injected retryable failure' USING ERRCODE = '40001'; END $$",
