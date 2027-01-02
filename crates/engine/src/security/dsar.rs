@@ -331,8 +331,10 @@ pub(super) async fn generate_dsar_export(
     .await;
     if let Err(e) = result {
         let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-        let _ = store::fail_export_job(&mut tx, job.export_id, &e.to_string()).await;
-        let _ = tx.commit().await;
+        store::fail_export_job(&mut tx, job.export_id, &e.to_string())
+            .await
+            .map_err(SecurityError::from)?;
+        tx.commit().await.map_err(SecurityError::from)?;
         return Err(e);
     }
     Ok(())

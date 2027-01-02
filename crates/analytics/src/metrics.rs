@@ -33,7 +33,8 @@ impl QueryMetrics {
         row_groups_pruned: u64,
     ) {
         self.plan_pruned_blocks.fetch_add(pruned, Ordering::SeqCst);
-        self.plan_scanned_blocks.fetch_add(scanned, Ordering::SeqCst);
+        self.plan_scanned_blocks
+            .fetch_add(scanned, Ordering::SeqCst);
         self.plan_row_groups_total
             .fetch_add(row_groups_total, Ordering::SeqCst);
         self.plan_row_groups_scanned
@@ -160,5 +161,7 @@ impl QueryMetrics {
 }
 
 fn lock_set(mutex: &Mutex<BTreeSet<String>>) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

@@ -640,13 +640,16 @@ impl ChannelProviderAdapter for FcmAdapter {
                     .await?;
                 let mut secrets = base_secrets.clone();
                 secrets.push(access_token.clone());
-                let response = client
-                    .post(&url)
-                    .header(
-                        reqwest::header::AUTHORIZATION,
-                        format!("Bearer {access_token}"),
+                let response = ctx
+                    .traced_request(
+                        client
+                            .post(&url)
+                            .header(
+                                reqwest::header::AUTHORIZATION,
+                                format!("Bearer {access_token}"),
+                            )
+                            .json(&body),
                     )
-                    .json(&body)
                     .send()
                     .await
                     .map_err(|err| send_transport_error("FCM", err, &secrets))?;

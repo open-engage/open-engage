@@ -127,10 +127,12 @@ pub(crate) fn map_codec_error(error: CodecError) -> AnalyticsError {
             code: "block.corrupt_block",
             retryable: false,
         },
-        CodecError::InvalidSchema(_) | CodecError::MissingColumn { .. } => AnalyticsError::Storage {
-            code: "block.invalid_block_schema",
-            retryable: false,
-        },
+        CodecError::InvalidSchema(_) | CodecError::MissingColumn { .. } => {
+            AnalyticsError::Storage {
+                code: "block.invalid_block_schema",
+                retryable: false,
+            }
+        }
         CodecError::RowLimitExceeded { .. } => AnalyticsError::Validation {
             code: "analytics.scan_limit_exceeded",
             detail: "source scan exceeded the configured row bound".to_string(),

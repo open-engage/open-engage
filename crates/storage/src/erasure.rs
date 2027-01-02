@@ -20,7 +20,7 @@ use crate::blocks::{
     SupersedeBlock, MAX_VISIBLE_BLOCKS,
 };
 use crate::compaction::{
-    decode_block_events, CompactionConfig, CompactionError, Merger, MergeOptions, MANIFEST_SCOPE,
+    decode_block_events, CompactionConfig, CompactionError, MergeOptions, Merger, MANIFEST_SCOPE,
 };
 
 pub const SUBJECT_LOCK_PREFIX: &str = "identity.subject:";
@@ -164,9 +164,10 @@ impl From<crate::StorageError> for ErasureError {
             crate::StorageError::Invalid(detail) => {
                 Self::validation("erasure.invalid_input", detail)
             }
-            crate::StorageError::NotFound(detail) => {
-                Self::NotFound { code: "erasure.not_found", detail }
-            }
+            crate::StorageError::NotFound(detail) => Self::NotFound {
+                code: "erasure.not_found",
+                detail,
+            },
             crate::StorageError::Runtime(_) => Self::Database {
                 code: "erasure.database_error",
                 sqlstate: None,
@@ -626,7 +627,8 @@ pub async fn materialize_derived_targets(
     .rows_affected();
     counts.projection_targets = projection as i64;
 
-    counts.export_targets = materialize_export_targets_conn(&mut *conn, request_id, related).await?;
+    counts.export_targets =
+        materialize_export_targets_conn(&mut *conn, request_id, related).await?;
     Ok(counts)
 }
 
@@ -693,6 +695,14 @@ pub async fn reset_claimed_targets(
     Ok(n)
 }
 
+type ClaimedTargetRow = (
+    Uuid,
+    String,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    Value,
+);
+
 #[derive(Debug, Clone)]
 pub struct ClaimedTarget {
     pub target_id: Uuid,
@@ -714,9 +724,8 @@ pub async fn claim_next_target(
     config: &ErasureConfig,
 ) -> Result<Option<ClaimedTarget>, ErasureError> {
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Value)> =
-        sqlx::query_as(
-            "SELECT target_id, object_id, window_start, window_end, result \
+    let row: Option<ClaimedTargetRow> = sqlx::query_as(
+        "SELECT target_id, object_id, window_start, window_end, result \
                FROM ops.erasure_targets \
               WHERE request_id = $1 AND kind = $2 AND attempts < $3 \
                 AND (state = 'pending' \
@@ -724,12 +733,12 @@ pub async fn claim_next_target(
                          AND (lease_until IS NULL OR lease_until < clock_timestamp()))) \
               ORDER BY updated_at ASC, target_id ASC LIMIT 1 \
               FOR UPDATE SKIP LOCKED",
-        )
-        .bind(request_id)
-        .bind(kind)
-        .bind(config.max_target_attempts)
-        .fetch_optional(&mut *tx)
-        .await?;
+    )
+    .bind(request_id)
+    .bind(kind)
+    .bind(config.max_target_attempts)
+    .fetch_optional(&mut *tx)
+    .await?;
     let Some((target_id, object_id, window_start, window_end, result)) = row else {
         tx.commit().await?;
         return Ok(None);
@@ -1079,9 +1088,7 @@ impl BlockRewriter {
         }
         let (request_id, related) = subject_context(&self.pool, customer_id).await?;
         match request_id {
-            Some(request_id) => {
-                self.rewrite_request(&request_id, &related).await
-            }
+            Some(request_id) => self.rewrite_request(&request_id, &related).await,
             None => self.rewrite_standalone(&related).await,
         }
     }
@@ -1294,8 +1301,7 @@ impl BlockRewriter {
                 .await?;
         }
         let output_first = output_block_ids.first().copied();
-        let mut transition =
-            ManifestTransition::new(MANIFEST_SCOPE, ws, we, visible, cutoff);
+        let mut transition = ManifestTransition::new(MANIFEST_SCOPE, ws, we, visible, cutoff);
         transition.supersede = vec![SupersedeBlock {
             block_id,
             superseded_by: output_first,
@@ -1373,12 +1379,11 @@ impl BlockRewriter {
 
         // Post-commit cleanup: retire the superseded block and finish target.
         let mut cleanup = self.pool.begin().await?;
-        let block_state: Option<(String,)> = sqlx::query_as(
-            "SELECT state FROM events.event_blocks WHERE block_id = $1 FOR UPDATE",
-        )
-        .bind(block_id)
-        .fetch_optional(&mut *cleanup)
-        .await?;
+        let block_state: Option<(String,)> =
+            sqlx::query_as("SELECT state FROM events.event_blocks WHERE block_id = $1 FOR UPDATE")
+                .bind(block_id)
+                .fetch_optional(&mut *cleanup)
+                .await?;
         match block_state.as_ref().map(|(state,)| state.as_str()) {
             Some("retiring") => {
                 let repo = PgBlockRepo::new(self.pool.clone());
@@ -1412,18 +1417,11 @@ impl BlockRewriter {
         .fetch_optional(&mut *cleanup)
         .await?
         .flatten();
-        release_window_lock(
-            &mut cleanup,
-            *request_id,
-            ws,
-            we,
-            previous_state.as_deref(),
-        )
-        .await?;
+        release_window_lock(&mut cleanup, *request_id, ws, we, previous_state.as_deref()).await?;
         cleanup.commit().await?;
         Ok(BlockClaimOutcome {
             rewritten: if output_block_ids.is_empty() { 0 } else { 1 },
-            retired: if output_block_ids.is_empty() { 1 } else { 1 },
+            retired: 1,
             rows_removed: removed_rows,
             rows_remaining: output_rows,
             outputs: output_block_ids,
@@ -1456,23 +1454,14 @@ impl BlockRewriter {
             .fetch_optional(&mut *tx)
             .await?
             .flatten();
-            release_window_lock(
-                &mut tx,
-                claim.request_id,
-                ws,
-                we,
-                previous_state.as_deref(),
-            )
-            .await?;
+            release_window_lock(&mut tx, claim.request_id, ws, we, previous_state.as_deref())
+                .await?;
         }
         tx.commit().await?;
         Ok(BlockClaimOutcome::default())
     }
 
-    async fn rewrite_standalone(
-        &self,
-        related: &[String],
-    ) -> Result<RewriteSummary, ErasureError> {
+    async fn rewrite_standalone(&self, related: &[String]) -> Result<RewriteSummary, ErasureError> {
         let related_set: HashSet<&str> = related.iter().map(String::as_str).collect();
         let mut summary = RewriteSummary::default();
         let mut tx = self.pool.begin().await?;
@@ -1637,12 +1626,11 @@ pub async fn cleanup_verified_block_targets(
             ErasureError::validation("erasure.invalid_target", "event_block target id is invalid")
         })?;
         let mut tx = pool.begin().await?;
-        let block_state: Option<(String,)> = sqlx::query_as(
-            "SELECT state FROM events.event_blocks WHERE block_id = $1 FOR UPDATE",
-        )
-        .bind(block_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let block_state: Option<(String,)> =
+            sqlx::query_as("SELECT state FROM events.event_blocks WHERE block_id = $1 FOR UPDATE")
+                .bind(block_id)
+                .fetch_optional(&mut *tx)
+                .await?;
         match block_state.as_ref().map(|(state,)| state.as_str()) {
             Some("retiring") => {
                 repo.mark_deleted(&mut tx, &[block_id]).await?;
@@ -1678,9 +1666,7 @@ pub async fn cleanup_verified_block_targets(
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.with_timezone(&Utc));
             if let (Some(ws), Some(we)) = (ws, we) {
-                let previous = result
-                    .get("window_previous_state")
-                    .and_then(Value::as_str);
+                let previous = result.get("window_previous_state").and_then(Value::as_str);
                 release_window_lock(&mut tx, request_id, ws, we, previous).await?;
             }
             done += 1;
@@ -1780,10 +1766,7 @@ async fn ensure_projection_policies(conn: &mut PgConnection) -> Result<(), Erasu
     .fetch_all(&mut *conn)
     .await?;
     for row in rows {
-        let Some(registered) = PROJECTION_POLICIES
-            .iter()
-            .find(|p| p.projection == row.0)
-        else {
+        let Some(registered) = PROJECTION_POLICIES.iter().find(|p| p.projection == row.0) else {
             return Err(ErasureError::validation(
                 "erasure.projection_policy_unknown",
                 "unknown projection erasure policy registered",
@@ -1803,10 +1786,7 @@ async fn ensure_projection_policies(conn: &mut PgConnection) -> Result<(), Erasu
     Ok(())
 }
 
-pub async fn bump_erasure_epoch(
-    conn: &mut PgConnection,
-    name: &str,
-) -> Result<i64, ErasureError> {
+pub async fn bump_erasure_epoch(conn: &mut PgConnection, name: &str) -> Result<i64, ErasureError> {
     let epoch: i64 = sqlx::query_scalar(
         "INSERT INTO ops.erasure_epochs (name, epoch) VALUES ($1, 1) \
          ON CONFLICT (name) DO UPDATE \
@@ -1863,10 +1843,7 @@ pub async fn purge_derived_targets(
                 .bind(&claim.object_id)
                 .execute(&mut *tx)
                 .await
-                .map_err(|error| {
-                    let err = ErasureError::from(error);
-                    err
-                });
+                .map_err(ErasureError::from);
             let n = match n {
                 Ok(result) => result.rows_affected() as i64,
                 Err(error) => {
@@ -2121,10 +2098,7 @@ pub async fn scan_visible_blocks_for_subjects(
     Ok(summary)
 }
 
-pub async fn count_open_targets(
-    pool: &PgPool,
-    request_id: Uuid,
-) -> Result<i64, ErasureError> {
+pub async fn count_open_targets(pool: &PgPool, request_id: Uuid) -> Result<i64, ErasureError> {
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ops.erasure_targets \
           WHERE request_id = $1 \
@@ -2150,22 +2124,24 @@ pub struct RewriteEvidenceRow {
     pub output_checksum_sha256: Option<Vec<u8>>,
 }
 
+type RewriteEvidenceTuple = (
+    Uuid,
+    Option<Uuid>,
+    i32,
+    Option<i32>,
+    i64,
+    i64,
+    i64,
+    Option<i64>,
+    Vec<u8>,
+    Option<Vec<u8>>,
+);
+
 pub async fn rewrites_for_request(
     conn: &mut PgConnection,
     request_id: Uuid,
 ) -> Result<Vec<RewriteEvidenceRow>, ErasureError> {
-    let rows: Vec<(
-        Uuid,
-        Option<Uuid>,
-        i32,
-        Option<i32>,
-        i64,
-        i64,
-        i64,
-        Option<i64>,
-        Vec<u8>,
-        Option<Vec<u8>>,
-    )> = sqlx::query_as(
+    let rows: Vec<RewriteEvidenceTuple> = sqlx::query_as(
         "SELECT source_block_id, output_block_id, source_generation, output_generation, \
                 input_rows, removed_rows, output_rows, manifest_epoch, \
                 source_checksum_sha256, output_checksum_sha256 \
@@ -2223,7 +2199,7 @@ pub async fn evidence_for_request(
     conn: &mut PgConnection,
     request_id: Uuid,
 ) -> Result<Vec<(String, String, Option<String>, Value, Vec<u8>)>, ErasureError> {
-    let rows: Vec<(String, String, Option<String>, Value, Vec<u8>)> = sqlx::query_as(
+    let rows: Vec<ErasureEvidenceTuple> = sqlx::query_as(
         "SELECT step_name, evidence_kind, object_id, payload, payload_sha256 \
            FROM ops.erasure_evidence WHERE request_id = $1 ORDER BY created_at ASC",
     )
@@ -2233,6 +2209,8 @@ pub async fn evidence_for_request(
     Ok(rows)
 }
 
+type ErasureEvidenceTuple = (String, String, Option<String>, Value, Vec<u8>);
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -2240,15 +2218,7 @@ mod tests {
 
     #[test]
     fn export_path_rejects_traversal_and_absolute() {
-        for bad in [
-            "",
-            "/etc/passwd",
-            "../x",
-            "a/../b",
-            "a//b",
-            "./a",
-            "a\0b",
-        ] {
+        for bad in ["", "/etc/passwd", "../x", "a/../b", "a//b", "./a", "a\0b"] {
             assert!(
                 validate_export_path("/tmp/exports", bad).is_err(),
                 "path must be rejected: {bad:?}"
@@ -2273,7 +2243,10 @@ mod tests {
         let a = json!({"b": 2, "a": [1, 2]});
         let b = json!({"a": [1, 2], "b": 2});
         assert_eq!(canonical_json_sha256(&a), canonical_json_sha256(&b));
-        assert_ne!(canonical_json_sha256(&json!({"a": 1})), canonical_json_sha256(&json!({"a": 2})));
+        assert_ne!(
+            canonical_json_sha256(&json!({"a": 1})),
+            canonical_json_sha256(&json!({"a": 2}))
+        );
     }
 
     #[test]

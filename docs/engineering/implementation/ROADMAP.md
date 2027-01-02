@@ -4,6 +4,10 @@ Status: planning document. Every task in [`TASK_GRAPH.yaml`](TASK_GRAPH.yaml) is
 this research goal does not execute the graph. The machine-readable task graph is
 authoritative for dependencies, owners and acceptance criteria.
 
+> Historical planning snapshot. Implementation and current first-release dispositions are
+> recorded in [`IMPLEMENTATION_STATUS.md`](../IMPLEMENTATION_STATUS.md) and the active
+> subsystem specifications.
+
 ## 1. How to use the graph
 
 - Find executable work: tasks whose `depends_on` are all `completed` and whose blocking
@@ -39,7 +43,7 @@ authoritative for dependencies, owners and acceptance criteria.
 | M06 | Search | SRCH-001..004 | Index/segment lifecycle; tenant isolation; parity; limits |
 | M07 | Analytics and projections | ANA-001..005 | DataFusion provider pushdown; projection correctness/late events; dashboard parity |
 | M08 | Identity and segmentation | ID-001, SEG-001..006 | Differential oracle parity; freshness measured; static/snapshot parity; cutover flags |
-| M09 | Workflows and integrations | WF-001/002, INT-001..004 | Replay/crash/fencing; journey parity; side-effect ledger; provider matrix |
+| M09 | Customer journeys and integrations | WF-002, INT-001..004 | Journey crash/fencing and parity; side-effect ledger; provider matrix |
 | M10 | Storage lifecycle | LIFE-001..004 | Compaction scheduler; retention jobs; end-to-end erasure; restore drill |
 | M11 | Product migration | PROD-001..003 | API adapter parity; dashboard unchanged; all F1–F16 acceptance tests pass |
 | M12 | Legacy elimination | LEG-001..004 | Drained queues; old events/rollups/evaluator/migration bridge removed; schema parity |

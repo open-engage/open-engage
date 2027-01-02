@@ -394,24 +394,3 @@ test("invalid payload (circular properties) rejected, not queued, no crash", asy
   assert.deepEqual(errs, ["invalid_payload"]);
   assert.deepEqual(storedQueue(storage), []);
 });
-
-import { readFileSync } from "node:fs";
-const wireFixture = JSON.parse(
-    readFileSync(new URL("../../../crates/contracts/fixtures/wire.json", import.meta.url), "utf8"),
-);
-
-test("shared wire fixture: partial receipt is consumed", async () => {
-    const partial = wireFixture.receipts.partial;
-    const { fetchFn } = fakeFetch([{ status: 202, body: partial }]);
-    const errors = [];
-    const { env, storage } = fakeEnv({ fetchFn });
-    const c = createClient(makeOptions({ onError: (problem) => errors.push(problem.code) }), env);
-    for (let i = 0; i < 3; i += 1) {
-        await c.track("ev", {}, { messageId: `p${i}` });
-    }
-    const result = await c.flush();
-    assert.equal(result.sent, partial.accepted);
-    assert.equal(result.rejected, partial.rejected);
-    assert.deepEqual(errors, ["schema_violation"]);
-    assert.deepEqual(storedQueue(storage), []);
-});

@@ -1,10 +1,21 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # ADR-012: Temporal-inspired durable workflow execution on PostgreSQL
 
 - **Decision ID / Title:** ADR-012 — PostgreSQL-backed durable execution with versioned definitions, history and deterministic replay
-- **Status:** Owner-approved 2026-12-31 (implementation contract)
+- **Status:** Superseded for the first release; owner-approved historical design decision (2026-12-31)
 - **Date:** 2026-12-31
 - **Deciders:** Architecture research organization; project owner approval recorded 2026-12-31
 - **Register entry:** [TECHNOLOGY_DECISIONS.md](../TECHNOLOGY_DECISIONS.md)
+
+> **First-release disposition (2027-01-02):** the generic WF-001
+> `WorkflowRuntime` described by this ADR was a pre-release prototype with no
+> product API or application caller, so it is not part of the first-release
+> product. The active customer workflow feature is Journeys, implemented by
+> the Journeys API/dashboard and `JourneyRuntimeAdapter` over `journeys.*` and
+> shared `ops.tasks`/`ops.outbox`. See the active
+> [Journey execution specification](../specifications/workflow-engine.md).
+> Historical implementation details remain in [WF-001 evidence](../evidence/WF-001.md).
 
 ## Context
 

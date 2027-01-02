@@ -11,7 +11,269 @@ use open_engage_storage::delivery as store;
 use open_engage_storage::workflows as wstore;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::future::Future;
+use tracing::Instrument;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Default)]
+struct DeliveryTrace {
+    request_id: Option<String>,
+    traceparent: Option<String>,
+    tracestate: Option<String>,
+}
+
+impl DeliveryTrace {
+    fn from_payload(payload: &Value) -> Self {
+        let Some(metadata) = payload.get("trace_context") else {
+            return Self::default();
+        };
+        let request_id = metadata
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|value| valid_request_id(value))
+            .map(str::to_owned);
+        let traceparent = metadata
+            .get("traceparent")
+            .and_then(Value::as_str)
+            .filter(|value| valid_traceparent(value))
+            .map(str::to_owned);
+        let tracestate = metadata
+            .get("tracestate")
+            .and_then(Value::as_str)
+            .filter(|value| valid_tracestate(value))
+            .map(str::to_owned);
+        Self {
+            request_id,
+            traceparent,
+            tracestate,
+        }
+    }
+
+    fn trace_id(&self) -> Option<&str> {
+        self.traceparent
+            .as_deref()
+            .and_then(|value| value.split('-').nth(1))
+    }
+
+    fn set_parent(&self, span: &tracing::Span) {
+        #[cfg(feature = "opentelemetry")]
+        if let Some(traceparent) = &self.traceparent {
+            use opentelemetry::propagation::TextMapPropagator;
+            use opentelemetry::trace::TraceContextExt;
+            use opentelemetry_sdk::propagation::TraceContextPropagator;
+            use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+            let mut carrier =
+                std::collections::HashMap::from([("traceparent".to_owned(), traceparent.clone())]);
+            if let Some(tracestate) = &self.tracestate {
+                carrier.insert("tracestate".to_owned(), tracestate.clone());
+            }
+            let parent = TraceContextPropagator::new().extract(&carrier);
+            if parent.span().span_context().is_valid() {
+                let _ = span.set_parent(parent);
+            }
+        }
+        #[cfg(not(feature = "opentelemetry"))]
+        let _ = span;
+    }
+
+    fn outgoing_headers(&self, span: &tracing::Span) -> reqwest::header::HeaderMap {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+        use std::str::FromStr;
+
+        let mut headers = HeaderMap::new();
+        if let Some(request_id) = &self.request_id {
+            if let Ok(value) = HeaderValue::from_str(request_id) {
+                headers.insert(HeaderName::from_static("x-request-id"), value);
+            }
+        }
+
+        let mut propagated = std::collections::HashMap::new();
+        #[cfg(feature = "opentelemetry")]
+        {
+            use opentelemetry::propagation::TextMapPropagator;
+            use opentelemetry::trace::TraceContextExt;
+            use opentelemetry_sdk::propagation::TraceContextPropagator;
+            use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+            let context = span.context();
+            if context.span().span_context().is_valid() {
+                TraceContextPropagator::new().inject_context(&context, &mut propagated);
+            }
+        }
+        #[cfg(not(feature = "opentelemetry"))]
+        let _ = span;
+
+        if propagated.is_empty() {
+            if let Some(traceparent) = self.traceparent.as_deref().and_then(child_traceparent) {
+                propagated.insert("traceparent".to_owned(), traceparent);
+                if let Some(tracestate) = &self.tracestate {
+                    propagated.insert("tracestate".to_owned(), tracestate.clone());
+                }
+            }
+        }
+        for (name, value) in propagated {
+            let Ok(name) = HeaderName::from_str(&name) else {
+                continue;
+            };
+            let Ok(value) = HeaderValue::from_str(&value) else {
+                continue;
+            };
+            headers.insert(name, value);
+        }
+        headers
+    }
+}
+
+fn valid_request_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+fn valid_traceparent(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let Some(version) = parts.next() else {
+        return false;
+    };
+    let Some(trace_id) = parts.next() else {
+        return false;
+    };
+    let Some(parent_id) = parts.next() else {
+        return false;
+    };
+    let Some(flags) = parts.next() else {
+        return false;
+    };
+    version == "00"
+        && parts.next().is_none()
+        && trace_id.len() == 32
+        && parent_id.len() == 16
+        && flags.len() == 2
+        && trace_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && parent_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && flags.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && trace_id.bytes().any(|byte| byte != b'0')
+        && parent_id.bytes().any(|byte| byte != b'0')
+}
+
+fn valid_tracestate(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 512
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b' ' | b',' | b'=' | b'/' | b'-' | b'_' | b'.' | b':' | b'@'
+                )
+        })
+}
+
+fn child_traceparent(value: &str) -> Option<String> {
+    if !valid_traceparent(value) {
+        return None;
+    }
+    let parts: Vec<_> = value.split('-').collect();
+    let id = Uuid::now_v7().into_bytes();
+    Some(format!(
+        "{}-{}-{}-{}",
+        parts[0],
+        parts[1],
+        hex::encode(&id[8..16]),
+        parts[3]
+    ))
+}
+
+fn bounded_provider_key(provider_key: &str) -> &'static str {
+    match provider_key {
+        "ses" => "ses",
+        "twilio" => "twilio",
+        "sendgrid" => "sendgrid",
+        "resend" => "resend",
+        "mailgun" => "mailgun",
+        "postmark" => "postmark",
+        "onesignal" => "onesignal",
+        "expo" => "expo",
+        "fcm" => "fcm",
+        "apns" => "apns",
+        "plivo" => "plivo",
+        "vonage" => "vonage",
+        _ => "custom",
+    }
+}
+
+async fn trace_provider_call<T, E, F>(
+    provider_key: &str,
+    attempt: i32,
+    call: F,
+    status_code: impl FnOnce(&T) -> Option<u16> + Send,
+) -> std::result::Result<T, E>
+where
+    F: Future<Output = std::result::Result<T, E>> + Send,
+    T: Send,
+    E: Send,
+{
+    let span = tracing::info_span!(
+        "http.client",
+        provider = bounded_provider_key(provider_key),
+        operation = "send",
+        attempt,
+        status_code = tracing::field::Empty,
+        outcome = tracing::field::Empty,
+    );
+    let result = call.instrument(span.clone()).await;
+    match &result {
+        Ok(value) => {
+            span.record("outcome", "ok");
+            if let Some(status) = status_code(value) {
+                span.record("status_code", i64::from(status));
+            }
+        }
+        Err(_) => {
+            span.record("outcome", "error");
+        }
+    }
+    result
+}
+
+/// Return the active span's W3C context for request and worker composition.
+/// The caller decides whether to persist it; without an active OpenTelemetry
+/// context this returns `None` rather than manufacturing a relationship.
+pub fn current_trace_context() -> Option<(String, Option<String>)> {
+    #[cfg(feature = "opentelemetry")]
+    {
+        use opentelemetry::propagation::TextMapPropagator;
+        use opentelemetry::trace::TraceContextExt;
+        use opentelemetry_sdk::propagation::TraceContextPropagator;
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+        let context = tracing::Span::current().context();
+        if !context.span().span_context().is_valid() {
+            return None;
+        }
+        let mut carrier = std::collections::HashMap::new();
+        TraceContextPropagator::new().inject_context(&context, &mut carrier);
+        let traceparent = carrier.get("traceparent")?.clone();
+        let tracestate = carrier.get("tracestate").cloned();
+        Some((traceparent, tracestate))
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    None
+}
+
+/// Capture the active OpenTelemetry span for a job created by another worker.
+/// This is optional: without an active context, callers leave payloads alone.
+pub(crate) fn current_trace_metadata() -> Option<Value> {
+    current_trace_context().map(|(traceparent, tracestate)| {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert("traceparent".into(), traceparent.into());
+        if let Some(tracestate) = tracestate {
+            metadata.insert("tracestate".into(), tracestate.into());
+        }
+        Value::Object(metadata)
+    })
+}
 
 use crate::channels::refresh::ensure_fresh_credentials;
 use crate::channels::router::{
@@ -231,9 +493,16 @@ async fn extend_sending_lease(
     reason: &str,
     metadata_merge: &Value,
 ) -> Result<bool> {
-    store::extend_sending_lease(conn, message_id, lease_id, lease_until, reason, metadata_merge)
-        .await
-        .map_err(EngineError::from)
+    store::extend_sending_lease(
+        conn,
+        message_id,
+        lease_id,
+        lease_until,
+        reason,
+        metadata_merge,
+    )
+    .await
+    .map_err(EngineError::from)
 }
 
 async fn update_ledger_route(
@@ -249,6 +518,73 @@ async fn update_ledger_route(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn process_send_job(
+    pool: &PgPool,
+    cur: &Config,
+    registry: &ProviderRegistry,
+    job: &store::JobRecord,
+    job_lease: Uuid,
+    email_adapter: &dyn ChannelAdapter,
+    sms_adapter: &dyn ChannelAdapter,
+) -> Result<()> {
+    let trace = DeliveryTrace::from_payload(&job.payload);
+    let span = tracing::info_span!(
+        "delivery.send",
+        job_id = %job.job_id,
+        request_id = trace.request_id.as_deref().unwrap_or(""),
+        trace_id = trace.trace_id().unwrap_or(""),
+        processing_outcome = tracing::field::Empty,
+        job_status = tracing::field::Empty,
+        job_status_observation = tracing::field::Empty,
+    );
+    trace.set_parent(&span);
+    let result = process_send_job_inner(
+        pool,
+        cur,
+        registry,
+        job,
+        job_lease,
+        email_adapter,
+        sms_adapter,
+    )
+    .instrument(span.clone())
+    .await;
+    span.record(
+        "processing_outcome",
+        if result.is_ok() { "ok" } else { "error" },
+    );
+    match store::get_job(pool, job.job_id).await {
+        Ok(Some(current)) => {
+            span.record("job_status", bounded_job_status(&current.status));
+            span.record("job_status_observation", "ok");
+        }
+        Ok(None) => {
+            span.record("job_status", "missing");
+            span.record("job_status_observation", "missing");
+        }
+        Err(_) => {
+            // Observability must not change the durable worker result. Mark
+            // the unavailable observation on the span rather than converting
+            // a completed send into a retry.
+            span.record("job_status", "unavailable");
+            span.record("job_status_observation", "error");
+        }
+    }
+    result
+}
+
+fn bounded_job_status(status: &str) -> &'static str {
+    match status {
+        "pending" => "pending",
+        "processing" => "processing",
+        "completed" => "completed",
+        "failed" => "failed",
+        "dead" => "dead",
+        _ => "unknown",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn process_send_job_inner(
     pool: &PgPool,
     cur: &Config,
     registry: &ProviderRegistry,
@@ -666,34 +1002,73 @@ async fn prepare_candidate(
 async fn insert_outcome_response(
     conn: &mut sqlx::PgConnection,
     message_id: &str,
+    subject_id: &str,
     candidate: &RouteCandidate,
     outcome: &ProviderSendOutcome,
-) {
-    if let Some(response) = &outcome.response {
-        let headers_json = serde_json::to_value(&response.headers).unwrap_or_else(|_| json!({}));
-        let _ = store::insert_scoped_provider_response(
-            &mut *conn,
-            "send",
-            message_id,
-            candidate.connection_id,
-            Some(&candidate.provider_key),
-            Some(response.status_code as i32),
-            &headers_json,
-            Some(&response.body),
-        )
-        .await;
-    } else if let Some(status_code) = outcome.status_code {
-        let _ = store::insert_scoped_provider_response(
-            &mut *conn,
-            "send",
-            message_id,
-            candidate.connection_id,
-            Some(&candidate.provider_key),
-            Some(status_code as i32),
-            &json!({}),
-            None,
-        )
-        .await;
+) -> Result<bool> {
+    let (status_code, headers, body) = match &outcome.response {
+        Some(response) => (
+            response.status_code,
+            serde_json::to_value(&response.headers).unwrap_or_else(|_| json!({})),
+            Some(response.body.as_str()),
+        ),
+        None => match outcome.status_code {
+            Some(status_code) => (status_code, json!({}), None),
+            None => return Ok(true),
+        },
+    };
+
+    capture_provider_response(
+        conn,
+        message_id,
+        subject_id,
+        candidate.connection_id,
+        &candidate.provider_key,
+        Some(status_code),
+        &headers,
+        body,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn capture_provider_response(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+    subject_id: &str,
+    connection_id: Option<Uuid>,
+    provider_key: &str,
+    status_code: Option<u16>,
+    headers: &Value,
+    body: Option<&str>,
+) -> Result<bool> {
+    // Keep optional inspector persistence from poisoning the transaction that
+    // durably records provider acceptance. If the insert fails, roll back only
+    // that statement and mark the missing capture in ledger metadata.
+    match store::capture_scoped_provider_response(
+        &mut *conn,
+        "send",
+        message_id,
+        Some(subject_id),
+        connection_id,
+        Some(provider_key),
+        status_code.map(i32::from),
+        headers,
+        body,
+    )
+    .await
+    {
+        Ok(store::ProviderResponseCapture::Stored) => Ok(true),
+        Ok(store::ProviderResponseCapture::Failed { sqlstate }) => {
+            tracing::error!(
+                provider = %provider_key,
+                connection_id = ?connection_id,
+                sqlstate = %sqlstate.as_deref().unwrap_or("unavailable"),
+                "provider accepted send but response audit capture failed"
+            );
+            Ok(false)
+        }
+        Err(error) => Err(EngineError::from(error)),
     }
 }
 
@@ -842,7 +1217,11 @@ async fn finish_routed_accepted(
         }
     }
     let mut tx = pool.begin().await.map_err(EngineError::from)?;
-    insert_outcome_response(&mut tx, message_id, candidate, outcome).await;
+    let response_captured =
+        insert_outcome_response(&mut tx, message_id, &ledger.user_id, candidate, outcome).await?;
+    if !response_captured {
+        metadata["provider_response_audit_failed"] = json!(true);
+    }
     let finished = store::finish_ledger(
         &mut tx,
         message_id,
@@ -1107,16 +1486,29 @@ async fn process_routed_send(
             }
         };
         let adapter = candidate.adapter.as_ref();
-        let ctx = ProviderContext::new(
-            &client,
-            candidate.connection_id.unwrap_or(Uuid::nil()),
-            candidate.channel,
+        let provider_result = trace_provider_call(
             &candidate.provider_key,
-            &credentials,
-            &candidate.public_config,
-            public_base_url(),
-        );
-        match adapter.send(&ctx, &message).await {
+            attempt.attempt_no,
+            async {
+                let ctx = ProviderContext::new(
+                    &client,
+                    candidate.connection_id.unwrap_or(Uuid::nil()),
+                    candidate.channel,
+                    &candidate.provider_key,
+                    &credentials,
+                    &candidate.public_config,
+                    public_base_url(),
+                )
+                .with_trace_headers(
+                    DeliveryTrace::from_payload(&job.payload)
+                        .outgoing_headers(&tracing::Span::current()),
+                );
+                adapter.send(&ctx, &message).await
+            },
+            |outcome: &ProviderSendOutcome| outcome.status_code,
+        )
+        .await;
+        match provider_result {
             Ok(outcome) => {
                 if outcome
                     .metadata
@@ -1498,15 +1890,6 @@ async fn process_push_send(
             };
             usable = true;
             let adapter = candidate.adapter.as_ref();
-            let ctx = ProviderContext::new(
-                &client,
-                candidate.connection_id.unwrap_or(Uuid::nil()),
-                candidate.channel,
-                &candidate.provider_key,
-                &credentials,
-                &candidate.public_config,
-                public_base_url(),
-            );
             let message = ChannelMessage {
                 message_id: message_id.to_string(),
                 to: token.clone(),
@@ -1520,7 +1903,29 @@ async fn process_push_send(
                 tags: vec![("message_id".to_string(), message_id.to_string())],
                 status_callback: None,
             };
-            match adapter.send(&ctx, &message).await {
+            let provider_result = trace_provider_call(
+                &candidate.provider_key,
+                attempt.attempt_no,
+                async {
+                    let ctx = ProviderContext::new(
+                        &client,
+                        candidate.connection_id.unwrap_or(Uuid::nil()),
+                        candidate.channel,
+                        &candidate.provider_key,
+                        &credentials,
+                        &candidate.public_config,
+                        public_base_url(),
+                    )
+                    .with_trace_headers(
+                        DeliveryTrace::from_payload(&job.payload)
+                            .outgoing_headers(&tracing::Span::current()),
+                    );
+                    adapter.send(&ctx, &message).await
+                },
+                |outcome: &ProviderSendOutcome| outcome.status_code,
+            )
+            .await;
+            match provider_result {
                 Ok(outcome) => {
                     let provider_message_id = (!outcome.provider_message_id.is_empty())
                         .then_some(outcome.provider_message_id.as_str());
@@ -1635,7 +2040,12 @@ async fn process_push_send(
         let provider_message_id = (!outcome.provider_message_id.is_empty())
             .then_some(outcome.provider_message_id.as_str());
         let mut tx = pool.begin().await.map_err(EngineError::from)?;
-        insert_outcome_response(&mut tx, message_id, &candidate, &outcome).await;
+        let response_captured =
+            insert_outcome_response(&mut tx, message_id, &ledger.user_id, &candidate, &outcome)
+                .await?;
+        if !response_captured {
+            metadata["provider_response_audit_failed"] = json!(true);
+        }
         let finished = store::finish_ledger(
             &mut tx,
             message_id,
@@ -1820,6 +2230,7 @@ async fn process_legacy_send(
         text: Some(rendered_body.clone()),
         message_id: message_id.to_string(),
         unsubscribe_url,
+        trace_headers: reqwest::header::HeaderMap::new(),
     };
     // For email we pass Html=rendered and Text=None to the adapter.
     let outbound = if is_email {
@@ -1848,7 +2259,18 @@ async fn process_legacy_send(
     let adapter: &dyn ChannelAdapter = if is_email { email_adapter } else { sms_adapter };
     let legacy_provider = if is_email { "ses" } else { "twilio" };
     let attempt = begin_send_attempt(pool, message_id, None, legacy_provider, None).await?;
-    let result = adapter.send(&outbound).await;
+    let result = trace_provider_call(
+        legacy_provider,
+        attempt.attempt_no,
+        async {
+            let mut outbound = outbound;
+            outbound.trace_headers = DeliveryTrace::from_payload(&job.payload)
+                .outgoing_headers(&tracing::Span::current());
+            adapter.send(&outbound).await
+        },
+        |outcome: &SendOutcome| outcome.status_code,
+    )
+    .await;
     match result {
         Ok(outcome) => {
             let provider_message_id = (!outcome.provider_message_id.is_empty())
@@ -1864,18 +2286,21 @@ async fn process_legacy_send(
             )
             .await?;
             let mut tx = pool.begin().await.map_err(EngineError::from)?;
-            {
-                let headers_json =
-                    serde_json::to_value(&outcome.headers).unwrap_or_else(|_| json!({}));
-                let _ = store::insert_provider_response(
-                    &mut *tx,
-                    "send",
-                    message_id,
-                    outcome.status_code.map(|c| c as i32),
-                    &headers_json,
-                    outcome.body.as_deref(),
-                )
-                .await;
+            let headers_json = serde_json::to_value(&outcome.headers).unwrap_or_else(|_| json!({}));
+            let response_captured = capture_provider_response(
+                &mut tx,
+                message_id,
+                &ledger.user_id,
+                None,
+                legacy_provider,
+                outcome.status_code,
+                &headers_json,
+                outcome.body.as_deref(),
+            )
+            .await?;
+            let mut metadata = json!({ "ambiguous": false });
+            if !response_captured {
+                metadata["provider_response_audit_failed"] = json!(true);
             }
             let finished = store::finish_ledger(
                 &mut tx,
@@ -1884,7 +2309,7 @@ async fn process_legacy_send(
                 "accepted",
                 None,
                 provider_message_id,
-                &json!({ "ambiguous": false }),
+                &metadata,
             )
             .await?;
             if finished {
@@ -2095,4 +2520,132 @@ async fn finish_send_failed(
     let _ = store::complete_job(&mut tx, job.job_id, job_lease, &json!({"failed": reason})).await?;
     tx.commit().await.map_err(EngineError::from)?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod delivery_trace_tests {
+    use super::{bounded_job_status, DeliveryTrace};
+    use serde_json::json;
+
+    const REQUEST_ID: &str = "req_trace_123";
+    const TRACEPARENT: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+
+    #[test]
+    fn durable_context_is_validated_and_emits_child_headers() {
+        let trace = DeliveryTrace::from_payload(&json!({
+            "trace_context": {
+                "request_id": REQUEST_ID,
+                "traceparent": TRACEPARENT,
+                "tracestate": "vendor=opaque"
+            }
+        }));
+        let headers = trace.outgoing_headers(&tracing::Span::none());
+
+        assert_eq!(headers["x-request-id"], REQUEST_ID);
+        let child = headers["traceparent"].to_str().unwrap();
+        let parent_parts: Vec<_> = TRACEPARENT.split('-').collect();
+        let child_parts: Vec<_> = child.split('-').collect();
+        assert_eq!(child_parts.len(), 4);
+        assert_eq!(child_parts[1], parent_parts[1]);
+        assert_ne!(child_parts[2], parent_parts[2]);
+        assert_eq!(child_parts[3], parent_parts[3]);
+        assert_eq!(headers["tracestate"], "vendor=opaque");
+    }
+
+    #[test]
+    fn durable_job_status_is_bounded_and_reports_actual_state() {
+        assert_eq!(bounded_job_status("pending"), "pending");
+        assert_eq!(bounded_job_status("processing"), "processing");
+        assert_eq!(bounded_job_status("completed"), "completed");
+        assert_eq!(bounded_job_status("failed"), "failed");
+        assert_eq!(bounded_job_status("dead"), "dead");
+        assert_eq!(bounded_job_status("unexpected"), "unknown");
+    }
+
+    #[test]
+    fn malformed_durable_context_is_not_propagated() {
+        let trace = DeliveryTrace::from_payload(&json!({
+            "trace_context": {
+                "request_id": "not a valid id",
+                "traceparent": "bad",
+                "tracestate": "bad\nvalue"
+            }
+        }));
+        let headers = trace.outgoing_headers(&tracing::Span::none());
+
+        assert!(headers.get("x-request-id").is_none());
+        assert!(headers.get("traceparent").is_none());
+        assert!(headers.get("tracestate").is_none());
+    }
+
+    #[cfg(feature = "opentelemetry")]
+    #[test]
+    fn configured_otel_span_uses_durable_parent_and_injects_client_child() {
+        use opentelemetry::trace::TracerProvider;
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+        use tracing_subscriber::prelude::*;
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_opentelemetry::layer().with_tracer(provider.tracer("delivery-trace-test")),
+        );
+        let mut client_traceparent = None;
+
+        tracing::subscriber::with_default(subscriber, || {
+            let trace = DeliveryTrace::from_payload(&json!({
+                "trace_context": {
+                    "request_id": REQUEST_ID,
+                    "traceparent": TRACEPARENT
+                }
+            }));
+            let delivery = tracing::info_span!("delivery.send");
+            trace.set_parent(&delivery);
+
+            delivery.in_scope(|| {
+                let client = tracing::info_span!("http.client");
+                let headers = trace.outgoing_headers(&client);
+                client_traceparent = headers
+                    .get("traceparent")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                client.in_scope(|| {});
+            });
+        });
+
+        let Some(client_traceparent) = client_traceparent else {
+            panic!("client span did not inject traceparent");
+        };
+        let spans = exporter.get_finished_spans().expect("spans export");
+        let delivery = spans
+            .iter()
+            .find(|span| span.name == "delivery.send")
+            .expect("delivery span exported");
+        let client = spans
+            .iter()
+            .find(|span| span.name == "http.client")
+            .expect("client span exported");
+        let trace_parts: Vec<_> = TRACEPARENT.split('-').collect();
+
+        assert_eq!(delivery.span_context.trace_id().to_string(), trace_parts[1]);
+        assert_eq!(delivery.parent_span_id.to_string(), trace_parts[2]);
+        assert!(delivery.parent_span_is_remote);
+        assert_eq!(
+            client.span_context.trace_id(),
+            delivery.span_context.trace_id()
+        );
+        assert_eq!(client.parent_span_id, delivery.span_context.span_id());
+        assert_eq!(
+            client_traceparent,
+            format!(
+                "00-{}-{}-{:02x}",
+                client.span_context.trace_id(),
+                client.span_context.span_id(),
+                client.span_context.trace_flags()
+            )
+        );
+    }
 }

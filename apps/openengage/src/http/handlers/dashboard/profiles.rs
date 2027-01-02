@@ -98,9 +98,12 @@ fn profile_view_json(view: &identity::ProfileView) -> Value {
     })
 }
 
-pub(super) async fn profiles_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn profiles_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -152,7 +155,7 @@ pub(super) async fn profiles_index(request: Request) -> laravel::Result<Page> {
     };
     // Email/phone identifiers are stored as HMAC digests; hash the search text
     // the same way identify() does so contact search works without raw PII.
-    let keys = identity_keys(svc).await;
+    let keys = identity_keys(&svc).await;
     let mut identifier_values: Vec<String> = Vec::new();
     if let Some(raw_q) = &q {
         if let Ok(normalized) = identity::normalize_email(raw_q) {
@@ -238,7 +241,7 @@ pub(super) async fn profiles_index(request: Request) -> laravel::Result<Page> {
         }
     };
     let ids: Vec<String> = page.rows.iter().map(|row| row.user_id.clone()).collect();
-    let contacts = identity::masked_contacts(&svc.pool, &identity_keys(svc).await, &ids).await;
+    let contacts = identity::masked_contacts(&svc.pool, &identity_keys(&svc).await, &ids).await;
     let data: Vec<Value> = page
         .rows
         .iter()
@@ -316,10 +319,11 @@ pub(super) async fn profiles_index(request: Request) -> laravel::Result<Page> {
 
 pub(super) async fn profile_detail(
     Params(params): Params<UserIdPath>,
+    state: Inject<ServiceState>,
     request: Request,
 ) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -361,7 +365,7 @@ pub(super) async fn profile_detail(
     };
     let view = match identity::get_profile_view(
         &svc.pool,
-        &identity_keys(svc).await,
+        &identity_keys(&svc).await,
         &params.user_id,
         include_pii,
         Some(&actor),
@@ -483,7 +487,7 @@ pub(super) async fn profile_detail(
     });
 
     // Sends for this profile (signed cursor over the shared ledger query).
-    let sends_after = signed_after(svc, &query);
+    let sends_after = signed_after(&svc, &query);
     let send_rows = dstore::list_ledger(
         &svc.pool,
         Some(&params.user_id),
@@ -534,10 +538,11 @@ pub(super) async fn profile_detail(
 /// selected profile and its bounded event/consent/send slices.
 pub(super) async fn profile_inspector(
     Params(params): Params<UserIdPath>,
+    state: Inject<ServiceState>,
     request: Request,
 ) -> laravel::Result<Response> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => {
             return Ok(Response::new(Json(json!({"error": {"status": 401, "code": "unauthorized", "detail": "Sign in to inspect profiles."}}))).with_status(401));
@@ -565,7 +570,7 @@ pub(super) async fn profile_inspector(
     };
     let view = match identity::get_profile_view(
         &svc.pool,
-        &identity_keys(svc).await,
+        &identity_keys(&svc).await,
         &params.user_id,
         include_pii,
         Some(&actor),

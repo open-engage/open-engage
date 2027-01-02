@@ -6,6 +6,12 @@ effects. No new concurrency/load experiments were run in this goal. Aligns with 
 (durable consumption), ADR-012 (workflow execution), ADR-013 (side-effect ledger), ADR-014
 (resources), `specifications/streaming-engine.md`, `specifications/workflow-engine.md`.
 
+> Historical research record. The generic WF-001 runtime designed here was implemented as a
+> prototype and later removed from the first-release product because it had no product API or
+> application caller. Customer Journeys remain active on the shared durable task/outbox
+> primitives; the current boundary is documented in
+> [`specifications/workflow-engine.md`](../specifications/workflow-engine.md).
+
 Primary sources: [Temporal Workflows](https://docs.temporal.io/workflows),
 [Temporal documentation](https://docs.temporal.io/),
 [River documentation](https://riverqueue.com/docs),

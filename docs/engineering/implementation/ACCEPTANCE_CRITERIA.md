@@ -1,9 +1,14 @@
 # Acceptance criteria
 
-Objective, verifiable criteria for the reconstructed infrastructure. Each criterion names
-its verification method. Criteria marked **[measured]** require new evidence produced by
-the implementation goal (not historical numbers). Nothing here authorises skipping
-`SYSTEM_INVARIANTS.md`.
+> **Historical verification plan:** Product behavior listed below remains useful as design
+> context, but the verification commands and external-suite requirements are not active. The
+> root `AGENTS.md` and [`TEST_STRATEGY.md`](TEST_STRATEGY.md) supersede all integration,
+> contract, fault-injection, database, end-to-end, and performance checks in this document.
+> Capacity and recovery objectives without current direct evidence are unverified.
+
+These are original reconstruction criteria and proposed evidence methods, not current
+release gates. They do not authorize running removed validation categories or making
+unverified integration, recovery, or performance claims.
 
 ## 1. Global gates
 
@@ -81,8 +86,8 @@ the implementation goal (not historical numbers). Nothing here authorises skippi
 | AC-SE1 | Segmentation planner preserves rule AST and matches legacy evaluator on full oracle corpus with zero unexplained divergence | Differential oracle run |
 | AC-SE2 | Preview is side-effect-free and bounded; snapshots/static lists preserve provenance/identity changes/erasure | Existing + new tests |
 | AC-SE3 | Rolling-window freshness measured; dirty-user incremental path and fenced reconcile work under concurrency | Freshness benchmark; concurrency tests |
-| AC-WF1 | Workflow runtime: immutable revisions, deterministic replay, durable timers/signals, leases/fencing, retries/backoff | Runtime tests |
-| AC-WF2 | Journey semantics parity (triggers, waits, splits, goals, exits, re-entry, frequency, quiet hours, partner sync, scheduled bounded fan-out) | Scenario tests |
+| AC-WF1 | No generic WF-001 runtime or `workflow.*` schema ships; existing development rows are preserved by the gated archive migration | Fresh-schema/catalog comparison and populated upgrade rehearsal |
+| AC-WF2 | Customer Journeys preserve triggers, waits, splits, goals, exits, re-entry, frequency caps, quiet hours, partner sync and bounded scheduled fan-out through `JourneyRuntimeAdapter` | Journey API/dashboard parity and PostgreSQL scenario tests |
 | AC-IN1 | Side-effect ledger enforces idempotency keys, ambiguous-outcome manual review, consent at dispatch, callback verification, OAuth single-use state | Adapter + integration tests |
 | AC-IN2 | Provider capability matrix verified from primary sources; unsafe automatic retries impossible | Matrix review + tests |
 

@@ -22,7 +22,9 @@ pub struct VirtualShardRouter {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ShardingError {
-    #[error("invalid virtual shard count ({0}): must be {MIN_VIRTUAL_SHARDS}..={MAX_VIRTUAL_SHARDS}")]
+    #[error(
+        "invalid virtual shard count ({0}): must be {MIN_VIRTUAL_SHARDS}..={MAX_VIRTUAL_SHARDS}"
+    )]
     InvalidShardCount(u32),
     #[error("invalid key: must be nonblank and <= 255 characters")]
     InvalidKey,
@@ -65,7 +67,11 @@ impl VirtualShardRouter {
     /// Rendezvous ownership: each virtual shard goes to the owner with the
     /// highest hash(shard, owner). Deterministic across processes and stable
     /// under adding/removing an owner (minimal shard movement).
-    pub fn owner_for_shard<'a>(&self, shard: u32, owners: &'a [String]) -> Result<&'a str, ShardingError> {
+    pub fn owner_for_shard<'a>(
+        &self,
+        shard: u32,
+        owners: &'a [String],
+    ) -> Result<&'a str, ShardingError> {
         if shard >= self.virtual_shards {
             return Err(ShardingError::InvalidShardCount(self.virtual_shards));
         }
@@ -89,7 +95,11 @@ impl VirtualShardRouter {
     }
 
     /// Fraction of shards that would move when owners change (rebalance cost).
-    pub fn movement_fraction(&self, before: &[String], after: &[String]) -> Result<f64, ShardingError> {
+    pub fn movement_fraction(
+        &self,
+        before: &[String],
+        after: &[String],
+    ) -> Result<f64, ShardingError> {
         let left = self.ownership_map(before)?;
         let right = self.ownership_map(after)?;
         let moved = left

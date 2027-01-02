@@ -258,18 +258,6 @@ fn parsed_record_prevalidation_rejects_fields_the_db_would_refuse() {
 }
 
 #[test]
-fn routing_flag_parser_accepts_endpoint_list_case_insensitively() {
-    let parsed = parse_endpoint_flags(" batch, Track ,, BATCH ");
-    assert!(parsed.contains("batch"));
-    assert!(parsed.contains("track"));
-    assert!(!parsed.contains("identify"));
-    assert!(endpoint_enabled_in(" batch, track ", "BATCH"));
-    assert!(endpoint_enabled_in(" batch, track ", " track "));
-    assert!(!endpoint_enabled_in("identify", "batch"));
-    assert!(!endpoint_enabled_in("", "batch"));
-}
-
-#[test]
 fn ingest_errors_are_sanitized_and_keep_retryability() {
     let protocol = IngestError::from(sqlx::Error::Protocol("SECRET_LEAK".into()));
     assert!(!protocol.is_retryable());

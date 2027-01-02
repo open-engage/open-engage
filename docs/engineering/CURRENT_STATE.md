@@ -6,6 +6,14 @@ CORE-004/MIG-002 changes (single versioned SQL migration chain, ledger-derived r
 `storage -> migrators` dependency). Everything below is **verified** from source unless
 labelled otherwise. Sizes are approximate line counts of tracked source.
 
+> **Historical snapshot:** this audit predates the first-release cleanup and describes
+> earlier module and schema shapes. For current runtime ownership, use
+> [`ARCHITECTURE.md`](ARCHITECTURE.md) and the active subsystem specifications. Generic
+> WF-001 `WorkflowRuntime` is not shipped; customer Journeys remain active through
+> `JourneyRuntimeAdapter` over `journeys.*` and shared `ops.tasks`/`ops.outbox`. The
+> development-schema archive rehearsal for `workflow_legacy` passed on disposable PostgreSQL
+> 18.7 on 2027-01-02; see the [upgrade rehearsal record](../operations/upgrade-notes-validation.md#first-release-generic-workflow-archive-rehearsal-pass).
+
 ## 1. Repository shape
 
 | Area | Location | Size / notes |
@@ -40,7 +48,7 @@ Workers are **in-process periodic ticks** registered in `apps/openengage/src/app
 | `security` (PRIVACY) | 1 s | deletion requests, PII key destruction, retention jobs |
 | `import_engine` | 1 s | import jobs, batch commits, cleanup |
 | `connectors` | 1 s | connector flows, deliveries, sync/reconciliation |
-| partition maintenance | 60 s | creates/drops daily event partitions |
+| partition maintenance | 60 s | creates future daily event partitions and drains DEFAULT; retention lifecycle owns expiry/drop |
 
 Readiness (`workers_ready`) requires recent successful passes for all five domain beats;
 each worker shares one `PgPool` (default max 20 connections, `OPENENGAGE_DB_MAX_CONNECTIONS`).

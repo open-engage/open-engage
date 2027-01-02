@@ -3,6 +3,7 @@
 //! in `apps/api/src/routes/journeys.rs`; engine/storage calls are unchanged.
 #![allow(clippy::result_large_err)]
 
+use laravel::container::Inject;
 use laravel::prelude::*;
 use open_engage_contracts::{FieldError, codes};
 use open_engage_domain::Scope;
@@ -19,7 +20,7 @@ use super::common::{
     pd_invalid_payload, pd_problem, query_map, reject_unknown, respond,
 };
 use crate::http::auth::authorize;
-use crate::services::services;
+use crate::services::ServiceState;
 
 #[derive(Deserialize)]
 struct JourneyPath {
@@ -100,7 +101,9 @@ fn validate_body_name(body: &Value) -> ApiResult<(String, String, Value)> {
 }
 
 async fn check_valid(pool: &sqlx::PgPool, definition: &Value, reentry: &str) -> ApiResult<()> {
-    let (errors, _warnings) = eng::validate_journey(pool, definition, reentry).await;
+    let (errors, _warnings) = eng::validate_journey(pool, definition, reentry)
+        .await
+        .map_err(|_| pd_internal())?;
     if errors.is_empty() {
         Ok(())
     } else {
@@ -163,9 +166,9 @@ async fn check_publishable(pool: &sqlx::PgPool, definition: &Value) -> ApiResult
     Ok(())
 }
 
-async fn create_journey(request: Request) -> Response {
+async fn create_journey(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let principal = authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         let bytes = body_bytes(&request);
@@ -181,7 +184,7 @@ async fn create_journey(request: Request) -> Response {
         let body = parse_json_body(bytes)?;
         reject_unknown(&body, &DEF_FIELDS)?;
         let (name, reentry, definition) = validate_body_name(&body)?;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         check_valid(&svc.pool, &definition, &reentry).await?;
         let created_by = principal.actor.clone();
         let journey =
@@ -204,9 +207,9 @@ async fn create_journey(request: Request) -> Response {
     .await
 }
 
-async fn list_journeys(request: Request) -> Response {
+async fn list_journeys(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
         let query = query_map(&request);
@@ -220,7 +223,7 @@ async fn list_journeys(request: Request) -> Response {
         }
         let limit = parse_limit(&query)?;
         let offset = offset_cursor(&query)?;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let mut rows = store::list_journeys(&svc.pool, status, offset, limit + 1)
             .await
             .map_err(|_| pd_internal())?;
@@ -242,12 +245,16 @@ async fn list_journeys(request: Request) -> Response {
     .await
 }
 
-async fn get_journey(Params(params): Params<JourneyPath>, request: Request) -> Response {
+async fn get_journey(
+    Params(params): Params<JourneyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let journey = load_journey(&svc.pool, params.journey_id).await?;
         Ok(json_resp_location(
             200,
@@ -258,9 +265,13 @@ async fn get_journey(Params(params): Params<JourneyPath>, request: Request) -> R
     .await
 }
 
-async fn put_journey(Params(params): Params<JourneyPath>, request: Request) -> Response {
+async fn put_journey(
+    Params(params): Params<JourneyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let principal = authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         let bytes = body_bytes(&request);
@@ -276,7 +287,7 @@ async fn put_journey(Params(params): Params<JourneyPath>, request: Request) -> R
         let body = parse_json_body(bytes)?;
         reject_unknown(&body, &DEF_FIELDS)?;
         let id = params.journey_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let _ = load_journey(&svc.pool, id).await?;
         let (name, reentry, definition) = validate_body_name(&body)?;
         // PUT is the draft-save path: incomplete graphs persist as revisions
@@ -306,15 +317,21 @@ fn validation_entry(e: &FieldError) -> Value {
     serde_json::json!({"field": e.field, "path": e.field, "code": e.code, "message": e.message})
 }
 
-async fn validate_journey_route(Params(params): Params<JourneyPath>, request: Request) -> Response {
+async fn validate_journey_route(
+    Params(params): Params<JourneyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let journey = load_journey(&svc.pool, params.journey_id).await?;
         let (errors, warnings) =
-            eng::validate_journey(&svc.pool, &journey.definition, &journey.reentry_policy).await;
+            eng::validate_journey(&svc.pool, &journey.definition, &journey.reentry_policy)
+                .await
+                .map_err(|_| pd_internal())?;
         let valid = errors.is_empty();
         Ok(json_resp_location(
             200,
@@ -331,9 +348,13 @@ async fn validate_journey_route(Params(params): Params<JourneyPath>, request: Re
     .await
 }
 
-async fn activate_journey(Params(params): Params<JourneyPath>, request: Request) -> Response {
+async fn activate_journey(
+    Params(params): Params<JourneyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Admin)
+        authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         let bytes = body_bytes(&request);
@@ -341,7 +362,7 @@ async fn activate_journey(Params(params): Params<JourneyPath>, request: Request)
         let body = parse_json_body(bytes)?;
         reject_unknown(&body, &["version"])?;
         let id = params.journey_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let journey = load_journey(&svc.pool, id).await?;
         let obj = body.as_object().ok_or_else(pd_internal)?;
         let version = obj
@@ -388,9 +409,13 @@ async fn activate_journey(Params(params): Params<JourneyPath>, request: Request)
     .await
 }
 
-async fn pause_journey(Params(params): Params<JourneyPath>, request: Request) -> Response {
+async fn pause_journey(
+    Params(params): Params<JourneyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Admin)
+        authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         let bytes = body_bytes(&request);
@@ -398,7 +423,7 @@ async fn pause_journey(Params(params): Params<JourneyPath>, request: Request) ->
         let body = parse_json_body(bytes)?;
         reject_unknown(&body, &["cancel_open_runs"])?;
         let id = params.journey_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let journey = load_journey(&svc.pool, id).await?;
         if journey.status == "draft" {
             return Err(pd_problem(
@@ -426,9 +451,13 @@ async fn pause_journey(Params(params): Params<JourneyPath>, request: Request) ->
     .await
 }
 
-async fn trigger_journey(Params(params): Params<JourneyPath>, request: Request) -> Response {
+async fn trigger_journey(
+    Params(params): Params<JourneyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Admin)
+        authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         let bytes = body_bytes(&request);
@@ -453,7 +482,7 @@ async fn trigger_journey(Params(params): Params<JourneyPath>, request: Request) 
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
         let id = params.journey_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let journey = load_journey(&svc.pool, id).await?;
         let profile = seg_store::profile_status(&svc.pool, &user_id)
             .await
@@ -526,13 +555,17 @@ async fn trigger_journey(Params(params): Params<JourneyPath>, request: Request) 
     .await
 }
 
-async fn list_runs(Params(params): Params<JourneyPath>, request: Request) -> Response {
+async fn list_runs(
+    Params(params): Params<JourneyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
         let id = params.journey_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let _ = load_journey(&svc.pool, id).await?;
         let query = query_map(&request);
         let limit = parse_limit(&query)?;
@@ -560,13 +593,17 @@ async fn list_runs(Params(params): Params<JourneyPath>, request: Request) -> Res
     .await
 }
 
-async fn get_run(Params(params): Params<RunPath>, request: Request) -> Response {
+async fn get_run(
+    Params(params): Params<RunPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
         let run_id = params.run_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let run = store::get_run(&svc.pool, run_id)
             .await
             .map_err(|_| pd_internal())?
@@ -583,9 +620,13 @@ async fn get_run(Params(params): Params<RunPath>, request: Request) -> Response 
     .await
 }
 
-async fn cancel_run(Params(params): Params<RunPath>, request: Request) -> Response {
+async fn cancel_run(
+    Params(params): Params<RunPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Admin)
+        authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         let bytes = body_bytes(&request);
@@ -593,7 +634,7 @@ async fn cancel_run(Params(params): Params<RunPath>, request: Request) -> Respon
         let body = parse_json_body(bytes)?;
         reject_unknown(&body, &["reason"])?;
         let run_id = params.run_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let _run = store::get_run(&svc.pool, run_id)
             .await
             .map_err(|_| pd_internal())?

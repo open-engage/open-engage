@@ -25,13 +25,16 @@ async fn channels_summary(svc: &Services) -> Option<Value> {
     Some(channel_summary::report_json(&report, &registry))
 }
 
-pub(super) async fn channels_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn channels_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
-    let summary = channels_summary(svc).await;
+    let summary = channels_summary(&svc).await;
     Ok(inertia::render(
         "Dashboard/Channels",
         props! {
@@ -41,9 +44,11 @@ pub(super) async fn channels_index(request: Request) -> laravel::Result<Page> {
     ))
 }
 
-pub(super) async fn channel_setup_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn channel_setup_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };

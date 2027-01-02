@@ -1,4 +1,19 @@
+> **Historical engineering record:** This document preserves earlier planning, test commands and results. Removed integration, database, end-to-end, contract, OpenAPI-test, fault-injection, load and benchmark checks are not current gates or current-tree evidence. Follow root `AGENTS.md` and `implementation/TEST_STRATEGY.md` for current validation.
+
 # Implementation status and quality gates
+
+> Pass-2 note (2027-01-01): the historical sections below record implementation at base `e2653a6`. Rollout/compatibility flags mentioned there were removed in the pre-release cleanup; see [`PRE_RELEASE_REFACTOR_CHECKLIST.md`](PRE_RELEASE_REFACTOR_CHECKLIST.md).
+
+> **First-release workflow disposition (2027-01-02):** WF-001 records a completed
+> generic workflow-runtime prototype, but that runtime had no production API or app
+> caller and has been removed from the release path. Customer Journeys remain active
+> through the Journeys API/dashboard and `JourneyRuntimeAdapter` over `journeys.*` and
+> `ops.tasks`/`ops.outbox`. Existing development data is archived under
+> `workflow_legacy` by the checksum-gated migration after stopping the old app; the
+> populated archive rehearsal and schema-only comparison passed on disposable PostgreSQL
+> 18.7 on 2027-01-02 ([evidence](../operations/upgrade-notes-validation.md#first-release-generic-workflow-archive-rehearsal-pass)).
+> No live Journey read was run against that archive fixture. Task counts and older integration
+> notes below describe historical implementation work, not the current runtime set.
 
 Date: 2027-01-01. Branch `desxz/goal-02-architectural-implementation`, current HEAD `973c048`,
 baseline HEAD `4606307` (BASE-001 measured at `9887bf8`, product code identical to `4606307`).
@@ -74,8 +89,9 @@ stale-lease fencing and error sanitization fixed in review). `SEG-001` integrate
 (rule AST compiler/logical plan and PostgreSQL planned evaluator, migration 0022 per-segment
 planner mode, differential oracle 34 compatibility + 83 literal-golden cases, per-segment
 rollback, observability metric; goal-branch domain/engine planner/storage/testkit/migrator/app
-suites, clippy, SQL-boundary and dependency checks pass; migration head was 22). `WF-001`
-integrated at `ad5692c`/`706477b`/`dc850f7`/`cadda1a` and independently approved (durable
+suites, clippy, SQL-boundary and dependency checks pass; migration head was 22). The
+historical generic WF-001 prototype integrated at `ad5692c`/`706477b`/`dc850f7`/`cadda1a`
+and was independently approved (durable
 versioned workflow runtime; migration `0023_workflow_runtime.sql` renumbered from branch
 `0022`; fail-loud runs, lease heartbeat/concurrent activity dispatch, PII stripping boundary,
 dead-task handling, 65,536-byte payload caps, testkit replay harness, staged metrics/correlation,
@@ -94,8 +110,8 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
   documented defaults; OQ-03 explicitly deferred to `BASE-001`/`PERF-001` measurement.
 - **BASE-001** — Reproducible baseline environment and current baseline. Evidence:
   [`evidence/BASE-001.md`](evidence/BASE-001.md); run artifacts
-  [`benchmarks/results/BASE-001/20261231T094230Z/`](../../benchmarks/results/BASE-001/20261231T094230Z/README.md);
-  classification [baseline.md §7](benchmarks/baseline.md#7-base-001-reproduction-results-measured-this-goal).
+  `benchmarks/results/BASE-001/20261231T094230Z/` (historical artifact or harness removed; not current evidence);
+  classification baseline.md §7 (historical artifact or harness removed; not current evidence).
   Disposable PostgreSQL 18 helper under `bench/postgres18/`; `bench/v0.1`, `bench/sdk-pipeline`
   and `bench/scale` executed with raw logs stored; 25/33 historical numbers reproduced within
   ±30%, 8 marked unreproduced with deltas.
@@ -139,7 +155,7 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
   readiness, no analytics tick) are deferred to RES-001.
 - **EXP-002** — Block format/compression experiment. Evidence:
   [`evidence/EXP-002.md`](evidence/EXP-002.md); artifacts
-  [`benchmarks/results/EXP-002/20261231T152428Z/`](../../benchmarks/results/EXP-002/20261231T152428Z/README.md).
+  `benchmarks/results/EXP-002/20261231T152428Z/` (historical artifact or harness removed; not current evidence).
   Parquet+Zstd (91.0 B/ev reference vs row-log 1053.7 B/ev, 11.58×; encode 1.73 µs/ev) read as
   default evidence for ADR-003/ADR-004, with calibrated fixed-row-group trade-offs and full
   limitations/errata (invalid duplicate `rg131072` retracted; 244 checks/241 passed/236
@@ -160,7 +176,7 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
   and `STO-002` are now unblocked.
 - **EXP-001** — Analytics engine bake-off. Evidence:
   [`evidence/EXP-001.md`](evidence/EXP-001.md); artifacts
-  [`benchmarks/results/EXP-001/20261231T162427Z/`](../../benchmarks/results/EXP-001/20261231T162427Z/README.md).
+  `benchmarks/results/EXP-001/20261231T162427Z/` (historical artifact or harness removed; not current evidence).
   Python-binding harness on a deterministic 1M-event Parquet fixture; parity PASS for 6 queries
   across DataFusion 56.0.0 / DuckDB 1.5.2 / pyarrow. Latency is provisional (methodology §4
   run-to-run variance); provisional DataFusion retained in ADR-008 with a bounded Rust
@@ -169,7 +185,7 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
   approved with findings addressed in `6922ae1`. `ANA-001` remains gated on the Rust gate.
 - **EXP-007** — Durable checkpoint commit-order concurrency and fault prototype. Evidence:
   [`evidence/EXP-007.md`](evidence/EXP-007.md); artifacts
-  [`benchmarks/results/EXP-007/20261231T165716Z/`](../../benchmarks/results/EXP-007/20261231T165716Z/README.md).
+  `benchmarks/results/EXP-007/20261231T165716Z/` (historical artifact or harness removed; not current evidence).
   115 scenario runs on disposable PostgreSQL 18.7: bare sequence/xid cursors skipped committed
   work in every run, while row-state claims and snapshot-horizon watermark protocols showed
   0 skipped committed / 0 duplicate effects across 50 runs each with 20 stale/conflict
@@ -206,7 +222,7 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
   `SEG-001` are now unblocked.
 - **SRCH-001** — Transactional entity search indexes in PostgreSQL. Evidence:
   [`evidence/SRCH-001.md`](evidence/SRCH-001.md); artifacts
-  [`benchmarks/results/SRCH-001/20261231T175120Z/`](../../benchmarks/results/SRCH-001/20261231T175120Z/README.md).
+  `benchmarks/results/SRCH-001/20261231T175120Z/` (historical artifact or harness removed; not current evidence).
   Additive migration 0018 creates derived `identity.profile_attributes`/`profile_tags` with
   trigger maintenance and backfill, lookup/directory/identifier indexes, and optional trigram
   indexes only when `pg_trgm` pre-exists; `EntitySearch` with legacy default flag
@@ -226,7 +242,7 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
 
 - **EXP-008** — Backup, PITR and restore drill baseline. Evidence:
   [`evidence/EXP-008.md`](evidence/EXP-008.md); artifacts
-  [`benchmarks/results/EXP-008/20261231T182911Z/`](../../benchmarks/results/EXP-008/20261231T182911Z/README.md).
+  `benchmarks/results/EXP-008/20261231T182911Z/` (historical artifact or harness removed; not current evidence).
   Disposable PostgreSQL 18 base backup + WAL archive PITR/latest and logical restore of a
   synthetic 156.7 MB dataset (real migrations `0001..0017` plus synthetic `drill.*` tables):
   73/73 checks, PITR RTO median 2.35 s (1.73–2.59 s), latest replay 1.51 s, logical restore
@@ -271,7 +287,7 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
 
 - **EXP-003** — Whole-block BYTEA retrieval vs separate column chunks. Evidence:
   [`evidence/EXP-003.md`](evidence/EXP-003.md); authoritative artifact
-  [`benchmarks/results/EXP-003/20261231T192823Z/`](../../benchmarks/results/EXP-003/20261231T192823Z/README.md).
+  `benchmarks/results/EXP-003/20261231T192823Z/` (historical artifact or harness removed; not current evidence).
   Deterministic PyArrow fixture on fresh PostgreSQL 18.7 per run; 5 runs × 11 samples per
   variant; 147/147 checks (130 correctness, 15 failure injection, 2 psql cross-checks),
   26/26 tests; all 12 `total_ms` spread values 2.23–14.03% (<20%, no waiver; minor phase-only
@@ -286,7 +302,7 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
 
 - **EXP-004** — Row-log vs block WAL, physical storage and compaction amplification. Evidence:
   [`evidence/EXP-004.md`](evidence/EXP-004.md); artifact
-  [`benchmarks/results/EXP-004/20261231T181339Z/`](../../benchmarks/results/EXP-004/20261231T181339Z/README.md).
+  `benchmarks/results/EXP-004/20261231T181339Z/` (historical artifact or harness removed; not current evidence).
   Reference 512 B fixture, 1M events, 5 fresh PostgreSQL 18.7 runs: direct row-log COPY WAL
   1853.3 B/event, DB 1055.5 B/event; block-direct EXTERNAL WAL 97.3, DB 94.6 (compressed 91.0);
   hybrid steady DB 94.6, job WAL 3198.5 (3403.1 incl maintenance), peak 1.09× pre-job /
@@ -301,7 +317,7 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
   approved.
 - **STO-002** — Block store repository in PostgreSQL (`BYTEA` + manifest). Evidence:
   [`evidence/STO-002.md`](evidence/STO-002.md); artifact
-  [`benchmarks/results/STO-002/20261231T203519Z/`](../../benchmarks/results/STO-002/20261231T203519Z/README.md).
+  `benchmarks/results/STO-002/20261231T203519Z/` (historical artifact or harness removed; not current evidence).
   Audit confirmed FMT-003's `BlockRepo`/`PgBlockRepo` already implements transactional
   store/fetch/supersede, manifest visibility and read-time checksum/size verification; STO-002
   adds corrupted-`bytea`/no-partial-read and `MAX_BLOCK_BYTES + 1` guard tests and a large-block
@@ -346,9 +362,9 @@ recorded below. Ready tasks now include `EXP-005`, `EXP-006`, `STO-006`, `ANA-00
   13, migrators 40, app lib 65, `audience_http` 4 and `runtime` 9 tests plus clippy,
   SQL-boundary and dependency checks. Integrated at `c4c1f9b`/`b3e7b8b`/`94593d9`; migration
   head 22 at that integration.
-- **WF-001** — Durable workflow runtime (versioned definitions, history, deterministic replay).
+- **WF-001 (retired prototype)** — Durable workflow runtime (versioned definitions, history, deterministic replay; not shipped in the first-release product).
   Evidence: [`evidence/WF-001.md`](evidence/WF-001.md); benchmark artifact
-  [`benchmarks/results/WF-001/20270101T060857Z/`](../../benchmarks/results/WF-001/20270101T060857Z/README.md).
+  `benchmarks/results/WF-001/20270101T060857Z/` (historical artifact or harness removed; not current evidence).
   Immutable revisions/checksums, append-only run history with replay validation, pinned
   definition revisions, durable timers/signals/activities/retries/backoff, tenant-free
   deployment scope per ADR-019, and additive migration 0023 (`workflow.*` schema, renumbered
@@ -432,3 +448,31 @@ authorization) prevents further progress.
 - Remaining deferred: measured EXP-005/006 + PERF-001/002 runs, populated
   upgrade/rollback and production restore drills, repo-wide `cargo fmt --check`
   drift, clippy gate.
+
+
+## Pre-release refactor pass 2 (2027-01-01)
+
+> Historical sections above record the original goal-02 implementation at
+> `e2653a6`. The pre-release cleanup pass below removed the rollout/compatibility
+> flags mentioned there and made the durable/planned/indexed paths canonical.
+
+See [`PRE_RELEASE_REFACTOR_CHECKLIST.md`](PRE_RELEASE_REFACTOR_CHECKLIST.md) for the
+persistent inventory, cleanup log, schema diff, independent reviewer findings and
+full verification evidence. Summary: formatting + Clippy gates pass; dependency/SQL
+boundary guards pass; full workspace + PostgreSQL 18 integration tests pass with
+the SDK outbox suite exercised via a psql docker wrapper; dashboard typecheck/unit
+tests/build pass; dead compatibility/ledger/bitmap/columnar/facade code removed;
+partition deletion is owned solely by the retention lifecycle; durable queue
+adapter integration tests added.
+
+### Verification extension (2027-01-01)
+
+- PERF-001 full mixed HTTP artifact: `benchmarks/results/PERF-001/20270101T171235Z/`
+  (4,349 accepted requests, 67,052 events, 0 errors, admission override declared).
+- Populated upgrade rehearsal and refusal safety check: see
+  `docs/operations/upgrade-notes-validation.md` and
+  `scripts/migrate-baseline-v1-dev-data.sh`.
+- Full LIFE-004 restore/PITR drill: `benchmarks/results/LIFE-004/20270101T171055Z/`
+  PASS 32/32.
+- Remaining blocker: EXP-005/EXP-006 Python tooling missing and PERF-002 search
+  before/after not in PERF-001 mix; owner production sign-off not claimed.

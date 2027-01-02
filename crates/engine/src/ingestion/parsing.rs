@@ -74,14 +74,15 @@ pub(super) fn snake_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Effective raw-retention window for ingest timestamp rejection
-/// (`OPENENGAGE_RAW_RETENTION_DAYS`, default 30, clamped 7–90).
-pub fn event_retention_days() -> i64 {
-    std::env::var("OPENENGAGE_RAW_RETENTION_DAYS")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(RETENTION_DAYS)
-        .clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
+/// Read the canonical raw event policy shared by ingestion and lifecycle
+/// deletion. Call once per request or import job, then reuse the value.
+pub async fn event_retention_days(pool: &sqlx::PgPool) -> Result<i64> {
+    open_engage_storage::retention::raw_event_retention_days(pool)
+        .await
+        .map_err(|error| IngestError::Internal {
+            retryable: error.is_retryable(),
+            message: error.code().to_string(),
+        })
 }
 
 fn parse_timestamp(
@@ -134,11 +135,10 @@ pub fn parse_call(
     forced: Option<CallType>,
     now: DateTime<Utc>,
 ) -> std::result::Result<ParsedCall, RecordError> {
-    parse_call_with_retention(raw, forced, now, event_retention_days())
+    parse_call_with_retention(raw, forced, now, RETENTION_DAYS)
 }
 
-/// `parse_call` with an explicit retention window (callers with a
-/// configured runtime pass `event_retention_days()` once per request).
+/// `parse_call` with an explicit raw retention window in whole days.
 pub fn parse_call_with_retention(
     raw: &Value,
     forced: Option<CallType>,

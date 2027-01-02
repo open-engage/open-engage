@@ -44,6 +44,7 @@ pub struct TwilioSendRequest {
     pub to: String,
     pub body: String,
     pub status_callback: Option<String>,
+    pub trace_headers: reqwest::header::HeaderMap,
 }
 
 #[derive(Debug, Clone)]
@@ -134,38 +135,44 @@ impl TwilioAdapter {
                 "application/x-www-form-urlencoded",
             )
             .header(reqwest::header::AUTHORIZATION, format!("Basic {basic}"))
+            .headers(req.trace_headers.clone())
             .body(encoded)
             .send()
             .await;
         let response = match response {
             Ok(r) => r,
-            Err(e) if e.is_timeout() => {
-                return Err(TwilioError::Ambiguous(format!("request timed out: {e}")))
-            }
-            Err(e) => {
+            Err(e) if e.is_connect() => {
                 return Err(TwilioError::Retryable {
                     retry_after_secs: None,
-                    message: e.to_string(),
+                    message: "twilio connection failed before response".into(),
                     code: None,
                 })
             }
+            Err(e) if e.is_timeout() => {
+                return Err(TwilioError::Ambiguous("twilio request timed out".into()))
+            }
+            Err(_) => {
+                return Err(TwilioError::Ambiguous(
+                    "twilio request outcome could not be confirmed".into(),
+                ))
+            }
         };
         let status = response.status().as_u16();
-        let resp_headers = response.headers().clone();
         let retry_after = response
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok());
-        let text = response.text().await.unwrap_or_default();
-        let capture = crate::capture_response(status, &resp_headers, &text);
+        let (body, _) = crate::channels::http::read_bounded_body(
+            response,
+            crate::channels::http::DEFAULT_MAX_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|_| TwilioError::Ambiguous("twilio response body could not be read".into()))?;
+        let text = String::from_utf8_lossy(&body);
+        let capture = crate::capture_response(status, &reqwest::header::HeaderMap::new(), "");
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
         let code = parsed.get("code").and_then(|c| c.as_i64());
-        let err_message = parsed
-            .get("message")
-            .and_then(|m| m.as_str())
-            .unwrap_or(&text)
-            .to_string();
         match status {
             200 | 201 => {
                 let sid = parsed
@@ -183,41 +190,44 @@ impl TwilioAdapter {
             }
             429 => Err(TwilioError::Retryable {
                 retry_after_secs: retry_after,
-                message: format!("twilio throttled (429): {err_message}"),
+                message: "twilio throttled (429)".into(),
                 code: code.or(Some(20429)),
             }),
             500..=599 => Err(TwilioError::Retryable {
                 retry_after_secs: retry_after,
-                message: format!("twilio {status}: {err_message}"),
+                message: format!("twilio provider unavailable ({status})"),
                 code,
             }),
             _ => match code {
                 Some(20429) | Some(30001) => Err(TwilioError::Retryable {
                     retry_after_secs: retry_after,
-                    message: err_message,
+                    message: format!(
+                        "twilio transient provider error ({})",
+                        code.unwrap_or_default()
+                    ),
                     code,
                 }),
                 Some(21610) => Err(TwilioError::Permanent {
                     reason: "recipient_suppressed".into(),
-                    message: err_message,
+                    message: "recipient opted out of messaging".into(),
                     code,
                     opt_out: true,
                 }),
                 Some(21211) => Err(TwilioError::Permanent {
                     reason: "provider_rejected".into(),
-                    message: err_message,
+                    message: "twilio rejected the destination".into(),
                     code,
                     opt_out: false,
                 }),
                 Some(30007) => Err(TwilioError::Permanent {
                     reason: "provider_failed".into(),
-                    message: err_message,
+                    message: "twilio filtered the message".into(),
                     code,
                     opt_out: false,
                 }),
                 _ => Err(TwilioError::Permanent {
                     reason: "provider_rejected".into(),
-                    message: format!("twilio {status}: {err_message}"),
+                    message: format!("twilio rejected the request ({status})"),
                     code,
                     opt_out: false,
                 }),

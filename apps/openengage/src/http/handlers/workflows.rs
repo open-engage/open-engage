@@ -4,7 +4,9 @@
 // Keep the same by-value ProblemDetails interface as the other HTTP adapters.
 #![allow(clippy::result_large_err)]
 
+use crate::services::ServiceState;
 use chrono::{DateTime, Utc};
+use laravel::container::Inject;
 use laravel::prelude::*;
 use open_engage_domain::Scope;
 use open_engage_engine::delivery as deng;
@@ -35,13 +37,24 @@ fn require_user_id(value: Option<&str>) -> ApiResult<String> {
     Ok(user_id.to_string())
 }
 
-async fn api_devices(request: Request) -> Response {
+fn require_in_app_status(value: Option<&str>) -> ApiResult<&str> {
+    match value.unwrap_or("read") {
+        status @ ("read" | "dismissed") => Ok(status),
+        _ => Err(pd_invalid_payload(vec![field_error(
+            "status",
+            "invalid_payload",
+            "status must be 'read' or 'dismissed'.",
+        )])),
+    }
+}
+
+async fn api_devices(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let _principal = match authorize_scope(&request, Scope::IngestWrite).await {
+        let _principal = match authorize_scope(&request, Scope::IngestWrite, &state).await {
             Ok(p) => p,
             Err(resp) => return Ok(resp),
         };
-        let svc = match svc_or_internal().await {
+        let svc = match svc_or_internal(&state).await {
             Ok(s) => s,
             Err(resp) => return Ok(resp),
         };
@@ -121,13 +134,17 @@ async fn api_devices(request: Request) -> Response {
     .await
 }
 
-async fn api_device_delete(Params(path): Params<DevicePath>, request: Request) -> Response {
+async fn api_device_delete(
+    Params(path): Params<DevicePath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let _principal = match authorize_scope(&request, Scope::IngestWrite).await {
+        let _principal = match authorize_scope(&request, Scope::IngestWrite, &state).await {
             Ok(p) => p,
             Err(resp) => return Ok(resp),
         };
-        let svc = match svc_or_internal().await {
+        let svc = match svc_or_internal(&state).await {
             Ok(s) => s,
             Err(resp) => return Ok(resp),
         };
@@ -151,13 +168,13 @@ struct DevicePath {
     device_id: String,
 }
 
-async fn api_devices_unregister(request: Request) -> Response {
+async fn api_devices_unregister(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let _principal = match authorize_scope(&request, Scope::IngestWrite).await {
+        let _principal = match authorize_scope(&request, Scope::IngestWrite, &state).await {
             Ok(p) => p,
             Err(resp) => return Ok(resp),
         };
-        let svc = match svc_or_internal().await {
+        let svc = match svc_or_internal(&state).await {
             Ok(s) => s,
             Err(resp) => return Ok(resp),
         };
@@ -187,22 +204,25 @@ async fn api_devices_unregister(request: Request) -> Response {
     .await
 }
 
-async fn authorize_sdk(request: &Request) -> Result<crate::http::auth::Principal, Response> {
-    match authorize(request, Scope::Read).await {
+async fn authorize_sdk(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<crate::http::auth::Principal, Response> {
+    match authorize(request, Scope::Read, state).await {
         Ok(principal) => Ok(principal),
-        Err(_) => authorize(request, Scope::IngestWrite)
+        Err(_) => authorize(request, Scope::IngestWrite, state)
             .await
             .map_err(auth_problem),
     }
 }
 
-async fn api_in_app_list(request: Request) -> Response {
+async fn api_in_app_list(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let _principal = match authorize_sdk(&request).await {
+        let _principal = match authorize_sdk(&request, &state).await {
             Ok(p) => p,
             Err(resp) => return Ok(resp),
         };
-        let svc = match svc_or_internal().await {
+        let svc = match svc_or_internal(&state).await {
             Ok(s) => s,
             Err(resp) => return Ok(resp),
         };
@@ -225,19 +245,23 @@ async fn api_in_app_list(request: Request) -> Response {
     .await
 }
 
-async fn api_in_app_status(Params(path): Params<InAppPath>, request: Request) -> Response {
+async fn api_in_app_status(
+    Params(path): Params<InAppPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let _principal = match authorize_sdk(&request).await {
+        let _principal = match authorize_sdk(&request, &state).await {
             Ok(p) => p,
             Err(resp) => return Ok(resp),
         };
-        let svc = match svc_or_internal().await {
+        let svc = match svc_or_internal(&state).await {
             Ok(s) => s,
             Err(resp) => return Ok(resp),
         };
         let body = parse_json_body(body_bytes(&request))?;
         let user_id = require_user_id(body.get("user_id").and_then(Value::as_str))?;
-        let status = body.get("status").and_then(Value::as_str).unwrap_or("read");
+        let status = require_in_app_status(body.get("status").and_then(Value::as_str))?;
         let updated = wstore::mark_in_app_status(&svc.pool, &user_id, &path.message_id, status)
             .await
             .map_err(|_| pd_internal())?;
@@ -262,13 +286,23 @@ struct InAppPath {
     message_id: String,
 }
 
-async fn api_engagement(request: Request) -> Response {
+async fn api_engagement(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let _principal = match authorize_scope(&request, Scope::IngestWrite).await { Ok(p) => p, Err(resp) => return Ok(resp) };
-        let svc = match svc_or_internal().await { Ok(s) => s, Err(resp) => return Ok(resp) };
+        let _principal = match authorize_scope(&request, Scope::IngestWrite, &state).await {
+            Ok(p) => p,
+            Err(resp) => return Ok(resp),
+        };
+        let svc = match svc_or_internal(&state).await {
+            Ok(s) => s,
+            Err(resp) => return Ok(resp),
+        };
         let body = parse_json_body(body_bytes(&request))?;
         let object = body.as_object().ok_or_else(|| {
-            pd_invalid_payload(vec![field_error("", "invalid_payload", "Body must be an object.")])
+            pd_invalid_payload(vec![field_error(
+                "",
+                "invalid_payload",
+                "Body must be an object.",
+            )])
         })?;
         let event_type = object
             .get("event_type")
@@ -327,7 +361,12 @@ async fn api_engagement(request: Request) -> Response {
                 202,
             ));
         }
-        let retention_days = open_engage_engine::ingestion::event_retention_days();
+        let retention_days = open_engage_engine::ingestion::event_retention_days(&svc.pool)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "raw event retention policy read failed");
+                pd_internal()
+            })?;
         let inserted = wstore::insert_engagement_event(
             &svc.pool,
             event_type,
@@ -365,13 +404,13 @@ async fn api_engagement(request: Request) -> Response {
     .await
 }
 
-async fn api_engagement_summary(request: Request) -> Response {
+async fn api_engagement_summary(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let _principal = match authorize_sdk(&request).await {
+        let _principal = match authorize_sdk(&request, &state).await {
             Ok(p) => p,
             Err(resp) => return Ok(resp),
         };
-        let svc = match svc_or_internal().await {
+        let svc = match svc_or_internal(&state).await {
             Ok(s) => s,
             Err(resp) => return Ok(resp),
         };
@@ -399,4 +438,30 @@ pub fn register(route: &mut Router) {
     route.post("/in-app/messages/{message_id}/read", api_in_app_status);
     route.post("/engagement", api_engagement);
     route.get("/engagement/summary", api_engagement_summary);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::require_in_app_status;
+
+    #[test]
+    fn in_app_status_defaults_and_rejects_unknown_values_as_validation_errors() {
+        assert_eq!(require_in_app_status(None).ok(), Some("read"));
+        assert_eq!(require_in_app_status(Some("read")).ok(), Some("read"));
+        assert_eq!(
+            require_in_app_status(Some("dismissed")).ok(),
+            Some("dismissed")
+        );
+
+        let result = require_in_app_status(Some("nonsense"));
+        assert!(result.is_err());
+        if let Err(error) = result {
+            assert_eq!(error.status, 422);
+            assert_eq!(error.errors[0].field, "status");
+            assert_eq!(
+                error.errors[0].message,
+                "status must be 'read' or 'dismissed'."
+            );
+        }
+    }
 }

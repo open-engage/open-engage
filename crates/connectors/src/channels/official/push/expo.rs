@@ -397,7 +397,8 @@ impl ChannelProviderAdapter for ExpoAdapter {
             if let Some(token) = &config.access_token {
                 builder = builder.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
             }
-            let response = builder
+            let response = ctx
+                .traced_request(builder)
                 .send()
                 .await
                 .map_err(|err| send_transport_error("Expo", err, &secrets))?;

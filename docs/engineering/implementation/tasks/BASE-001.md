@@ -1,3 +1,5 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # BASE-001 — Establish reproducible baseline environment and record current baseline
 
 - **Milestone:** M00
@@ -98,12 +100,12 @@ None.
 ## Evidence / references
 - `docs/engineering/benchmarks/methodology.md`, `TASK_GRAPH.yaml` BASE-001, `SYSTEM_INVARIANTS.md`, ADR-021, ADR-022.
 - Current repository state verified at HEAD `4606307`; all quantitative claims/decisions remain recommendations for owner approval.
-- BASE-001 run artifacts: [benchmarks/results/BASE-001/20261231T094230Z/README.md](../../../../benchmarks/results/BASE-001/20261231T094230Z/README.md) (measured at repository HEAD `9887bf8`, product code identical to `4606307`).
+- BASE-001 run artifacts: benchmarks/results/BASE-001/20261231T094230Z/README.md (historical artifact or harness removed; not current evidence) (measured at repository HEAD `9887bf8`, product code identical to `4606307`).
 
 ## Completion evidence
 
-- Environment: disposable PostgreSQL 18.7 procedure/script committed under `bench/postgres18/` (`disposable.sh`, `psql.sh`, `test.sh`, `README.md`); hardware/OS/PG settings/commit recorded in [environment.txt](../../../../benchmarks/results/BASE-001/20261231T094230Z/environment.txt) and [`docs/engineering/evidence/BASE-001.md`](../../evidence/BASE-001.md).
+- Environment: disposable PostgreSQL 18.7 procedure/script committed under `bench/postgres18/` (`disposable.sh`, `psql.sh`, `test.sh`, `README.md`); hardware/OS/PG settings/commit recorded in environment.txt (historical artifact or harness removed; not current evidence) and [`docs/engineering/evidence/BASE-001.md`](../../evidence/BASE-001.md).
 - Harnesses: `bench/v0.1` (5 runs), `bench/sdk-pipeline` baseline + `--ignored` live suite, and `bench/scale` release (smoke, 5 short runs, configured 1M run) ran against fresh disposable `TestDb` databases; raw logs, JSONL, config, fixture manifest and summary stored under `benchmarks/results/BASE-001/20261231T094230Z/`.
-- Historical 2026-12-30 numbers classified in [baseline.md §7](../../benchmarks/baseline.md#7-base-001-reproduction-results-measured-this-goal): 25 reproduced within ±30%, 8 unreproduced with deltas (4 absent historical "before" code-state numbers, 2 read p95 outliers, 2 reporting numbers with no committed harness/fixture); no fabricated numbers.
+- Historical 2026-12-30 numbers classified in baseline.md §7 (historical artifact or harness removed; not current evidence): 25 reproduced within ±30%, 8 unreproduced with deltas (4 absent historical "before" code-state numbers, 2 read p95 outliers, 2 reporting numbers with no committed harness/fixture); no fabricated numbers.
 - Verification: workspace tests 570 passed / 0 failed / 2 ignored; Clippy exit 0; dependency checks/testkit lifecycle passed; `cargo fmt --check` pre-existing drift (12 diffs in `crates/storage` under rustfmt 1.11.0) documented, no source reformatted; dashboard npm checks skipped (`node_modules` absent). No production behavior, schema, tests or dependencies changed.
 - Task graph status updated to `completed`; full evidence and review status in [BASE-001 evidence](../../evidence/BASE-001.md).

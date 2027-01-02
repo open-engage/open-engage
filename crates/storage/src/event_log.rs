@@ -178,6 +178,16 @@ impl AppendError {
     fn from_storage(error: StorageError) -> Self {
         match error {
             StorageError::Db(error) => Self::from_sqlx_error(error),
+            StorageError::Runtime(error) => Self::Database {
+                code: if error.retryable() {
+                    "append_retryable"
+                } else {
+                    "append_database_error"
+                },
+                sqlstate: None,
+                constraint: None,
+                retryable: error.retryable(),
+            },
             _ => Self::Database {
                 code: "append_database_error",
                 sqlstate: None,

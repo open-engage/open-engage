@@ -10,7 +10,6 @@ mod runtime;
 mod scheduling;
 mod signals;
 mod waiters;
-mod workflow;
 
 pub use actions::*;
 pub use definitions::*;
@@ -21,4 +20,3 @@ pub use runtime::*;
 pub use scheduling::*;
 pub use signals::*;
 pub use waiters::*;
-pub use workflow::*;

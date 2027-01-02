@@ -9,9 +9,9 @@ use crate::Result;
 pub async fn lock_capture_target(
     conn: &mut PgConnection,
     target_id: Uuid,
-) -> Result<Option<(String, String, String, String)>> {
-    let row: Option<(String, String, String, String)> = sqlx::query_as(
-        "SELECT kind, membership_origin, membership_status, planner_mode \
+) -> Result<Option<(String, String, String)>> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT kind, membership_origin, membership_status \
          FROM segments.segment_defs WHERE segment_id = $1 FOR UPDATE",
     )
     .bind(target_id)

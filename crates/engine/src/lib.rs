@@ -18,7 +18,6 @@ pub mod projection;
 pub mod search_service;
 pub mod security;
 pub mod segments;
-pub mod workflow_runtime;
 pub mod workflows;
 
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +46,8 @@ pub enum EngineError {
     Lifecycle(#[from] open_engage_storage::lifecycle::LifecycleError),
     #[error("projection: {0}")]
     Projection(#[from] open_engage_storage::projection::ProjectionError),
+    #[error("retention: {0}")]
+    Retention(#[from] open_engage_storage::retention::RetentionError),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -93,7 +94,8 @@ impl From<EngineError> for open_engage_contracts::ProblemDetails {
             | EngineError::Compaction(_)
             | EngineError::Backfill(_)
             | EngineError::Lifecycle(_)
-            | EngineError::Projection(_) => {
+            | EngineError::Projection(_)
+            | EngineError::Retention(_) => {
                 tracing::error!(%error, "engine operation failed");
                 open_engage_contracts::ProblemDetails::new(
                     500,

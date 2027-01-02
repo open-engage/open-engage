@@ -19,7 +19,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use super::throttle::SlidingWindowLimiter;
-use crate::services::services;
+use crate::services::ServiceState;
 
 /// Paths where `X-Write-Key` and HTTP Basic are accepted in addition to
 /// `Authorization: Bearer` (04 §2.1.2 step 1).
@@ -139,13 +139,13 @@ fn check_key_throttle(prefix: &str, ip: &str) -> Result<(), AuthError> {
     Ok(())
 }
 
-async fn record_key_failure(prefix: Option<&str>, ip: &str) {
+async fn record_key_failure(state: &ServiceState, prefix: Option<&str>, ip: &str) {
     let count = prefix.map(|p| KEY_PREFIX_FAILURES.record(p));
     KEY_IP_FAILURES.record(ip);
     // One aggregated audit entry when the threshold trips (not per request).
     if count == Some(API_KEY_PREFIX_FAILURE_LIMIT)
         && let Some(prefix) = prefix
-        && let Ok(svc) = services().await
+        && let Ok(svc) = state.get().await
     {
         let _ = open_engage_engine::security::record_audit(
             &svc.pool,
@@ -261,29 +261,32 @@ fn auth_failure_reason(error: &AuthError) -> &'static str {
     }
 }
 
-pub async fn authenticate(request: &Request) -> Result<Principal, AuthError> {
+pub async fn authenticate(request: &Request, state: &ServiceState) -> Result<Principal, AuthError> {
     let span = tracing::info_span!("auth");
-    let result = authenticate_inner(request).instrument(span).await;
+    let result = authenticate_inner(request, state).instrument(span).await;
     if let Err(error) = &result {
         crate::metrics::record_auth_failure(auth_failure_reason(error));
     }
     result
 }
 
-async fn authenticate_inner(request: &Request) -> Result<Principal, AuthError> {
+async fn authenticate_inner(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Principal, AuthError> {
     let ip = client_ip(request);
     match extract_key(request) {
         KeyExtraction::Key(raw) => {
             let prefix = presented_prefix(&raw);
             check_key_throttle(&prefix, &ip)?;
-            match authenticate_raw(&raw).await {
+            match authenticate_raw(state, &raw).await {
                 Ok(principal) => {
                     // A successful authentication resets the per-prefix window.
                     KEY_PREFIX_FAILURES.reset(&prefix);
                     Ok(principal)
                 }
                 Err(e) if e.status == 401 => {
-                    record_key_failure(Some(&prefix), &ip).await;
+                    record_key_failure(state, Some(&prefix), &ip).await;
                     Err(e)
                 }
                 Err(e) => Err(e),
@@ -291,10 +294,10 @@ async fn authenticate_inner(request: &Request) -> Result<Principal, AuthError> {
         }
         KeyExtraction::Invalid => {
             check_key_throttle(&presented_prefix("<malformed>"), &ip)?;
-            record_key_failure(None, &ip).await;
+            record_key_failure(state, None, &ip).await;
             Err(AuthError::invalid_api_key())
         }
-        KeyExtraction::Missing => match authenticate_session(request).await? {
+        KeyExtraction::Missing => match authenticate_session(request, state).await? {
             Some(principal) => Ok(principal),
             None => {
                 if let Err(retry) = KEY_IP_FAILURES.check(&ip) {
@@ -447,11 +450,11 @@ pub async fn role_capability_denied(pool: &sqlx::PgPool, role: Role, key: &str) 
         == Some(false)
 }
 
-pub async fn authenticate_raw(raw: &str) -> Result<Principal, AuthError> {
+pub async fn authenticate_raw(state: &ServiceState, raw: &str) -> Result<Principal, AuthError> {
     if !valid_api_key_format(raw) {
         return Err(AuthError::invalid_api_key());
     }
-    let svc = services().await.map_err(|_| AuthError::internal())?;
+    let svc = state.get().await.map_err(|_| AuthError::internal())?;
     let hash = hash_api_key(raw);
     let record = open_engage_storage::accounts::api_key_by_hash(&svc.pool, &hash)
         .await
@@ -485,8 +488,8 @@ pub async fn authenticate_raw(raw: &str) -> Result<Principal, AuthError> {
         .and_then(Role::parse)
         .ok_or_else(invalid)?;
     // Debounced last_used_at (at most one write per key per 60 s).
-    let _ = open_engage_storage::accounts::touch_api_key_last_used(&svc.pool, record.api_key_id)
-        .await;
+    let _ =
+        open_engage_storage::accounts::touch_api_key_last_used(&svc.pool, record.api_key_id).await;
     Ok(Principal {
         api_key_id: record.api_key_id,
         actor: format!("api_key:{}", record.api_key_id),
@@ -517,11 +520,14 @@ pub fn session_cookie(request: &Request) -> Option<String> {
 /// the self-signed `oe_session` cookie maps the user's current role to its
 /// scope ceiling; mutating methods must present the session CSRF token.
 /// API keys remain the machine credential and are tried first.
-async fn authenticate_session(request: &Request) -> Result<Option<Principal>, AuthError> {
+async fn authenticate_session(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Option<Principal>, AuthError> {
     let Some(cookie) = session_cookie(request) else {
         return Ok(None);
     };
-    let svc = services().await.map_err(|_| AuthError::internal())?;
+    let svc = state.get().await.map_err(|_| AuthError::internal())?;
     let Some(session) = open_engage_engine::security::verify_session(&svc.config, &cookie) else {
         return Err(AuthError::invalid_api_key());
     };
@@ -566,6 +572,7 @@ fn raw_header<'a>(headers: &'a laravel::http::HeaderMap, name: &str) -> Option<&
 pub async fn authorize_raw_headers(
     headers: &laravel::http::HeaderMap,
     scope: Scope,
+    state: &ServiceState,
 ) -> Result<Principal, AuthError> {
     if let Some(auth) = raw_header(headers, "authorization").map(str::trim) {
         if auth
@@ -576,7 +583,7 @@ pub async fn authorize_raw_headers(
             if token.is_empty() {
                 return Err(AuthError::invalid_api_key());
             }
-            let principal = authenticate_raw(token).await?;
+            let principal = authenticate_raw(state, token).await?;
             require_scope(&principal, scope)?;
             return Ok(principal);
         }
@@ -586,7 +593,7 @@ pub async fn authorize_raw_headers(
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        let principal = authenticate_raw(raw).await?;
+        let principal = authenticate_raw(state, raw).await?;
         require_scope(&principal, scope)?;
         return Ok(principal);
     }
@@ -601,7 +608,7 @@ pub async fn authorize_raw_headers(
     let Some(cookie) = cookie else {
         return Err(AuthError::missing_credentials());
     };
-    let svc = services().await.map_err(|_| AuthError::internal())?;
+    let svc = state.get().await.map_err(|_| AuthError::internal())?;
     let Some(session) = open_engage_engine::security::verify_session(&svc.config, &cookie) else {
         return Err(AuthError::invalid_api_key());
     };
@@ -643,8 +650,12 @@ pub fn require_scope(p: &Principal, scope: Scope) -> Result<(), AuthError> {
 }
 
 /// Authenticate + require one scope in a single call (handler helper).
-pub async fn authorize(request: &Request, scope: Scope) -> Result<Principal, AuthError> {
-    let principal = authenticate(request).await?;
+pub async fn authorize(
+    request: &Request,
+    scope: Scope,
+    state: &ServiceState,
+) -> Result<Principal, AuthError> {
+    let principal = authenticate(request, state).await?;
     let span = tracing::info_span!("authz", scope = scope.as_str());
     let result = span.in_scope(|| require_scope(&principal, scope));
     result?;

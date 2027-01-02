@@ -1,3 +1,4 @@
+use crate::services::ServiceState;
 use open_engage_domain::Scope;
 use open_engage_engine::delivery as eng;
 use open_engage_storage::delivery as store;
@@ -67,13 +68,16 @@ async fn require_dlq_capability(
     Ok(())
 }
 
-pub(super) async fn list_deliveries(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
+pub(super) async fn list_deliveries(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
     let id = route_param(request, "destination_id");
     let Ok(uuid) = id.parse::<Uuid>() else {
         return Err(destination_not_found());
     };
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     // Existence check (404 destination_not_found).
     let _ = store::get_destination(&svc.pool, uuid)
         .await
@@ -101,7 +105,7 @@ pub(super) async fn list_deliveries(request: &Request) -> Result<Response, Respo
             "unknown event type",
         ));
     }
-    let cursor = parse_cursor_uuid(svc, &query)?;
+    let cursor = parse_cursor_uuid(&svc, &query)?;
     let rows = store::list_outbound(&svc.pool, uuid, status, event_type, cursor, limit + 1)
         .await
         .map_err(|_| internal())?;
@@ -127,8 +131,11 @@ pub(super) async fn list_deliveries(request: &Request) -> Result<Response, Respo
     ))
 }
 
-pub(super) async fn replay_delivery(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(super) async fn replay_delivery(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let _ = parse_json_body(request, body_bytes(request), true)?;
     let dest_id = route_param(request, "destination_id");
     let delivery_id = route_param(request, "delivery_id");
@@ -143,8 +150,8 @@ pub(super) async fn replay_delivery(request: &Request) -> Result<Response, Respo
             "no such delivery",
         ));
     };
-    let svc = svc_or_internal().await?;
-    require_dlq_capability(svc, &principal).await?;
+    let svc = svc_or_internal(state).await?;
+    require_dlq_capability(&svc, &principal).await?;
     let created_by = principal.actor.clone();
     let mut tx = svc.pool.begin().await.map_err(|_| internal())?;
     let _ = store::get_destination(&mut *tx, dest_uuid)
@@ -217,8 +224,11 @@ pub(super) async fn replay_delivery(request: &Request) -> Result<Response, Respo
     Ok(json_resp(outbound_json(&record), 202))
 }
 
-pub(super) async fn discard_logs(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(super) async fn discard_logs(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let value = parse_json_body(request, body_bytes(request), true)?;
     let obj = value
         .as_object()
@@ -245,8 +255,8 @@ pub(super) async fn discard_logs(request: &Request) -> Result<Response, Response
             "items must contain 1-100 entries",
         ));
     }
-    let svc = svc_or_internal().await?;
-    require_dlq_capability(svc, &principal).await?;
+    let svc = svc_or_internal(state).await?;
+    require_dlq_capability(&svc, &principal).await?;
     let mut results = Vec::with_capacity(items.len());
     for item in items {
         let Some(entry) = item.as_object() else {

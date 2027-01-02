@@ -1,3 +1,5 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # ADR-022: Strangler-fig migration with parity gates and adapters
 
 - **Decision ID / Title:** ADR-022 — Strangler-fig migration with frozen parity tests, compatibility adapters, shadow/dual-run, flags, drain-and-remove legacy; no big-bang; dashboard untouched
@@ -58,7 +60,7 @@ Adopt a **gated strangler-fig migration**:
 ### Per-capability sequence (F1–F16)
 
 1. **Characterize and freeze behavior:** record golden outputs/contracts for the capability (HTTP/JSON fields, error/problem-details, receipt v2/v1, segment membership oracle corpus, journey scenario tests, delivery adapter contracts, dashboard page props). Add parity tests that run against legacy now and must pass unchanged later.
-2. **Introduce boundary and adapters:** define/extract trait or service boundary (`EventStore`, `RuleEvaluator`, projection read adapter, outbox bridge, search/analytics query adapter, workflow runtime interface, side-effect ledger adapter). Add new implementation alongside legacy; select via feature flag/config. Keep old code path intact.
+2. **Introduce boundary and adapters:** define/extract trait or service boundary (`EventStore`, `RuleEvaluator`, projection read adapter, outbox bridge, search/analytics query adapter, journey execution adapter, side-effect ledger adapter). Add new implementation alongside legacy; select via feature flag/config. Keep old code path intact.
 3. **Expand schema additively:** new tables/columns/blocks/manifests/runtime primitives via the single migration chain (ADR-017); old tables/writers remain. Any schema change visible to old code follows expand-contract.
 4. **Backfill deterministically and boundedly:** read canonical legacy data in resumable cursor/targeted windows with admission/rate limits; write new representation idempotently; verify counts/checksums/properties; record exceptions (rejected/quarantined/late) with reasons. Legacy data may expire instead of backfill only where policy/OQ-13 allows.
 5. **Shadow/dual-run:** route reads to legacy and new, compare normalized results (read-model envelope, membership, counts, search hits, journey decisions) without side effects; track divergence metrics and block cutover on unexplained diffs. For writes, route to one canonical path; use bounded outbox bridges for in-flight legacy queues rather than unbounded dual writes. Where a temporary dual-write bridge is unavoidable, make it transactionally outboxed, idempotent, bounded by time/data scope and reconciled.

@@ -1,5 +1,7 @@
 #![allow(clippy::result_large_err)]
 
+use crate::services::ServiceState;
+
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -435,9 +437,12 @@ async fn get_conn_required(
     }
 }
 
-pub(crate) async fn list_flows(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
-    let svc = svc_or_internal().await?;
+pub(crate) async fn list_flows(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
+    let svc = svc_or_internal(state).await?;
     let q = query_map(request);
     let conn_id = strict_query_uuid(&q, "connection_id")?;
     let seg_id = strict_query_uuid(&q, "segment_id")?;
@@ -455,10 +460,13 @@ pub(crate) async fn list_flows(request: &Request) -> Result<Response, Response> 
     ))
 }
 
-pub(crate) async fn create_flow(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn create_flow(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
 
     let obj = body_object(request)?;
     if let Some(resp) = reject_unknown_fields(
@@ -610,9 +618,12 @@ pub(crate) async fn create_flow(request: &Request) -> Result<Response, Response>
     Ok(json_resp(flow_json(&flow, Some(&conn)), 201))
 }
 
-pub(crate) async fn get_flow(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
-    let svc = svc_or_internal().await?;
+pub(crate) async fn get_flow(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
+    let svc = svc_or_internal(state).await?;
     let flow_id = parse_uuid_route(request, "flow_id")?;
     let flow = get_flow_required(&svc.pool, flow_id).await?;
     let conn = dstore::get_connection(&svc.pool, flow.connection_id)
@@ -621,10 +632,13 @@ pub(crate) async fn get_flow(request: &Request) -> Result<Response, Response> {
     Ok(json_resp(flow_json(&flow, conn.as_ref()), 200))
 }
 
-pub(crate) async fn patch_flow(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn patch_flow(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let flow_id = parse_uuid_route(request, "flow_id")?;
     let flow = get_flow_required(&svc.pool, flow_id).await?;
     let conn = get_conn_required(&svc.pool, flow.connection_id).await?;
@@ -873,10 +887,13 @@ pub(crate) async fn patch_flow(request: &Request) -> Result<Response, Response> 
     Ok(json_resp(body, 200))
 }
 
-pub(crate) async fn delete_flow(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn delete_flow(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let flow_id = parse_uuid_route(request, "flow_id")?;
 
     let mut tx = svc.pool.begin().await.map_err(log_db)?;
@@ -908,10 +925,13 @@ fn elapsed_ms(t0: Instant) -> i32 {
     t0.elapsed().as_millis().min(2_147_483_647) as i32
 }
 
-pub(crate) async fn test_flow(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn test_flow(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let flow_id = parse_uuid_route(request, "flow_id")?;
     let flow = get_flow_required(&svc.pool, flow_id).await?;
     let conn = get_conn_required(&svc.pool, flow.connection_id).await?;
@@ -1166,10 +1186,13 @@ pub(crate) async fn test_flow(request: &Request) -> Result<Response, Response> {
     ))
 }
 
-pub(crate) async fn sync_flow_now(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn sync_flow_now(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let flow_id = parse_uuid_route(request, "flow_id")?;
     let flow = get_flow_required(&svc.pool, flow_id).await?;
     let conn = get_conn_required(&svc.pool, flow.connection_id).await?;
@@ -1254,12 +1277,9 @@ pub(crate) async fn sync_flow_now(request: &Request) -> Result<Response, Respons
     let mut tx = svc.pool.begin().await.map_err(log_db)?;
     // Serialize mutation creation per flow so overlapping Sync now clicks
     // coalesce to the same active snapshot instead of racing.
-    open_engage_storage::advisory::xact_lock(
-        &mut tx,
-        &format!("connector-sync:{}", flow.flow_id),
-    )
-    .await
-    .map_err(log_db)?;
+    open_engage_storage::advisory::xact_lock(&mut tx, &format!("connector-sync:{}", flow.flow_id))
+        .await
+        .map_err(log_db)?;
     if let Some((existing_id, existing_status, existing_members)) =
         dstore::active_snapshot_for_flow(&mut tx, flow.flow_id)
             .await

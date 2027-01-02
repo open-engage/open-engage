@@ -1,3 +1,4 @@
+use crate::services::ServiceState;
 use std::collections::{HashMap, HashSet};
 
 use super::common::*;
@@ -55,10 +56,13 @@ fn build_payload(
     })
 }
 
-pub(crate) async fn get_route(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
+pub(crate) async fn get_route(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
     let channel = channel_from_route(request)?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     Ok(json_resp(route_payload(&svc.pool, channel).await?, 200))
 }
 
@@ -178,8 +182,11 @@ fn validate_route_targets(
     Ok(())
 }
 
-pub(crate) async fn put_route(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn put_route(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let channel = channel_from_route(request)?;
     let obj = body_object(request)?;
     if let Some(problem) =
@@ -189,7 +196,7 @@ pub(crate) async fn put_route(request: &Request) -> Result<Response, Response> {
     }
     let default_id = parse_default(&obj)?;
     let fallback_ids = parse_fallbacks(&obj)?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let connections = cstore::list_channel_connections(&svc.pool, None)
         .await
         .map_err(|error| {

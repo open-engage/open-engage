@@ -1,3 +1,5 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # ADR-015: Progressive scaling with virtual shards
 
 - **Decision ID / Title:** ADR-015 — Progressive scaling modes 1–5, virtual shards (256/1024), rendezvous placement, ownership fencing and migration/rebalance

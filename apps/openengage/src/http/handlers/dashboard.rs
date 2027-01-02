@@ -28,7 +28,8 @@ use crate::http::auth::authorize;
 use crate::http::handlers::channels::common as chcommon;
 use crate::http::handlers::privacy::erasure_json;
 use crate::http::handlers::profiles::valid_user_id;
-use crate::services::{Services, services};
+use crate::services::{ServiceState, Services};
+use laravel::container::Inject;
 
 #[derive(Deserialize)]
 pub(super) struct UserIdPath {
@@ -74,7 +75,11 @@ pub(super) fn session_json(s: &DashSession) -> Value {
 
 /// Console session first (oe_session cookie + active user + current role,
 /// mirroring admin::console_session); fall back to a read-scoped API key.
-pub(super) async fn dash_session(request: &Request, svc: &Services) -> Option<DashSession> {
+pub(super) async fn dash_session(
+    request: &Request,
+    svc: &Services,
+    state: &ServiceState,
+) -> Option<DashSession> {
     if let Some(cookie) = session_cookie(request)
         && let Some(sess) = sec::verify_session(&svc.config, &cookie)
         && let Ok(Some(user)) = secstore::find_console_user(&svc.pool, sess.user_id).await
@@ -109,7 +114,7 @@ pub(super) async fn dash_session(request: &Request, svc: &Services) -> Option<Da
             can_unmask,
         });
     }
-    if let Ok(principal) = authorize(request, Scope::Read).await {
+    if let Ok(principal) = authorize(request, Scope::Read, state).await {
         let can_unmask = principal.scopes.contains(&Scope::Admin);
         return Some(DashSession {
             user_id: None,
@@ -128,14 +133,15 @@ pub(super) async fn dash_session(request: &Request, svc: &Services) -> Option<Da
     None
 }
 
-pub(super) async fn gate(request: &Request, svc: &Services) -> laravel::Result<DashSession> {
-    dash_session(request, svc)
+pub(super) async fn gate(request: &Request, state: &ServiceState) -> laravel::Result<DashSession> {
+    let svc = state.get().await.map_err(|_| laravel::abort(500))?;
+    dash_session(request, &svc, state)
         .await
         .ok_or_else(|| laravel::abort_with(401, "unauthorized"))
 }
 
-pub(super) async fn svc_or_500() -> laravel::Result<&'static Services> {
-    services().await.map_err(|_| laravel::abort(500))
+pub(super) async fn svc_or_500(state: &ServiceState) -> laravel::Result<std::sync::Arc<Services>> {
+    state.get().await.map_err(|_| laravel::abort(500))
 }
 
 /// All decoded values for a repeated query parameter (e.g. attr chips).
@@ -257,11 +263,28 @@ pub(super) async fn usage_value(svc: &Services) -> laravel::Result<Value> {
     }))
 }
 
-pub(super) fn limits_value() -> Value {
-    let Ok(mut limits) = serde_json::from_str::<Value>(open_engage_contracts::LIMITS_JSON) else {
+pub(super) async fn raw_event_retention_days(pool: &sqlx::PgPool) -> laravel::Result<i64> {
+    open_engage_engine::ingestion::event_retention_days(pool)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "raw event retention policy read failed");
+            laravel::abort(500)
+        })
+}
+
+pub(super) async fn limits_value(pool: &sqlx::PgPool) -> laravel::Result<Value> {
+    let days = raw_event_retention_days(pool).await?;
+    Ok(limits_value_for_days(days))
+}
+
+pub(super) fn limits_value_for_days(days: i64) -> Value {
+    let Ok(limits) = serde_json::from_str::<Value>(open_engage_contracts::LIMITS_JSON) else {
         return Value::Null;
     };
-    let days = open_engage_engine::ingestion::event_retention_days();
+    limits_value_for_days_in(limits, days)
+}
+
+fn limits_value_for_days_in(mut limits: Value, days: i64) -> Value {
     limits["retention"]["raw_events_days"] = json!(days);
     limits["rules"]["max_window_days"] = json!(days);
     limits
@@ -814,11 +837,14 @@ fn nav_channel_row(row: &ChannelSummary, registry: Option<&ProviderRegistry>) ->
 /// Shell navigation metadata: real actionable counts, persisted channel
 /// statuses, webhook destinations, and worker readiness kept separate from
 /// provider configuration. Unknown reads stay null so the shell hides badges.
-pub(super) async fn nav_json(request: Request) -> laravel::Result<Response> {
-    let Some(svc) = services().await.ok() else {
+pub(super) async fn nav_json(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Ok(svc) = state.get().await else {
         return Ok(Response::new(Json(json!({"error": "service_unavailable"}))).with_status(503));
     };
-    if dash_session(&request, svc).await.is_none() {
+    if dash_session(&request, &svc, &state).await.is_none() {
         return Ok(Response::new(Json(json!({"error": "unauthorized"}))).with_status(401));
     }
     let delivery_actionable =
@@ -879,7 +905,7 @@ pub(super) async fn nav_json(request: Request) -> laravel::Result<Response> {
             empty_summary_counts_json(),
         ),
     };
-    let readiness = super::ops::readiness().await.snapshot();
+    let readiness = super::ops::readiness(&state).await.snapshot();
     Ok(Response::new(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "counts": {

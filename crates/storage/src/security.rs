@@ -9,7 +9,6 @@ mod dsar;
 mod erasure;
 mod kdl;
 mod limits;
-mod retention;
 mod usage;
 mod vault;
 
@@ -19,12 +18,10 @@ pub use dsar::*;
 pub use erasure::*;
 pub use kdl::*;
 pub use limits::*;
-pub use retention::*;
 pub use usage::*;
 pub use vault::*;
 
 // STO-008 block-aware erasure public surface.
 pub use crate::erasure::{
-    BlockRewriter, BlockScanSummary, ErasureConfig, ErasureError, MaterializeCounts,
-    RewriteSummary,
+    BlockRewriter, BlockScanSummary, ErasureConfig, ErasureError, MaterializeCounts, RewriteSummary,
 };

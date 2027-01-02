@@ -483,10 +483,9 @@ pub(super) async fn apply_plan(
                     None => {
                         // Flow disappeared between planning and apply; record an
                         // honest obligation instead of failing the erasure saga.
-                        let flow_status =
-                            dstore::connector_flow_status(&mut *conn, spec.flow_id)
-                                .await
-                                .map_err(SecurityError::from)?;
+                        let flow_status = dstore::connector_flow_status(&mut *conn, spec.flow_id)
+                            .await
+                            .map_err(SecurityError::from)?;
                         if flow_status.is_none() {
                             *obligations_by_capability
                                 .entry("audience_removal".to_string())

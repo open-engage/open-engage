@@ -7,12 +7,18 @@ pub(crate) mod deliveries;
 pub(crate) mod flows;
 pub(crate) mod oauth;
 
+use laravel::container::Inject;
 use laravel::prelude::{Request, Response, Router};
+
+use crate::services::ServiceState;
 
 macro_rules! handler {
     ($name:ident, $inner:path) => {
-        pub async fn $name(request: Request) -> laravel::Result<Response> {
-            Ok(match $inner(&request).await {
+        pub async fn $name(
+            state: Inject<ServiceState>,
+            request: Request,
+        ) -> laravel::Result<Response> {
+            Ok(match $inner(&request, &state).await {
                 Ok(resp) => resp,
                 Err(resp) => resp,
             })

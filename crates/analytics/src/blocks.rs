@@ -12,8 +12,8 @@ use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use async_trait::async_trait;
 use datafusion::catalog::{Session, TableProvider};
-use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::stats::Precision;
+use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{ColumnStatistics, Statistics};
 use datafusion::error::{DataFusionError, Result as DfResult};
 use datafusion::execution::TaskContext;
@@ -336,7 +336,11 @@ impl fmt::Debug for BlockScanExec {
 }
 
 impl DisplayAs for BlockScanExec {
-    fn fmt_as(&self, _format: DisplayFormatType, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt_as(
+        &self,
+        _format: DisplayFormatType,
+        formatter: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
         write!(
             formatter,
             "BlockScanExec: blocks={} pruned={} row_groups={}/{} pruned_groups={} projection={} predicate={} limit={}",
@@ -432,11 +436,10 @@ impl ExecutionPlan for BlockScanExec {
                             return Ok(None);
                         };
                         state.next_block += 1;
-                        let record = state
-                            .snapshot
-                            .load_block(block_id)
-                            .await
-                            .map_err(|error| df_error(AnalyticsError::from_read_error(error)))?;
+                        let record =
+                            state.snapshot.load_block(block_id).await.map_err(|error| {
+                                df_error(AnalyticsError::from_read_error(error))
+                            })?;
                         if cancellation.is_cancelled() {
                             return Err(df_error(AnalyticsError::cancelled()));
                         }
@@ -460,18 +463,14 @@ impl ExecutionPlan for BlockScanExec {
                         metrics.record_block_exec_block(
                             u64::try_from(record.data.len()).unwrap_or(u64::MAX),
                             u64::try_from(stream.total_row_groups()).unwrap_or(u64::MAX),
-                            u64::try_from(stream.selected_row_groups().len())
-                                .unwrap_or(u64::MAX),
+                            u64::try_from(stream.selected_row_groups().len()).unwrap_or(u64::MAX),
                             u64::try_from(stream.pruned_row_groups()).unwrap_or(u64::MAX),
                         );
                         state.current = Some(stream);
                         continue;
                     }
 
-                    let next = state
-                        .current
-                        .as_mut()
-                        .and_then(|stream| stream.next());
+                    let next = state.current.as_mut().and_then(|stream| stream.next());
                     let Some(batch) = next else {
                         state.current = None;
                         continue;

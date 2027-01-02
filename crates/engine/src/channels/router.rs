@@ -48,7 +48,7 @@ pub struct RouteCandidate {
     pub connection_id: Option<Uuid>,
     /// Provider key stored on the connection (or builtin key).
     pub provider_key: String,
-    /// Key the registry actually resolved (`fcm` may resolve to `fcm_legacy`).
+    /// Key selected from the provider registry for this send.
     pub effective_key: String,
     pub channel: ChannelKind,
     pub public_config: Value,

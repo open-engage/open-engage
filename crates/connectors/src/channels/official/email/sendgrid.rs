@@ -291,7 +291,7 @@ impl ChannelProviderAdapter for SendGridAdapter {
                     format!("Bearer {}", config.api_key),
                 )
                 .json(&payload);
-            let result = execute_send(request, &secrets).await?;
+            let result = execute_send(ctx.traced_request(request), &secrets).await?;
             if !is_success(result.status) {
                 return Err(map_error(&result, &secrets));
             }

@@ -1135,7 +1135,7 @@ pub async fn create_intent(
     if let Some(row) = inserted {
         let created = intent_from_row(&row)?;
         ensure_dispatch_task(
-            &mut *tx,
+            &mut tx,
             &queue,
             created.side_effect_id,
             &provider_key,
@@ -1320,11 +1320,12 @@ async fn claim_due_inner(
         .bind(limit)
         .fetch_all(&mut *tx)
         .await?;
-    let selected: Vec<SideEffectIntent> = rows.iter().map(intent_from_row).collect::<Result<_, _>>()?;
+    let selected: Vec<SideEffectIntent> =
+        rows.iter().map(intent_from_row).collect::<Result<_, _>>()?;
     let mut by_kind: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     for intent in selected {
         let (task_id, _) = ensure_dispatch_task(
-            &mut *tx,
+            &mut tx,
             &queue,
             intent.side_effect_id,
             &intent.provider_key,
@@ -1341,9 +1342,12 @@ async fn claim_due_inner(
 
     let mut claimed = Vec::new();
     for (kind, candidates) in by_kind {
-        let task_ids: Vec<i64> = candidates.iter().map(|candidate| candidate.task_id).collect();
+        let task_ids: Vec<i64> = candidates
+            .iter()
+            .map(|candidate| candidate.task_id)
+            .collect();
         let claimed_tasks = queue
-            .claim_selected(&mut *tx, &kind, lease_ttl, &task_ids)
+            .claim_selected(&mut tx, &kind, lease_ttl, &task_ids)
             .await
             .map_err(|error| map_runtime_error(error, Uuid::nil()))?;
         let mut by_task: HashMap<i64, ClaimedTask> = claimed_tasks
@@ -1462,23 +1466,32 @@ async fn claim_due_inner(
     Ok(claimed)
 }
 
+type SideMarkRow = (String, Option<Uuid>, i64, Option<i64>, i32, i32, String);
+type SideAttemptRow = (String, String, Option<Uuid>, i64, Option<i64>, i32, i32);
+
 pub async fn mark_in_flight(conn: &mut PgConnection, fence: &Fence) -> Result<(), LedgerError> {
     SideEffectStatus::Claimed.validate_transition(SideEffectStatus::InFlight)?;
     let stale = || LedgerError::StaleLease {
         side_effect_id: fence.side_effect_id,
     };
     let mut tx = conn.begin().await?;
-    let side_row: Option<(String, Option<Uuid>, i64, Option<i64>, i32, i32, String)> =
-        sqlx::query_as(
-            "SELECT status, lease_id, fencing_token, task_id, dispatch_attempts, max_attempts, \
+    let side_row: Option<SideMarkRow> = sqlx::query_as(
+        "SELECT status, lease_id, fencing_token, task_id, dispatch_attempts, max_attempts, \
                     provider_key \
                FROM integration.side_effects WHERE side_effect_id = $1 FOR UPDATE",
-        )
-        .bind(fence.side_effect_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some((side_status, side_lease, side_token, side_task_id, dispatch_attempts, max_attempts, provider_key)) =
-        side_row
+    )
+    .bind(fence.side_effect_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((
+        side_status,
+        side_lease,
+        side_token,
+        side_task_id,
+        dispatch_attempts,
+        max_attempts,
+        provider_key,
+    )) = side_row
     else {
         return Err(stale());
     };
@@ -1588,15 +1601,14 @@ pub async fn record_attempt_result(
     };
     let queue = dispatch_queue()?;
     let mut tx = conn.begin().await?;
-    let side_row: Option<(String, String, Option<Uuid>, i64, Option<i64>, i32, i32)> =
-        sqlx::query_as(
-            "SELECT status, provider_key, lease_id, fencing_token, task_id, \
+    let side_row: Option<SideAttemptRow> = sqlx::query_as(
+        "SELECT status, provider_key, lease_id, fencing_token, task_id, \
                     dispatch_attempts, max_attempts \
                FROM integration.side_effects WHERE side_effect_id = $1 FOR UPDATE",
-        )
-        .bind(fence.side_effect_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    )
+    .bind(fence.side_effect_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     let Some((
         side_status,
         side_provider_key,
@@ -1661,123 +1673,121 @@ pub async fn record_attempt_result(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let (status, attempt_outcome, receipt_id) =
-        if let Some(verified_receipt_id) = verified_terminal_receipt_id {
-            sqlx::query(
-                "UPDATE integration.side_effects \
+    let (status, attempt_outcome, receipt_id) = if let Some(verified_receipt_id) =
+        verified_terminal_receipt_id
+    {
+        sqlx::query(
+            "UPDATE integration.side_effects \
                     SET status = 'processed', lease_id = NULL, lease_until = NULL, \
                         last_error = NULL, updated_at = now() \
                   WHERE side_effect_id = $1",
-            )
-            .bind(fence.side_effect_id)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE integration.attempts \
+        )
+        .bind(fence.side_effect_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE integration.attempts \
                     SET outcome = 'processed', finished_at = now(), http_status = $2, \
                         provider_ref = $3, error_code = NULL, retryable = NULL, \
                         response_excerpt = $4 \
                   WHERE attempt_id = $1 AND outcome = 'dispatching'",
-            )
-            .bind(fence.attempt_id)
-            .bind(result.http_status)
-            .bind(provider_ref.as_deref())
-            .bind(response_excerpt.as_deref())
-            .execute(&mut *tx)
-            .await?;
-            queue
-                .complete(&mut *tx, &lease, Completion::done())
-                .await
-                .map_err(|error| map_runtime_error(error, fence.side_effect_id))?;
-            (
-                SideEffectStatus::Processed,
-                AttemptOutcome::Processed,
-                Some(verified_receipt_id),
-            )
-        } else {
-            let retryable_retry =
-                base_status == SideEffectStatus::Pending && dispatch_attempts < max_attempts;
-            let mut final_status = if base_status == SideEffectStatus::Pending
-                && dispatch_attempts >= max_attempts
-            {
+        )
+        .bind(fence.attempt_id)
+        .bind(result.http_status)
+        .bind(provider_ref.as_deref())
+        .bind(response_excerpt.as_deref())
+        .execute(&mut *tx)
+        .await?;
+        queue
+            .complete(&mut tx, &lease, Completion::done())
+            .await
+            .map_err(|error| map_runtime_error(error, fence.side_effect_id))?;
+        (
+            SideEffectStatus::Processed,
+            AttemptOutcome::Processed,
+            Some(verified_receipt_id),
+        )
+    } else {
+        let retryable_retry =
+            base_status == SideEffectStatus::Pending && dispatch_attempts < max_attempts;
+        let mut final_status =
+            if base_status == SideEffectStatus::Pending && dispatch_attempts >= max_attempts {
                 SideEffectStatus::Failed
             } else {
                 base_status
             };
-            let task_due = if retryable_retry {
-                let delay = retry_delay_with_jitter(
-                    dispatch_attempts,
-                    result.retry_after_secs,
-                    &format!("{}:{}", fence.side_effect_id, fence.attempt_id),
-                );
-                let not_before: DateTime<Utc> = sqlx::query_scalar(
-                    "SELECT now() + make_interval(secs => $1::double precision)",
+        let task_due = if retryable_retry {
+            let delay = retry_delay_with_jitter(
+                dispatch_attempts,
+                result.retry_after_secs,
+                &format!("{}:{}", fence.side_effect_id, fence.attempt_id),
+            );
+            let not_before: DateTime<Utc> =
+                sqlx::query_scalar("SELECT now() + make_interval(secs => $1::double precision)")
+                    .bind(delay)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            match queue
+                .fail_not_before(
+                    &mut tx,
+                    &lease,
+                    Failure::transient("attempt failed retryably"),
+                    Some(not_before),
                 )
-                .bind(delay)
-                .fetch_one(&mut *tx)
-                .await?;
-                match queue
-                    .fail_not_before(
-                        &mut *tx,
-                        &lease,
-                        Failure::transient("attempt failed retryably"),
-                        Some(not_before),
-                    )
-                    .await
-                    .map_err(|error| map_runtime_error(error, fence.side_effect_id))?
-                {
-                    FailOutcome::Retried { due_at } => Some(due_at),
-                    FailOutcome::Dead => {
-                        final_status = SideEffectStatus::Failed;
-                        None
-                    }
+                .await
+                .map_err(|error| map_runtime_error(error, fence.side_effect_id))?
+            {
+                FailOutcome::Retried { due_at } => Some(due_at),
+                FailOutcome::Dead => {
+                    final_status = SideEffectStatus::Failed;
+                    None
                 }
-            } else {
-                queue
-                    .complete(&mut *tx, &lease, Completion::done())
-                    .await
-                    .map_err(|error| map_runtime_error(error, fence.side_effect_id))?;
-                None
-            };
-            let last_error = match final_status {
-                SideEffectStatus::Pending
-                | SideEffectStatus::Failed
-                | SideEffectStatus::Unknown => result_error.as_deref(),
-                _ => None,
-            };
-            sqlx::query(
-                "UPDATE integration.side_effects \
+            }
+        } else {
+            queue
+                .complete(&mut tx, &lease, Completion::done())
+                .await
+                .map_err(|error| map_runtime_error(error, fence.side_effect_id))?;
+            None
+        };
+        let last_error = match final_status {
+            SideEffectStatus::Pending | SideEffectStatus::Failed | SideEffectStatus::Unknown => {
+                result_error.as_deref()
+            }
+            _ => None,
+        };
+        sqlx::query(
+            "UPDATE integration.side_effects \
                     SET status = $2, lease_id = NULL, lease_until = NULL, \
                         last_error = $3, due_at = COALESCE($4, due_at), updated_at = now() \
                   WHERE side_effect_id = $1",
-            )
-            .bind(fence.side_effect_id)
-            .bind(final_status.as_str())
-            .bind(last_error)
-            .bind(task_due)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE integration.attempts \
+        )
+        .bind(fence.side_effect_id)
+        .bind(final_status.as_str())
+        .bind(last_error)
+        .bind(task_due)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE integration.attempts \
                     SET outcome = $2, finished_at = now(), http_status = $3, \
                         provider_ref = $4, error_code = $5, retryable = $6, \
                         response_excerpt = $7 \
                   WHERE attempt_id = $1 AND outcome = 'dispatching'",
-            )
-            .bind(fence.attempt_id)
-            .bind(normal_attempt_outcome.as_str())
-            .bind(result.http_status)
-            .bind(provider_ref.as_deref())
-            .bind(error_code.as_deref())
-            .bind(result.retryable)
-            .bind(response_excerpt.as_deref())
-            .execute(&mut *tx)
-            .await?;
-            let receipt_id = if let (Some(receipt_status), Some(payload)) =
-                (receipt_status, receipt_payload)
-            {
+        )
+        .bind(fence.attempt_id)
+        .bind(normal_attempt_outcome.as_str())
+        .bind(result.http_status)
+        .bind(provider_ref.as_deref())
+        .bind(error_code.as_deref())
+        .bind(result.retryable)
+        .bind(response_excerpt.as_deref())
+        .execute(&mut *tx)
+        .await?;
+        let receipt_id =
+            if let (Some(receipt_status), Some(payload)) = (receipt_status, receipt_payload) {
                 let persisted = persist_receipt_tx(
-                    &mut *tx,
+                    &mut tx,
                     ReceiptInput {
                         side_effect_id: Some(fence.side_effect_id),
                         attempt_id: Some(fence.attempt_id),
@@ -1794,8 +1804,8 @@ pub async fn record_attempt_result(
             } else {
                 None
             };
-            (final_status, normal_attempt_outcome, receipt_id)
-        };
+        (final_status, normal_attempt_outcome, receipt_id)
+    };
 
     tx.commit().await?;
     tracing::debug!(
@@ -1857,12 +1867,11 @@ pub async fn classify_ambiguity(
         .fetch_one(&mut *tx)
         .await?;
         let base_token = if let Some(task_id) = task_id {
-            let task_token: Option<i64> = sqlx::query_scalar(
-                "SELECT fencing_token FROM ops.tasks WHERE id = $1 FOR UPDATE",
-            )
-            .bind(task_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let task_token: Option<i64> =
+                sqlx::query_scalar("SELECT fencing_token FROM ops.tasks WHERE id = $1 FOR UPDATE")
+                    .bind(task_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
             match task_token {
                 Some(task_token) => task_token.max(side_token),
                 None => side_token + 1,
@@ -1871,7 +1880,7 @@ pub async fn classify_ambiguity(
             side_token + 1
         };
         ensure_dispatch_task(
-            &mut *tx,
+            &mut tx,
             &queue,
             side_effect_id,
             &provider_key,
@@ -1896,7 +1905,7 @@ pub async fn classify_ambiguity(
         .await?;
         if let Some(task_id) = task_id {
             queue
-                .cancel(&mut *tx, task_id)
+                .cancel(&mut tx, task_id)
                 .await
                 .map_err(|error| map_runtime_error(error, side_effect_id))?;
         }
@@ -1945,13 +1954,14 @@ pub async fn reclaim_expired(
             break;
         }
         let outcome = queue
-            .reclaim_expired(&mut *tx, &kind, remaining)
+            .reclaim_expired(&mut tx, &kind, remaining)
             .await
             .map_err(|error| map_runtime_error(error, Uuid::nil()))?;
-        let reclaimed =
-            usize::try_from(outcome.requeued + outcome.dead).unwrap_or(remaining);
+        let reclaimed = usize::try_from(outcome.requeued + outcome.dead).unwrap_or(remaining);
         remaining = remaining.saturating_sub(reclaimed);
     }
+
+    type StaleSideRow = (Uuid, String, Option<i64>, i64, String, i32, i32);
 
     enum ReclaimAction {
         Processed,
@@ -1959,7 +1969,7 @@ pub async fn reclaim_expired(
         Failed,
         Pending,
     }
-    let stale_sides: Vec<(Uuid, String, Option<i64>, i64, String, i32, i32)> = sqlx::query_as(
+    let stale_sides: Vec<StaleSideRow> = sqlx::query_as(
         "SELECT s.side_effect_id, s.status, s.task_id, s.fencing_token, s.provider_key, \
                 s.dispatch_attempts, s.max_attempts \
            FROM integration.side_effects s \
@@ -2044,7 +2054,7 @@ pub async fn reclaim_expired(
                 .await?;
                 if let Some(task_id) = task_id {
                     queue
-                        .cancel(&mut *tx, task_id)
+                        .cancel(&mut tx, task_id)
                         .await
                         .map_err(|error| map_runtime_error(error, side_effect_id))?;
                 }
@@ -2073,7 +2083,7 @@ pub async fn reclaim_expired(
                 .await?;
                 if let Some(task_id) = task_id {
                     queue
-                        .cancel(&mut *tx, task_id)
+                        .cancel(&mut tx, task_id)
                         .await
                         .map_err(|error| map_runtime_error(error, side_effect_id))?;
                 }
@@ -2107,7 +2117,7 @@ pub async fn reclaim_expired(
                 .await?;
                 if let Some(task_id) = task_id {
                     queue
-                        .cancel(&mut *tx, task_id)
+                        .cancel(&mut tx, task_id)
                         .await
                         .map_err(|error| map_runtime_error(error, side_effect_id))?;
                 }
@@ -2125,7 +2135,7 @@ pub async fn reclaim_expired(
                 .fetch_one(&mut *tx)
                 .await?;
                 ensure_dispatch_task(
-                    &mut *tx,
+                    &mut tx,
                     &queue,
                     side_effect_id,
                     &provider_key,
@@ -2229,7 +2239,7 @@ pub async fn record_receipt(
         Some(existing) => ReceiptOutcome::Duplicate(existing),
         None => {
             persist_receipt_tx(
-                &mut *tx,
+                &mut tx,
                 ReceiptInput {
                     side_effect_id,
                     attempt_id,
@@ -2251,7 +2261,7 @@ pub async fn record_receipt(
             ReceiptStatus::Processed | ReceiptStatus::Delivered
         );
     if let (true, Some(side_effect_id)) = (stored_verified_terminal, stored.side_effect_id) {
-        apply_verified_terminal_finality_tx(&mut *tx, side_effect_id).await?;
+        apply_verified_terminal_finality_tx(&mut tx, side_effect_id).await?;
     }
     tx.commit().await?;
     Ok(outcome)

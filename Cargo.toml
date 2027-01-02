@@ -1,6 +1,5 @@
 [workspace]
 resolver = "2"
-exclude = ["experiments"]
 members = [
     "crates/domain",
     "crates/contracts",
@@ -11,7 +10,6 @@ members = [
     "crates/engine",
     "crates/migrators",
     "crates/connectors",
-    "crates/testkit",
     "apps/openengage",
     "sdks/server-rust",
 ]

@@ -1,62 +1,73 @@
 # API migration
 
-Status: **Recommended for owner review** (not owner-approved). Date: 2026-12-31.
-Repository state: HEAD `4606307`.
+Status: **Historical migration blueprint; compatibility premise superseded**. Updated: 2027-01-02.
 Tasks: `ING-004` (receipt compatibility), `PROD-001` (adapter layer + contract tests),
 `SDK-001` (conformance vectors), `PROD-003` (parity gate); decisions ADR-005, ADR-016,
-ADR-022; owner question `OQ-14` (compatibility window).
+ADR-022; OQ-14 resolved by the pre-release product context.
 
-This document defines how `/v1` HTTP behavior is preserved while backend internals are
-replaced. **`/v1` is the public contract and stays unchanged**: same paths, methods, auth/
-scopes, status codes, envelopes, error codes, headers, pagination/cursors, idempotency
-behavior and SDK wire protocol. No API version bump and no new product feature is part of
-migration; the dashboard and SDKs must run unmodified through compatibility adapters.
+This document records an earlier migration plan that assumed an API compatibility window.
+That premise is superseded: this is a first public release with no external users, and the
+dashboard, SDKs, API, schema and formats can change together. Production API definitions
+live in `crates/contracts/openapi.json` and runtime validation remains active. Historical
+test and benchmark descriptions below are not instructions; the root `AGENTS.md` defines
+the current unit-only testing policy.
 
-## 1. Verified current API surface (HEAD `4606307`)
+OpenAPI is the production API specification. Automated route-parity fixtures and contract
+tests were removed; no test coverage claim is made for method/path synchronization.
 
-- `apps/openengage/src/routes/api.rs` wraps 12 handler modules in the `IdempotencyKey`
+Current send contract: direct email/SMS sends require a configured eligible channel route.
+Without one, `POST /v1/messages/send` returns `422 channel_not_configured` before it writes
+a ledger/job. The built-in in-app route remains connectionless. See the pass-12 evidence in
+`PRE_RELEASE_REFACTOR_CHECKLIST.md`.
+
+## 1. Verified current API surface
+
+- `apps/openengage/src/routes/api.rs` wraps 13 handler modules in the `Idempotency-Key`
   middleware group; all routes are registered through
   `ApplicationBuilder.api(...).api_prefix("/v1")` in `apps/openengage/src/app.rs`.
-  Middleware `IdempotencyKey` currently no-ops for ingest paths, `/v1/imports*` and
-  non-mutating methods (verified comment/implementation), and must remain behaviorally
-  unchanged.
+  The middleware no-ops for ingest paths, `/v1/imports*` and non-mutating methods.
+  PostgreSQL claims serialize matching keys across app processes; query strings and bodies
+  participate in replay identity. In-flight rows return 409 and expire after five minutes.
+  If an API process stops after a handler commits but before the replay row is completed,
+  a same-key retry after that lease can execute the handler again; this boundary is not
+  transactional exactly-once. Completed replays retain status/body for 24 hours, set
+  `Idempotent-Replayed`, and omit original response headers; one-time `signing_secret`
+  fields are redacted from destination mutation replays.
 - Handler modules: `ingest`, `profiles`, `segments`, `journeys`, `delivery`, `privacy`,
-  `imports`, `admin`, `workflows`, `connectors`, `channels`, `analytics`.
-- Wire contracts live in `crates/contracts`: `src/lib.rs`, `openapi.json`, `limits.json`,
-  `fixtures/wire.json`, `fixtures/event-catalog.json`, plus `tests/wire.rs`.
+  `imports`, `admin`, `workflows`, `connectors`, `channels`, `analytics`, `search`.
+- The production API contract lives in `crates/contracts`: `src/lib.rs`, `openapi.json`,
+  `limits.json`, and the event catalog. Runtime request validation remains in the
+  application and contract crate.
 - Batch receipts: `X-OpenEngage-Receipt-Version: 2` on `POST /v1/batch` opts into the
   per-item `results[]` v2 receipt; without the header the existing v1 receipt is unchanged.
   A negotiated-v2 batch-only rejection code exists for replayed `messageId` conflicts.
 - Problem details: RFC 9457 body with `application/problem+json`, `type` set to
   `https://docs.openengage.dev/problems/{code}` and the legacy `code` field; exact codes
   are preserved (`crates/contracts/src/lib.rs`).
-- `bench/sdk-pipeline` exercises the real binary over HTTP with fresh DBs (ingest
-  single/batch, receipt v2 + v1 fallback, dedupe replay after dropped ACK, schema
-  rejection/quarantine, consent→delivery gate with fake provider, opt-in live web SDK);
-  `.github/workflows/quality.yml` runs the `--ignored` pipeline tests.
 - Console/Inertia page routes are registered separately (`routes/web.rs`,
   `handlers/dashboard.rs`); their props/view contract is covered in
   [`dashboard-migration.md`](dashboard-migration.md), while `/v1/console/*` account/session/
   MFA/admin JSON endpoints are part of this API surface.
 
-## 2. Endpoint inventory (adapter coverage contract)
+## 2. Historical endpoint inventory
 
-`PROD-001` requires an automated coverage test that enumerates every route registered in
-`routes/api.rs` and fails if an endpoint group lacks an adapter, fixture and parity test.
-Representative inventory (exact routes are the source of truth at implementation time):
+The following routes were recorded as representative paths during migration. The current
+registered routes and production request/response behavior are defined by the application
+and `crates/contracts/openapi.json`; this table is historical and is not a route-coverage
+gate.
 
 | Group | Representative `/v1` endpoints (verified patterns) | New backend owner | Parity focus |
 | --- | --- | --- | --- |
 | Ingest | `POST /identify`, `/track`, `/page`, `/screen`, `/group`, `/alias`, `/batch` | `ING-001`..`ING-004`, `STO-001` | Status codes (202/200), v1/v2 receipt, dedupe replay, schema rejection/quarantine, idempotency |
 | Profiles / identity | `GET /profiles`, `/profiles/{user_id}`, `/profiles/{user_id}/events`, `/consents`, `/export/{export_id}`; `POST /profiles/merge`, `/profiles/merges/{merge_id}/unmerge`, `/{user_id}/consents`, `/suppress`, `/tags`, `/export`; `DELETE /profiles/{user_id}` | `ID-001`, `STO-004`, `SRCH-004`, `LIFE-003`, export writer | Merge/unmerge/timeline history, consent/suppression, erasure, filters/pagination, export streaming |
 | Segments | `GET/POST /segments`, `GET/PATCH/DELETE /segments/{segment_id}`, `/members`; `POST /segments/preview`, `/segments/{id}/preview`, `/preview`, `/reconcile`, `/snapshot`, `/export`, `GET /segments/{id}/export/{export_id}` | `SEG-001`..`SEG-006` | Rule AST/versioning, preview/count semantics, freshness/status fields, snapshot/CSV parity |
-| Journeys | `GET/POST /journeys`, `GET /journeys/{journey_id}`, `/runs`, `GET /journey-runs/{run_id}`; `POST /journeys/{journey_id}/activate`, `/pause`, `/trigger`, `/validate`, `/journey-runs/{run_id}/cancel` | `WF-001/002`, `DUR-004` | Definition/revision JSON, graph vocabulary, run states, triggers/waits/re-entry |
-| Delivery / templates / destinations | `GET/POST /templates`, `GET /templates/{id}`, `POST /templates/{id}/preview`; `POST /messages/send`, `GET /messages`; `GET/POST /destinations`, `PATCH/DELETE /destinations/{id}`; `POST /webhooks/providers/ses`, `/twilio`, `GET /unsubscribe/{token}` | `INT-001/002/004`, `DUR-005`, `WF-002` | Send receipt/state, consent gate, templates/preview, callback verification, destination CRUD, unsubscribe |
+| Journeys | `GET/POST /journeys`, `GET /journeys/{journey_id}`, `/runs`, `GET /journey-runs/{run_id}`; `POST /journeys/{journey_id}/activate`, `/pause`, `/trigger`, `/validate`, `/journey-runs/{run_id}/cancel` | `WF-002`, `DUR-001`, `DUR-004` | Definition/revision JSON, graph vocabulary, run states, triggers/waits/re-entry |
+| Delivery / templates / destinations | `GET/POST /templates`, `GET /templates/{id}`, `POST /templates/{id}/preview`; `POST /messages/send`, `GET /messages`; `GET/POST /destinations`, `PATCH/DELETE /destinations/{id}`; `POST /delivery-logs/discard`; `POST /webhooks/providers/ses`, `/twilio`, `GET /unsubscribe/{token}` | `INT-001/002/004`, `DUR-005`, `WF-002` | Send receipt/state, consent gate, templates/preview, destination CRUD, operator disposition, callbacks and unsubscribe |
 | Privacy / erasure | `POST /privacy/erasure`, `GET /privacy/erasure`, `/privacy/erasure/{request_id}`, `POST /privacy/retention/purge`, `POST /profiles/{user_id}/export`, `GET /exports/{export_id}` | `LIFE-002/003` | Erasure request lifecycle/steps, completion reports, export availability, consent/audit |
 | Imports | `GET/POST /imports` (plus `/presets`, `/preview`, `/{import_id}`, `/errors`, `/errors/export`, `/report`, `/cancel`, `/pause`, `/resume`) | `DUR-005` (lease fencing) | Presets, dry-run diff, row error format, pause/resume/cancel, resumability |
 | Admin / usage / limits / console JSON | `GET /audit-log`, `/usage`, `/limits`; `POST /console/login`, `/logout`, `/invitations`, `/role-permissions/{role}`, `/identity-providers`, `/mfa/*`, `/api-keys*`, `/users*`, `/audit/verify`, `PUT /console/limits`; `GET /console/session`, `/nav`, `/settings*` | `ANA-004` (usage/limits), unchanged auth/SSO/audit storage paths with adapter | Authz/scopes (INV-I2), one-time secrets, audit chain verify, no stale usage/limits, permission states |
-| Workflows / devices / in-app | `POST /devices`, `/devices/unregister`, `DELETE /devices/{device_id}`; `GET /in-app/messages`, `POST /in-app/messages/{message_id}/read`; `GET /engagement/summary`, `POST /engagement` | `INT-002`, `WF-002`, `DUR-005` | Device registration, in-app state, channel engagement counters |
-| Connectors | `GET /connectors/catalog`, `/connections`, `POST /connections`, `GET /connectors/oauth/{provider}/start`, `GET/POST /connectors/flows`, `GET/PATCH/DELETE /connectors/flows/{flow_id}`, `/test`, `/sync`, `GET /connectors/deliveries`, `/{delivery_id}`, `POST /deliveries/replay-batch` | `INT-001/003/004` | Catalogue, OAuth state/CSRF, flow validation/run ledger, replay/DLQ disposition |
+| Devices / in-app engagement | `POST /devices`, `/devices/unregister`, `DELETE /devices/{device_id}`; `GET /in-app/messages`, `POST /in-app/messages/{message_id}/read`; `GET /engagement/summary`, `POST /engagement` | `INT-002`, `DUR-005` | Device registration, in-app state, channel engagement counters |
+| Connectors | `GET /connectors/catalog`; `GET/POST /connections`, `GET/PATCH/DELETE /connections/{connection_id}`, `POST /connections/{connection_id}/test`; `GET /connectors/oauth/{provider}/start`; `GET/POST /connectors/flows`, `GET/PATCH/DELETE /connectors/flows/{flow_id}`, `POST /flows/{flow_id}/test`, `/sync`; `GET /connectors/deliveries`, `GET /deliveries/{delivery_id}`, `POST /deliveries/{delivery_id}/replay`, `/deliveries/replay-batch` | `INT-001/003/004` | Catalogue, OAuth, connection secrets, flow validation/run ledger, replay and DLQ disposition |
 | Channels | `GET /channels`, `GET/POST /channels/custom-providers`, `GET /channels/oauth/{provider_key}/start`, `/oauth/callback`, `GET /channels/{channel}/providers`, `/connections`, `POST /connections`, `GET/PUT /channels/{channel}/route`, `POST /webhooks/providers/{provider_key}/{connection_id}` | `INT-002/003` | Provider catalogue/manifests, connection secrets handling, route rules, callback verification |
 | Analytics | `GET /analytics/event-volume` | `ANA-002/003/004` | Projection-backed rollups vs legacy rollup, freshness/availability states, envelope/rounding tolerances |
 
@@ -64,7 +75,14 @@ Non-`/v1` surface: `/up`, `/readyz` (readiness contract; schema version check ad
 `MIG-002`), plain routes and Inertia web pages (`/`, `/console/*`, `/invite/accept`) —
 status/envelope behavior preserved, web pages covered by `dashboard-migration.md`.
 
-## 3. Compatibility adapter layer (`PROD-001`)
+## 3. Compatibility adapter layer (`PROD-001`, removed pre-release)
+
+> Pre-release cleanup note: the capability flag layer was never wired into
+> handlers and has been removed (see `PRE_RELEASE_REFACTOR_CHECKLIST.md`). The
+> historical design below records the original migration contract; the
+> canonical handlers are now the sole runtime path.
+
+
 
 - **Shape**: one adapter per endpoint group/capability implementing a common
   `ApiAdapter { capability(), handle(req, ctx) -> Result<AdapterResponse, ProblemDetails> }`
@@ -84,9 +102,11 @@ status/envelope behavior preserved, web pages covered by `dashboard-migration.md
   content types), pagination/cursor shapes, and auth scope/role checks (`INV-I2`,
   `INV-I4`) are preserved. Unknown/new backend failures map to explicit documented 5xx/
   availability problem-details — never to `200`, empty lists or zero (INV-R4).
-- **Idempotency**: `IdempotencyKey` middleware semantics are unchanged; new backend
-  idempotency (`ING-002`/`INT-004`/durable task keys) must not weaken or bypass existing
-  replay protection for `/v1/imports*`, admin mutations and send/delivery endpoints.
+- **Idempotency**: PostgreSQL reservations serialize active admin mutations across API
+  processes; request identity includes the raw query and body. Replays preserve stored
+  status/body, omit original response headers, and redact one-time destination signing
+  secrets. The five-minute in-flight lease can permit a repeat after owner loss between a
+  handler commit and replay completion. Imports and ingest keep their domain-owned paths.
 - **Auth/SSO/audit**: OIDC/WebAuthn/TOTP/MFA, API key hashing/rotation/revocation, role/
   permission matrix and hash-chained audit verification are preserved; adapters may only
   delegate to refactored storage (`ID-001` etc.) with the same enforcement order.
@@ -122,29 +142,22 @@ status/envelope behavior preserved, web pages covered by `dashboard-migration.md
   failure), never a generic success/empty result. Dashboard explicitly renders error
   states (INV-R4; `dashboard-migration.md`).
 - Retry semantics: `Retry-After`, `503`/`429` behavior, idempotency replay responses and
-  validation error lists are frozen in fixtures. Rate-limit/admission codes from `ING-003`
-  must match existing limits responses and `GET /v1/limits` (`crates/contracts/limits.json`).
+  validation error lists remain production API behavior. Rate-limit/admission codes from
+  `ING-003` are described by `GET /v1/limits` (`crates/contracts/limits.json`).
 - Availability of new subsystems (e.g. analytics engine/compaction) must be surfaced
   explicitly in endpoints whose results depend on freshness (e.g. rollups, segment preview/
-  membership, usage); contract tests cover degraded/unavailable fixtures.
+  membership, usage).
 
-## 6. Contract tests and fixtures
+## 6. Production API specifications and runtime validation
 
-| Layer | Test / artifact | Gate |
-| --- | --- | --- |
-| Wire fixtures | Extend `crates/contracts/fixtures/wire.json` (+ new per-group fixtures under `crates/contracts/fixtures/`) with request/response pairs and problem-details for every endpoint group | `crates/contracts/tests/wire.rs` + `scripts/check-quality.sh required` |
-| Route coverage | Test enumerates `routes/api.rs` registrations and asserts every route has adapter + fixture | `PROD-001` acceptance; fails CI on uncovered route |
-| Golden parity | For frozen fixtures, legacy vs new (`Shadow`) responses compared field-by-field; documented tolerance list (e.g. explicitly allowed ordering/rounding) reviewed and checked into test source | Zero unexplained diffs before `PROD-003` |
-| Ingest/SDK | `bench/sdk-pipeline` + ignored live Node web SDK test; `SDK-001` conformance vectors across SDKs | Existing CI `--ignored` job + new vectors |
-| Authz/security | Scope/role matrix tests (`SEC-001`), OIDC/WebAuthn/MFA, API key rotation/revocation, audit verify | `SEC-001` gate |
-| Dashboard | `PROD-002` page fixtures/smoke + server `dashboard_parity`/`dashboard_reads`/`overview_usage_http` tests | `PROD-002` before `PROD-003` |
-| Operator | Upgrade on populated DB (`PROD-003`), rollback drill (`rollback-strategy.md`) | Removal gate |
+The machine-readable API contract remains in `crates/contracts/openapi.json`,
+`crates/contracts/limits.json`, and the event catalog. The application and contract crate
+continue to validate requests, scopes, identifiers, payload sizes, and documented error
+shapes at runtime. Dashboard and SDK callers must be updated with those production
+contracts when an API changes. Historical contract fixtures and contract-test gates were
+removed by the repository's unit-only testing policy; they are not release requirements.
 
-Contract tests use disposable DBs (`TestDb`) and never call real providers (fake provider
-patterns as in `bench/sdk-pipeline`/`INT-004`); live provider validation is separate and
-explicitly opt-in. Fixtures contain no PII/secrets.
-
-## 7. Deprecation and compatibility window
+## 7. Historical deprecation and compatibility proposal (superseded)
 
 - `/v1` remains the only public version; no `/v2` is introduced. Receipt v2 is negotiated
   by header, not by URL.
@@ -160,7 +173,7 @@ explicitly opt-in. Fixtures contain no PII/secrets.
   (dashboard and SDKs verified). Removal is tracked in `LEG-001`..`LEG-004`/`PROD-003`; no
   route is deleted just because a new service exists.
 
-## 8. Rollback
+## 8. Historical rollback proposal (superseded; see `rollback-strategy.md`)
 
 - **Per-capability flag flip** (`New` → `Legacy`) is the primary rollback while legacy
   handlers/storage remain; it is per request-consistent and takes effect without redeploy
@@ -175,11 +188,10 @@ explicitly opt-in. Fixtures contain no PII/secrets.
 
 ## 9. Task mapping and acceptance
 
-- `ING-004`: receipt v2/v1 adapter + conformance vectors; `bench/sdk-pipeline` passes;
-  ingest parity accepted.
-- `SDK-001`: protocol conformance vectors; SDK tests unchanged/passing.
-- `PROD-001`: all endpoint groups have adapter, coverage test, frozen fixtures,
-  problem-details/status code parity, per-capability flags/modes, Inertia props preserved.
+- `ING-004`: receipt adapter and runtime behavior remain part of the ingestion API.
+- `SDK-001`: SDK protocol behavior is documented in production specifications.
+- `PROD-001`: endpoint groups retain explicit request validation, problem-details/status
+  behavior, per-capability modes, and Inertia props.
 - `PROD-003`: all F15/F16 acceptance and dashboard parity across the matrix; operator
   upgrade validated.
 - Removal of legacy handlers only under `LEG-*` gates.

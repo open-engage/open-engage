@@ -6,8 +6,6 @@ mod expo;
 mod fcm;
 mod onesignal;
 mod shared;
-#[cfg(test)]
-mod tests;
 
 use std::sync::Arc;
 

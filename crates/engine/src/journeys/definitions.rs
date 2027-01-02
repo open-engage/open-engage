@@ -5,7 +5,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::segments::{parse_duration_secs, validate_rule};
+use crate::segments::{parse_duration_secs, validate_rule_with_retention};
 use open_engage_storage::journeys as store;
 
 fn fe(field: &str, code: &str, message: &str) -> FieldError {
@@ -88,7 +88,8 @@ pub async fn validate_journey(
     pool: &PgPool,
     def: &Value,
     reentry_policy: &str,
-) -> (Vec<FieldError>, Vec<FieldError>) {
+) -> crate::Result<(Vec<FieldError>, Vec<FieldError>)> {
+    let retention_days = open_engage_storage::retention::raw_event_retention_days(pool).await?;
     let mut errors: Vec<FieldError> = Vec::new();
     let mut warnings: Vec<FieldError> = Vec::new();
     let nodes = def.get("nodes").and_then(Value::as_array);
@@ -207,7 +208,7 @@ pub async fn validate_journey(
             }
             "condition" => match node.get("rule") {
                 Some(rule) => {
-                    for e in validate_rule(rule) {
+                    for e in validate_rule_with_retention(rule, retention_days) {
                         errors.push(fe(
                             &format!("{base}.rule"),
                             "journey_invalid_rule",
@@ -456,7 +457,7 @@ pub async fn validate_journey(
 
     // Entry/exit rules.
     if let Some(rule) = def.get("entry_conditions").filter(|v| !v.is_null()) {
-        for e in validate_rule(rule) {
+        for e in validate_rule_with_retention(rule, retention_days) {
             errors.push(fe(
                 "entry_conditions",
                 "journey_invalid_rule",
@@ -470,7 +471,7 @@ pub async fn validate_journey(
         .cloned()
         .unwrap_or_default();
     for (i, rule) in exits.iter().enumerate() {
-        for e in validate_rule(rule) {
+        for e in validate_rule_with_retention(rule, retention_days) {
             errors.push(fe(
                 &format!("exit_conditions[{i}]"),
                 "journey_invalid_rule",
@@ -743,5 +744,5 @@ pub async fn validate_journey(
             "journey has no exit conditions",
         ));
     }
-    (errors, warnings)
+    Ok((errors, warnings))
 }

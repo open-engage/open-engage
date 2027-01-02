@@ -230,15 +230,27 @@ async fn deliver_outbound(
         let headers_json =
             serde_json::to_value(&outcome.headers).unwrap_or_else(|_| serde_json::json!({}));
         let body_text = String::from_utf8_lossy(&outcome.body_preview).to_string();
-        let _ = store::insert_provider_response(
-            &mut *tx,
-            "webhook",
-            &outbound.webhook_event_id.to_string(),
-            Some(outcome.status as i32),
-            &headers_json,
-            Some(&body_text),
-        )
-        .await;
+        if let store::ProviderResponseCapture::Failed { sqlstate } =
+            store::capture_scoped_provider_response(
+                &mut tx,
+                "webhook",
+                &outbound.webhook_event_id.to_string(),
+                outbound.subject_id.as_deref(),
+                None,
+                None,
+                Some(outcome.status as i32),
+                &headers_json,
+                Some(&body_text),
+            )
+            .await?
+        {
+            tracing::error!(
+                webhook_event_id = %outbound.webhook_event_id,
+                destination_id = %outbound.destination_id,
+                sqlstate = %sqlstate.as_deref().unwrap_or("unavailable"),
+                "webhook response audit capture failed"
+            );
+        }
     }
     match result {
         Ok(outcome) if classify_status(outcome.status) == "success" => {

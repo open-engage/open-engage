@@ -60,9 +60,7 @@ pub enum SchedulerConfigError {
     InvalidMaxConcurrent { class: &'static str },
     #[error("{class} max_tenant_concurrent must be between 1 and {MAX_CLASS_CONCURRENT}")]
     InvalidTenantConcurrent { class: &'static str },
-    #[error(
-        "{class} max_tenant_concurrent ({tenant}) must not exceed max_concurrent ({global})"
-    )]
+    #[error("{class} max_tenant_concurrent ({tenant}) must not exceed max_concurrent ({global})")]
     TenantExceedsGlobal {
         class: &'static str,
         tenant: usize,
@@ -72,7 +70,9 @@ pub enum SchedulerConfigError {
     InvalidDefaultWeight,
     #[error("tenant weight must be between 1 and {MAX_TENANT_WEIGHT}")]
     InvalidTenantWeight,
-    #[error("tenant id must be non-empty and at most {MAX_TENANT_ID_CHARS} non-whitespace characters")]
+    #[error(
+        "tenant id must be non-empty and at most {MAX_TENANT_ID_CHARS} non-whitespace characters"
+    )]
     InvalidTenantId,
     #[error("max_waiting must not exceed {MAX_MAX_WAITING}")]
     MaxWaitingTooLarge,
@@ -363,10 +363,7 @@ impl Scheduler {
         Backpressure::new(Signal::Admission, self.inner.config.retry_after)
     }
 
-    pub async fn admit(
-        &self,
-        work: Work,
-    ) -> std::result::Result<AdmissionPermit, AdmissionError> {
+    pub async fn admit(&self, work: Work) -> std::result::Result<AdmissionPermit, AdmissionError> {
         if !self.inner.config.enabled {
             return Ok(AdmissionPermit {
                 inner: None,
@@ -490,40 +487,20 @@ struct SchedulerInner {
     state: Mutex<State>,
 }
 
+#[derive(Default)]
 struct State {
     classes: [ClassState; 3],
     deferred: [[u64; 3]; 3],
     next_waiter_id: u64,
 }
 
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            classes: [ClassState::default(), ClassState::default(), ClassState::default()],
-            deferred: [[0; 3]; 3],
-            next_waiter_id: 0,
-        }
-    }
-}
-
+#[derive(Default)]
 struct ClassState {
     active: usize,
     active_by_tenant: BTreeMap<TenantId, usize>,
     weights: BTreeMap<TenantId, i64>,
     waiters: VecDeque<Waiter>,
     fairness_wait: DurationHistogram,
-}
-
-impl Default for ClassState {
-    fn default() -> Self {
-        Self {
-            active: 0,
-            active_by_tenant: BTreeMap::new(),
-            weights: BTreeMap::new(),
-            waiters: VecDeque::new(),
-            fairness_wait: DurationHistogram::new(),
-        }
-    }
 }
 
 struct Waiter {
@@ -614,13 +591,15 @@ fn can_grant(class_state: &ClassState, limit: ClassLimit, tenant: &TenantId) -> 
         .get(tenant)
         .copied()
         .unwrap_or(0);
-    class_state.active < limit.max_concurrent
-        && active_for_tenant < limit.max_tenant_concurrent
+    class_state.active < limit.max_concurrent && active_for_tenant < limit.max_tenant_concurrent
 }
 
 fn reserve_counters_locked(class_state: &mut ClassState, tenant: &TenantId) {
     class_state.active += 1;
-    *class_state.active_by_tenant.entry(tenant.clone()).or_insert(0) += 1;
+    *class_state
+        .active_by_tenant
+        .entry(tenant.clone())
+        .or_insert(0) += 1;
 }
 
 fn release_counters_locked(state: &mut State, class: WorkClass, tenant: &TenantId) {
@@ -642,7 +621,9 @@ fn select_next(
     if class_state.active >= limit.max_concurrent {
         return None;
     }
-    class_state.waiters.retain(|waiter| !waiter.sender.is_closed());
+    class_state
+        .waiters
+        .retain(|waiter| !waiter.sender.is_closed());
     let mut candidate_tenants: Vec<TenantId> = Vec::new();
     for waiter in &class_state.waiters {
         if candidate_tenants.contains(&waiter.tenant) {
@@ -673,8 +654,7 @@ fn select_next(
         let better = match &chosen {
             None => true,
             Some((best_tenant, best_current)) => {
-                current > *best_current
-                    || (current == *best_current && tenant < best_tenant)
+                current > *best_current || (current == *best_current && tenant < best_tenant)
             }
         };
         if better {
@@ -708,7 +688,9 @@ fn prune_weights(class_state: &mut ClassState) {
         .cloned()
         .chain(class_state.waiters.iter().map(|w| w.tenant.clone()))
         .collect();
-    class_state.weights.retain(|tenant, _| present.contains(tenant));
+    class_state
+        .weights
+        .retain(|tenant, _| present.contains(tenant));
 }
 
 #[cfg(test)]
@@ -778,7 +760,14 @@ mod tests {
         drop(tx);
 
         let deadline = Instant::now() + Duration::from_secs(2);
-        while scheduler.metrics().waiting.iter().map(|(_, n)| n).sum::<usize>() < 7 {
+        while scheduler
+            .metrics()
+            .waiting
+            .iter()
+            .map(|(_, n)| n)
+            .sum::<usize>()
+            < 7
+        {
             assert!(Instant::now() < deadline, "waiters were not enqueued");
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -801,7 +790,10 @@ mod tests {
             "quiet tenant waited behind too much noisy work: {order:?}"
         );
         assert!(
-            order.iter().take(quiet_position).any(|name| name == "noisy"),
+            order
+                .iter()
+                .take(quiet_position)
+                .any(|name| name == "noisy"),
             "order: {order:?}"
         );
     }
@@ -820,7 +812,12 @@ mod tests {
             .admit(Work::new(WorkClass::Analytics, tenant("a")))
             .await
             .unwrap_err();
-        assert_eq!(error, AdmissionError::Busy { class: WorkClass::Analytics });
+        assert_eq!(
+            error,
+            AdmissionError::Busy {
+                class: WorkClass::Analytics
+            }
+        );
         assert_eq!(error.reason(), DeferReason::Busy);
         let second = scheduler
             .admit(Work::new(WorkClass::Analytics, tenant("b")))
@@ -855,24 +852,47 @@ mod tests {
                 .await
         });
         let deadline = Instant::now() + Duration::from_secs(2);
-        while scheduler.metrics().waiting.iter().map(|(_, n)| n).sum::<usize>() < 1 {
+        while scheduler
+            .metrics()
+            .waiting
+            .iter()
+            .map(|(_, n)| n)
+            .sum::<usize>()
+            < 1
+        {
             assert!(Instant::now() < deadline, "waiter was not enqueued");
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         let error = scheduler
             .admit(
-                Work::new(WorkClass::Analytics, tenant("c"))
-                    .with_max_wait(Duration::from_secs(1)),
+                Work::new(WorkClass::Analytics, tenant("c")).with_max_wait(Duration::from_secs(1)),
             )
             .await
             .unwrap_err();
-        assert_eq!(error, AdmissionError::QueueFull { class: WorkClass::Analytics });
+        assert_eq!(
+            error,
+            AdmissionError::QueueFull {
+                class: WorkClass::Analytics
+            }
+        );
         assert_eq!(error.reason(), DeferReason::QueueFull);
         let timed_out = waiter.await.unwrap().unwrap_err();
-        assert_eq!(timed_out, AdmissionError::TimedOut { class: WorkClass::Analytics });
+        assert_eq!(
+            timed_out,
+            AdmissionError::TimedOut {
+                class: WorkClass::Analytics
+            }
+        );
         assert_eq!(timed_out.reason(), DeferReason::WaitTimeout);
         let deadline = Instant::now() + Duration::from_secs(2);
-        while scheduler.metrics().waiting.iter().map(|(_, n)| n).sum::<usize>() != 0 {
+        while scheduler
+            .metrics()
+            .waiting
+            .iter()
+            .map(|(_, n)| n)
+            .sum::<usize>()
+            != 0
+        {
             assert!(Instant::now() < deadline, "waiter was not removed");
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -901,7 +921,14 @@ mod tests {
                 .await
         });
         let deadline = Instant::now() + Duration::from_secs(2);
-        while scheduler.metrics().waiting.iter().map(|(_, n)| n).sum::<usize>() < 1 {
+        while scheduler
+            .metrics()
+            .waiting
+            .iter()
+            .map(|(_, n)| n)
+            .sum::<usize>()
+            < 1
+        {
             assert!(Instant::now() < deadline, "waiter was not enqueued");
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -909,12 +936,10 @@ mod tests {
         let permit = waiter.await.unwrap().unwrap();
         assert_eq!(permit.class(), WorkClass::Compaction);
         let metrics = scheduler.metrics();
-        assert!(
-            metrics
-                .fairness_wait
-                .iter()
-                .any(|(class, hist)| *class == WorkClass::Compaction && hist.count == 1)
-        );
+        assert!(metrics
+            .fairness_wait
+            .iter()
+            .any(|(class, hist)| *class == WorkClass::Compaction && hist.count == 1));
         drop(permit);
     }
 
@@ -931,7 +956,15 @@ mod tests {
             .admit(Work::new(WorkClass::Compaction, tenant("a")))
             .await
             .unwrap();
-        assert_eq!(scheduler.metrics().in_flight.iter().map(|(_, n)| n).sum::<usize>(), 0);
+        assert_eq!(
+            scheduler
+                .metrics()
+                .in_flight
+                .iter()
+                .map(|(_, n)| n)
+                .sum::<usize>(),
+            0
+        );
         drop(first);
         drop(second);
     }
@@ -953,6 +986,9 @@ mod tests {
         );
         let mut config = SchedulerConfig::default();
         config.tenant_weights.insert("bad tenant".to_string(), 2);
-        assert_eq!(config.validate(), Err(SchedulerConfigError::InvalidTenantId));
+        assert_eq!(
+            config.validate(),
+            Err(SchedulerConfigError::InvalidTenantId)
+        );
     }
 }

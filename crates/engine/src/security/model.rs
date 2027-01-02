@@ -18,10 +18,32 @@ pub enum SecurityError {
     DecryptFailed,
     #[error("key ledger unavailable")]
     KdlUnavailable,
+    #[error("retention configuration failed: {0}")]
+    RetentionConfig(#[source] crate::EngineError),
+    #[error(transparent)]
+    Retention(#[from] open_engage_storage::retention::RetentionError),
     #[error("crypto: {0}")]
     Crypto(String),
     #[error("storage: {0}")]
     Storage(String),
+}
+
+impl SecurityError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidInput(_) => "privacy.invalid_input",
+            Self::NotFound(_) => "privacy.not_found",
+            Self::Conflict(_) => "privacy.conflict",
+            Self::Erased => "privacy.subject_erased",
+            Self::Destroyed => "privacy.key_destroyed",
+            Self::DecryptFailed => "privacy.decrypt_failed",
+            Self::KdlUnavailable => "privacy.key_ledger_unavailable",
+            Self::RetentionConfig(_) => "privacy.retention_config",
+            Self::Retention(error) => error.code(),
+            Self::Crypto(_) => "privacy.crypto",
+            Self::Storage(_) => "privacy.storage",
+        }
+    }
 }
 
 impl From<sqlx::Error> for SecurityError {

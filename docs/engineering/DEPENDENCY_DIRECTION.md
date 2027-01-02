@@ -8,20 +8,19 @@ than a big-bang rewrite.
 ## Workspace crate edges
 
 Source of truth: `cargo metadata --format-version 1 --locked` (normal workspace
-dependencies; test-only dev edge noted separately).
+dependencies).
 
 | Crate | Normal workspace deps | Dev-only | Responsibility |
 | --- | --- | --- | --- |
 | `open-engage-domain` | none | none | Pure types, canonical JSON, rule AST, event contracts. No I/O, web, or DB. |
 | `open-engage-contracts` | `domain` | none | Wire types, problem codes, OpenAPI, config. No I/O, web, or DB. |
 | `open-engage-formats` | `domain` | none | Pure canonical event codec/format versions. No storage/engine/SQL/app. |
-| `open-engage-connectors` | `domain` | `testkit` | Pure provider/channel adapters and signing. No storage/engine/SQL. |
+| `open-engage-connectors` | `domain` | none | Pure provider/channel adapters and signing. No storage/engine/SQL. |
 | `open-engage-storage` | `domain`, `migrators` | none | SQL repositories and SQL-facing traits (`stores.rs`). Owns production SQL; uses the migration runner for ledger-derived readiness. |
 | `open-engage-migrators` | none | none | Single versioned SQL migration chain, runner, adoption and ledger-derived status only. No `storage`/`engine` dependency. |
-| `open-engage-engine` | `domain`, `contracts`, `storage`, `connectors` | `testkit` | Business workflows/orchestration; no app or SDK dependency. |
-| `open-engage-testkit` | `migrators`, `storage` | none | Test-only PostgreSQL fixture support (creates/drops test databases). |
+| `open-engage-engine` | `domain`, `contracts`, `storage`, `connectors` | none | Business workflows/orchestration; no app or SDK dependency. |
 | `open-engage-sdk` | none | none | Standalone Rust wire SDK. |
-| `openengage` (app) | `connectors`, `contracts`, `domain`, `engine`, `migrators`, `storage` | `testkit` | HTTP/dashboard entry point, CLI commands, workers, role selection. |
+| `openengage` (app) | `connectors`, `contracts`, `domain`, `engine`, `migrators`, `storage` | none | HTTP/dashboard entry point, CLI commands, workers, role selection. |
 
 Edges enforced by `scripts/check-dependencies.sh` (run in quality CI):
 
@@ -32,7 +31,7 @@ Edges enforced by `scripts/check-dependencies.sh` (run in quality CI):
 - `storage` may not depend on `engine`, `sdk`, or `openengage`; `migrators` has
   no workspace dependency (in particular no `storage` dependency, so the edge is
   `storage -> migrators` only); `engine` may not depend on `openengage` or `sdk`.
-- No workspace cycles; no production `open_engage_testkit` imports; no I/O in
+- No workspace cycles; no test-infrastructure crate dependency; no I/O in
   pure `domain`/`contracts`; no unreviewed duplicate version growth; 10
   workspace packages, baseline 44 reviewed duplicate versions.
 
@@ -51,11 +50,11 @@ SQL calls/executor methods) after masking comments and string/char/byte/C/raw
 literals. Anonymous `as _` imports count once without treating every `_` token
 as a site. It removes inline `#[cfg(test)]` items
 (including `#[cfg(all(test, ...))]`) and excludes `tests/`/`examples/`
-directories, `tests.rs`, `*_tests.rs`, and the test-only `crates/testkit` crate;
+directories, `tests.rs`, and `*_tests.rs`;
 `#[cfg(not(test))]` production code stays scanned. Type imports (`sqlx::PgPool`,
 `sqlx::Acquire`) and error types (`sqlx::Error`) are not SQL sites and are not
-flagged. `scripts/test_sql_boundaries.py` self-tests the checker and is run by
-`scripts/check-dependencies.sh`. The checker is a source lint, not a Rust name
+flagged. `scripts/test_sql_boundaries.py` contains lightweight deterministic unit
+tests for the checker and is run by `scripts/check-dependencies.sh`. The checker is a source lint, not a Rust name
 resolver; aliases/re-exports chained through additional third modules are not
 followed across files, so architecture review remains required for new SQL.
 
@@ -66,11 +65,9 @@ last 73 legacy production SQL sites across 26 files into storage repositories
 `scripts/legacy-sql-allowlist.txt` is intentionally empty (comments only); the
 checker reports 0 allowlisted legacy production SQL sites across 0 files and 0
 unallowlisted. The allowlist mechanism remains for any future approved
-exception: it fails on new/grown SQL, stale entries, or missing entries, and
-`scripts/test_sql_boundaries.py` self-tests the checker. New code must not add
-allowlist entries without architecture review. Test-only hits (such as
-`accounts.rs`/`maintenance.rs` inline tests and `testkit` database setup) are
-excluded and are not production SQL.
+exception: it fails on new/grown SQL, stale entries, or missing entries. New code
+must not add allowlist entries without architecture review. Inline unit-test code
+is excluded and is not production SQL. No database fixture crate is maintained.
 
 ## Storage trait seams
 

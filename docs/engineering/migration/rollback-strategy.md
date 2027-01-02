@@ -1,16 +1,17 @@
 # Rollback strategy
 
-Status: **Recommended for owner review** (not owner-approved). Date: 2026-12-31.
+Status: **Historical staged-migration proposal; current pre-release procedure is in the runbooks**. Updated: 2027-01-02.
 Repository state: HEAD `4606307`.
 Tasks: `PROD-003` (rollback exercised gate), `EXP-008`/`LIFE-004` (restore/PITR drill),
 `OPS-001` (runbooks), `MIG-002` (schema runner); decisions ADR-017, ADR-018, ADR-022;
 risks R-10, R-11, R-24; owner question `OQ-11` (durability).
 
-Rollback is planned **per phase and per capability** before migration starts. The primary
-rollback is a flag flip or previous release while legacy paths/data still exist; restore/
-PITR is the **last resort**, never the default plan. No drill has been run in this research
-goal: `EXP-008` and `LIFE-004` are required before any removal gate, and all RPO/RTO
-numbers are unverified until then.
+This earlier plan assumed per-capability legacy flags and an API compatibility window.
+Those assumptions are superseded for first release (OQ-14 resolved; no external users).
+Do not use the flag-flip guidance below for current deployments. Follow the current
+[upgrade/rollback runbook](../../operations/upgrade-rollback-runbook.md) and
+[backup/restore runbook](../../operations/backup-restore-runbook.md); the pre-release
+checklist records tested data-preserving migrations and restore evidence.
 
 ## 1. Principles
 
@@ -62,7 +63,7 @@ preserve this.
 | 4. Durable execution/consumers (`DUR-*`, `RES-*`, `OBS-*`) | Disable new consumer capability flag; stop new consumers and hand back unprocessed work to legacy queue **only if** legacy path/tables still exist and no duplicate side effect is possible; ambiguous external effects → manual review; leases/fencing prevent stale workers (`EXP-007`) | Outbox/task queue/ledger entries must not be cleared; idempotency keys preserved; drained legacy work may need reconciliation | Legacy workers/queue tables dropped (`LEG-002`) or old queue drained and deleted | Runtime owner + incident commander |
 | 4. Segmentation (`ID-001`, `SEG-001`..`SEG-006`) | Flip planner/evaluator flag to `LegacyEvaluator`; shadow mode stays comparison-only; legacy membership tables retained; re-run old evaluator from definitions if needed | Segment membership derived; definitions/rule AST preserved; backfilled membership can be rebuilt; dirty queue hand-over must preserve dirty users | Legacy evaluator/membership tables removed (`LEG-003`) | Segmentation owner |
 | 4. Analytics/projections (`ANA-001`..`ANA-005`) | Flip dashboard/usage read flag `Legacy` → legacy rollup/row queries; disable projection writers; rebuild projections from canonical storage using `ANA-002` framework | Trigger rollup removal must wait until projections verified; `event_volume_hourly` parity holds; projections are rebuildable | Trigger rollup objects/legacy reads removed (`LEG-001`, `ANA-003`) and old partitions expired | Analytics owner |
-| 4. Workflows/integrations (`WF-001/002`, `INT-001`..`INT-004`) | Stop new runtime dispatch per capability; keep ledger entries; route to manual disposition when outcome ambiguous; legacy delivery/connector/import workers retained until drain | Timers/waiters/outbox/ledger preserved; no blind retry of sends; legacy queues may resume only with hand-over protocol | Legacy queues/workers/tables removed (`LEG-002`); ambiguous rows resolved | Workflow/integration owner |
+| 4. Customer journeys/integrations (`WF-002`, `INT-001`..`INT-004`) | Stop new journey/integration dispatch only through the documented application shutdown path; keep ledger entries; route ambiguous external outcomes to manual disposition; retain delivery/connector/import recovery until drained | Journey waiters/signals and outbox/ledger state are preserved; no blind retry of sends | Legacy queues/workers/tables removed (`LEG-002`); ambiguous rows resolved | Journey/integration owner |
 | 4. Search (`SRCH-001`..`SRCH-004`) | Flip search flag to PostgreSQL indexes/legacy search; disable Tantivy build if descoped (`EXP-005`); rebuild indexes from blocks/log | Search segments rebuildable; no canonical loss | Search index-only data (if any) discarded; canonical storage unaffected | Search owner |
 | 5. Dashboard/API (`PROD-001`..`PROD-003`) | Flip per-capability API flag `New` → `Legacy`; dashboard needs no deploy/rollback; previous binary if needed (schema expand-compatible) | Inertia props/JSON envelope unchanged; no data migration by dashboard | Legacy handlers/adapters removed after window (`OQ-14`) | API owner + product owner |
 | 6. Legacy removal (`LEG-001`..`LEG-004`) | Source-control revert before drop migrations; flag rollback for removed read paths no longer exists after code deletion; previous release requires old schema/data, available only via restore/PITR | Dropped queue/membership/legacy tables, expired partitions irrecoverable without restore | Each drop migration/manual expiry | Architecture owner + incident commander |
@@ -153,7 +154,7 @@ beyond targeted repair.
 
 | Drill | Scope | Required evidence | Gate |
 | --- | --- | --- | --- |
-| Flag rollback drill | For each capability (`ingest`, `profiles`, `segments`, `journeys`, `delivery`, `connectors`, `privacy`, `imports`, `analytics`, `search`, `workflows`, dashboard/API): flip `New` → `Legacy` (and shadow off) on a populated fixture while traffic runs, verify responses/state | Parity preserved after flip; no duplicate side effects; in-flight work accounted; time to rollback; operator steps | `PROD-003`; required before `LEG-*` |
+| Capability rollback drill | For each retained capability (`ingest`, `profiles`, `segments`, `journeys`, `delivery`, `connectors`, `privacy`, `imports`, `analytics`, `search`, dashboard/API), exercise the documented recovery path on a populated fixture while traffic runs | Parity preserved; no duplicate side effects; in-flight work accounted; time to recover; operator steps | `PROD-003`; required before `LEG-*` |
 | Schema migration failure drill | `TestDb` disposable DB: failing transactional migration, invalid concurrent index, checksum tamper, concurrent migrator lock, upgrade from baseline | Clear failure; no partial history/objects; recovery documented; old code works with expanded schema | `MIG-002`; rerun in `OPS-001` |
 | Backfill/compaction abort drill | Pause/kill backfill/compaction at each state transition; restart | No visible partial block; source rows untouched; resume idempotent; flag fallback to legacy reads works | `STO-005`/`STO-003` fault tests + `REL-001` |
 | Consumer hand-over drill | Stop new consumer, hand back unprocessed work to legacy (if retained) or drain to completion; lease expiry/stale worker attempt (`EXP-007`) | No skipped work (`INV-C2`), no duplicate effect beyond documented at-least-once; ambiguous sends to manual review | `DUR-001`/`002`, `INT-004`, `REL-001` |
@@ -202,9 +203,10 @@ incident commander and verification gates before traffic.
 data state, reconcile ledger/external effects, re-run parity/drill before retrying cutover,
 update this runbook and risk register.
 
-Exact CLI flags for capability modes are implementation-defined in `PROD-001`/`OPS-001`
-(no invented command syntax is specified here); the verified operator commands today are
-`openengage migrate --force` and readiness at `/readyz`.
+The PROD-001 capability-mode flags were removed pre-release; rollback is a
+previous-binary deploy or forward fix. Verified operator commands are
+`openengage migrate --force`, `openengage status`/`doctor`, and readiness at
+`/readyz`.
 
 ## 8. Non-goals and risks
 
@@ -216,15 +218,13 @@ Exact CLI flags for capability modes are implementation-defined in `PROD-001`/`O
   until the named drills/experiments produce evidence; this document defines required
   drills and gates, not completed assurance.
 
-## PROD-001 compatibility capability flags
+## Compatibility capability flags (removed pre-release)
 
-Per-endpoint-group cutover uses `OPENENGAGE_COMPAT_<CAPABILITY>` (`ingest`,
-`profiles`, `segments`, `journeys`, `delivery`, `connectors`, `privacy`,
-`imports`, `analytics`, `search`, `workflows`) with values
-`legacy|new|shadow`; default is `legacy`. Unknown values fail startup loudly.
-Rollback flips a capability back to `legacy` without deploy of code; shadow
-mode compares responses without changing user-visible output and never
-duplicates mutations.
+The PROD-001 `OPENENGAGE_COMPAT_<CAPABILITY>` flag layer (`legacy|new|shadow`)
+was never wired into request handlers and was removed in the pre-release
+cleanup together with its coverage fixture. Rollback for a capability is now a
+previous-binary deploy or forward fix; the canonical handlers are the only
+request path. See `PRE_RELEASE_REFACTOR_CHECKLIST.md`.
 
 ## LEG-001 rollback note
 

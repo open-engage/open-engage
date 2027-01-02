@@ -501,7 +501,7 @@ pub fn validate_rule_with_retention(rule: &Value, retention_days: i64) -> Vec<Fi
 /// Validates a Rule IR v1 document against configured raw retention.
 /// Returns detail errors (empty = valid).
 pub fn validate_rule(rule: &Value) -> Vec<FieldError> {
-    validate_rule_with_retention(rule, crate::ingestion::event_retention_days())
+    validate_rule_with_retention(rule, crate::ingestion::RETENTION_DAYS)
 }
 
 /// Distinct event aggregates referenced by a rule, in first-seen order.

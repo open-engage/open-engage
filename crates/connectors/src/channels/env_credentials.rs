@@ -11,11 +11,9 @@
 //!   optional `OPENENGAGE_TWILIO_ENDPOINT_URL`.
 //! - FCM modern: `OPENENGAGE_FCM_SERVICE_ACCOUNT_JSON` (JSON, path, or
 //!   `@path`) -> `private_key`, `client_email`, `project_id`, `token_uri`.
-//! - FCM legacy: `OPENENGAGE_FCM_SERVER_KEY`, optional `OPENENGAGE_FCM_ENDPOINT`.
 //! - APNs modern: `OPENENGAGE_APNS_KEY_ID`, `OPENENGAGE_APNS_TEAM_ID`,
 //!   `OPENENGAGE_APNS_PRIVATE_KEY` (PEM, path, or `@path`),
 //!   `OPENENGAGE_APNS_BUNDLE_ID`, `OPENENGAGE_APNS_ENVIRONMENT`.
-//! - APNs legacy: `OPENENGAGE_APNS_BEARER_TOKEN`, `OPENENGAGE_APNS_ENDPOINT`.
 
 use std::collections::HashMap;
 
@@ -23,9 +21,7 @@ use open_engage_domain::ChannelKind;
 use serde_json::{json, Map, Value};
 
 use super::credentials::{first_str, nonempty_str};
-use super::manifest::{
-    BUILTIN_APNS_LEGACY, BUILTIN_FCM_LEGACY, BUILTIN_IN_APP, BUILTIN_SIGNED_WEBHOOK,
-};
+use super::manifest::{BUILTIN_IN_APP, BUILTIN_SIGNED_WEBHOOK};
 use super::types::ProviderError;
 
 fn get<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
@@ -36,14 +32,6 @@ fn first_env(env: &HashMap<String, String>, names: &[&str]) -> Option<String> {
     names
         .iter()
         .find_map(|name| get(env, name).map(str::to_string))
-}
-
-fn bool_flag(public: &Value, key: &str) -> bool {
-    public.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
-fn mode(public: &Value) -> Option<String> {
-    nonempty_str(public, "provider_mode")
 }
 
 pub fn resolve_environment_credentials_from_process(
@@ -65,12 +53,8 @@ pub fn resolve_environment_credentials(
     match (channel, provider_key) {
         (ChannelKind::Email, "ses") => resolve_ses(public_config, env),
         (ChannelKind::Sms, "twilio") => resolve_twilio(public_config, env),
-        (ChannelKind::Push, key) if key == "fcm" || key == BUILTIN_FCM_LEGACY => {
-            resolve_fcm(key, public_config, env)
-        }
-        (ChannelKind::Push, key) if key == "apns" || key == BUILTIN_APNS_LEGACY => {
-            resolve_apns(key, public_config, env)
-        }
+        (ChannelKind::Push, "fcm") => resolve_fcm(public_config, env),
+        (ChannelKind::Push, "apns") => resolve_apns(public_config, env),
         (ChannelKind::InApp, BUILTIN_IN_APP) | (ChannelKind::Webhook, BUILTIN_SIGNED_WEBHOOK) => {
             Ok(json!({}))
         }
@@ -143,27 +127,7 @@ fn resolve_twilio(public: &Value, env: &HashMap<String, String>) -> Result<Value
     Ok(Value::Object(creds))
 }
 
-fn resolve_fcm(
-    provider_key: &str,
-    public: &Value,
-    env: &HashMap<String, String>,
-) -> Result<Value, ProviderError> {
-    let provider_mode = mode(public);
-    let legacy = provider_key == BUILTIN_FCM_LEGACY
-        || bool_flag(public, "legacy")
-        || provider_mode.as_deref() == Some("legacy_server_key");
-    if legacy {
-        let server_key = first_env(env, &["OPENENGAGE_FCM_SERVER_KEY"])
-            .ok_or_else(|| ProviderError::config("OPENENGAGE_FCM_SERVER_KEY is not set"))?;
-        let mut creds = Map::new();
-        creds.insert("server_key".into(), json!(server_key));
-        if let Some(endpoint) = first_env(env, &["OPENENGAGE_FCM_ENDPOINT"])
-            .or_else(|| nonempty_str(public, "endpoint_url"))
-        {
-            creds.insert("endpoint_url".into(), json!(endpoint));
-        }
-        return Ok(Value::Object(creds));
-    }
+fn resolve_fcm(public: &Value, env: &HashMap<String, String>) -> Result<Value, ProviderError> {
     let raw = first_env(env, &["OPENENGAGE_FCM_SERVICE_ACCOUNT_JSON"])
         .ok_or_else(|| ProviderError::config("OPENENGAGE_FCM_SERVICE_ACCOUNT_JSON is not set"))?;
     let account = parse_json_or_file(&raw, "FCM service account")?;
@@ -196,26 +160,7 @@ fn resolve_fcm(
     }))
 }
 
-fn resolve_apns(
-    provider_key: &str,
-    public: &Value,
-    env: &HashMap<String, String>,
-) -> Result<Value, ProviderError> {
-    let provider_mode = mode(public);
-    let legacy = provider_key == BUILTIN_APNS_LEGACY
-        || bool_flag(public, "legacy")
-        || provider_mode.as_deref() == Some("legacy_bearer");
-    if legacy {
-        let bearer_token = first_env(env, &["OPENENGAGE_APNS_BEARER_TOKEN"])
-            .ok_or_else(|| ProviderError::config("OPENENGAGE_APNS_BEARER_TOKEN is not set"))?;
-        let endpoint = first_env(env, &["OPENENGAGE_APNS_ENDPOINT"])
-            .or_else(|| nonempty_str(public, "endpoint_url"))
-            .ok_or_else(|| ProviderError::config("OPENENGAGE_APNS_ENDPOINT is not set"))?;
-        return Ok(json!({
-            "bearer_token": bearer_token,
-            "endpoint_url": endpoint,
-        }));
-    }
+fn resolve_apns(public: &Value, env: &HashMap<String, String>) -> Result<Value, ProviderError> {
     let key_id = first_env(env, &["OPENENGAGE_APNS_KEY_ID"])
         .or_else(|| nonempty_str(public, "key_id"))
         .ok_or_else(|| ProviderError::config("OPENENGAGE_APNS_KEY_ID is not set"))?;

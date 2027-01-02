@@ -1,3 +1,4 @@
+use crate::services::ServiceState;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -153,8 +154,11 @@ fn valid_signing_secret(s: &str) -> bool {
     (32..=128).contains(&s.chars().count()) && s.chars().all(|c| c.is_ascii_graphic() && c != ' ')
 }
 
-pub(super) async fn create_destination(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(super) async fn create_destination(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let value = parse_json_body(request, body_bytes(request), true)?;
     let obj = value.as_object().cloned().unwrap_or_default();
     if let Some(p) = reject_unknown(
@@ -200,8 +204,8 @@ pub(super) async fn create_destination(request: &Request) -> Result<Response, Re
             "endpoint_url is required",
         ));
     }
-    let svc = svc_or_internal().await?;
-    validate_destination_url(svc, endpoint_url)?;
+    let svc = svc_or_internal(state).await?;
+    validate_destination_url(&svc, endpoint_url)?;
     let event_types = match obj.get("event_types") {
         Some(v) => validate_event_types(v)?,
         None => {
@@ -295,7 +299,7 @@ pub(super) async fn create_destination(request: &Request) -> Result<Response, Re
     .map_err(|_| internal())?;
     tx.commit().await.map_err(|_| internal())?;
     Ok(
-        Response::new(Json(destination_json(svc, &record, Some(&secret))))
+        Response::new(Json(destination_json(&svc, &record, Some(&secret))))
             .with_status(201)
             .with_header(
                 "location",
@@ -304,8 +308,11 @@ pub(super) async fn create_destination(request: &Request) -> Result<Response, Re
     )
 }
 
-pub(super) async fn list_destinations(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
+pub(super) async fn list_destinations(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
     let query = query_map(request);
     let limit = parse_limit(&query)?;
     let status = query.get("status").map(|s| s.as_str());
@@ -319,8 +326,8 @@ pub(super) async fn list_destinations(request: &Request) -> Result<Response, Res
             "status must be active or disabled",
         ));
     }
-    let svc = svc_or_internal().await?;
-    let cursor = parse_cursor_uuid(svc, &query)?;
+    let svc = svc_or_internal(state).await?;
+    let cursor = parse_cursor_uuid(&svc, &query)?;
     let rows = store::list_destinations(&svc.pool, status, cursor, limit + 1)
         .await
         .map_err(|_| internal())?;
@@ -339,29 +346,35 @@ pub(super) async fn list_destinations(request: &Request) -> Result<Response, Res
     };
     Ok(json_resp(
         json!({
-            "data": page.iter().map(|d| destination_json(svc, d, None)).collect::<Vec<_>>(),
+            "data": page.iter().map(|d| destination_json(&svc, d, None)).collect::<Vec<_>>(),
             "next_cursor": next_cursor,
         }),
         200,
     ))
 }
 
-pub(super) async fn get_destination(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
+pub(super) async fn get_destination(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
     let id = route_param(request, "destination_id");
     let Ok(uuid) = id.parse::<Uuid>() else {
         return Err(destination_not_found());
     };
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let record = store::get_destination(&svc.pool, uuid)
         .await
         .map_err(|_| internal())?
         .ok_or_else(destination_not_found)?;
-    Ok(json_resp(destination_json(svc, &record, None), 200))
+    Ok(json_resp(destination_json(&svc, &record, None), 200))
 }
 
-pub(super) async fn patch_destination(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(super) async fn patch_destination(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let id = route_param(request, "destination_id");
     let Ok(uuid) = id.parse::<Uuid>() else {
         return Err(destination_not_found());
@@ -390,7 +403,7 @@ pub(super) async fn patch_destination(request: &Request) -> Result<Response, Res
             "at least one field is required",
         ));
     }
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let mut patch = store::DestinationPatch::default();
     if let Some(v) = obj.get("name") {
         let s = v.as_str().unwrap_or("");
@@ -412,7 +425,7 @@ pub(super) async fn patch_destination(request: &Request) -> Result<Response, Res
                 "endpoint_url must be a string",
             ));
         }
-        validate_destination_url(svc, s)?;
+        validate_destination_url(&svc, s)?;
         patch.endpoint_url = Some(s.to_string());
     }
     if let Some(v) = obj.get("event_types") {
@@ -515,18 +528,21 @@ pub(super) async fn patch_destination(request: &Request) -> Result<Response, Res
     }
     tx.commit().await.map_err(|_| internal())?;
     Ok(json_resp(
-        destination_json(svc, &record, rotated_secret.as_deref()),
+        destination_json(&svc, &record, rotated_secret.as_deref()),
         200,
     ))
 }
 
-pub(super) async fn delete_destination(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(super) async fn delete_destination(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let id = route_param(request, "destination_id");
     let Ok(uuid) = id.parse::<Uuid>() else {
         return Err(destination_not_found());
     };
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let created_by = principal.actor.clone();
     let mut tx = svc.pool.begin().await.map_err(|_| internal())?;
     let deleted = store::delete_destination(&mut tx, uuid)
@@ -550,20 +566,23 @@ pub(super) async fn delete_destination(request: &Request) -> Result<Response, Re
     Ok(Response::new(NoContent))
 }
 
-pub(super) async fn test_destination(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(super) async fn test_destination(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let _ = parse_json_body(request, body_bytes(request), true)?;
     let id = route_param(request, "destination_id");
     let Ok(uuid) = id.parse::<Uuid>() else {
         return Err(destination_not_found());
     };
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let record = store::get_destination(&svc.pool, uuid)
         .await
         .map_err(|_| internal())?
         .ok_or_else(destination_not_found)?;
     // SSRF check at test time (422 destination_url_blocked).
-    validate_destination_url(svc, &record.endpoint_url)?;
+    validate_destination_url(&svc, &record.endpoint_url)?;
     let secret = eng::decrypt_secret(
         &svc.config.master_key,
         &record.signing_secret_ciphertext,
@@ -592,7 +611,7 @@ pub(super) async fn test_destination(request: &Request) -> Result<Response, Resp
         &timestamp,
         &raw,
     );
-    let policy = ssrf_policy(svc);
+    let policy = ssrf_policy(&svc);
     let resolver: Arc<dyn eng::DnsResolver> = Arc::new(eng::SystemResolver);
     let started = std::time::Instant::now();
     let result = eng::webhook_deliver(

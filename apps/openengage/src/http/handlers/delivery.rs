@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::common::{field_err, fmt_ts, internal, prob, problem_field};
-use crate::services::Services;
+use crate::services::{ServiceState, Services};
 
 pub const EVENT_TYPES: &[&str] = &[
     "journey.entered",
@@ -510,8 +510,11 @@ use unsubscribe::{unsubscribe_get, unsubscribe_post};
 
 macro_rules! handler {
     ($name:ident, $inner:ident) => {
-        pub async fn $name(request: Request) -> laravel::Result<Response> {
-            Ok(match $inner(&request).await {
+        pub async fn $name(
+            state: laravel::container::Inject<ServiceState>,
+            request: Request,
+        ) -> laravel::Result<Response> {
+            Ok(match $inner(&request, &state).await {
                 Ok(resp) => resp,
                 Err(resp) => resp,
             })

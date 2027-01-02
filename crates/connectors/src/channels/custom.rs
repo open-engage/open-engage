@@ -520,9 +520,7 @@ struct CompiledRequest {
 struct ResponseMapping {
     provider_message_id: String,
     status: Option<String>,
-    error_code: Option<String>,
     retryable: Option<String>,
-    error_message: Option<String>,
 }
 
 fn json_pointer_field(
@@ -552,10 +550,7 @@ fn compile_response_mapping(value: &Value) -> Result<ResponseMapping, ProviderEr
         ));
     };
     for key in map.keys() {
-        if !matches!(
-            key.as_str(),
-            "provider_message_id" | "status" | "error_code" | "retryable" | "error_message"
-        ) {
+        if !matches!(key.as_str(), "provider_message_id" | "status" | "retryable") {
             return Err(ProviderError::config(format!(
                 "unknown response_mapping key '{key}'"
             )));
@@ -566,9 +561,7 @@ fn compile_response_mapping(value: &Value) -> Result<ResponseMapping, ProviderEr
     Ok(ResponseMapping {
         provider_message_id,
         status: json_pointer_field(map, "status", false)?,
-        error_code: json_pointer_field(map, "error_code", false)?,
         retryable: json_pointer_field(map, "retryable", false)?,
-        error_message: json_pointer_field(map, "error_message", false)?,
     })
 }
 
@@ -1195,6 +1188,7 @@ impl CustomHttpAdapter {
         &self,
         rendered: &RenderedRequest,
         secrets: &[String],
+        trace_headers: Option<&reqwest::header::HeaderMap>,
     ) -> Result<ExecutionResult, ProviderError> {
         let vetted = self.validate_rendered_url(&rendered.url)?;
         let client = pinned_client(&vetted, self.timeout)?;
@@ -1215,6 +1209,10 @@ impl CustomHttpAdapter {
             }
             builder = builder.body(bytes);
         }
+        let builder = match trace_headers.filter(|headers| !headers.is_empty()) {
+            Some(headers) => builder.headers(headers.clone()),
+            None => builder,
+        };
         let response = builder.send().await.map_err(|err| {
             let timed_out = err.is_timeout();
             let safe =
@@ -1228,17 +1226,19 @@ impl CustomHttpAdapter {
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let retry_after = retry_after_from_headers(&headers);
-        let (body, truncated) = read_bounded_body(response, self.compiled.max_body_bytes).await?;
-        let raw_text = String::from_utf8_lossy(&body).to_string();
-        let safe_text = redact_text(&raw_text, secrets);
-        let capture = crate::capture_response(status, &headers, &safe_text);
+        let (body, truncated) = read_bounded_body(response, self.compiled.max_body_bytes)
+            .await
+            .map_err(|error| match error {
+                ProviderError::Retryable { message, .. } => ProviderError::ambiguous(format!(
+                    "custom provider response could not be read after request: {message}"
+                )),
+                other => other,
+            })?;
         Ok(ExecutionResult {
             status,
             retry_after,
             body: body.to_vec(),
-            safe_text,
             truncated,
-            capture,
         })
     }
 
@@ -1251,12 +1251,7 @@ impl CustomHttpAdapter {
             ))
         })?;
         if let Some(failure) = mapped_failure(&parsed, mapping) {
-            return Err(self.failure_to_error(
-                failure,
-                result.status,
-                result.retry_after,
-                &result.safe_text,
-            ));
+            return Err(self.failure_to_error(failure, result.status, result.retry_after));
         }
         let id_value = parsed.pointer(&mapping.provider_message_id);
         let provider_message_id = match id_value {
@@ -1269,52 +1264,31 @@ impl CustomHttpAdapter {
                 )))
             }
         };
+        if !valid_custom_provider_id(&provider_message_id) {
+            return Err(ProviderError::ambiguous(
+                "custom provider returned an invalid or PII-shaped provider_message_id",
+            ));
+        }
         Ok(SendOutcome {
             provider_message_id,
             status_code: Some(result.status),
-            response: Some(result.capture.clone()),
+            response: None,
             metadata: json!({ "response_mapped": true }),
         })
     }
 
-    fn map_error(&self, result: &ExecutionResult, secrets: &[String]) -> ProviderError {
+    fn map_error(&self, result: &ExecutionResult) -> ProviderError {
         let mapping = &self.compiled.response;
         let parsed = serde_json::from_slice::<Value>(&result.body).ok();
-        let mut code = None;
-        let mut detail = None;
         let mut retryable = None;
         if let Some(json) = parsed.as_ref() {
-            code = mapping
-                .error_code
-                .as_deref()
-                .and_then(|p| json.pointer(p))
-                .and_then(value_scalar_string);
-            detail = mapping
-                .error_message
-                .as_deref()
-                .and_then(|p| json.pointer(p))
-                .and_then(value_scalar_string);
             retryable = mapping
                 .retryable
                 .as_deref()
                 .and_then(|p| json.pointer(p))
                 .and_then(Value::as_bool);
         }
-        let safe_detail = truncate_error_text(
-            &redact_text(
-                detail.as_deref().unwrap_or(result.safe_text.as_str()),
-                secrets,
-            ),
-            300,
-        );
-        let code_part = code
-            .as_deref()
-            .map(|c| format!(" [{c}]"))
-            .unwrap_or_default();
-        let message = format!(
-            "custom provider returned {}{code_part}: {safe_detail}",
-            result.status
-        );
+        let message = format!("custom provider returned HTTP status {}", result.status);
         if retryable == Some(true) {
             return ProviderError::Retryable {
                 retry_after: result.retry_after,
@@ -1344,25 +1318,16 @@ impl CustomHttpAdapter {
         failure: MappedFailure,
         http_status: u16,
         retry_after: Option<u64>,
-        safe_text: &str,
     ) -> ProviderError {
-        let code_part = failure
-            .code
-            .as_deref()
-            .map(|c| format!(" [{c}]"))
-            .unwrap_or_default();
-        let detail = failure.message.as_deref().unwrap_or(safe_text);
-        let message = format!(
-            "custom provider rejected request{code_part}: {}",
-            truncate_error_text(detail, 300)
-        );
+        let status = failure.status.unwrap_or(http_status);
+        let message = format!("custom provider rejected request (provider status {status})");
         if failure.retryable {
             return ProviderError::Retryable {
                 retry_after,
                 message,
             };
         }
-        if let Some(status) = failure.status {
+        if failure.status.is_some() {
             if matches!(status, 401 | 403) && self.compiled.auth_type.sends_auth_header() {
                 return ProviderError::AuthExpired(message);
             }
@@ -1400,16 +1365,12 @@ struct ExecutionResult {
     status: u16,
     retry_after: Option<u64>,
     body: Vec<u8>,
-    safe_text: String,
     truncated: bool,
-    capture: crate::ProviderResponseCapture,
 }
 
 struct MappedFailure {
     retryable: bool,
     status: Option<u16>,
-    code: Option<String>,
-    message: Option<String>,
 }
 
 fn value_scalar_string(value: &Value) -> Option<String> {
@@ -1419,6 +1380,39 @@ fn value_scalar_string(value: &Value) -> Option<String> {
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }
+}
+
+fn valid_custom_provider_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    let phone_shaped = (0..bytes.len()).any(|start| {
+        if !bytes[start].is_ascii_digit() {
+            return false;
+        }
+        let mut end = start;
+        let mut digits = 0;
+        while end < bytes.len() {
+            if bytes[end].is_ascii_digit() {
+                digits += 1;
+                end += 1;
+                continue;
+            }
+            let separator = matches!(bytes[end], b'-' | b'.' | b'_' | b':');
+            let followed_by_digit = bytes.get(end + 1).is_some_and(u8::is_ascii_digit);
+            if separator && digits > 0 && followed_by_digit {
+                end += 1;
+                continue;
+            }
+            break;
+        }
+        (7..=15).contains(&digits)
+    });
+    !id.is_empty()
+        && id.len() <= 255
+        && id.trim() == id
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
+        && !phone_shaped
 }
 
 fn mapped_status_failure(value: &Value) -> Option<(bool, Option<u16>)> {
@@ -1478,21 +1472,9 @@ fn mapped_failure(parsed: &Value, mapping: &ResponseMapping) -> Option<MappedFai
     if !status_failure && !retryable {
         return None;
     }
-    let code = mapping
-        .error_code
-        .as_deref()
-        .and_then(|pointer| parsed.pointer(pointer))
-        .and_then(value_scalar_string);
-    let message = mapping
-        .error_message
-        .as_deref()
-        .and_then(|pointer| parsed.pointer(pointer))
-        .and_then(value_scalar_string);
     Some(MappedFailure {
         retryable,
         status: mapped_status,
-        code,
-        message,
     })
 }
 
@@ -1549,7 +1531,7 @@ impl ChannelProviderAdapter for CustomHttpAdapter {
             let started = Instant::now();
             let rendered = self.render_request(probe, ctx.public_config, ctx.credentials, None)?;
             let secrets = self.redaction_secrets(ctx.credentials);
-            let result = self.execute_rendered(&rendered, &secrets).await?;
+            let result = self.execute_rendered(&rendered, &secrets, None).await?;
             if (200..300).contains(&result.status) {
                 return Ok(TestOutcome::ok(
                     NonDestructiveTest::ApiProbe,
@@ -1559,17 +1541,12 @@ impl ChannelProviderAdapter for CustomHttpAdapter {
             }
             let error = if let Ok(parsed) = serde_json::from_slice::<Value>(&result.body) {
                 if let Some(failure) = mapped_failure(&parsed, &self.compiled.response) {
-                    self.failure_to_error(
-                        failure,
-                        result.status,
-                        result.retry_after,
-                        &result.safe_text,
-                    )
+                    self.failure_to_error(failure, result.status, result.retry_after)
                 } else {
-                    self.map_error(&result, &secrets)
+                    self.map_error(&result)
                 }
             } else {
-                self.map_error(&result, &secrets)
+                self.map_error(&result)
             };
             Err(error)
         })
@@ -1589,7 +1566,9 @@ impl ChannelProviderAdapter for CustomHttpAdapter {
             let rendered =
                 self.render_request(request, ctx.public_config, ctx.credentials, Some(msg))?;
             let secrets = self.redaction_secrets(ctx.credentials);
-            let result = self.execute_rendered(&rendered, &secrets).await?;
+            let result = self
+                .execute_rendered(&rendered, &secrets, Some(&ctx.trace_headers))
+                .await?;
             if (200..300).contains(&result.status) {
                 let outcome = self.map_success(&result)?;
                 if result.truncated {
@@ -1600,7 +1579,7 @@ impl ChannelProviderAdapter for CustomHttpAdapter {
                 }
                 return Ok(outcome);
             }
-            Err(self.map_error(&result, &secrets))
+            Err(self.map_error(&result))
         })
     }
 

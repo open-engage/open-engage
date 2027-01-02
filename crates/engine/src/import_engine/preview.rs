@@ -138,8 +138,8 @@ pub fn preview_mapping(mapping_bytes: &[u8], sample: &str) -> Result<Value, Impo
             detail: "mapping validation failed".to_string(),
             errors,
         })?;
-    let mapping_yaml = serde_yaml::to_string(&canonical_sorted_value(&mapping_json))
-        .unwrap_or_default();
+    let mapping_yaml =
+        serde_yaml::to_string(&canonical_sorted_value(&mapping_json)).unwrap_or_default();
     let mut selectors = selectors_for(&mapping);
     let required_identifiers: Vec<Value> = mapping
         .dsl

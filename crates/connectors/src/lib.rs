@@ -3,7 +3,6 @@
 
 pub mod channels;
 pub mod providers;
-pub mod push;
 pub mod ses;
 pub mod twilio;
 pub mod webhooks;

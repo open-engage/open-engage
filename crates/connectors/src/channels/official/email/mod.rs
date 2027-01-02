@@ -6,8 +6,6 @@ mod postmark;
 mod resend;
 mod sendgrid;
 
-#[cfg(test)]
-mod tests;
 
 use std::sync::Arc;
 

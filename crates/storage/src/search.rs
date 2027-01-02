@@ -78,28 +78,17 @@ impl From<StorageError> for EntitySearchError {
             StorageError::Invalid(_)
             | StorageError::NotFound(_)
             | StorageError::Conflict(_)
-            | StorageError::Runtime(_) => {
-                EntitySearchError::invalid(
-                    "query",
-                    "entity_search.invalid_input",
-                    "storage dependency returned an invalid state",
-                )
-            }
+            | StorageError::Runtime(_) => EntitySearchError::invalid(
+                "query",
+                "entity_search.invalid_input",
+                "storage dependency returned an invalid state",
+            ),
         }
     }
 }
 
-/// Selects the legacy parity-preserving query path or the indexed path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueryMode {
-    Legacy,
-    Indexed,
-}
-
-/// Runtime availability of optional search features.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchCapabilities {
-    pub query_mode: QueryMode,
     pub pg_trgm: bool,
     pub trigram_indexes: bool,
     pub derived_index_present: bool,
@@ -116,40 +105,15 @@ pub struct DerivedIndexReport {
 #[derive(Clone)]
 pub struct EntitySearch {
     pool: PgPool,
-    mode: QueryMode,
 }
 
 impl EntitySearch {
-    /// Build a repository using the `OPENENGAGE_ENTITY_SEARCH_INDEXED` flag.
-    /// Only strict truthy values (`1`, `true`, `yes`, `on`) enable the indexed
-    /// path; unset or unrecognized values keep the legacy path.
+    /// Canonical repository for the indexed derived-table profile query.
     pub fn new(pool: PgPool) -> Self {
-        Self {
-            pool,
-            mode: mode_from_env(),
-        }
+        Self { pool }
     }
 
-    pub fn legacy(pool: PgPool) -> Self {
-        Self {
-            pool,
-            mode: QueryMode::Legacy,
-        }
-    }
-
-    pub fn indexed(pool: PgPool) -> Self {
-        Self {
-            pool,
-            mode: QueryMode::Indexed,
-        }
-    }
-
-    pub fn mode(&self) -> QueryMode {
-        self.mode
-    }
-
-    /// Profile directory filter with the same result/validation contract as
-    /// the legacy implementation.
+    /// Profile directory filter with validation/bounds and derived-table lookup.
     pub async fn profiles_index(
         &self,
         filter: &ProfileFilter,
@@ -157,18 +121,6 @@ impl EntitySearch {
         if filter.limit < 1 {
             return Err(invalid_limit());
         }
-        match self.mode {
-            QueryMode::Legacy => crate::dashboard::profiles_index_legacy(&self.pool, filter)
-                .await
-                .map_err(EntitySearchError::from),
-            QueryMode::Indexed => self.profiles_index_indexed(filter).await,
-        }
-    }
-
-    async fn profiles_index_indexed(
-        &self,
-        filter: &ProfileFilter,
-    ) -> Result<ProfilesPage, EntitySearchError> {
         let attr_keys: Vec<String> = filter.attributes.iter().map(|(k, _)| k.clone()).collect();
         let attr_values: Vec<String> = filter.attributes.iter().map(|(_, v)| v.clone()).collect();
         let distinct_attr_keys = attr_keys
@@ -370,7 +322,6 @@ impl EntitySearch {
         .fetch_one(&self.pool)
         .await?;
         Ok(SearchCapabilities {
-            query_mode: self.mode,
             pg_trgm,
             trigram_indexes: trigram_indexes == 3,
             derived_index_present,
@@ -471,20 +422,6 @@ impl EntitySearch {
             attribute_rows,
             tag_rows,
         })
-    }
-}
-
-fn mode_from_env() -> QueryMode {
-    match std::env::var("OPENENGAGE_ENTITY_SEARCH_INDEXED") {
-        Ok(value)
-            if matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            ) =>
-        {
-            QueryMode::Indexed
-        }
-        _ => QueryMode::Legacy,
     }
 }
 

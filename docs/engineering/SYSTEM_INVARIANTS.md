@@ -1,8 +1,9 @@
 # System invariants
 
-Formal statements the reconstructed infrastructure must preserve. Each invariant names how
-it is enforced and how it is tested. Invariants marked **[current]** are already true in the
-existing implementation; **[target]** must become true in the new infrastructure.
+Formal product invariants to preserve. The historical `*Test:` descriptions are scenario
+notes, not current instructions to add or run external test suites. Follow the root
+`AGENTS.md` for validation. Invariants marked **[current]** describe code behavior;
+**[target]** statements remain design goals and are not claims of verified behavior.
 
 ## Durability and acknowledgement
 
@@ -88,10 +89,9 @@ existing implementation; **[target]** must become true in the new infrastructure
   state changes or side effects for the claimed work (lease id/fencing token checked in the
   same statement/transaction).
   *Test:* stale claim race; double completion; expired lease reclaim.
-- **INV-R3 [target] — Recoverability.** Backup + WAL PITR can restore to any point after the
-  last completed commit; restore drill verifies invariants and process resumes consumers
-  without losing or duplicating external side effects beyond documented bounds.
-  *Test:* scheduled restore drill with synthetic traffic.
+- **INV-R3 [target] — Recoverability.** Backup + WAL PITR is the intended recovery path.
+  Restore behavior, RPO/RTO, and resuming workers without duplicate external effects remain
+  deployment-specific and unverified by this repository.
 - **INV-R4 [target] — Fail loudly, not silently.** Storage/query failures propagate as explicit
   errors/availability states; no empty-list or zero-count substitutes for an error.
   *Test:* inject storage failures into dashboard/API paths (already partly covered;
@@ -102,7 +102,6 @@ existing implementation; **[target]** must become true in the new infrastructure
 - Global exactly-once event ingestion beyond the dedupe window.
 - Exactly-once external provider delivery (providers vary; at-least-once + idempotency keys
   + manual disposition where ambiguous).
-- Sub-second rolling-window segment freshness at arbitrary profile counts (must be measured;
-  SLO constrained by sweep/compute design).
-- Single PostgreSQL instance supporting 1M events/s sustained or multi-petabyte raw retention
-  (see capacity model; sharding/optional cold storage are explicit scaling paths).
+- Sub-second rolling-window segment freshness at arbitrary profile counts.
+- Single PostgreSQL instance supporting 1M events/s sustained or multi-petabyte raw retention;
+  no capacity model or performance guarantee is maintained here.

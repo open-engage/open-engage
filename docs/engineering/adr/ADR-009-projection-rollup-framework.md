@@ -1,3 +1,5 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # ADR-009: Declarative rebuildable projections and rollups
 
 - **Decision ID / Title:** ADR-009 — Declarative rebuildable projections/rollups maintained asynchronously with freshness metadata

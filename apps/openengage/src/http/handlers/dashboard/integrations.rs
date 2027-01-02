@@ -645,9 +645,12 @@ fn catalog(ind: &Indicators, registry: Option<&ProviderRegistry>) -> Vec<Value> 
     entries
 }
 
-pub(super) async fn integrations_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn integrations_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };

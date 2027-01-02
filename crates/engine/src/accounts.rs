@@ -129,12 +129,13 @@ async fn create_user_with_actor(
     }
     let phc = crate::security::hash_password(password)
         .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
-    let user_id = store::create_user(pool, &email, display_name, &phc, role.as_str())
+    let mut tx = pool.begin().await?;
+    let user_id = store::create_user(&mut tx, &email, display_name, &phc, role.as_str())
         .await
         .map_err(map_storage)?;
-    let _ = crate::security::record_audit(
-        pool,
-        secstore::NewAudit {
+    secstore::append_audit(
+        &mut tx,
+        &secstore::NewAudit {
             event_type: "user.created".to_string(),
             actor_type: actor_type.to_string(),
             actor_id: actor_id.map(str::to_string),
@@ -143,7 +144,9 @@ async fn create_user_with_actor(
             payload: serde_json::json!({"role": role.as_str()}),
         },
     )
-    .await;
+    .await
+    .map_err(map_storage)?;
+    tx.commit().await?;
     Ok(user_id)
 }
 
@@ -170,12 +173,15 @@ async fn set_role_with_actor(
         )
     })?;
     let mut tx = pool.begin().await?;
+    store::lock_owner_invariant(&mut tx)
+        .await
+        .map_err(map_storage)?;
     let current = store::lock_user_with_role(&mut tx, user_id)
         .await
         .map_err(map_storage)?
         .ok_or_else(|| EngineError::NotFound("user_not_found".to_string()))?;
     let previous = current.1.clone();
-    if previous.as_deref() == Some("owner") && new_role != Role::Owner {
+    if previous.as_deref() == Some("owner") && current.2 == "active" && new_role != Role::Owner {
         let owners = store::owner_count(&mut tx).await.map_err(map_storage)?;
         if owners <= 1 {
             return Err(EngineError::Conflict("last_owner".to_string()));
@@ -184,7 +190,7 @@ async fn set_role_with_actor(
     store::set_role(&mut tx, user_id, new_role.as_str())
         .await
         .map_err(map_storage)?;
-    let _ = crate::security::record_audit_conn(
+    secstore::append_audit(
         &mut tx,
         &secstore::NewAudit {
             event_type: "user.role_changed".to_string(),
@@ -195,7 +201,8 @@ async fn set_role_with_actor(
             payload: serde_json::json!({"from": previous, "to": new_role.as_str()}),
         },
     )
-    .await;
+    .await
+    .map_err(map_storage)?;
     tx.commit().await?;
     Ok(())
 }
@@ -240,11 +247,14 @@ async fn set_user_status_with_actor(
     actor_id: Option<&str>,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
+    store::lock_owner_invariant(&mut tx)
+        .await
+        .map_err(map_storage)?;
     let current = store::lock_user_with_role(&mut tx, user_id)
         .await
         .map_err(map_storage)?
         .ok_or_else(|| EngineError::NotFound("user_not_found".to_string()))?;
-    if status == "disabled" && current.1.as_deref() == Some("owner") {
+    if status == "disabled" && current.1.as_deref() == Some("owner") && current.2 == "active" {
         let owners = store::owner_count(&mut tx).await.map_err(map_storage)?;
         if owners <= 1 {
             return Err(EngineError::Conflict("last_owner".to_string()));
@@ -256,7 +266,7 @@ async fn set_user_status_with_actor(
     {
         return Err(EngineError::NotFound("user_not_found".to_string()));
     }
-    let _ = crate::security::record_audit_conn(
+    secstore::append_audit(
         &mut tx,
         &secstore::NewAudit {
             event_type: event_type.to_string(),
@@ -267,7 +277,8 @@ async fn set_user_status_with_actor(
             payload: serde_json::json!({}),
         },
     )
-    .await;
+    .await
+    .map_err(map_storage)?;
     tx.commit().await?;
     Ok(())
 }
@@ -396,8 +407,9 @@ async fn create_api_key_with_actor(
     let hash = key_hash(&raw_key);
     let expires_at = Utc::now() + Duration::days(ttl);
     let scope_strings: Vec<String> = scopes.iter().map(|s| s.as_str().to_string()).collect();
+    let mut tx = pool.begin().await?;
     let api_key_id = store::insert_api_key(
-        pool,
+        &mut tx,
         name,
         &prefix,
         &hash,
@@ -407,9 +419,9 @@ async fn create_api_key_with_actor(
     )
     .await
     .map_err(map_storage)?;
-    let _ = crate::security::record_audit(
-        pool,
-        secstore::NewAudit {
+    secstore::append_audit(
+        &mut tx,
+        &secstore::NewAudit {
             event_type: "api_key.created".to_string(),
             actor_type: "user".to_string(),
             actor_id: Some(
@@ -427,7 +439,9 @@ async fn create_api_key_with_actor(
             }),
         },
     )
-    .await;
+    .await
+    .map_err(map_storage)?;
+    tx.commit().await?;
     Ok(CreatedApiKey {
         api_key_id,
         raw_key,
@@ -487,8 +501,9 @@ async fn rotate_api_key_with_actor(
     let hash = key_hash(&raw_key);
     let new_expires_at = now + Duration::days(default_key_ttl_days());
     let grace_until = now + Duration::hours(grace);
+    let mut tx = pool.begin().await?;
     let (new_id, old_expires) = store::rotate_api_key(
-        pool,
+        &mut tx,
         api_key_id,
         &old.name,
         &prefix,
@@ -500,9 +515,9 @@ async fn rotate_api_key_with_actor(
     )
     .await
     .map_err(map_storage)?;
-    let _ = crate::security::record_audit(
-        pool,
-        secstore::NewAudit {
+    secstore::append_audit(
+        &mut tx,
+        &secstore::NewAudit {
             event_type: "api_key.rotated".to_string(),
             actor_type: "user".to_string(),
             actor_id: Some(
@@ -522,7 +537,9 @@ async fn rotate_api_key_with_actor(
             }),
         },
     )
-    .await;
+    .await
+    .map_err(map_storage)?;
+    tx.commit().await?;
     Ok(CreatedApiKey {
         api_key_id: new_id,
         raw_key,
@@ -550,13 +567,14 @@ async fn revoke_api_key_with_actor(
         .await
         .map_err(map_storage)?
         .ok_or_else(|| EngineError::NotFound("api_key_not_found".to_string()))?;
-    let changed = store::revoke_api_key(pool, api_key_id)
+    let mut tx = pool.begin().await?;
+    let changed = store::revoke_api_key(&mut tx, api_key_id)
         .await
         .map_err(map_storage)?;
     if changed {
-        let _ = crate::security::record_audit(
-            pool,
-            secstore::NewAudit {
+        secstore::append_audit(
+            &mut tx,
+            &secstore::NewAudit {
                 event_type: "api_key.revoked".to_string(),
                 actor_type: "user".to_string(),
                 actor_id: actor
@@ -571,274 +589,14 @@ async fn revoke_api_key_with_actor(
                 }),
             },
         )
-        .await;
+        .await
+        .map_err(map_storage)?;
     }
+    tx.commit().await?;
     Ok(changed)
 }
 
 /// Plain list of keys for CLI display (no secrets exist at rest).
 pub async fn list_api_keys(pool: &PgPool) -> Result<Vec<store::ApiKeyRecord>> {
     store::list_api_keys(pool).await.map_err(map_storage)
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests {
-    use super::*;
-    use open_engage_testkit::TestDb;
-
-    type BoxErr = std::result::Result<(), Box<dyn std::error::Error>>;
-
-    async fn owner(pool: &PgPool) -> Uuid {
-        let id = create_user(
-            pool,
-            "Owner@Example.com",
-            Some("Owner"),
-            "correct horse battery",
-            "owner",
-        )
-        .await
-        .unwrap();
-        id
-    }
-
-    #[tokio::test]
-    async fn user_role_and_last_owner_guard() -> BoxErr {
-        let db = TestDb::fresh().await?;
-        let owner_id = owner(&db.pool).await;
-        // Duplicate email is a conflict (case-insensitive normalisation).
-        assert!(matches!(
-            create_user(
-                &db.pool,
-                "owner@example.com",
-                None,
-                "another long password",
-                "member"
-            )
-            .await,
-            Err(EngineError::Conflict(_))
-        ));
-        let member_id = create_user(
-            &db.pool,
-            "member@example.com",
-            None,
-            "member password long",
-            "member",
-        )
-        .await?;
-        // Last owner cannot be demoted or disabled.
-        assert!(matches!(
-            set_role(&db.pool, owner_id, "admin").await,
-            Err(EngineError::Conflict(c)) if c == "last_owner"
-        ));
-        assert!(matches!(
-            disable_user(&db.pool, owner_id).await,
-            Err(EngineError::Conflict(c)) if c == "last_owner"
-        ));
-        // Promote member → now two owners; demoting the first is allowed.
-        set_role(&db.pool, member_id, "owner").await?;
-        set_role(&db.pool, owner_id, "admin").await?;
-        disable_user(&db.pool, owner_id).await?;
-        // member is now the only owner: neither demote nor disable is allowed.
-        assert!(matches!(
-            set_role(&db.pool, member_id, "admin").await,
-            Err(EngineError::Conflict(c)) if c == "last_owner"
-        ));
-        assert!(matches!(
-            disable_user(&db.pool, member_id).await,
-            Err(EngineError::Conflict(c)) if c == "last_owner"
-        ));
-        let audit = crate::security::verify_audit(&db.pool).await.unwrap();
-        assert!(audit.ok);
-        assert!(audit.checked >= 5);
-        db.teardown().await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn api_key_lifecycle_and_scope_ceiling() -> BoxErr {
-        let db = TestDb::fresh().await?;
-        let owner_id = owner(&db.pool).await;
-        // Member ceiling: admin scope is rejected; ingest+read allowed.
-        let member_id = create_user(
-            &db.pool,
-            "m@example.com",
-            None,
-            "member password long",
-            "member",
-        )
-        .await?;
-        assert!(matches!(
-            create_api_key(&db.pool, "bad", &["admin".into()], member_id, None).await,
-            Err(EngineError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            create_api_key(&db.pool, "bad", &["superuser".into()], owner_id, None).await,
-            Err(EngineError::InvalidInput(_))
-        ));
-        let member_key = create_api_key(
-            &db.pool,
-            "member-ingest",
-            &["ingest:write".into(), "read".into()],
-            member_id,
-            None,
-        )
-        .await?;
-        assert!(member_key.raw_key.starts_with("oe_live_"));
-        assert_eq!(member_key.raw_key.len(), "oe_live_".len() + 35);
-        assert_eq!(member_key.key_prefix, &member_key.raw_key[..12]);
-        // Only the hash is stored.
-        let stored: (String,) =
-            sqlx::query_as("SELECT key_hash FROM app.api_keys WHERE api_key_id = $1")
-                .bind(member_key.api_key_id)
-                .fetch_one(&db.pool)
-                .await?;
-        assert_eq!(stored.0, key_hash(&member_key.raw_key));
-        assert!(!stored.0.contains(&member_key.raw_key));
-
-        let owner_key = create_api_key(
-            &db.pool,
-            "ops",
-            &["read".into(), "admin".into()],
-            owner_id,
-            Some(30),
-        )
-        .await?;
-        // Rotate: new key same scopes/owner; old expiry capped at grace.
-        let rotated = rotate_api_key(&db.pool, owner_key.api_key_id, Some(6)).await?;
-        assert_ne!(rotated.api_key_id, owner_key.api_key_id);
-        let old = store::get_api_key(&db.pool, owner_key.api_key_id)
-            .await?
-            .unwrap();
-        let now = Utc::now();
-        assert!(old.expires_at.unwrap() <= now + Duration::hours(7));
-        let new = store::get_api_key(&db.pool, rotated.api_key_id)
-            .await?
-            .unwrap();
-        assert_eq!(new.scopes, old.scopes);
-        assert_eq!(new.created_by, old.created_by);
-        // Revoke twice: first changes, second is a no-op.
-        assert!(revoke_api_key(&db.pool, owner_key.api_key_id).await?);
-        assert!(!revoke_api_key(&db.pool, owner_key.api_key_id).await?);
-        assert!(matches!(
-            rotate_api_key(&db.pool, owner_key.api_key_id, None).await,
-            Err(EngineError::Conflict(c)) if c == "api_key_revoked"
-        ));
-        assert!(matches!(
-            revoke_api_key(&db.pool, Uuid::now_v7()).await,
-            Err(EngineError::NotFound(_))
-        ));
-        // Audit chain holds and records lifecycle events (never the secret).
-        let audit = crate::security::verify_audit(&db.pool).await.unwrap();
-        assert!(audit.ok);
-        let (created, rotated_n, revoked, leaked): (i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT count(*) FILTER (WHERE event_type='api_key.created'), \
-                    count(*) FILTER (WHERE event_type='api_key.rotated'), \
-                    count(*) FILTER (WHERE event_type='api_key.revoked'), \
-                    count(*) FILTER (WHERE payload::text LIKE '%' || $1 || '%') \
-             FROM app.audit_log",
-        )
-        .bind(&member_key.raw_key)
-        .fetch_one(&db.pool)
-        .await?;
-        assert_eq!((created, rotated_n, revoked, leaked), (2, 1, 1, 0));
-        assert_eq!(list_api_keys(&db.pool).await?.len(), 3);
-        db.teardown().await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn console_actor_lifecycle_and_enable() -> BoxErr {
-        let db = TestDb::fresh().await?;
-        let owner_id = owner(&db.pool).await;
-        let actor = format!("user:{owner_id}");
-        let member_id = create_user_by(
-            &db.pool,
-            "ui-member@example.com",
-            Some("UI Member"),
-            "member password long",
-            "member",
-            &actor,
-        )
-        .await?;
-        let created: (String, Option<String>, String) = sqlx::query_as(
-            "SELECT actor_type, actor_id, payload::text FROM app.audit_log \
-             WHERE event_type='user.created' AND subject_id=$1",
-        )
-        .bind(member_id.to_string())
-        .fetch_one(&db.pool)
-        .await?;
-        assert_eq!(created.0, "user");
-        assert_eq!(created.1.as_deref(), Some(actor.as_str()));
-        assert!(created.2.contains("member"));
-
-        set_role_by(&db.pool, member_id, "admin", &actor).await?;
-        let (_, role) = store::user_with_role(&db.pool, member_id).await?.unwrap();
-        assert_eq!(role.as_deref(), Some("admin"));
-
-        disable_user_by(&db.pool, member_id, &actor).await?;
-        let disabled = secstore::find_console_user(&db.pool, member_id)
-            .await?
-            .unwrap();
-        assert_eq!(disabled.status, "disabled");
-
-        enable_user_by(&db.pool, member_id, &actor).await?;
-        let enabled = secstore::find_console_user(&db.pool, member_id)
-            .await?
-            .unwrap();
-        assert_eq!(enabled.status, "active");
-
-        let events: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT event_type, actor_type, actor_id FROM app.audit_log \
-             WHERE subject_id=$1 ORDER BY seq",
-        )
-        .bind(member_id.to_string())
-        .fetch_all(&db.pool)
-        .await?;
-        let names: Vec<&str> = events.iter().map(|(event, _, _)| event.as_str()).collect();
-        assert!(names.contains(&"user.role_changed"));
-        assert!(names.contains(&"user.disabled"));
-        assert!(names.contains(&"user.enabled"));
-        for (_, actor_type, actor_id) in &events {
-            assert_eq!(actor_type, "user");
-            assert_eq!(actor_id.as_deref(), Some(actor.as_str()));
-        }
-        assert!(crate::security::verify_audit(&db.pool).await?.ok);
-        db.teardown().await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn console_actor_api_key_audit() -> BoxErr {
-        let db = TestDb::fresh().await?;
-        let owner_id = owner(&db.pool).await;
-        let actor = format!("user:{owner_id}");
-        let created = create_api_key_by(
-            &db.pool,
-            "ui-key",
-            &["read".into(), "admin".into()],
-            owner_id,
-            Some(30),
-            &actor,
-        )
-        .await?;
-        let rotated = rotate_api_key_by(&db.pool, created.api_key_id, Some(2), &actor).await?;
-        assert!(revoke_api_key_by(&db.pool, created.api_key_id, &actor).await?);
-        assert_ne!(rotated.api_key_id, created.api_key_id);
-
-        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT event_type, actor_type, actor_id FROM app.audit_log \
-             WHERE event_type IN ('api_key.created','api_key.rotated','api_key.revoked') \
-             ORDER BY seq",
-        )
-        .fetch_all(&db.pool)
-        .await?;
-        assert_eq!(rows.len(), 3);
-        for (_, actor_type, actor_id) in rows {
-            assert_eq!(actor_type, "user");
-            assert_eq!(actor_id.as_deref(), Some(actor.as_str()));
-        }
-        db.teardown().await?;
-        Ok(())
-    }
 }

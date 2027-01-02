@@ -5,18 +5,20 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::services::ServiceState;
+use laravel::container::Inject;
 use laravel::http::middleware::{LimitBody, Timeout};
 use laravel::prelude::*;
 use open_engage_analytics::{AnalyticsError, AnalyticsQuery, QueryContext};
 use open_engage_contracts::codes;
 use open_engage_domain::Scope;
+use open_engage_storage::EventVolumeProjectionStore;
 use open_engage_storage::analytics::VolumeBucket;
 use open_engage_storage::query::{
     CancelToken, QueryError, QueryGuard, QueryRole, request_query_cancel,
 };
 use open_engage_storage::resources::BudgetError;
 use open_engage_storage::scheduler::{Work, WorkClass};
-use open_engage_storage::EventVolumeProjectionStore;
 use serde_json::{Value, json};
 use tracing::Instrument;
 
@@ -72,7 +74,7 @@ fn render_report(start: i64, end: i64, hours: i64, buckets: &[VolumeBucket]) -> 
     )
 }
 
-async fn event_volume(request: Request) -> laravel::Result<Response> {
+async fn event_volume(state: Inject<ServiceState>, request: Request) -> laravel::Result<Response> {
     let started = std::time::Instant::now();
     let span = tracing::info_span!(
         "analytics.query",
@@ -80,7 +82,9 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
         duration_ms = tracing::field::Empty,
         outcome = tracing::field::Empty,
     );
-    let response = event_volume_inner(request).instrument(span.clone()).await;
+    let response = event_volume_inner(request, &state)
+        .instrument(span.clone())
+        .await;
     let duration = started.elapsed();
     span.record("duration_ms", duration.as_millis() as u64);
     span.record(
@@ -95,15 +99,15 @@ async fn event_volume(request: Request) -> laravel::Result<Response> {
     Ok(response)
 }
 
-async fn event_volume_inner(request: Request) -> Response {
-    if let Err(err) = authorize(&request, Scope::Read).await {
+async fn event_volume_inner(request: Request, state: &ServiceState) -> Response {
+    if let Err(err) = authorize(&request, Scope::Read, state).await {
         return auth_problem(err);
     }
     let hours = match parse_hours(&request) {
         Ok(hours) => hours,
         Err(response) => return response,
     };
-    let svc = match crate::services::services().await {
+    let svc = match state.get().await {
         Ok(svc) => svc,
         Err(_) => {
             crate::metrics::record_analytics_query_failed("unavailable");
@@ -137,9 +141,7 @@ async fn event_volume_inner(request: Request) -> Response {
             );
             crate::metrics::record_analytics_query_failed("backpressure");
             crate::metrics::record_failure("analytics_query", "analytics");
-            return temporary_busy_after(
-                svc.scheduler.backpressure().retry_after_secs(),
-            );
+            return temporary_busy_after(svc.scheduler.backpressure().retry_after_secs());
         }
     };
     let limits = svc
@@ -186,8 +188,7 @@ async fn event_volume_inner(request: Request) -> Response {
             crate::metrics::record_analytics_query_failed("timeout");
             crate::metrics::record_query_cancellation("analytics", "timeout");
             crate::metrics::record_failure("analytics_query", "analytics");
-            if let Err(error) =
-                request_query_cancel(svc.api_pool(), &cancel, "query_timeout").await
+            if let Err(error) = request_query_cancel(svc.api_pool(), &cancel, "query_timeout").await
             {
                 tracing::warn!(
                     code = error.code(),
@@ -195,9 +196,7 @@ async fn event_volume_inner(request: Request) -> Response {
                     "event volume cancel request failed"
                 );
             }
-            return service_unavailable(
-                "The event-volume report is temporarily unavailable.",
-            );
+            return service_unavailable("The event-volume report is temporarily unavailable.");
         }
     };
     render_report(start, end, hours, &dense_buckets(start, end, rows))
@@ -206,9 +205,8 @@ async fn event_volume_inner(request: Request) -> Response {
 fn query_failure(error: QueryError) -> Response {
     let detail = "The event-volume report is temporarily unavailable.";
     match error.backpressure() {
-        Some(backpressure) => {
-            service_unavailable(detail).with_header("retry-after", backpressure.retry_after_secs().to_string())
-        }
+        Some(backpressure) => service_unavailable(detail)
+            .with_header("retry-after", backpressure.retry_after_secs().to_string()),
         None => service_unavailable(detail),
     }
 }
@@ -545,15 +543,15 @@ async fn execute_query(
     }
 }
 
-async fn analytics_query(request: Request) -> Response {
-    if let Err(error) = authorize(&request, Scope::Read).await {
+async fn analytics_query(state: Inject<ServiceState>, request: Request) -> Response {
+    if let Err(error) = authorize(&request, Scope::Read, &state).await {
         return auth_problem(error);
     }
     let (sql, max_age_ms) = match parse_query_request(&request) {
         Ok(parsed) => parsed,
         Err(response) => return response,
     };
-    let svc = match crate::services::services().await {
+    let svc = match state.get().await {
         Ok(svc) => svc,
         Err(_) => {
             crate::metrics::record_analytics_query_failed("service_unavailable");
@@ -565,11 +563,7 @@ async fn analytics_query(request: Request) -> Response {
     match &lookup {
         CacheLookup::Hit(payload) => {
             crate::metrics::record_analytics_cache_lookup("hit");
-            return match render_payload(
-                payload,
-                true,
-                svc.resources.analytics_max_result_bytes,
-            ) {
+            return match render_payload(payload, true, svc.resources.analytics_max_result_bytes) {
                 Ok(response) => {
                     crate::metrics::observe_analytics_query("cache", started.elapsed());
                     response
@@ -581,16 +575,13 @@ async fn analytics_query(request: Request) -> Response {
         CacheLookup::Miss => crate::metrics::record_analytics_cache_lookup("miss"),
         CacheLookup::Disabled => {}
     }
-    match execute_query(svc, &sql, max_age_ms).await {
+    match execute_query(&svc, &sql, max_age_ms).await {
         Ok(payload) => {
-            let response = match render_payload(
-                &payload,
-                false,
-                svc.resources.analytics_max_result_bytes,
-            ) {
-                Ok(response) => response,
-                Err(error) => return analytics_failure(&error),
-            };
+            let response =
+                match render_payload(&payload, false, svc.resources.analytics_max_result_bytes) {
+                    Ok(response) => response,
+                    Err(error) => return analytics_failure(&error),
+                };
             svc.analytics_cache.insert(sql, payload);
             crate::metrics::observe_analytics_query("query", started.elapsed());
             response

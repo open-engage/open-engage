@@ -9,6 +9,7 @@
 //! means `{}` for the POST endpoints, as in axum).
 
 use chrono::{DateTime, Utc};
+use laravel::container::Inject;
 use laravel::prelude::*;
 use open_engage_contracts::FieldError;
 use open_engage_domain::Scope;
@@ -22,7 +23,7 @@ use super::common::{
     req_internal, req_problem, request_id,
 };
 use crate::http::auth::{Principal, authorize};
-use crate::services::{Services, services};
+use crate::services::{ServiceState, Services};
 
 mod external_consent;
 
@@ -282,14 +283,22 @@ fn verify_cursor(master_key: &[u8], cursor: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- auth
 
-async fn auth_scope(request: &Request, scope: Scope, req: &str) -> Result<Principal, Response> {
-    authorize(request, scope)
+async fn auth_scope(
+    request: &Request,
+    scope: Scope,
+    req: &str,
+    state: &ServiceState,
+) -> Result<Principal, Response> {
+    authorize(request, scope, state)
         .await
         .map_err(|e| req_auth_problem(&e, req))
 }
 
-async fn svc_or_internal(req: &str) -> Result<&'static Services, Response> {
-    services().await.map_err(|_| req_internal(req))
+async fn svc_or_internal(
+    state: &ServiceState,
+    req: &str,
+) -> Result<std::sync::Arc<Services>, Response> {
+    state.get().await.map_err(|_| req_internal(req))
 }
 
 fn check_user_id(user_id: &str, req: &str) -> Result<(), Response> {
@@ -305,16 +314,24 @@ fn check_user_id(user_id: &str, req: &str) -> Result<(), Response> {
 
 // ---------------------------------------------------------------- handlers
 
-async fn get_profile(Params(params): Params<UserIdParam>, request: Request) -> Response {
+async fn get_profile(
+    Params(params): Params<UserIdParam>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     let started = std::time::Instant::now();
-    let response = get_profile_inner(Params(params), request).await;
+    let response = get_profile_inner(Params(params), request, &state).await;
     crate::metrics::observe_profile_read(started.elapsed());
     response
 }
 
-async fn get_profile_inner(Params(params): Params<UserIdParam>, request: Request) -> Response {
+async fn get_profile_inner(
+    Params(params): Params<UserIdParam>,
+    request: Request,
+    state: &ServiceState,
+) -> Response {
     let req = request_id(&request);
-    let principal = match auth_scope(&request, Scope::Read, &req).await {
+    let principal = match auth_scope(&request, Scope::Read, &req, state).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -339,14 +356,14 @@ async fn get_profile_inner(Params(params): Params<UserIdParam>, request: Request
             }],
         );
     }
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };
     let actor = actor_label(&principal);
     match identity::get_profile_view(
         &svc.pool,
-        &identity_keys(svc).await,
+        &identity_keys(&svc).await,
         &params.user_id,
         include_pii,
         Some(&actor),
@@ -387,9 +404,13 @@ async fn get_profile_inner(Params(params): Params<UserIdParam>, request: Request
     }
 }
 
-async fn get_profile_events(Params(params): Params<UserIdParam>, request: Request) -> Response {
+async fn get_profile_events(
+    Params(params): Params<UserIdParam>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     let req = request_id(&request);
-    if let Err(resp) = auth_scope(&request, Scope::Read, &req).await {
+    if let Err(resp) = auth_scope(&request, Scope::Read, &req, &state).await {
         return resp;
     }
     if let Err(resp) = check_user_id(&params.user_id, &req) {
@@ -413,7 +434,7 @@ async fn get_profile_events(Params(params): Params<UserIdParam>, request: Reques
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(&state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };
@@ -511,13 +532,13 @@ async fn get_profile_events(Params(params): Params<UserIdParam>, request: Reques
     }
 }
 
-async fn post_merge(request: Request) -> Response {
+async fn post_merge(state: Inject<ServiceState>, request: Request) -> Response {
     let req = request_id(&request);
-    let principal = match auth_scope(&request, Scope::Admin, &req).await {
+    let principal = match auth_scope(&request, Scope::Admin, &req, &state).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(&state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };
@@ -591,9 +612,13 @@ async fn post_merge(request: Request) -> Response {
     }
 }
 
-async fn post_unmerge(Params(params): Params<MergeIdParam>, request: Request) -> Response {
+async fn post_unmerge(
+    Params(params): Params<MergeIdParam>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     let req = request_id(&request);
-    let principal = match auth_scope(&request, Scope::Admin, &req).await {
+    let principal = match auth_scope(&request, Scope::Admin, &req, &state).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -610,7 +635,7 @@ async fn post_unmerge(Params(params): Params<MergeIdParam>, request: Request) ->
             );
         }
     };
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(&state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };
@@ -648,16 +673,20 @@ async fn post_unmerge(Params(params): Params<MergeIdParam>, request: Request) ->
     }
 }
 
-async fn post_suppress(Params(params): Params<UserIdParam>, request: Request) -> Response {
+async fn post_suppress(
+    Params(params): Params<UserIdParam>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     let req = request_id(&request);
-    let principal = match auth_scope(&request, Scope::Admin, &req).await {
+    let principal = match auth_scope(&request, Scope::Admin, &req, &state).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
     if let Err(resp) = check_user_id(&params.user_id, &req) {
         return resp;
     }
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(&state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };
@@ -697,7 +726,7 @@ async fn post_suppress(Params(params): Params<UserIdParam>, request: Request) ->
     let actor = actor_label(&principal);
     match identity::suppress_profile(
         &svc.pool,
-        &identity_keys(svc).await,
+        &identity_keys(&svc).await,
         &params.user_id,
         channel.as_deref(),
         &reason,
@@ -791,16 +820,20 @@ fn parse_consent_body(
     })
 }
 
-async fn post_consent(Params(params): Params<UserIdParam>, request: Request) -> Response {
+async fn post_consent(
+    Params(params): Params<UserIdParam>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     let req = request_id(&request);
-    let principal = match auth_scope(&request, Scope::Admin, &req).await {
+    let principal = match auth_scope(&request, Scope::Admin, &req, &state).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
     if let Err(resp) = check_user_id(&params.user_id, &req) {
         return resp;
     }
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(&state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };
@@ -849,9 +882,13 @@ async fn post_consent(Params(params): Params<UserIdParam>, request: Request) -> 
     }
 }
 
-async fn get_consents(Params(params): Params<UserIdParam>, request: Request) -> Response {
+async fn get_consents(
+    Params(params): Params<UserIdParam>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     let req = request_id(&request);
-    if let Err(resp) = auth_scope(&request, Scope::Read, &req).await {
+    if let Err(resp) = auth_scope(&request, Scope::Read, &req, &state).await {
         return resp;
     }
     if let Err(resp) = check_user_id(&params.user_id, &req) {
@@ -861,7 +898,7 @@ async fn get_consents(Params(params): Params<UserIdParam>, request: Request) -> 
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(&state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };
@@ -940,16 +977,20 @@ fn validate_tag(raw: &str, req: &str) -> Result<String, Response> {
     Ok(tag.to_string())
 }
 
-async fn post_tags(Params(params): Params<UserIdParam>, request: Request) -> Response {
+async fn post_tags(
+    Params(params): Params<UserIdParam>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     let req = request_id(&request);
-    let principal = match auth_scope(&request, Scope::Admin, &req).await {
+    let principal = match auth_scope(&request, Scope::Admin, &req, &state).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
     if let Err(resp) = check_user_id(&params.user_id, &req) {
         return resp;
     }
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(&state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };

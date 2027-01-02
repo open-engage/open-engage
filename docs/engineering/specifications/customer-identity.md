@@ -16,7 +16,7 @@ calculated, **[M]** modelled, **[A]** assumption, **[U]** unresolved.
 - Own canonical customer profiles, identifier graph, merge/unmerge provenance, consent
   and suppression history, and the PII vault.
 - Own deterministic identity resolution used by ingestion (`crates/engine/src/identity/`
-  [V]); emit identity change outbox events for downstream projections and workflows.
+  [V]); emit identity change outbox events for downstream projections and journey execution.
 - **Not** the source of truth for events, segment membership, journey runs or delivery
   rows; those reference customer IDs and follow the effects in §6.
 
@@ -169,7 +169,7 @@ Preserve existing contract [V]:
 | Suppressions | Recipient-hash keyed (`(channel, recipient_hash)`) [V]; merge/unmerge changes contact hashes on the canonical profile, so dispatch-time suppression lookup uses the resolved recipient hash; suppression rows never keyed by `user_id`. | unchanged table; identity projection updates contact hashes |
 | Segment membership (dynamic) | Mark source and target dirty (`reason='profile'`); re-evaluate both canonical/active ids; source merged profile leaves dynamic membership [V]. | `segment_dirty_users` upsert in merge/unmerge tx [V] |
 | Static memberships / snapshots / CSV provenance | Move membership source→canonical, record `segment_identity_moves(segment_id, original_user_id, canonical_user_id, target_preexisting, provenance fields)`; if target already a member keep it; on unmerge restore original membership and remove target membership only when not pre-existing and no other moved source remains [V semantics]. Provenance survives source definition deletion (no FK) [V]. | transactional service implementing existing trigger semantics (trigger retained until parity) |
-| Journeys | Open active runs/waiters/signals: if target has no active run of the same journey, re-point source's open run to target and record move in history/provenance; if target already has one, cancel source's run with `end_reason='identity_merged'`. Waiters/signals follow the run. Unmerge does not recreate cancelled runs (documented). | identity outbox + workflow runtime (`workflow-engine.md`) |
+| Journeys | Open active runs/waiters/signals: if target has no active run of the same journey, re-point source's open run to target and record move in history/provenance; if target already has one, cancel source's run with `end_reason='identity_merged'`. Waiters/signals follow the run. Unmerge does not recreate cancelled runs (documented). | identity outbox + `JourneyRuntimeAdapter` over `journeys.*` |
 | Customer projections/features | Recomputed for affected ids from canonical log/blocks; never a second source of truth; subject-keyed rows follow canonical customer and obsolete moved rows are removed/rebuilt. | outbox consumer, idempotent upsert keyed `(customer_id, feature, bucket)` |
 | Analytics | Queries resolve merge group so aggregates count merged history once; projections with subject keys keyed by canonical id, rebuilt on identity event. | merge-group view + projection rebuild |
 | Search | Profile segment doc for source retires; canonical doc refreshed (and history search resolves group). | search builder consumer |
@@ -294,7 +294,7 @@ Tests:
 
 Depends on: event ingestion transaction (`ingestion-engine.md`), event blocks
 (`storage-engine.md`), outbox (`streaming-engine.md`), segmentation dirty queue,
-workflow runtime, erasure saga, analytics projections.
+journey runtime, erasure saga, analytics projections.
 
 Limitations: unmerge window 30 days and latest-only [V]; event history is not repartitioned
 on merge/unmerge (reads resolve groups); auto-merge limited to anonymous-only conflicting

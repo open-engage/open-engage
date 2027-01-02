@@ -1,3 +1,4 @@
+use crate::services::ServiceState;
 use chrono::Utc;
 use open_engage_domain::{ChannelKind, Scope};
 use open_engage_engine::delivery as eng;
@@ -29,8 +30,11 @@ fn template_connection_error(code: &str, detail: &str) -> Response {
 // Templates (01 section 9.3)
 // ---------------------------------------------------------------------------
 
-pub(super) async fn create_template(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(super) async fn create_template(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let value = parse_json_body(request, body_bytes(request), false)?;
     let obj = value.as_object().cloned().unwrap_or_default();
     if let Some(p) = reject_unknown(
@@ -148,7 +152,7 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
             &message,
         ));
     }
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     if let Some(conn_id) = connection_id {
         let connection = cstore::get_channel_connection(&svc.pool, conn_id)
             .await
@@ -214,16 +218,19 @@ pub(super) async fn create_template(request: &Request) -> Result<Response, Respo
         .with_header("location", format!("/v1/templates/{}", record.template_id)))
 }
 
-pub(super) async fn list_templates(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
+pub(super) async fn list_templates(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
     let query = query_map(request);
     let limit = parse_limit(&query)?;
     let channel = match query.get("channel").filter(|s| !s.is_empty()) {
         Some(raw) => Some(write_channel(raw)?),
         None => None,
     };
-    let svc = svc_or_internal().await?;
-    let cursor = parse_cursor_str(svc, &query)?;
+    let svc = svc_or_internal(state).await?;
+    let cursor = parse_cursor_str(&svc, &query)?;
     let after = cursor.and_then(|(ts, id)| id.parse::<Uuid>().ok().map(|u| (ts, u)));
     let rows = store::list_templates(
         &svc.pool,
@@ -262,13 +269,16 @@ pub(super) async fn list_templates(request: &Request) -> Result<Response, Respon
     ))
 }
 
-pub(super) async fn get_template(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
+pub(super) async fn get_template(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
     let id = route_param(request, "template_id");
     let Ok(uuid) = id.parse::<Uuid>() else {
         return Err(template_not_found());
     };
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let record = store::get_template(&svc.pool, uuid)
         .await
         .map_err(|_| internal())?
@@ -279,13 +289,16 @@ pub(super) async fn get_template(request: &Request) -> Result<Response, Response
     Ok(json_resp(template_json(&record, connection_id), 200))
 }
 
-pub(super) async fn preview_template(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
+pub(super) async fn preview_template(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
     let id = route_param(request, "template_id");
     let Ok(uuid) = id.parse::<Uuid>() else {
         return Err(template_not_found());
     };
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let template = store::get_template(&svc.pool, uuid)
         .await
         .map_err(|_| internal())?

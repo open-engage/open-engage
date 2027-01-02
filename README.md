@@ -102,9 +102,9 @@ The first release is deliberately small and is being validated before it is froz
 - Privacy workflows: consent, retention (30-day default for raw events), DSAR export and erasure
 - A simple two-service self-hosted install
 
-Capacity targets include one million profiles, 1,000 sustained events per second and five-second p95 incremental segment freshness. These numbers remain benchmark goals. Rolling-window expiry also depends on the background sweep interval and audience size.
+Capacity planning targets include one million profiles, 1,000 sustained events per second and five-second p95 incremental segment freshness. They are unverified targets, not performance guarantees. Rolling-window expiry also depends on the background sweep interval and audience size.
 
-Use the [capacity plan](docs/plans/2026-12-30-postgres-capacity.md) to estimate storage and check admission limits. The [scale benchmark](bench/scale/README.md) measures committed batches and analytics queries separately on disposable PostgreSQL databases.
+Use the [operator limits](docs/engineering/OPERATOR_LIMITS.md) and [resource-management specification](docs/engineering/specifications/resource-management.md) to review storage estimates and admission limits. This repository does not maintain benchmark or load-test harnesses.
 
 ## Roadmap
 
@@ -119,7 +119,7 @@ The dashboard includes a segment builder and journey canvas. Further work includ
 
 ## Status & contributing
 
-See the [spec index](docs/specs/00-SPEC-INDEX.md), [task list](docs/cards/README.md) and [API contracts](docs/specs/01-api-contracts.md). Run `scripts/check-quality.sh quick` for non-database checks, or `scripts/check-quality.sh required` with `OPENENGAGE_TEST_DATABASE_URL` set to an isolated PostgreSQL 18 maintenance database whose role can create and drop test databases. Database suites fail loudly when that variable is missing; they never report a skipped suite as passing. Dashboard builds and tests run from `apps/openengage` using `npm ci`, `npm run types:check`, `npm run test:unit` and `npm run build`. The deterministic smoke baseline lives in `bench/v0.1/`, and `scripts/check-dependencies.sh` enforces crate ownership boundaries, cycle checks and test-helper isolation.
+See the [engineering docs](docs/engineering/README.md), [API migration reference](docs/engineering/migration/api-migration.md) and production [OpenAPI specification](crates/contracts/openapi.json). Run `scripts/check-quality.sh` for lightweight formatting and dependency-boundary checks. For a relevant dashboard change, run its unit tests from `apps/openengage` with `npm run test:unit`; for an SDK change, select one platform with `scripts/check-sdks.sh web|rust|android|ios`. Run targeted compilation checks when an edit requires them. Tests do not use a database or external service; see the root `AGENTS.md` for the repository policy.
 
 ## License
 

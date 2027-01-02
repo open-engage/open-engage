@@ -16,7 +16,7 @@ admission for heavy work, per-tenant fairness, database timeouts, query cancella
 request/body/decompression limits, worker claim batches and in-process memory budgets
 (DataFusion, Tantivy, buffers).
 
-Out of scope: physical capacity planning ([`benchmarks/capacity-model.md`](../benchmarks/capacity-model.md)),
+Out of scope: physical capacity planning (`benchmarks/capacity-model.md` (historical artifact or harness removed; not current evidence)),
 shard placement ([`distributed-execution.md`](distributed-execution.md)), retention policy
 ([`retention.md`](retention.md)).
 

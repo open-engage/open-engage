@@ -4,8 +4,8 @@ Research date: 2026-12-31. Scope: cost components, equations and sensitivity for
 storage at the reference workload, plus hot/warm/cold lifecycle. **No new measurements were
 run in this goal.** The worked numbers combine the repository's **Verified** schema and
 one **Measured (historical)** fixture with **Modelled** assumptions. The authoritative
-input tables and scenario workbook belong in [`benchmarks/storage-cost-model.md`](../benchmarks/storage-cost-model.md)
-and [`benchmarks/capacity-model.md`](../benchmarks/capacity-model.md); this document defines
+input tables and scenario workbook belong in `benchmarks/storage-cost-model.md` (historical artifact or harness removed; not current evidence)
+and `benchmarks/capacity-model.md` (historical artifact or harness removed; not current evidence); this document defines
 the accounting so both models use the same inputs and labels. Physical price figures are
 illustrative **Assumptions**, not vendor quotes.
 

@@ -1,7 +1,0 @@
-COMMAND: /private/var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/opencode/exp001-venv/bin/python -m exp001.worker latency --engine duckdb --parquet /var/folders/wv/4cv97wb57kx738v1x2r4z35r0000gn/T/exp001-fixture-4ibyycmk/events.parquet --out /Users/muratgun/.local/share/opencode/worktree/d80394/exp-001-analytics-bakeoff/benchmarks/results/EXP-001/20261231T162427Z/raw/logs/worker-duckdb-run2.jsonl --warmup 1 --samples 4 --run-index 2
-EXIT_CODE: 0
-DURATION_SECONDS: 0.446
-STDOUT:
-
-STDERR:
-

@@ -18,6 +18,7 @@ pub struct OutboundMessage {
     pub text: Option<String>,
     pub message_id: String,
     pub unsubscribe_url: Option<String>,
+    pub trace_headers: reqwest::header::HeaderMap,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +104,7 @@ impl ChannelAdapter for SesChannelAdapter {
                 text: msg.text.clone(),
                 tags: vec![("message_id".into(), msg.message_id.clone())],
                 unsubscribe_url: msg.unsubscribe_url.clone(),
+                trace_headers: msg.trace_headers.clone(),
             };
             match adapter.send_email(&req).await {
                 Ok(out) => Ok(outcome_from_capture(out.provider_message_id, out.response)),
@@ -151,6 +153,7 @@ impl ChannelAdapter for SesAdapter {
                 text: msg.text.clone(),
                 tags: vec![("message_id".into(), msg.message_id.clone())],
                 unsubscribe_url: msg.unsubscribe_url.clone(),
+                trace_headers: msg.trace_headers.clone(),
             };
             let Some(adapter) = &wrapper.inner else {
                 return Err(AdapterError::Config("ses not configured".into()));
@@ -230,6 +233,7 @@ impl ChannelAdapter for TwilioChannelAdapter {
                 to: msg.to.clone(),
                 body: msg.text.clone().unwrap_or_default(),
                 status_callback: self.status_callback.clone(),
+                trace_headers: msg.trace_headers.clone(),
             };
             match adapter.send_sms(&req).await {
                 Ok(out) => Ok(outcome_from_capture(out.provider_message_id, out.response)),
@@ -250,6 +254,7 @@ impl ChannelAdapter for TwilioAdapter {
                 to: msg.to.clone(),
                 body: msg.text.clone().unwrap_or_default(),
                 status_callback: Some(format!("{}/webhooks/providers/twilio", public_base_url())),
+                trace_headers: msg.trace_headers.clone(),
             };
             match self.send_sms(&req).await {
                 Ok(out) => Ok(outcome_from_capture(out.provider_message_id, out.response)),

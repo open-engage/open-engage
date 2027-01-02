@@ -1,4 +1,5 @@
 use super::common::*;
+use crate::services::ServiceState;
 
 use crate::http::handlers::common::{query_param, service_unavailable};
 use chrono::Utc;
@@ -24,14 +25,14 @@ fn state_error_redirect(code: &str) -> Response {
     redirect(format!("/channels?oauth=error&code={}", urlencode(code)))
 }
 
-pub(crate) async fn start(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn start(request: &Request, state: &ServiceState) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Admin, state).await?;
     let provider_key = route_param(request, "provider_key");
     let Some(channel_raw) = query_param(request, "channel") else {
         return Err(invalid_channel());
     };
     let channel = ChannelKind::parse(&channel_raw).ok_or_else(invalid_channel)?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let registry = registry_or_internal(&svc.pool).await?;
     let adapter = registry
         .resolve(provider_key, channel, &json!({}))
@@ -64,8 +65,11 @@ pub(crate) async fn start(request: &Request) -> Result<Response, Response> {
     ))
 }
 
-pub(crate) async fn callback(request: &Request) -> Result<Response, Response> {
-    let svc = svc_or_internal().await?;
+pub(crate) async fn callback(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let svc = svc_or_internal(state).await?;
     let q = query_map(request);
     let Some(state_token) = q.get("state").filter(|value| !value.trim().is_empty()) else {
         return Ok(state_error_redirect("oauth_state_invalid"));

@@ -1,4 +1,5 @@
 use super::common::*;
+use crate::services::ServiceState;
 
 use open_engage_domain::Scope;
 use open_engage_storage::channels::{ChannelSummary, ChannelSummaryReport};
@@ -158,9 +159,9 @@ pub(crate) fn report_json(
     })
 }
 
-pub(crate) async fn summary(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
-    let svc = svc_or_internal().await?;
+pub(crate) async fn summary(request: &Request, state: &ServiceState) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
+    let svc = svc_or_internal(state).await?;
     let report = cstore::channel_summary(&svc.pool).await.map_err(|error| {
         tracing::warn!(%error, "channel summary failed");
         internal()

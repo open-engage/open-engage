@@ -37,9 +37,9 @@ impl SearchSegmentError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Db => "search.db_error",
-            Self::Invalid { code, .. } | Self::Corrupt { code, .. } | Self::Conflict { code, .. } => {
-                code
-            }
+            Self::Invalid { code, .. }
+            | Self::Corrupt { code, .. }
+            | Self::Conflict { code, .. } => code,
             Self::Search(error) => error.code(),
             Self::NotFound => "search.not_found",
         }
@@ -225,7 +225,9 @@ pub async fn load_search_schema(
     Ok(schema)
 }
 
-fn segment_meta_from_row(row: &sqlx::postgres::PgRow) -> Result<SearchSegmentMeta, SearchSegmentError> {
+fn segment_meta_from_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<SearchSegmentMeta, SearchSegmentError> {
     let entity_raw: String = row.try_get("entity")?;
     Ok(SearchSegmentMeta {
         segment_id: row.try_get("segment_id")?,
@@ -305,19 +307,17 @@ pub async fn persist_segment(
     .bind(&input.built.checksum)
     .execute(&mut *tx)
     .await?;
-    let mut part_no = 0i32;
-    for chunk in input.built.bytes.chunks(DEFAULT_PART_BYTES) {
+    for (part_no, chunk) in input.built.bytes.chunks(DEFAULT_PART_BYTES).enumerate() {
         sqlx::query(
             "INSERT INTO search.segment_blocks (segment_id, part_no, data, bytes) \
              VALUES ($1, $2, $3, $4)",
         )
         .bind(segment_id)
-        .bind(part_no)
+        .bind(part_no as i32)
         .bind(chunk)
         .bind(chunk.len() as i64)
         .execute(&mut *tx)
         .await?;
-        part_no += 1;
     }
     if input.replace_visible {
         sqlx::query(
@@ -337,10 +337,8 @@ pub async fn persist_segment(
     .bind(segment_id)
     .execute(&mut *tx)
     .await?;
-    let hash = visible_hash(&mut *tx, input.entity).await?;
-    let indexed_through = input
-        .source_window_end
-        .or(input.built.max_occurred_at);
+    let hash = visible_hash(&mut tx, input.entity).await?;
+    let indexed_through = input.source_window_end.or(input.built.max_occurred_at);
     sqlx::query(
         "INSERT INTO search.index_state \
          (entity, indexed_through, config_version, visible_segment_set_hash, updated_at) \
@@ -453,10 +451,7 @@ pub async fn retire_segment(
     Ok(updated == 1)
 }
 
-pub async fn delete_segment(
-    pool: &PgPool,
-    segment_id: Uuid,
-) -> Result<bool, SearchSegmentError> {
+pub async fn delete_segment(pool: &PgPool, segment_id: Uuid) -> Result<bool, SearchSegmentError> {
     let mut tx = pool.begin().await?;
     let updated = sqlx::query(
         "UPDATE search.segments SET state = 'deleted', deleted_at = clock_timestamp() \

@@ -21,7 +21,6 @@ use super::http_client;
 use super::runtime;
 
 const MAX_JOBS_PER_TICK: usize = 20;
-const JOB_LEASE_SECONDS: i64 = 900;
 const DELIVERY_LEASE_SECONDS: i64 = 900;
 const ERROR_RESCHEDULE_SECONDS: i64 = 30;
 
@@ -148,81 +147,15 @@ async fn handle_processing_error(
     let _ = tx.commit().await;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectorRuntime {
-    Legacy,
-    Durable,
-}
-
 pub async fn tick(pool: &PgPool, cfg: &Config) -> crate::Result<()> {
-    tick_with_mode(pool, cfg, ConnectorRuntime::Legacy).await
+    tick_durable(pool, cfg, MAX_JOBS_PER_TICK).await
 }
 
-pub async fn tick_with_batch(
-    pool: &PgPool,
-    cfg: &Config,
-    max_jobs: usize,
-) -> crate::Result<()> {
-    tick_with_mode_batch(pool, cfg, ConnectorRuntime::Legacy, max_jobs).await
+pub async fn tick_with_batch(pool: &PgPool, cfg: &Config, max_jobs: usize) -> crate::Result<()> {
+    tick_durable(pool, cfg, max_jobs).await
 }
 
-pub async fn tick_with_mode(
-    pool: &PgPool,
-    cfg: &Config,
-    runtime: ConnectorRuntime,
-) -> crate::Result<()> {
-    tick_with_mode_batch(pool, cfg, runtime, MAX_JOBS_PER_TICK).await
-}
-
-pub async fn tick_with_mode_batch(
-    pool: &PgPool,
-    cfg: &Config,
-    runtime: ConnectorRuntime,
-    max_jobs: usize,
-) -> crate::Result<()> {
-    if super::connector_ledger_enabled() {
-        return super::ledger_adapter::tick_with_ledger(pool, cfg, max_jobs).await;
-    }
-    match runtime {
-        ConnectorRuntime::Legacy => tick_legacy(pool, cfg, max_jobs).await,
-        ConnectorRuntime::Durable => tick_durable(pool, cfg, max_jobs).await,
-    }
-}
-
-async fn tick_legacy(pool: &PgPool, cfg: &Config, max_jobs: usize) -> crate::Result<()> {
-    store::recover_connector_work(pool).await?;
-    let client = http_client();
-
-    for _ in 0..max_jobs {
-        let job_lease = Uuid::now_v7();
-        let claimed_job = {
-            let mut tx = pool.begin().await?;
-            let until = Utc::now() + chrono::Duration::seconds(JOB_LEASE_SECONDS);
-            let jobs = store::claim_jobs(
-                &mut tx,
-                &["connector.deliver"],
-                job_lease,
-                until,
-                "connector-worker",
-                1,
-            )
-            .await?;
-            tx.commit().await?;
-            jobs.into_iter().next()
-        };
-        let Some(job) = claimed_job else {
-            break;
-        };
-        process_claimed_job(pool, cfg, &job, job_lease, client).await?;
-    }
-    Ok(())
-}
-
-async fn tick_durable(
-    pool: &PgPool,
-    cfg: &Config,
-    max_jobs: usize,
-) -> crate::Result<()> {
+async fn tick_durable(pool: &PgPool, cfg: &Config, max_jobs: usize) -> crate::Result<()> {
     let adapter = open_engage_storage::queue_adapters::ConnectorQueueAdapter::new(
         open_engage_storage::queue_adapters::ConnectorQueueAdapter::default_config(),
     )?;

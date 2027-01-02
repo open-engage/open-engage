@@ -354,7 +354,7 @@ impl ChannelProviderAdapter for PostmarkAdapter {
                 .header("X-Postmark-Server-Token", &config.server_token)
                 .header(reqwest::header::ACCEPT, "application/json")
                 .json(&Value::Object(payload));
-            let result = execute_send(request, &secrets).await?;
+            let result = execute_send(ctx.traced_request(request), &secrets).await?;
             if !is_success(result.status) {
                 return Err(map_error(&result, &secrets));
             }

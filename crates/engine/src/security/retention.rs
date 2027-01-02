@@ -1,225 +1,202 @@
-use chrono::{Duration, Utc};
-use serde_json::{json, Value};
+use chrono::Utc;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
 use open_engage_contracts::Config;
-use open_engage_storage::maintenance as partitions;
-use open_engage_storage::security as store;
+use open_engage_storage::retention::{DataClass, LifecycleJob, LifecycleOutcome, LifecycleReport};
 
-use super::erasure::actor_type_of;
-use super::*;
+use super::SecurityError;
 
-// ---------------------------------------------------------------------------
-// Retention purge (04 §5.7, §10.1)
-// ---------------------------------------------------------------------------
-
-pub fn retention_days() -> Result<i64> {
-    let raw = match std::env::var("OPENENGAGE_RAW_RETENTION_DAYS") {
-        Ok(v) if !v.is_empty() => v,
-        _ => return Ok(30),
-    };
-    let days: i64 = raw.trim().parse().map_err(|_| {
-        SecurityError::InvalidInput("OPENENGAGE_RAW_RETENTION_DAYS invalid".to_string())
-    })?;
-    if !(7..=90).contains(&days) {
-        return Err(SecurityError::InvalidInput(
-            "OPENENGAGE_RAW_RETENTION_DAYS must be 7..=90".to_string(),
-        ));
-    }
-    Ok(days)
-}
-
-fn retention_days_json(events_days: i64) -> Value {
-    json!({
-        "events": events_days,
-        "ingest_dedupe": 1,
-        "provider_events": 30,
-        "journey_closed_runs": 90,
-        "jobs_done": 7,
-        "jobs_dead": 14,
-        "send_ledger": 365,
-        "audit_log": 365,
-        "analytics_rollups": 180,
-        "export_files": 7,
-        "deletion_requests": 365,
-    })
-}
-
-fn parse_partition_date(name: &str) -> Option<chrono::NaiveDate> {
-    let digits = name.strip_prefix("events_p")?;
-    if digits.len() != 8 || !digits.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    chrono::NaiveDate::parse_from_str(digits, "%Y%m%d").ok()
-}
-
-async fn retention_candidates(pool: &PgPool, events_days: i64) -> Result<Value> {
-    let cutoff = Utc::now().date_naive() - Duration::days(events_days);
-    let names = store::event_partition_names(pool)
-        .await
-        .map_err(SecurityError::from)?;
-    let held = partitions::held_partition_names(pool)
-        .await
-        .map_err(SecurityError::from)?;
-    let mut partitions: Vec<String> = Vec::new();
-    let mut events_rows: i64 = 0;
-    for name in &names {
-        if let Some(date) = parse_partition_date(name) {
-            if date < cutoff && !held.contains(name) {
-                events_rows += store::count_partition_rows(pool, name)
-                    .await
-                    .map_err(SecurityError::from)?;
-                partitions.push(name.clone());
-            }
-        }
-    }
-    let counts = store::retention_candidates(pool)
-        .await
-        .map_err(SecurityError::from)?;
-    let export_files = store::expired_export_paths(pool)
-        .await
-        .map_err(SecurityError::from)?
-        .len() as i64;
-    Ok(json!({
-        "events_partitions": partitions,
-        "events_rows": events_rows,
-        "ingest_dedupe_rows": counts.ingest_dedupe,
-        "provider_events_rows": counts.provider_events,
-        "journey_runs_rows": counts.journey_runs,
-        "jobs_done_rows": counts.jobs_done,
-        "jobs_dead_rows": counts.jobs_dead,
-        "analytics_rollups_rows": counts.analytics_rollups,
-        "projection_buckets_rows": counts.projection_buckets,
-        "export_files": export_files,
-    }))
-}
-
-/// Retention purge. dry_run=true (default) only counts; false executes
-/// (drops event partitions, batched deletes, removes export files).
+/// Run one bounded, policy-driven retention pass requested by an authorized
+/// operator. The durable lifecycle owns legal holds, policy checks, retries,
+/// audit records and deletion fencing for every data class.
 pub async fn retention_purge(
     pool: &PgPool,
     cfg: &Config,
     caller: &str,
     dry_run: bool,
-) -> Result<Value> {
-    let days = retention_days()?;
-    let candidates = retention_candidates(pool, days).await?;
-    let at = Utc::now();
-    if dry_run {
-        let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-        store::append_audit(
-            &mut tx,
-            &store::NewAudit {
-                event_type: "privacy.retention.purge.dry_run".to_string(),
-                actor_type: actor_type_of(caller),
-                actor_id: Some(caller.to_string()),
-                subject_type: Some("retention".to_string()),
-                subject_id: None,
-                payload: json!({"candidates": candidates.clone()}),
-            },
-        )
-        .await
-        .map_err(SecurityError::from)?;
-        tx.commit().await.map_err(SecurityError::from)?;
-        return Ok(json!({
-            "dry_run": true,
-            "at": at,
-            "retention_days": retention_days_json(days),
-            "candidates": candidates,
-            "executed": false,
-        }));
-    }
-    // Execute: drop expired partitions (one tx each), then batched deletes.
-    if let Some(parts) = candidates
-        .get("events_partitions")
-        .and_then(Value::as_array)
-    {
-        for part in parts {
-            if let Some(name) = part.as_str() {
-                if parse_partition_date(name).is_some() {
-                    let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-                    partitions::lock_partitions(&mut tx)
-                        .await
-                        .map_err(SecurityError::from)?;
-                    if partitions::partition_held(&mut tx, name)
-                        .await
-                        .map_err(SecurityError::from)?
-                    {
-                        tracing::info!(partition = %name, "skipping held event partition in retention purge");
-                        tx.rollback().await.map_err(SecurityError::from)?;
-                        continue;
-                    }
-                    match store::drop_event_partition(&mut tx, name).await {
-                        Ok(()) => tx.commit().await.map_err(SecurityError::from)?,
-                        Err(open_engage_storage::StorageError::Conflict(_)) => {
-                            tracing::info!(partition = %name, "skipping held event partition in retention purge");
-                            tx.rollback().await.map_err(SecurityError::from)?;
-                        }
-                        Err(error) => return Err(SecurityError::from(error)),
-                    }
+    preview_run_id: Option<uuid::Uuid>,
+) -> Result<Value, SecurityError> {
+    let mut config =
+        crate::maintenance::retention_config().map_err(SecurityError::RetentionConfig)?;
+    // This endpoint is an explicit operator request; the feature flag controls
+    // scheduled worker passes. Per-class policies and safety guards still apply.
+    config.enabled = true;
+    config.dry_run = dry_run;
+    config.actor = caller.to_string();
+    config.export_dir.clone_from(&cfg.export_dir);
+    config.max_jobs_per_run = config.max_jobs_per_run.max(DataClass::ALL.len() as u32);
+
+    let lifecycle = LifecycleJob::new(pool.clone(), config)?;
+    let report = if dry_run {
+        lifecycle.run_once(Utc::now()).await?
+    } else {
+        let preview_run_id = preview_run_id.ok_or_else(|| {
+            SecurityError::Retention(open_engage_storage::retention::RetentionError::Conflict {
+                code: "retention.preview_required",
+            })
+        })?;
+        lifecycle
+            .run_once_after_preview(Utc::now(), preview_run_id)
+            .await?
+    };
+
+    Ok(lifecycle_report_json(&report, dry_run))
+}
+
+fn lifecycle_report_json(report: &LifecycleReport, dry_run: bool) -> Value {
+    let reported_classes: std::collections::HashSet<DataClass> =
+        report.jobs.iter().map(|job| job.data_class).collect();
+    let preview_complete = dry_run
+        && report.failed_jobs == 0
+        && report.deferred_jobs == 0
+        && DataClass::ALL
+            .iter()
+            .all(|data_class| reported_classes.contains(data_class));
+    let jobs: Vec<Value> = report
+        .jobs
+        .iter()
+        .map(|job| {
+            let mut details = Map::new();
+            match &job.outcome {
+                LifecycleOutcome::DryRun { candidates, bytes } => {
+                    details.insert("state".to_string(), json!("dry_run"));
+                    details.insert("rows".to_string(), json!(candidates));
+                    details.insert("bytes".to_string(), json!(bytes));
+                }
+                LifecycleOutcome::Completed => {
+                    details.insert("state".to_string(), json!("completed"));
+                    details.insert("deleted_rows".to_string(), json!(job.deleted_rows));
+                    details.insert("bytes_reclaimed".to_string(), json!(job.bytes_reclaimed));
+                }
+                LifecycleOutcome::Blocked { reason } => {
+                    details.insert("state".to_string(), json!("blocked"));
+                    details.insert("reason".to_string(), json!(reason));
+                }
+                LifecycleOutcome::Deferred => {
+                    details.insert("state".to_string(), json!("deferred"));
+                    details.insert("deleted_rows".to_string(), json!(job.deleted_rows));
+                    details.insert("bytes_reclaimed".to_string(), json!(job.bytes_reclaimed));
+                }
+                LifecycleOutcome::Failed { code } => {
+                    details.insert("state".to_string(), json!("failed"));
+                    details.insert("code".to_string(), json!(code));
                 }
             }
+            details.insert("job_id".to_string(), json!(job.job_id));
+            details.insert("data_class".to_string(), json!(job.data_class.as_str()));
+            details.insert("window_start".to_string(), json!(job.window_start));
+            details.insert("window_end".to_string(), json!(job.window_end));
+            details.insert("duration_ms".to_string(), json!(job.duration_ms));
+            Value::Object(details)
+        })
+        .collect();
+
+    json!({
+        "run_id": report.run_id.map(|id| id.to_string()),
+        "at": Utc::now(),
+        "dry_run": dry_run,
+        "preview_complete": preview_complete,
+        "retention_days": "per data-class policy",
+        "jobs": jobs,
+        "summary": {
+            "jobs": report.jobs.len(),
+            "completed": report.completed_jobs,
+            "dry_run": report.dry_run_jobs,
+            "blocked": report.blocked_jobs,
+            "failed": report.failed_jobs,
+            "deferred": report.deferred_jobs,
         }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+    use open_engage_storage::retention::LifecycleJobReport;
+
+    #[test]
+    fn retention_report_keeps_multiple_windows_for_one_data_class() -> Result<(), &'static str> {
+        let first_id = uuid::Uuid::now_v7();
+        let second_id = uuid::Uuid::now_v7();
+        let first_window = Utc::now() - Duration::days(1);
+        let report = LifecycleReport {
+            run_id: Some(uuid::Uuid::now_v7()),
+            dry_run: true,
+            jobs: vec![
+                LifecycleJobReport {
+                    job_id: first_id,
+                    data_class: DataClass::RawEvents,
+                    window_start: first_window,
+                    window_end: first_window + Duration::hours(1),
+                    dry_run: true,
+                    outcome: LifecycleOutcome::Blocked {
+                        reason: "legal_hold".to_string(),
+                    },
+                    deleted_rows: 0,
+                    bytes_reclaimed: 0,
+                    duration_ms: 3,
+                },
+                LifecycleJobReport {
+                    job_id: second_id,
+                    data_class: DataClass::RawEvents,
+                    window_start: first_window + Duration::hours(1),
+                    window_end: first_window + Duration::hours(2),
+                    dry_run: true,
+                    outcome: LifecycleOutcome::DryRun {
+                        candidates: 7,
+                        bytes: 128,
+                    },
+                    deleted_rows: 0,
+                    bytes_reclaimed: 0,
+                    duration_ms: 5,
+                },
+            ],
+            blocked_jobs: 1,
+            dry_run_jobs: 1,
+            ..Default::default()
+        };
+
+        let response = lifecycle_report_json(&report, true);
+        let jobs = response["jobs"].as_array().ok_or("jobs array")?;
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0]["job_id"], first_id.to_string());
+        assert_eq!(jobs[0]["state"], "blocked");
+        assert_eq!(jobs[1]["job_id"], second_id.to_string());
+        assert_eq!(jobs[1]["state"], "dry_run");
+        assert_ne!(jobs[0]["window_start"], jobs[1]["window_start"]);
+        assert_eq!(response["summary"]["blocked"], 1);
+        assert_eq!(response["summary"]["dry_run"], 1);
+        Ok(())
     }
-    // Collect expired export files BEFORE the delete removes their rows
-    // (otherwise the paths are gone and the files leak on disk).
-    let expired = store::expired_export_paths(pool)
-        .await
-        .map_err(SecurityError::from)?;
-    let deleted = {
-        let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-        let d = store::retention_delete_all(&mut tx)
-            .await
-            .map_err(SecurityError::from)?;
-        tx.commit().await.map_err(SecurityError::from)?;
-        d
-    };
-    for (_id, path) in &expired {
-        let full = format!(
-            "{}/{}",
-            cfg.export_dir.trim_end_matches('/'),
-            path.trim_start_matches('/')
-        );
-        if let Err(e) = std::fs::remove_file(&full) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(error = %e, "failed to remove expired export file");
-            }
-        }
+
+    #[test]
+    fn deferred_retention_job_preserves_committed_deletion_counts() {
+        let job_id = uuid::Uuid::now_v7();
+        let window_start = Utc::now() - Duration::days(2);
+        let report = LifecycleReport {
+            run_id: Some(uuid::Uuid::now_v7()),
+            dry_run: false,
+            jobs: vec![LifecycleJobReport {
+                job_id,
+                data_class: DataClass::RawEvents,
+                window_start,
+                window_end: window_start + Duration::hours(1),
+                dry_run: false,
+                outcome: LifecycleOutcome::Deferred,
+                deleted_rows: 12,
+                bytes_reclaimed: 2048,
+                duration_ms: 25,
+            }],
+            deferred_jobs: 1,
+            ..Default::default()
+        };
+
+        let response = lifecycle_report_json(&report, false);
+        assert_eq!(response["jobs"][0]["state"], "deferred");
+        assert_eq!(response["jobs"][0]["deleted_rows"], 12);
+        assert_eq!(response["jobs"][0]["bytes_reclaimed"], 2048);
+        assert!(response.get("executed").is_none());
     }
-    let deleted_json = json!({
-        "ingest_dedupe_rows": deleted.ingest_dedupe,
-        "provider_events_rows": deleted.provider_events,
-        "journey_runs_rows": deleted.journey_runs,
-        "jobs_done_rows": deleted.jobs_done,
-        "jobs_dead_rows": deleted.jobs_dead,
-        "analytics_rollups_rows": deleted.analytics_rollups,
-        "projection_buckets_rows": deleted.projection_buckets,
-        "send_ledger_rows": deleted.send_ledger,
-        "audit_log_rows": deleted.audit_log,
-        "export_jobs_rows": deleted.export_jobs,
-        "deletion_requests_rows": deleted.deletion_requests,
-    });
-    let mut tx = pool.begin().await.map_err(SecurityError::from)?;
-    store::append_audit(
-        &mut tx,
-        &store::NewAudit {
-            event_type: "privacy.retention.purge.executed".to_string(),
-            actor_type: actor_type_of(caller),
-            actor_id: Some(caller.to_string()),
-            subject_type: Some("retention".to_string()),
-            subject_id: None,
-            payload: json!({"candidates": candidates.clone(), "deleted": deleted_json.clone()}),
-        },
-    )
-    .await
-    .map_err(SecurityError::from)?;
-    tx.commit().await.map_err(SecurityError::from)?;
-    Ok(json!({
-        "dry_run": false,
-        "at": at,
-        "retention_days": retention_days_json(days),
-        "candidates": candidates,
-        "deleted": deleted_json,
-        "executed": true,
-    }))
 }

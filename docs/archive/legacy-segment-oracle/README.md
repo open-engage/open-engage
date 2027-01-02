@@ -6,7 +6,10 @@ evidence. Active planner tests use frozen fixtures with expected outcomes
 independent of the legacy evaluator (`crates/domain/tests/rule_plan.rs`,
 `crates/engine/tests/segment_planner.rs`, SEG-006 shadow stats).
 
-Legacy evaluator removal status: SEG-006 `SegmentsFacade` supports per-deployment
+Historical note: the SEG-006 `SegmentsFacade` and `OPENENGAGE_SEGMENTS_CUTOVER`
+flag were removed in the 2027-01-01 pre-release cleanup; the canonical default is
+`EvaluatorMode::Planned` with only explicit per-segment `planner_mode=legacy`
+selection remaining. Original text: SEG-006 `SegmentsFacade` supports per-deployment
 `legacy|planner|shadow` cutover and shadow comparison; the legacy evaluator code
 path remains selectable only for documented rollback (`OPENENGAGE_SEGMENTS_CUTOVER=legacy`
 or default inherit) until the deprecation window closes after PROD-003 evidence.

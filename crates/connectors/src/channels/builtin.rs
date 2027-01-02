@@ -1,5 +1,4 @@
-//! Builtin channel adapters: SES, Twilio, legacy push compatibility,
-//! in-app placeholder adapter (engine owns the DB/inbox insert).
+//! Builtin channel adapters: SES, Twilio, in-app placeholder, and signed webhooks.
 
 use std::time::Instant;
 
@@ -7,7 +6,6 @@ use base64::Engine;
 use open_engage_domain::ChannelKind;
 use serde_json::{json, Value};
 
-use crate::push::{PushAdapter, PushConfig, PushError, PushSendRequest};
 use crate::ses::{
     fetch_sns_certificate_with_client, sigv4_headers, valid_sns_cert_url, verify_sns_envelope,
     SesAdapter, SesConfig, SesError, SesSendRequest,
@@ -19,9 +17,7 @@ use crate::twilio::{
 
 use super::credentials::{first_str, redact_text, secret_strings_in};
 use super::http::{read_bounded_body, retry_after_from_headers, truncate_error_text};
-use super::manifest::{
-    BUILTIN_APNS_LEGACY, BUILTIN_FCM_LEGACY, BUILTIN_IN_APP, BUILTIN_SES, BUILTIN_TWILIO,
-};
+use super::manifest::{BUILTIN_IN_APP, BUILTIN_SES, BUILTIN_TWILIO};
 use super::types::{
     BoxAdapterFuture, CallbackAuth, ChannelMessage, ChannelProviderAdapter, CredentialRotation,
     FieldSpec, NonDestructiveTest, OAuthStatus, ProviderCapabilities, ProviderContext,
@@ -300,6 +296,7 @@ impl ChannelProviderAdapter for SesChannelAdapter {
                 text: msg.body.clone(),
                 tags: msg.tags.clone(),
                 unsubscribe_url: msg.unsubscribe_url.clone(),
+                trace_headers: ctx.trace_headers.clone(),
             };
             let outcome = adapter.send_email(&request).await.map_err(map_ses_error)?;
             Ok(SendOutcome {
@@ -760,6 +757,7 @@ impl ChannelProviderAdapter for TwilioChannelAdapter {
                     to: msg.to.clone(),
                     body,
                     status_callback,
+                    trace_headers: ctx.trace_headers.clone(),
                 })
                 .await
                 .map_err(map_twilio_error)?;
@@ -894,259 +892,6 @@ fn twilio_normalized_status(raw: &str) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
-// Legacy push (FCM legacy server key / static APNs bearer)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LegacyPushKind {
-    Fcm,
-    Apns,
-}
-
-pub struct LegacyPushChannelAdapter {
-    kind: LegacyPushKind,
-}
-
-impl LegacyPushChannelAdapter {
-    pub fn fcm_legacy() -> Self {
-        LegacyPushChannelAdapter {
-            kind: LegacyPushKind::Fcm,
-        }
-    }
-
-    pub fn apns_legacy() -> Self {
-        LegacyPushChannelAdapter {
-            kind: LegacyPushKind::Apns,
-        }
-    }
-
-    pub fn manifest_for(&self) -> ProviderManifest {
-        match self.kind {
-            LegacyPushKind::Fcm => Self::fcm_manifest(),
-            LegacyPushKind::Apns => Self::apns_manifest(),
-        }
-    }
-
-    pub fn fcm_manifest() -> ProviderManifest {
-        let fields = vec![
-            FieldSpec::secret("server_key", "FCM legacy server key", true),
-            FieldSpec::text("endpoint_url", "Endpoint URL", false),
-        ];
-        ProviderManifest {
-            provider_key: BUILTIN_FCM_LEGACY.into(),
-            channel: ChannelKind::Push,
-            name: "Firebase Cloud Messaging (legacy server key)".into(),
-            provider_label: "Google".into(),
-            description: "Deprecated FCM legacy HTTP server-key compatibility connection. Prefer FCM HTTP v1.".into(),
-            source: ProviderSource::Builtin,
-            logo: logo("fcm", "fcm", "Firebase Cloud Messaging (FCM)", Some("#DD2C00")),
-            accent: "#DD2C00".into(),
-            short: "FCM".into(),
-            auth_types: vec!["api_key".into()],
-            oauth: Some(OAuthStatus::UNSUPPORTED),
-            setup_fields: fields.clone(),
-            config_schema: fields,
-            capabilities: ProviderCapabilities {
-                direct_send: true,
-                event_webhook: false,
-                inbound_callbacks: false,
-                delivery_receipts: false,
-                opt_out_keywords: false,
-                token_refresh: false,
-                non_destructive_test: NonDestructiveTest::ConfigOnly,
-                test_send: true,
-                attachments: false,
-                batch: false,
-                device_providers: vec!["fcm".into()],
-                custom_request_mapping: false,
-                max_body_bytes: None,
-            },
-            docs_url: Some("https://firebase.google.com/docs/cloud-messaging/migrate-v1".into()),
-            legacy: true,
-            deprecated: true,
-            status: None,
-        }
-    }
-
-    pub fn apns_manifest() -> ProviderManifest {
-        let fields = vec![
-            FieldSpec::secret("bearer_token", "APNs legacy bearer token", true),
-            FieldSpec::text("endpoint_url", "Endpoint URL", true),
-        ];
-        ProviderManifest {
-            provider_key: BUILTIN_APNS_LEGACY.into(),
-            channel: ChannelKind::Push,
-            name: "Apple Push Notification service (legacy bearer)".into(),
-            provider_label: "Apple".into(),
-            description: "Deprecated APNs static bearer-token compatibility connection. Prefer APNs token auth (.p8 JWT).".into(),
-            source: ProviderSource::Builtin,
-            logo: logo("apns", "apns", "Apple Push Notification service (APNs)", None),
-            accent: "#000000".into(),
-            short: "APNs".into(),
-            auth_types: vec!["token".into()],
-            oauth: Some(OAuthStatus::UNSUPPORTED),
-            setup_fields: fields.clone(),
-            config_schema: fields,
-            capabilities: ProviderCapabilities {
-                direct_send: true,
-                event_webhook: false,
-                inbound_callbacks: false,
-                delivery_receipts: false,
-                opt_out_keywords: false,
-                token_refresh: false,
-                non_destructive_test: NonDestructiveTest::ConfigOnly,
-                test_send: true,
-                attachments: false,
-                batch: false,
-                device_providers: vec!["apns".into()],
-                custom_request_mapping: false,
-                max_body_bytes: None,
-            },
-            docs_url: Some("https://developer.apple.com/documentation/usernotifications".into()),
-            legacy: true,
-            deprecated: true,
-            status: None,
-        }
-    }
-
-    fn resolve(
-        &self,
-        public: &Value,
-        credentials: &Value,
-    ) -> Result<(String, String, &'static str, &'static str), ProviderError> {
-        require_object(public, "public_config")?;
-        require_object(credentials, "credentials")?;
-        match self.kind {
-            LegacyPushKind::Fcm => {
-                let server_key = first_str(credentials, &["server_key", "api_key"])
-                    .ok_or_else(|| ProviderError::config("FCM legacy server_key is required"))?;
-                let endpoint = first_str(public, &["endpoint_url"])
-                    .or_else(|| first_str(credentials, &["endpoint_url"]))
-                    .unwrap_or_else(|| "https://fcm.googleapis.com/fcm/send".to_string());
-                Ok((endpoint, server_key, "fcm", "key"))
-            }
-            LegacyPushKind::Apns => {
-                let token = first_str(credentials, &["bearer_token", "token"])
-                    .ok_or_else(|| ProviderError::config("APNs legacy bearer_token is required"))?;
-                let endpoint = first_str(public, &["endpoint_url"])
-                    .or_else(|| first_str(credentials, &["endpoint_url"]))
-                    .ok_or_else(|| ProviderError::config("APNs legacy endpoint_url is required"))?;
-                Ok((endpoint, token, "apns", "Bearer"))
-            }
-        }
-    }
-}
-
-impl ChannelProviderAdapter for LegacyPushChannelAdapter {
-    fn manifest(&self) -> ProviderManifest {
-        self.manifest_for()
-    }
-
-    fn validate_config(&self, public: &Value, credentials: &Value) -> Result<(), ProviderError> {
-        let _ = self.resolve(public, credentials)?;
-        Ok(())
-    }
-
-    fn test_connection<'a>(
-        &'a self,
-        ctx: &'a ProviderContext<'a>,
-    ) -> BoxAdapterFuture<'a, Result<TestOutcome, ProviderError>> {
-        Box::pin(async move {
-            let _ = self.resolve(ctx.public_config, ctx.credentials)?;
-            Ok(TestOutcome::ok(
-                NonDestructiveTest::ConfigOnly,
-                "Legacy push configuration is valid; no safe non-destructive probe is available",
-                0,
-            ))
-        })
-    }
-
-    fn send<'a>(
-        &'a self,
-        ctx: &'a ProviderContext<'a>,
-        msg: &'a ChannelMessage,
-    ) -> BoxAdapterFuture<'a, Result<SendOutcome, ProviderError>> {
-        Box::pin(async move {
-            let (endpoint, auth, provider, scheme) =
-                self.resolve(ctx.public_config, ctx.credentials)?;
-            if msg.to.trim().is_empty() {
-                return Err(ProviderError::config("push device token is required"));
-            }
-            let adapter = PushAdapter::with_client(
-                PushConfig {
-                    provider: provider.to_string(),
-                    endpoint,
-                    auth,
-                    auth_scheme: scheme.to_string(),
-                },
-                ctx.client.clone(),
-            );
-            let request = PushSendRequest {
-                token: msg.to.clone(),
-                title: msg.subject.clone().unwrap_or_default(),
-                body: msg.body.clone(),
-                data: msg.data.clone(),
-                locale: msg.locale.clone(),
-            };
-            let outcome = adapter.send(&request).await.map_err(|err| match err {
-                PushError::Config(m) => ProviderError::Config(m),
-                PushError::Retryable { message } => ProviderError::Retryable {
-                    retry_after: None,
-                    message,
-                },
-                PushError::Permanent { message } => {
-                    let reason = if message.contains("NotRegistered")
-                        || message.contains("InvalidRegistration")
-                        || message.contains("MismatchSenderId")
-                        || message.contains("DeviceTokenNotForTopic")
-                        || message.contains("BadDeviceToken")
-                    {
-                        "invalid_device_token"
-                    } else {
-                        "provider_rejected"
-                    };
-                    ProviderError::Permanent {
-                        reason: reason.into(),
-                        opt_out: false,
-                        message,
-                    }
-                }
-                PushError::Ambiguous(m) => ProviderError::Ambiguous(m),
-            })?;
-            Ok(SendOutcome {
-                provider_message_id: outcome.provider_message_id,
-                status_code: Some(outcome.response.status_code),
-                response: Some(outcome.response),
-                metadata: json!({ "legacy_push": true }),
-            })
-        })
-    }
-
-    fn refresh_credentials<'a>(
-        &'a self,
-        _ctx: &'a mut ProviderContext<'a>,
-    ) -> BoxAdapterFuture<'a, Result<Option<CredentialRotation>, ProviderError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn verify_callback<'a>(
-        &'a self,
-        _ctx: &'a ProviderContext<'a>,
-        _req: &'a RawCallback,
-    ) -> BoxAdapterFuture<'a, Result<CallbackAuth, ProviderError>> {
-        Box::pin(async { Err(super::types::unsupported_capability("inbound callbacks")) })
-    }
-
-    fn parse_callback(
-        &self,
-        _ctx: &ProviderContext<'_>,
-        _req: &RawCallback,
-    ) -> Result<Vec<super::types::NormalizedEvent>, ProviderError> {
-        Err(super::types::unsupported_capability("inbound callbacks"))
-    }
-}
-
-// ---------------------------------------------------------------------------
 // In-app
 // ---------------------------------------------------------------------------
 
@@ -1272,8 +1017,6 @@ pub fn builtin_adapters() -> Vec<std::sync::Arc<dyn ChannelProviderAdapter>> {
     vec![
         Arc::new(SesChannelAdapter),
         Arc::new(TwilioChannelAdapter),
-        Arc::new(LegacyPushChannelAdapter::fcm_legacy()),
-        Arc::new(LegacyPushChannelAdapter::apns_legacy()),
         Arc::new(InAppAdapter),
         Arc::new(super::webhook_bridge::SignedWebhookBridgeAdapter),
     ]

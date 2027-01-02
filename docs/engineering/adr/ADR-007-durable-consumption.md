@@ -1,3 +1,5 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # ADR-007: Durable consumption with outbox, leases and commit-order-safe checkpoints
 
 - **Decision ID / Title:** ADR-007 — Transactional outbox, lease/fencing tasks and commit-order-safe checkpoints
@@ -49,8 +51,8 @@ Define one PostgreSQL-backed durable consumption contract that delivers work at 
 `30a248e`, disposable PostgreSQL 18.7 `oe-pg18-exp007`; 23 scenarios × 5 runs = 115 scenario
 runs, **585/585 required checks passed, 0 required failures**, verdict **PASS**). Evidence:
 [EXP-007.md](../evidence/EXP-007.md); artifact:
-[README.md](../../../benchmarks/results/EXP-007/20261231T165716Z/README.md); harness:
-[`experiments/EXP-007/`](../../../experiments/EXP-007/run.py).
+README.md (historical artifact or harness removed; not current evidence); harness:
+`experiments/EXP-007/` (historical artifact or harness removed; not current evidence).
 
 - **Naive cursors demonstrate the anomaly:** the bare sequence cursor skipped committed work in
   every run (10 skipped committed across 2 scenarios × 5 runs) and the bare xid cursor skipped
@@ -155,5 +157,5 @@ Every subsystem accesses runtime primitives through adapters/traits; legacy queu
 - [RISK_REGISTER.md](../RISK_REGISTER.md) R-07, R-08, R-09, R-10, R-14, R-18
 - Related ADRs: [ADR-001](ADR-001-postgresql-sole-durable-substrate.md), [ADR-012](ADR-012-durable-workflow-execution.md), [ADR-013](ADR-013-unified-side-effect-ledger.md), [ADR-014](ADR-014-resource-management-roles.md)
 - Specifications: `docs/engineering/specifications/streaming-engine.md`, `specifications/workflow-engine.md`, `specifications/consistency-model.md`
-- Evidence: [EXP-007.md](../evidence/EXP-007.md); artifact: [EXP-007 run 20261231T165716Z](../../../benchmarks/results/EXP-007/20261231T165716Z/README.md)
-- Experiment record: [`docs/engineering/benchmarks/experimental-results.md`](../benchmarks/experimental-results.md) §8 EXP-007 (Measured (this goal)); harness: [`experiments/EXP-007/`](../../../experiments/EXP-007/README.md)
+- Evidence: [EXP-007.md](../evidence/EXP-007.md); artifact: EXP-007 run 20261231T165716Z (historical artifact or harness removed; not current evidence)
+- Experiment record: `docs/engineering/benchmarks/experimental-results.md` (historical artifact or harness removed; not current evidence) §8 EXP-007 (Measured (this goal)); harness: `experiments/EXP-007/` (historical artifact or harness removed; not current evidence)

@@ -2,15 +2,15 @@
   "version": 1,
   "owner": "sre",
   "spec_ref": "docs/engineering/specifications/observability.md#7-slos-and-performance-gates",
-  "note": "Objectives marked pending_measurement must not be asserted until EXP-001..EXP-008 results are recorded.",
+  "note": "Performance and recovery objectives are unverified without current deployment-specific evidence. Historical experiment harnesses and artifacts are removed; repository unit tests do not establish SLOs.",
   "gates": [
     {
       "id": "ingest-availability",
       "name": "Ingest availability",
       "sli_metrics": ["openengage_ingest_requests_total", "openengage_http_errors_total"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "SLO set with EXP-001 + capacity model",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "proposed objective; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Ingest availability"
     },
@@ -19,8 +19,8 @@
       "name": "Ingest ack latency",
       "sli_metrics": ["openengage_ingest_ack_duration_seconds"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "EXP-001 / capacity model [U]",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "proposed objective; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Ingest ack latency"
     },
@@ -29,8 +29,8 @@
       "name": "Ingest → compacted",
       "sli_metrics": ["openengage_compaction_lag_seconds", "openengage_late_rows_uncompacted"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "EXP-002 / EXP-003",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "proposed objective; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Ingest → compacted"
     },
@@ -39,8 +39,8 @@
       "name": "Delivery handoff",
       "sli_metrics": ["openengage_delivery_handoff_duration_seconds", "openengage_outbox_lag_seconds"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "delivery spec + capacity model",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "delivery design only; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Delivery handoff"
     },
@@ -49,8 +49,8 @@
       "name": "Segment freshness",
       "sli_metrics": ["openengage_segment_membership_delay_seconds", "openengage_segment_dirty_backlog_age_seconds"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "segmentation spec / experiment [U]",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "segmentation design only; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Segment freshness"
     },
@@ -59,8 +59,8 @@
       "name": "Projection/search freshness",
       "sli_metrics": ["openengage_projection_watermark_lag_seconds", "openengage_search_index_lag_seconds"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "analytics/search specs [U]",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "analytics/search design only; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Projection/search freshness"
     },
@@ -83,8 +83,8 @@
       "name": "Retention",
       "sli_metrics": ["openengage_retention_jobs_pending", "openengage_retention_lag_seconds", "openengage_retention_blocked_total"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "retention.md",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "retention design only; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Retention"
     },
@@ -93,8 +93,8 @@
       "name": "Durability",
       "sli_metrics": ["openengage_restore_drill_duration_seconds"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "INV-R3, ops RPO/RTO",
+      "objective_status": "unverified_manual_operator_evidence_required",
+      "source": "INV-R3 and deployment backup policy; no repository restore-drill harness",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Durability"
     },
@@ -103,8 +103,8 @@
       "name": "Resource bounds",
       "sli_metrics": ["openengage_process_rss_bytes", "openengage_memory_budget_bytes", "openengage_admission_deferred_total", "openengage_queue_rejected_total"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "resource-management.md tests",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "resource-management design only; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Resource bounds"
     },
@@ -113,8 +113,8 @@
       "name": "Analytics query",
       "sli_metrics": ["openengage_analytics_query_duration_seconds", "openengage_analytics_queries_failed_total", "openengage_query_cancellations_total"],
       "objective": null,
-      "objective_status": "pending_measurement",
-      "source": "EXP-006",
+      "objective_status": "unverified_no_current_evidence",
+      "source": "analytics design only; no current measurement",
       "owner": "sre",
       "spec_ref": "observability.md#7-slos-and-performance-gates:Analytics query"
     }

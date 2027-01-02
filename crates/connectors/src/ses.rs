@@ -45,6 +45,7 @@ pub struct SesSendRequest {
     pub text: Option<String>,
     pub tags: Vec<(String, String)>,
     pub unsubscribe_url: Option<String>,
+    pub trace_headers: reqwest::header::HeaderMap,
 }
 
 #[derive(Debug, Clone)]
@@ -189,36 +190,41 @@ impl SesAdapter {
             .header("x-amz-date", &amz_date)
             .header("x-amz-content-sha256", &content_hash)
             .header("authorization", &auth)
+            .headers(req.trace_headers.clone())
             .body(payload)
             .send()
             .await;
         let response = match response {
             Ok(r) => r,
-            Err(e) if e.is_timeout() => {
-                return Err(SesError::Ambiguous(format!("request timed out: {e}")))
-            }
             Err(e) if e.is_connect() => {
                 return Err(SesError::Retryable {
                     retry_after_secs: None,
-                    message: format!("connect failed: {e}"),
+                    message: "ses connection failed before response".into(),
                 })
             }
-            Err(e) => {
-                return Err(SesError::Retryable {
-                    retry_after_secs: None,
-                    message: e.to_string(),
-                })
+            Err(e) if e.is_timeout() => {
+                return Err(SesError::Ambiguous("ses request timed out".into()))
+            }
+            Err(_) => {
+                return Err(SesError::Ambiguous(
+                    "ses request outcome could not be confirmed".into(),
+                ))
             }
         };
         let status = response.status().as_u16();
-        let resp_headers = response.headers().clone();
         let retry_after = response
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(parse_retry_after);
-        let text = response.text().await.unwrap_or_default();
-        let capture = crate::capture_response(status, &resp_headers, &text);
+        let (body, _) = crate::channels::http::read_bounded_body(
+            response,
+            crate::channels::http::DEFAULT_MAX_RESPONSE_BYTES,
+        )
+        .await
+        .map_err(|_| SesError::Ambiguous("ses response body could not be read".into()))?;
+        let text = String::from_utf8_lossy(&body);
+        let capture = crate::capture_response(status, &reqwest::header::HeaderMap::new(), "");
         match status {
             200 => {
                 let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -239,19 +245,19 @@ impl SesAdapter {
             }
             429 => Err(SesError::Retryable {
                 retry_after_secs: retry_after,
-                message: format!("ses throttled (429): {text}"),
+                message: "ses throttled (429)".into(),
             }),
             400 | 403 | 404 | 409 | 422 => Err(SesError::Permanent {
                 reason: "provider_rejected".into(),
-                message: format!("ses {status}: {text}"),
+                message: format!("ses rejected the request ({status})"),
             }),
             500..=599 => Err(SesError::Retryable {
                 retry_after_secs: retry_after,
-                message: format!("ses {status}: {text}"),
+                message: format!("ses provider unavailable ({status})"),
             }),
             other => Err(SesError::Permanent {
                 reason: "provider_rejected".into(),
-                message: format!("ses {other}: {text}"),
+                message: format!("ses rejected the request ({other})"),
             }),
         }
     }

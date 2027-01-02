@@ -1,3 +1,5 @@
+> **Historical engineering record:** This document preserves earlier planning, test commands and results. Removed integration, database, end-to-end, contract, OpenAPI-test, fault-injection, load and benchmark checks are not current gates or current-tree evidence. Follow root `AGENTS.md` and `implementation/TEST_STRATEGY.md` for current validation.
+
 # Final research report for the project owner
 
 Date: 2026-12-31 · Branch `desxz/melusine` · HEAD `4606307` · Research goal (no production

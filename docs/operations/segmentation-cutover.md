@@ -1,16 +1,14 @@
-# Segmentation cutover and rollback runbook (SEG-006)
+# Segmentation cutover runbook (SEG-006)
 
-`SegmentsFacade` selects the evaluator behind existing `/v1/segments` and
-dashboard adapters without changing payloads.
+The planned evaluator and indexed due-time expiry scheduler are the single
+canonical segment evaluation paths. The legacy evaluator, `EvaluatorMode`/
+`ExpiryMode` switches, per-segment `planner_mode`/`expiry_mode` columns and API
+fields, and the legacy `segments.segment_dirty_users` queue are removed.
 
-- `OPENENGAGE_SEGMENTS_CUTOVER=inherit` (default): existing per-segment
-  `planner_mode` and `OPENENGAGE_SEGMENT_PLANNER`/`COLUMNAR` flags apply.
-- `legacy`: force legacy SQL evaluator (rollback).
-- `planner`: force planned/columnar evaluator (cutover).
-- `shadow`: run both, log divergences, increment shadow stats, serve legacy.
-
-Drain legacy dirty queue before cutover: `SegmentsFacade::require_drained_for_cutover`
-returns `segment_dirty_backlog_not_drained:<n>` while unleased rows remain in
-`segments.segment_dirty_users`. The queue is shared; the drain is one-way per
-segment once legacy writers are disabled. Rollback flips the flag back to
-`legacy`/`inherit`; legacy tables/routes are retained until LEG-003.
+- Dirty users are enqueued directly into durable `ops.tasks`
+  (`segment.dirty_user`) with per-user epoch fencing.
+- Rolling-window expiry uses `segments.segment_window_due` to enqueue targeted
+  `absence_sweep` tasks; the rotating sweep cursor table is removed.
+- The former `OPENENGAGE_SEGMENTS_CUTOVER` facade, rollout flags and legacy
+  differential runtime paths were removed in pre-release cleanup; frozen parity
+  goldens remain the characterization contract.

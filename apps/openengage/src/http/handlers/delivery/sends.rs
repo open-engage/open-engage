@@ -1,3 +1,4 @@
+use crate::services::ServiceState;
 use open_engage_connectors::channels::ProviderRegistry;
 use open_engage_domain::{ChannelKind, Scope};
 use open_engage_engine::channels as chroute;
@@ -8,7 +9,7 @@ use uuid::Uuid;
 
 use super::super::common::{
     authorize_scope, field_err, internal, json_resp, prob, problem_field, query_map,
-    svc_or_internal,
+    request_context, svc_or_internal,
 };
 use crate::http::handlers::channels::common as chcommon;
 
@@ -139,8 +140,12 @@ async fn validate_route(
     }
 }
 
-pub(super) async fn send_message(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Admin).await?;
+pub(super) async fn send_message(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let trace_context = request_context(request).map(|context| context.durable_metadata());
+    let _principal = authorize_scope(request, Scope::Admin, state).await?;
     // Idempotency-Key format (01 section 1.6 for admin writes).
     let idem_header = request.header("idempotency-key").map(|s| s.to_string());
     if let Some(k) = &idem_header
@@ -236,7 +241,7 @@ pub(super) async fn send_message(request: &Request) -> Result<Response, Response
         serde_json::to_vec(&fingerprint_src).unwrap_or_default(),
     ));
 
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let mut tx = svc.pool.begin().await.map_err(|_| internal())?;
     // Idempotent replay / conflict on the deterministic key.
     if let Some(existing) = store::get_ledger_by_idempotency(&mut *tx, &idempotency_key)
@@ -305,7 +310,7 @@ pub(super) async fn send_message(request: &Request) -> Result<Response, Response
             internal()
         })?;
     if let Some(connection_id) = pin {
-        validate_pin(svc, &registry, channel, connection_id).await?;
+        validate_pin(&svc, &registry, channel, connection_id).await?;
     }
     let provider_override = provider_field.filter(|key| *key != "route");
     if pin.is_none()
@@ -315,29 +320,15 @@ pub(super) async fn send_message(request: &Request) -> Result<Response, Response
     }
     let provider_for_ledger = provider_field.unwrap_or("route");
     let allow_fallback = pin.is_none();
-    let legacy_expected = match channel {
-        ChannelKind::Email => Some("ses"),
-        ChannelKind::Sms => Some("twilio"),
-        _ => None,
-    };
-    let legacy_skip = legacy_expected.is_some()
-        && pin.is_none()
-        && provider_field.is_none_or(|p| Some(p) == legacy_expected || p == "route")
-        && cstore::list_channel_connections(&svc.pool, Some(channel))
-            .await
-            .map_err(|_| internal())?
-            .is_empty();
-    if !legacy_skip {
-        validate_route(
-            svc,
-            &registry,
-            channel,
-            provider_for_ledger,
-            pin,
-            allow_fallback,
-        )
-        .await?;
-    }
+    validate_route(
+        &svc,
+        &registry,
+        channel,
+        provider_for_ledger,
+        pin,
+        allow_fallback,
+    )
+    .await?;
     let profile_hash = match channel {
         ChannelKind::Email => info.email_hash.clone(),
         ChannelKind::Sms => info.phone_hash.clone(),
@@ -433,10 +424,14 @@ pub(super) async fn send_message(request: &Request) -> Result<Response, Response
         }
         return Ok(ledger_accepted(&record, true));
     }
+    let mut job_payload = json!({ "message_id": message_id });
+    if let Some(trace_context) = trace_context {
+        job_payload["trace_context"] = trace_context;
+    }
     store::insert_job(
         &mut tx,
         "delivery.send",
-        &json!({ "message_id": message_id }),
+        &job_payload,
         Some(&format!("send:{message_id}")),
         8,
         None,
@@ -447,8 +442,11 @@ pub(super) async fn send_message(request: &Request) -> Result<Response, Response
     Ok(ledger_accepted(&record, false))
 }
 
-pub(super) async fn list_messages(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
+pub(super) async fn list_messages(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
     let query = query_map(request);
     let limit = parse_limit(&query)?;
     let status = query.get("status").map(|s| s.as_str());
@@ -479,10 +477,10 @@ pub(super) async fn list_messages(request: &Request) -> Result<Response, Respons
         ),
         None => None,
     };
-    let svc = svc_or_internal().await?;
-    let cursor = parse_cursor_str(svc, &query)?;
+    let svc = svc_or_internal(state).await?;
+    let cursor = parse_cursor_str(&svc, &query)?;
     let rows = list_ledger_filtered(
-        svc,
+        &svc,
         &LedgerQuery {
             user_id: query.get("user_id").cloned(),
             status: status.map(str::to_string),

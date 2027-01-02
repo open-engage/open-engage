@@ -10,45 +10,6 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-/// Structured metric emission interface. Production code records through the
-/// in-process Prometheus registry; tests or embedders can supply another sink.
-pub trait MetricsSink: Send + Sync {
-    /// Increment a counter family by `value` with bounded labels.
-    fn counter(&self, family: &'static str, labels: &[(&str, &str)], value: u64);
-
-    /// Observe one histogram duration/size in seconds/bytes.
-    fn observe(
-        &self,
-        family: &'static str,
-        bounds: &'static [f64],
-        labels: &[(&str, &str)],
-        seconds: f64,
-    );
-}
-
-/// `MetricsSink` backed by the process-wide Prometheus registry.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct RegistryMetricsSink;
-
-impl MetricsSink for RegistryMetricsSink {
-    fn counter(&self, family: &'static str, labels: &[(&str, &str)], value: u64) {
-        crate::metrics::sink_counter(family, labels, value);
-    }
-
-    fn observe(
-        &self,
-        family: &'static str,
-        bounds: &'static [f64],
-        labels: &[(&str, &str)],
-        seconds: f64,
-    ) {
-        crate::metrics::sink_observe(family, bounds, labels, seconds);
-    }
-}
-
-/// Process-wide default sink.
-pub static REGISTRY_SINK: RegistryMetricsSink = RegistryMetricsSink;
-
 /// OpenTelemetry/W3C trace context carried across the request and child spans.
 /// Export is a no-op unless an OTLP layer is attached by the host application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,10 +62,13 @@ fn sanitize_tracestate(raw: Option<&str>) -> Option<String> {
     if raw.is_empty() || raw.len() > 512 {
         return None;
     }
-    if raw
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b',' | b'=' | b'/' | b'-' | b'_' | b'.' | b':' | b'@'))
-    {
+    if raw.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b' ' | b',' | b'=' | b'/' | b'-' | b'_' | b'.' | b':' | b'@'
+            )
+    }) {
         Some(raw.to_string())
     } else {
         None
@@ -201,6 +165,42 @@ impl TraceContext {
     }
 }
 
+/// Validated request correlation and trace headers installed by the HTTP
+/// middleware. Handlers and durable enqueue paths consume this value so a
+/// request gets one correlation ID across response, logs, and queued work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RequestContext {
+    request_id: String,
+    traceparent: String,
+    tracestate: Option<String>,
+}
+
+impl RequestContext {
+    pub(crate) fn new(request_id: String, traceparent: String, tracestate: Option<String>) -> Self {
+        Self {
+            request_id,
+            traceparent,
+            tracestate,
+        }
+    }
+
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    /// Persist only bounded correlation metadata with a durable job. Customer
+    /// payloads and baggage are deliberately excluded.
+    pub(crate) fn durable_metadata(&self) -> serde_json::Value {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert("request_id".into(), self.request_id.clone().into());
+        metadata.insert("traceparent".into(), self.traceparent.clone().into());
+        if let Some(tracestate) = &self.tracestate {
+            metadata.insert("tracestate".into(), tracestate.clone().into());
+        }
+        serde_json::Value::Object(metadata)
+    }
+}
+
 /// Validate an incoming request id: 1..=128 ASCII alphanumerics or `._:-`.
 pub fn valid_request_id(value: &str) -> bool {
     (1..=128).contains(&value.len())
@@ -289,47 +289,44 @@ pub fn redact_text(input: &str) -> String {
                 i += 1;
             }
             let key = &input[start..i];
-            if i < bytes.len() && (bytes[i] == b'=' || bytes[i] == b':') {
-                if SENSITIVE_KEYS
+            if i < bytes.len()
+                && (bytes[i] == b'=' || bytes[i] == b':')
+                && SENSITIVE_KEYS
                     .iter()
                     .any(|sensitive| key.eq_ignore_ascii_case(sensitive))
-                {
-                    out.push_str(key);
-                    out.push(bytes[i] as char);
+            {
+                out.push_str(key);
+                out.push(bytes[i] as char);
+                i += 1;
+                if i < bytes.len() && bytes[i] == b' ' {
+                    out.push(' ');
                     i += 1;
-                    if i < bytes.len() && bytes[i] == b' ' {
-                        out.push(' ');
-                        i += 1;
-                    }
-                    out.push_str(REDACTED);
-                    // Authorization values carry an auth scheme (Bearer/Basic)
-                    // followed by the credential token.
-                    if key.eq_ignore_ascii_case("authorization") {
-                        let rest = &input[i..];
-                        let scheme_len = if rest.len() >= 7
-                            && rest[..7].eq_ignore_ascii_case("bearer ")
-                        {
-                            7
-                        } else if rest.len() >= 6
-                            && rest[..6].eq_ignore_ascii_case("basic ")
-                        {
-                            6
-                        } else {
-                            0
-                        };
-                        i += scheme_len;
-                        while i < bytes.len() && bytes[i] == b' ' {
-                            i += 1;
-                        }
-                    }
-                    while i < bytes.len()
-                        && !bytes[i].is_ascii_whitespace()
-                        && !matches!(bytes[i], b',' | b';' | b'&' | b'"' | b'\'')
-                    {
-                        i += 1;
-                    }
-                    continue;
                 }
+                out.push_str(REDACTED);
+                // Authorization values carry an auth scheme (Bearer/Basic)
+                // followed by the credential token.
+                if key.eq_ignore_ascii_case("authorization") {
+                    let rest = &input[i..];
+                    let scheme_len = if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("bearer ")
+                    {
+                        7
+                    } else if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case("basic ") {
+                        6
+                    } else {
+                        0
+                    };
+                    i += scheme_len;
+                    while i < bytes.len() && bytes[i] == b' ' {
+                        i += 1;
+                    }
+                }
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && !matches!(bytes[i], b',' | b';' | b'&' | b'"' | b'\'')
+                {
+                    i += 1;
+                }
+                continue;
             }
             out.push_str(key);
             continue;
@@ -337,7 +334,9 @@ pub fn redact_text(input: &str) -> String {
         // Email-like tokens.
         if bytes[i] == b'@' {
             let token_start = out
-                .rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '<' | '>'))
+                .rfind(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '<' | '>')
+                })
                 .map(|idx| idx + 1)
                 .unwrap_or(0);
             let token_is_email = !out[token_start..].is_empty()
@@ -377,7 +376,10 @@ pub fn redact_url(raw: &str) -> String {
         Some((authority, path)) => (authority, format!("/{path}")),
         None => (rest, String::new()),
     };
-    let host = authority.rsplit_once('@').map(|(_, host)| host).unwrap_or(authority);
+    let host = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
     format!("{scheme}://{host}{path}")
 }
 
@@ -501,7 +503,10 @@ fn read_rss_bytes() -> Option<u64> {
         if !output.status.success() {
             return None;
         }
-        let kb: u64 = String::from_utf8_lossy(&output.stdout).trim().parse().ok()?;
+        let kb: u64 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .ok()?;
         return Some(kb.saturating_mul(1024));
     }
     #[allow(unreachable_code)]
@@ -541,6 +546,7 @@ pub fn bounded_counts(map: &BTreeMap<String, i64>) -> serde_json::Value {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use std::collections::BTreeSet;
 
@@ -550,10 +556,7 @@ mod tests {
     fn traceparent_round_trips_and_child_spans_are_fresh() {
         let incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let ctx = TraceContext::from_headers(Some(incoming), Some("vendor=value"));
-        assert_eq!(
-            ctx.trace_id_hex(),
-            "4bf92f3577b34da6a3ce929d0e0e4736"
-        );
+        assert_eq!(ctx.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
         assert_ne!(ctx.span_id_hex(), "00f067aa0ba902b7");
         assert_eq!(ctx.trace_flags(), 1);
         assert_eq!(ctx.tracestate(), Some("vendor=value"));
@@ -564,10 +567,12 @@ mod tests {
         let minted = TraceContext::from_headers(Some(&header), None);
         assert_eq!(minted.trace_id_hex(), ctx.trace_id_hex());
         assert!(TraceContext::parse_traceparent("bad-header").is_none());
-        assert!(TraceContext::parse_traceparent(
-            "00-00000000000000000000000000000000-00f067aa0ba902b7-01"
-        )
-        .is_none());
+        assert!(
+            TraceContext::parse_traceparent(
+                "00-00000000000000000000000000000000-00f067aa0ba902b7-01"
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -584,7 +589,10 @@ mod tests {
             "alice@example.com",
             "hunter2",
         ] {
-            assert!(!cleaned.contains(forbidden), "leaked {forbidden}: {cleaned}");
+            assert!(
+                !cleaned.contains(forbidden),
+                "leaked {forbidden}: {cleaned}"
+            );
         }
         let url = redact_url("https://user:pass@example.com/hook?token=secret#frag");
         assert_eq!(url, "https://example.com/hook");
@@ -604,28 +612,6 @@ mod tests {
         assert_eq!(problem_code_label("attacker-controlled"), "other");
     }
 
-    #[test]
-    fn registry_sink_records_counters_and_histograms() {
-        use crate::observability::MetricsSink as _;
-        REGISTRY_SINK.counter(
-            "openengage_ingest_duplicates_total",
-            &[("reason", "metrics-sink-test")],
-            1,
-        );
-        REGISTRY_SINK.observe(
-            "openengage_analytics_query_duration_seconds",
-            &[0.01, 0.1, 1.0],
-            &[("kind", "metrics-sink-test")],
-            0.05,
-        );
-        let text = crate::metrics::render_snapshot_for_test();
-        assert!(text.contains(
-            "openengage_ingest_duplicates_total{reason=\"metrics-sink-test\"} 1"
-        ));
-        assert!(text.contains(
-            "openengage_analytics_query_duration_seconds_count{kind=\"metrics-sink-test\"} 1"
-        ));
-    }
     fn evaluate_rule(rule: &serde_json::Value, series: &serde_json::Value) -> bool {
         let points: Vec<f64> = series
             .as_array()
@@ -698,7 +684,10 @@ mod tests {
                 assert_eq!(gate["objective"]["full_saga_seconds"], 86400);
                 assert_eq!(gate["objective"]["canary_pass_required"], true);
             } else {
-                assert!(gate["objective"].is_null(), "unmeasured gate must stay null");
+                assert!(
+                    gate["objective"].is_null(),
+                    "unmeasured gate must stay null"
+                );
                 assert_eq!(gate["objective_status"], "pending_measurement");
             }
         }
@@ -707,7 +696,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../ops/observability/alerts.json"))
                 .expect("alerts json");
         let rules = alerts["rules"].as_array().expect("rules array");
-        assert_eq!(rules.len(), 28);
+        assert_eq!(rules.len(), 29);
         let mut names: BTreeSet<&str> = BTreeSet::new();
         for rule in rules {
             let name = rule["alert"].as_str().expect("alert name");
@@ -727,8 +716,14 @@ mod tests {
                     "{name}: missing {field}"
                 );
             }
-            assert!(rule["selector"].is_object(), "{name}: selector must be object");
-            assert!(rule["threshold"].is_number(), "{name}: threshold must be number");
+            assert!(
+                rule["selector"].is_object(),
+                "{name}: selector must be object"
+            );
+            assert!(
+                rule["threshold"].is_number(),
+                "{name}: threshold must be number"
+            );
             assert!(
                 rule["for_seconds"].is_u64() || rule["for_seconds"].is_i64(),
                 "{name}: for_seconds must be integer"
@@ -744,7 +739,9 @@ mod tests {
             );
             if rule["aggregation"] == "ratio" {
                 assert!(
-                    rule["denominator_metric"].as_str().is_some_and(|s| !s.is_empty()),
+                    rule["denominator_metric"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty()),
                     "{name}: ratio needs denominator_metric"
                 );
             }
@@ -756,9 +753,10 @@ mod tests {
                 assert_eq!(rule["warning_threshold"].as_f64(), Some(0.70));
             }
         }
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 17);
         for expected in [
             "DB unavailable",
+            "Metrics snapshot stale",
             "Ingest error/commit latency",
             "Disk headroom",
             "Compaction lag",
@@ -778,5 +776,4 @@ mod tests {
             assert!(names.contains(expected), "missing alert row {expected}");
         }
     }
-
 }

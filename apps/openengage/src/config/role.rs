@@ -7,14 +7,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::sync::atomic::{AtomicU8, Ordering};
 
-const VALID_ROLES: &str =
-    "all-in-one (all), serve-api (api), worker, compaction, analytics";
+const VALID_ROLES: &str = "all-in-one (all), serve-api (api), worker, compaction, analytics";
 
 const ROLE_ALIASES: [(&str, Role); 2] = [("all", Role::AllInOne), ("api", Role::ServeApi)];
-
-static PROCESS_ROLE: AtomicU8 = AtomicU8::new(0);
 
 /// Process role selected at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,26 +79,6 @@ impl Role {
             return Ok(*role);
         }
         Err(RoleError::Unknown(value.to_string()))
-    }
-
-    fn index(self) -> u8 {
-        Self::ALL
-            .iter()
-            .position(|role| *role == self)
-            .unwrap_or_default() as u8
-    }
-
-    /// Record the role of the process being configured; readiness and
-    /// metrics use it to report role health even before services initialize.
-    pub fn set_process_role(role: Self) {
-        PROCESS_ROLE.store(role.index(), Ordering::Relaxed);
-    }
-
-    pub fn process_role() -> Self {
-        Self::ALL
-            .get(usize::from(PROCESS_ROLE.load(Ordering::Relaxed)))
-            .copied()
-            .unwrap_or(Self::DEFAULT)
     }
 
     pub const fn runs_api(self) -> bool {

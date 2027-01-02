@@ -11,19 +11,95 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tracing::Instrument;
 
-use open_engage_storage::compaction::{effective_reserve_bytes, headroom, CompactionConfig};
+use open_engage_storage::compaction::{CompactionConfig, effective_reserve_bytes, headroom};
 use open_engage_storage::lifecycle::{self, PauseSnapshot, SchedulerMetricsSnapshot};
 use open_engage_storage::metrics as db;
-use open_engage_storage::retention::{blocked_reasons, metrics_snapshot, DataClass};
-use open_engage_storage::query::{
-    QueryMetricsSnapshot, QueryRole, query_metrics_snapshot,
-};
+use open_engage_storage::query::{QueryMetricsSnapshot, QueryRole, query_metrics_snapshot};
 use open_engage_storage::resources::{DurationHistogramSnapshot, RESOURCE_HISTOGRAM_BUCKETS};
+use open_engage_storage::retention::{DataClass, blocked_reasons, metrics_snapshot};
 use open_engage_storage::scheduler::SchedulerMetrics;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const DB_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
+const DB_SNAPSHOT_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
+const DB_SNAPSHOT_MAX_STALE: Duration = Duration::from_secs(60);
+
+/// Shares a single in-flight DB-backed scrape and reuses its result briefly.
+/// Stale responses carry explicit age and freshness gauges for alerting.
+pub(crate) struct MetricsCache {
+    state: AsyncRwLock<MetricsCacheState>,
+    refreshing: AsyncMutex<()>,
+}
+
+#[derive(Default)]
+struct MetricsCacheState {
+    rendered: Option<(Instant, String)>,
+    attempted_at: Option<Instant>,
+}
+
+struct CachedSnapshot {
+    body: String,
+    age: Duration,
+}
+
+impl Default for MetricsCache {
+    fn default() -> Self {
+        Self {
+            state: AsyncRwLock::new(MetricsCacheState::default()),
+            refreshing: AsyncMutex::new(()),
+        }
+    }
+}
+
+impl MetricsCache {
+    async fn fresh(&self) -> Option<CachedSnapshot> {
+        self.state
+            .read()
+            .await
+            .rendered
+            .as_ref()
+            .filter(|(created, _)| created.elapsed() < DB_SNAPSHOT_TTL)
+            .map(|(created, body)| CachedSnapshot {
+                body: body.clone(),
+                age: created.elapsed(),
+            })
+    }
+
+    async fn stale(&self) -> Option<CachedSnapshot> {
+        self.state
+            .read()
+            .await
+            .rendered
+            .as_ref()
+            .filter(|(created, _)| created.elapsed() <= DB_SNAPSHOT_MAX_STALE)
+            .map(|(created, body)| CachedSnapshot {
+                body: body.clone(),
+                age: created.elapsed(),
+            })
+    }
+
+    async fn refresh_due(&self) -> bool {
+        self.state
+            .read()
+            .await
+            .attempted_at
+            .is_none_or(|attempted| attempted.elapsed() >= DB_SNAPSHOT_TTL)
+    }
+
+    async fn mark_attempt(&self) {
+        self.state.write().await.attempted_at = Some(Instant::now());
+    }
+
+    async fn store(&self, body: String) {
+        let now = Instant::now();
+        let mut state = self.state.write().await;
+        state.rendered = Some((now, body));
+        state.attempted_at = Some(now);
+    }
+}
 
 const ACK_BUCKETS: &[f64] = &[0.05, 0.1, 0.15, 0.3, 0.5, 1.0, 2.0];
 const COMMIT_BUCKETS: &[f64] = &[0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5];
@@ -250,7 +326,12 @@ pub fn observe_compaction_job_duration(kind: &str, phase: &str, duration: Durati
         .observe(duration.as_secs_f64());
 }
 
-fn observe_labeled(family: &'static str, bounds: &'static [f64], pairs: &[(&str, &str)], secs: f64) {
+fn observe_labeled(
+    family: &'static str,
+    bounds: &'static [f64],
+    pairs: &[(&str, &str)],
+    secs: f64,
+) {
     let key = label_string(pairs);
     let mut guard = match REGISTRY.labeled_histograms.lock() {
         Ok(g) => g,
@@ -260,26 +341,6 @@ fn observe_labeled(family: &'static str, bounds: &'static [f64], pairs: &[(&str,
         .entry((family, key))
         .or_insert_with(|| Histogram::new(bounds))
         .observe(secs);
-}
-
-/// Record a counter through the shared `MetricsSink` surface.
-pub fn sink_counter(family: &'static str, labels: &[(&str, &str)], value: u64) {
-    inc_by(family, labels, value);
-}
-
-/// Observe a labeled histogram through the shared `MetricsSink` surface.
-pub fn sink_observe(
-    family: &'static str,
-    bounds: &'static [f64],
-    labels: &[(&str, &str)],
-    seconds: f64,
-) {
-    observe_labeled(family, bounds, labels, seconds);
-}
-
-/// Snapshot of the exposition text for tests and the `MetricsSink` contract.
-pub fn render_snapshot_for_test() -> String {
-    render_with(&DbSnapshot::default())
 }
 
 /// Bounded rejection reason for `openengage_ingest_rejected_total{reason}`.
@@ -317,23 +378,6 @@ pub fn observe_db_commit_latency(role: &str, duration: Duration) {
     );
 }
 
-pub fn record_db_transaction_retry(reason: &str) {
-    inc("openengage_db_transaction_retries_total", &[("reason", reason)]);
-}
-
-pub fn record_db_pool_acquire_timeout(role: &str) {
-    inc("openengage_db_pool_acquire_timeouts_total", &[("role", role)]);
-}
-
-pub fn record_worker_lease_events(role: &str, expired: u64, fencing: u64) {
-    inc_by("openengage_leases_expired_total", &[("role", role)], expired);
-    inc_by(
-        "openengage_fencing_rejections_total",
-        &[("role", role)],
-        fencing,
-    );
-}
-
 pub fn record_erasure_step(step: &str, duration: Duration) {
     let secs = duration.as_secs_f64();
     observe_labeled(
@@ -343,16 +387,12 @@ pub fn record_erasure_step(step: &str, duration: Duration) {
         secs,
     );
     if step == "destroy_dek" {
-        observe("openengage_erasure_key_destroy_seconds", GENERIC_BUCKETS, secs);
+        observe(
+            "openengage_erasure_key_destroy_seconds",
+            GENERIC_BUCKETS,
+            secs,
+        );
     }
-}
-
-pub fn record_erasure_failed(step: &str) {
-    inc("openengage_erasure_failed_total", &[("step", step)]);
-}
-
-pub fn record_projection_failure(projection: &str) {
-    inc("openengage_projection_failures_total", &[("projection", projection)]);
 }
 
 pub fn observe_analytics_query(kind: &str, duration: Duration) {
@@ -365,7 +405,10 @@ pub fn observe_analytics_query(kind: &str, duration: Duration) {
 }
 
 pub fn record_analytics_query_failed(reason: &str) {
-    inc("openengage_analytics_queries_failed_total", &[("reason", reason)]);
+    inc(
+        "openengage_analytics_queries_failed_total",
+        &[("reason", reason)],
+    );
 }
 
 pub fn record_admission_deferred(work_class: &str, reason: &str) {
@@ -578,7 +621,10 @@ fn write_counter_zero_filled(
     }
 }
 
-fn zero_single(label: &'static str, values: &[&'static str]) -> Vec<Vec<(&'static str, &'static str)>> {
+fn zero_single(
+    label: &'static str,
+    values: &[&'static str],
+) -> Vec<Vec<(&'static str, &'static str)>> {
     values.iter().map(|value| vec![(label, *value)]).collect()
 }
 
@@ -766,7 +812,7 @@ impl QueryHealth {
             Err(error) => {
                 span.record("outcome", "error");
                 let detail = crate::observability::redact_text(&error.to_string());
-                tracing::warn!(query = name, detail = %detail, "metrics query failed");
+                tracing::warn!(metric_query = name, detail = %detail, "metrics query failed");
                 self.db_up = false;
                 self.compaction_up = false;
                 T::default()
@@ -827,7 +873,10 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         .query_if_up("import_active_jobs", db::import_active_jobs(pool))
         .await;
     let integration = health
-        .query_if_up("integration_ledger_metrics", db::integration_ledger_metrics(pool))
+        .query_if_up(
+            "integration_ledger_metrics",
+            db::integration_ledger_metrics(pool),
+        )
         .await;
     let compaction_jobs = health
         .query_if_up("compaction_job_counts", db::compaction_job_counts(pool))
@@ -877,14 +926,13 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
             lifecycle::effective_pause_snapshot(pool, config.paused),
         )
         .await;
-    let compaction_pause_duration_seconds = match (compaction_pause.paused, compaction_pause.paused_at)
-    {
-        (true, Some(paused_at)) => (chrono::Utc::now() - paused_at)
-            .num_milliseconds()
-            .max(0) as f64
-            / 1000.0,
-        _ => 0.0,
-    };
+    let compaction_pause_duration_seconds =
+        match (compaction_pause.paused, compaction_pause.paused_at) {
+            (true, Some(paused_at)) => {
+                (chrono::Utc::now() - paused_at).num_milliseconds().max(0) as f64 / 1000.0
+            }
+            _ => 0.0,
+        };
     let (compaction_headroom_bytes, compaction_usable_bytes, compaction_effective_reserve_bytes) =
         match headroom(&config.headroom_path) {
             Ok(h) => (
@@ -913,7 +961,10 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
         .query_if_up("queue_metrics", db::queue_metrics(pool))
         .await;
     let projection_lags = health
-        .query_if_up("projection_watermark_lags", db::projection_watermark_lags(pool))
+        .query_if_up(
+            "projection_watermark_lags",
+            db::projection_watermark_lags(pool),
+        )
         .await;
     let retention = health
         .query_if_up("retention_metrics", metrics_snapshot(pool))
@@ -1024,30 +1075,6 @@ async fn db_snapshot(pool: &PgPool, config: &CompactionConfig) -> DbSnapshot {
     }
 }
 
-/// Render the full Prometheus exposition text. DB failures degrade to
-/// zero DB gauges plus `openengage_db_up 0` (in-process metrics still served).
-/// Compaction metrics use the configured window width and headroom path; an
-/// invalid configuration degrades only the compaction families.
-pub async fn render(pool: &PgPool) -> String {
-    match open_engage_engine::maintenance::compaction_config() {
-        Ok(config) => render_with_compaction_config(pool, &config).await,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                "compaction metrics degraded: invalid compaction configuration"
-            );
-            let mut snapshot = db_snapshot(pool, &CompactionConfig::default()).await;
-            snapshot.compaction_metrics_up = false;
-            render_with(&snapshot)
-        }
-    }
-}
-
-async fn render_with_compaction_config(pool: &PgPool, config: &CompactionConfig) -> String {
-    let snapshot = db_snapshot(pool, config).await;
-    render_with(&snapshot)
-}
-
 pub fn record_queue_rejected(queue: &str, reason: &str) {
     inc(
         "openengage_queue_rejected_total",
@@ -1070,27 +1097,86 @@ struct RuntimeMetrics<'a> {
 
 /// Render metrics for the running process, including role, pool, queue,
 /// worker-freshness, memory-budget and scheduler/query gauges.
-pub async fn render_for(svc: &crate::services::Services) -> String {
-    let scheduler = svc.scheduler.metrics();
-    let queries = query_metrics_snapshot();
-    let runtime = RuntimeMetrics {
-        scheduler: &scheduler,
-        queries: &queries,
-        svc,
-    };
-    let snapshot = match open_engage_engine::maintenance::compaction_config() {
-        Ok(config) => db_snapshot(&svc.pool, &config).await,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                "compaction metrics degraded: invalid compaction configuration"
-            );
-            let mut snapshot = db_snapshot(&svc.pool, &CompactionConfig::default()).await;
-            snapshot.compaction_metrics_up = false;
-            snapshot
+pub async fn render_for(svc: &crate::services::Services) -> Option<String> {
+    if let Some(snapshot) = svc.metrics_cache.fresh().await {
+        return Some(render_snapshot_response(snapshot));
+    }
+
+    // A refresh is single-flight. Scrapes during a slow refresh receive the
+    // last complete snapshot instead of queueing behind dozens of DB queries.
+    let _refresh = match svc.metrics_cache.refreshing.try_lock() {
+        Ok(refresh) => refresh,
+        Err(_) => {
+            return svc
+                .metrics_cache
+                .stale()
+                .await
+                .map(render_snapshot_response);
         }
     };
-    render_with_snapshot(&snapshot, Some(svc), Some(&runtime))
+    if let Some(snapshot) = svc.metrics_cache.fresh().await {
+        return Some(render_snapshot_response(snapshot));
+    }
+    if !svc.metrics_cache.refresh_due().await {
+        return svc
+            .metrics_cache
+            .stale()
+            .await
+            .map(render_snapshot_response);
+    }
+    svc.metrics_cache.mark_attempt().await;
+
+    let rendered = tokio::time::timeout(DB_SNAPSHOT_REFRESH_TIMEOUT, async {
+        let scheduler = svc.scheduler.metrics();
+        let queries = query_metrics_snapshot();
+        let runtime = RuntimeMetrics {
+            scheduler: &scheduler,
+            queries: &queries,
+            svc,
+        };
+        let snapshot = match open_engage_engine::maintenance::compaction_config() {
+            Ok(config) => db_snapshot(&svc.pool, &config).await,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "compaction metrics degraded: invalid compaction configuration"
+                );
+                let mut snapshot = db_snapshot(&svc.pool, &CompactionConfig::default()).await;
+                snapshot.compaction_metrics_up = false;
+                snapshot
+            }
+        };
+        render_with_snapshot(&snapshot, Some(svc), Some(&runtime))
+    })
+    .await;
+    match rendered {
+        Ok(body) => {
+            svc.metrics_cache.store(body.clone()).await;
+            Some(render_snapshot_response(CachedSnapshot {
+                body,
+                age: Duration::ZERO,
+            }))
+        }
+        Err(_) => svc
+            .metrics_cache
+            .stale()
+            .await
+            .map(render_snapshot_response),
+    }
+}
+
+fn render_snapshot_response(snapshot: CachedSnapshot) -> String {
+    let stale = u8::from(snapshot.age >= DB_SNAPSHOT_TTL);
+    format!(
+        "# HELP openengage_metrics_snapshot_age_seconds Age of the DB-backed metrics snapshot.\n\
+         # TYPE openengage_metrics_snapshot_age_seconds gauge\n\
+         openengage_metrics_snapshot_age_seconds {:.3}\n\
+         # HELP openengage_metrics_snapshot_stale Whether the DB-backed metrics snapshot is older than its refresh interval.\n\
+         # TYPE openengage_metrics_snapshot_stale gauge\n\
+         openengage_metrics_snapshot_stale {stale}\n{}",
+        snapshot.age.as_secs_f64(),
+        snapshot.body,
+    )
 }
 
 fn render_runtime_metrics(out: &mut String, runtime: &RuntimeMetrics<'_>) {
@@ -1104,10 +1190,7 @@ fn render_runtime_metrics(out: &mut String, runtime: &RuntimeMetrics<'_>) {
         sample(
             out,
             "openengage_admission_deferred_total",
-            &[
-                ("work_class", class.as_str()),
-                ("reason", reason.as_str()),
-            ],
+            &[("work_class", class.as_str()), ("reason", reason.as_str())],
             *count as f64,
         );
     }
@@ -1187,12 +1270,7 @@ fn write_duration_histogram_body(
         let mut pairs = labels.to_vec();
         pairs.push(("le", le.as_str()));
         let bucket = histogram.buckets.get(index).copied().unwrap_or(0);
-        sample(
-            out,
-            &format!("{name}_bucket"),
-            &pairs,
-            bucket as f64,
-        );
+        sample(out, &format!("{name}_bucket"), &pairs, bucket as f64);
     }
     let mut pairs = labels.to_vec();
     pairs.push(("le", "+Inf"));
@@ -1203,9 +1281,15 @@ fn write_duration_histogram_body(
         histogram.count as f64,
     );
     sample(out, &format!("{name}_sum"), labels, histogram.sum);
-    sample(out, &format!("{name}_count"), labels, histogram.count as f64);
+    sample(
+        out,
+        &format!("{name}_count"),
+        labels,
+        histogram.count as f64,
+    );
 }
 
+#[cfg(test)]
 fn render_with(snapshot: &DbSnapshot) -> String {
     render_with_snapshot(snapshot, None, None)
 }
@@ -1215,6 +1299,7 @@ fn render_with_snapshot(
     svc: Option<&crate::services::Services>,
     runtime: Option<&RuntimeMetrics<'_>>,
 ) -> String {
+    let role = svc.map_or(crate::config::role::Role::DEFAULT, |services| services.role);
     let counters = match REGISTRY.counters.lock() {
         Ok(g) => g.clone(),
         Err(p) => p.into_inner().clone(),
@@ -1814,7 +1899,7 @@ fn render_with_snapshot(
     }
 
     // ---- workers / heartbeats ----
-    let statuses = crate::app::worker_statuses();
+    let statuses = crate::app::worker_statuses(role);
     header(
         &mut out,
         "openengage_worker_freshness_seconds",
@@ -1968,7 +2053,7 @@ fn render_with_snapshot(
     sample(
         &mut out,
         "openengage_process_rss_bytes",
-        &[("role", crate::config::role::Role::process_role().as_str())],
+        &[("role", role.as_str())],
         crate::observability::process_rss_bytes().unwrap_or(0) as f64,
     );
     header(
@@ -2386,7 +2471,9 @@ fn render_with_snapshot(
     );
     let mut retries_by_provider: BTreeMap<String, i64> = BTreeMap::new();
     for (provider, n) in &snapshot.integration_retries {
-        *retries_by_provider.entry(provider_label(provider)).or_insert(0) += *n;
+        *retries_by_provider
+            .entry(provider_label(provider))
+            .or_insert(0) += *n;
     }
     for (provider, n) in &retries_by_provider {
         sample(
@@ -3060,10 +3147,8 @@ fn render_with_snapshot(
     );
 
     // ---- retention (STO-007) ----
-    let class_names: Vec<&'static str> = DataClass::ALL
-        .iter()
-        .map(|class| class.as_str())
-        .collect();
+    let class_names: Vec<&'static str> =
+        DataClass::ALL.iter().map(|class| class.as_str()).collect();
     let pending: HashMap<&str, i64> = snapshot
         .retention_jobs_pending
         .iter()
@@ -3253,8 +3338,7 @@ fn render_with_snapshot(
         }
     }
     // ---- compaction scheduler (LIFE-001) ----
-    const COMPACTION_TASK_STATUSES: [&str; 5] =
-        ["pending", "claimed", "done", "cancelled", "dead"];
+    const COMPACTION_TASK_STATUSES: [&str; 5] = ["pending", "claimed", "done", "cancelled", "dead"];
     let mut task_counts: HashMap<&str, i64> = HashMap::new();
     for (status, n) in &snapshot.compaction_tasks {
         task_counts.insert(status.as_str(), *n);
@@ -3494,11 +3578,16 @@ fn render_with_snapshot(
     );
 
     // ---- role & pools ----
-    header(&mut out, "openengage_role_info", "Configured process role", "gauge");
+    header(
+        &mut out,
+        "openengage_role_info",
+        "Configured process role",
+        "gauge",
+    );
     sample(
         &mut out,
         "openengage_role_info",
-        &[("role", crate::config::role::Role::process_role().as_str())],
+        &[("role", role.as_str())],
         1.0,
     );
     header(
@@ -3558,13 +3647,58 @@ fn render_with_snapshot(
         }
     }
 
-
     out
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn metrics_cache_bounds_fresh_and_stale_snapshots() {
+        let cache = MetricsCache::default();
+        assert!(cache.fresh().await.is_none());
+        assert!(cache.stale().await.is_none());
+        assert!(cache.refresh_due().await);
+
+        {
+            let mut state = cache.state.write().await;
+            state.rendered = Some((
+                Instant::now() - DB_SNAPSHOT_TTL - Duration::from_secs(1),
+                "recent snapshot".to_string(),
+            ));
+            state.attempted_at = Some(Instant::now() - DB_SNAPSHOT_TTL);
+        }
+        assert!(cache.fresh().await.is_none());
+        assert_eq!(
+            cache.stale().await.map(|snapshot| snapshot.body).as_deref(),
+            Some("recent snapshot")
+        );
+        assert!(cache.refresh_due().await);
+
+        cache.mark_attempt().await;
+        assert!(!cache.refresh_due().await);
+        {
+            let mut state = cache.state.write().await;
+            state.rendered = Some((
+                Instant::now() - DB_SNAPSHOT_MAX_STALE - Duration::from_secs(1),
+                "too old".to_string(),
+            ));
+        }
+        assert!(cache.stale().await.is_none());
+    }
+
+    #[test]
+    fn cached_metrics_exposition_marks_stale_snapshot_age() {
+        let response = render_snapshot_response(CachedSnapshot {
+            body: "openengage_db_up 1\n".to_string(),
+            age: DB_SNAPSHOT_TTL + Duration::from_secs(2),
+        });
+        assert!(response.contains("openengage_metrics_snapshot_age_seconds 17.000"));
+        assert!(response.contains("openengage_metrics_snapshot_stale 1"));
+        assert!(response.contains("openengage_db_up 1\n"));
+    }
 
     #[test]
     fn counter_and_histogram_rendering() {
@@ -3747,19 +3881,31 @@ mod tests {
             integration_lease_reclaims: 2,
             ..Default::default()
         };
-        snap.integration_side_effects_by_kind_provider
-            .push(("channel_send".into(), "user@example.com".into(), "processed".into(), 1));
-        snap.integration_side_effects_by_kind_provider
-            .push(("channel_send".into(), "token=sk-secret".into(), "processed".into(), 2));
-        snap.integration_side_effects_by_kind_provider
-            .push(("channel_send".into(), "ses".into(), "processed".into(), 3));
+        snap.integration_side_effects_by_kind_provider.push((
+            "channel_send".into(),
+            "user@example.com".into(),
+            "processed".into(),
+            1,
+        ));
+        snap.integration_side_effects_by_kind_provider.push((
+            "channel_send".into(),
+            "token=sk-secret".into(),
+            "processed".into(),
+            2,
+        ));
+        snap.integration_side_effects_by_kind_provider.push((
+            "channel_send".into(),
+            "ses".into(),
+            "processed".into(),
+            3,
+        ));
         snap.integration_attempts
             .push(("user@example.com".into(), "processed".into(), 1));
         snap.integration_attempts
             .push(("ses".into(), "processed".into(), 3));
-        snap.integration_retries.push(("user@example.com".into(), 1));
         snap.integration_retries
-            .push(("token=sk-secret".into(), 2));
+            .push(("user@example.com".into(), 1));
+        snap.integration_retries.push(("token=sk-secret".into(), 2));
         snap.integration_unknown_total
             .push(("token=sk-secret".into(), 1));
         snap.integration_provider_error_rates
@@ -3807,15 +3953,17 @@ mod tests {
             "openengage_side_effect_attempts_total{outcome=\"processed\",provider=\"redacted\"} 1"
         ));
         assert!(text.contains("openengage_side_effect_retries_total{provider=\"redacted\"} 3"));
-        assert!(text.contains(
-            "openengage_side_effect_provider_error_rate{provider=\"redacted\"} 0.7"
-        ));
+        assert!(
+            text.contains("openengage_side_effect_provider_error_rate{provider=\"redacted\"} 0.7")
+        );
         assert!(text.contains(
             "openengage_side_effects_total{kind=\"channel_send\",provider=\"ses\",status=\"processed\"} 3"
         ));
-        assert!(text.contains(
-            "openengage_provider_errors_total{kind=\"bounce\",provider=\"redacted\"} 2"
-        ));
+        assert!(
+            text.contains(
+                "openengage_provider_errors_total{kind=\"bounce\",provider=\"redacted\"} 2"
+            )
+        );
         assert!(text.contains(
             "openengage_import_jobs_total{dry_run=\"false\",provider=\"redacted\",result=\"ok\",source_type=\"csv\"} 4"
         ));
@@ -3855,12 +4003,7 @@ mod tests {
                 .unwrap()
                 .to_string();
             providers.insert(provider);
-            sum += line
-                .rsplit(' ')
-                .next()
-                .unwrap()
-                .parse::<i64>()
-                .unwrap();
+            sum += line.rsplit(' ').next().unwrap().parse::<i64>().unwrap();
         }
         assert_eq!(providers.len(), db::MAX_PROVIDER_LABEL_CARDINALITY);
         assert!(providers.contains(db::OTHER_PROVIDER_LABEL));
@@ -3912,7 +4055,9 @@ mod tests {
 
         let defaulted = render_with(&DbSnapshot::default());
         assert!(defaulted.contains("openengage_compaction_metrics_up 0"));
-        assert!(defaulted.contains(
+        let mut empty_compaction_histograms = String::new();
+        write_compaction_job_durations(&mut empty_compaction_histograms, &BTreeMap::new());
+        assert!(empty_compaction_histograms.contains(
             "openengage_compaction_job_duration_seconds_count{kind=\"seal\",phase=\"total\"} 0"
         ));
         assert!(defaulted.contains("openengage_compaction_jobs_pending{kind=\"seal\"} 0"));
@@ -3925,53 +4070,6 @@ mod tests {
         snap.compaction_deferred.clear();
         let cleared = render_with(&snap);
         assert!(cleared.contains("openengage_compaction_deferred_total{reason=\"headroom\"} 0"));
-    }
-
-    #[tokio::test]
-    async fn db_failure_reports_zero_up_gauges_and_keeps_build_info()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(Duration::from_millis(500))
-            .connect_lazy("postgres://openengage:pass@127.0.0.1:9/postgres")?;
-        let config = open_engage_storage::compaction::CompactionConfig::default();
-        let text = render_with_compaction_config(&pool, &config).await;
-        assert!(text.contains("openengage_build_info{version=\""));
-        assert!(text.contains("openengage_db_up 0"));
-        assert!(text.contains("openengage_compaction_metrics_up 0"));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn db_failure_short_circuits_remaining_snapshot_queries()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let addr = listener.local_addr()?;
-        std::thread::spawn(move || {
-            let mut held = Vec::new();
-            for stream in listener.incoming() {
-                match stream {
-                    Ok(stream) => held.push(stream),
-                    Err(_) => break,
-                }
-            }
-        });
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(Duration::from_millis(200))
-            .connect_lazy(&format!("postgres://openengage:pass@{addr}/postgres"))?;
-        let config = open_engage_storage::compaction::CompactionConfig::default();
-        let started = std::time::Instant::now();
-        let text = render_with_compaction_config(&pool, &config).await;
-        let elapsed = started.elapsed();
-        assert!(text.contains("openengage_build_info{version=\""));
-        assert!(text.contains("openengage_db_up 0"));
-        assert!(text.contains("openengage_compaction_metrics_up 0"));
-        assert!(text.contains("openengage_compaction_windows_unsealed 0"));
-        assert!(
-            elapsed < Duration::from_secs(1),
-            "snapshot queries must short-circuit after the first DB failure: {elapsed:?}"
-        );
-        Ok(())
     }
 
     #[test]

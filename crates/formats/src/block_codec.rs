@@ -1874,9 +1874,7 @@ fn validate_column_stats(
     let max = parse_scalar(max_json, field.data_type())
         .ok_or(CodecError::CorruptMetadata("invalid column statistics"))?;
     match min.partial_cmp(&max) {
-        Some(Ordering::Greater) => {
-            Err(CodecError::CorruptMetadata("inverted column stats bounds"))
-        }
+        Some(Ordering::Greater) => Err(CodecError::CorruptMetadata("inverted column stats bounds")),
         Some(_) => Ok(()),
         None => Err(CodecError::CorruptMetadata("invalid column statistics")),
     }

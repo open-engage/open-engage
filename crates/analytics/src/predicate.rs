@@ -4,9 +4,7 @@ use arrow_schema::{DataType, TimeUnit};
 use datafusion::common::ScalarValue;
 use datafusion::logical_expr::{Cast, Expr, Operator, TryCast};
 use open_engage_formats::{BlockPredicate, BlockStats, ColumnStats, RowGroupStats};
-use open_engage_storage::analytics_read::{
-    PgColumnKind, PgOp, PgPredicate, PgTableDef, PgValue,
-};
+use open_engage_storage::analytics_read::{PgColumnKind, PgOp, PgPredicate, PgTableDef, PgValue};
 use open_engage_storage::blocks::BlockMeta;
 use open_engage_storage::hybrid::CANONICAL_COLUMNS;
 use serde_json::{json, Value};
@@ -137,7 +135,8 @@ fn collect_block_constraints(expr: &Expr, out: &mut Vec<BlockConstraint>) {
             collect_block_constraints(binary.right.as_ref(), out);
         }
         Expr::BinaryExpr(binary) => {
-            if let Some(constraint) = extract_block_comparison(binary.left.as_ref(), &binary.op, binary.right.as_ref())
+            if let Some(constraint) =
+                extract_block_comparison(binary.left.as_ref(), &binary.op, binary.right.as_ref())
             {
                 out.push(constraint);
             }
@@ -193,9 +192,7 @@ fn timestamp_data_type() -> DataType {
 pub(crate) fn scalar_to_stat(kind: BlockColumnKind, scalar: &ScalarValue) -> Option<StatValue> {
     match kind {
         BlockColumnKind::Timestamp => match scalar {
-            ScalarValue::TimestampMicrosecond(Some(value), _) => {
-                Some(StatValue::Timestamp(*value))
-            }
+            ScalarValue::TimestampMicrosecond(Some(value), _) => Some(StatValue::Timestamp(*value)),
             _ => match scalar.cast_to(&timestamp_data_type()).ok()? {
                 ScalarValue::TimestampMicrosecond(Some(value), _) => {
                     Some(StatValue::Timestamp(value))
@@ -347,15 +344,24 @@ pub(crate) fn block_pruned_by_stats(
         let pruned = match constraint.op {
             CompareOp::Eq => {
                 matches!(constraint.value.cmp_same_kind(&min), Some(Ordering::Less))
-                    || matches!(constraint.value.cmp_same_kind(&max), Some(Ordering::Greater))
+                    || matches!(
+                        constraint.value.cmp_same_kind(&max),
+                        Some(Ordering::Greater)
+                    )
             }
             CompareOp::NotEq => {
                 min.cmp_same_kind(&constraint.value) == Some(Ordering::Equal)
                     && max.cmp_same_kind(&constraint.value) == Some(Ordering::Equal)
             }
             CompareOp::Lt => !matches!(min.cmp_same_kind(&constraint.value), Some(Ordering::Less)),
-            CompareOp::LtEq => matches!(min.cmp_same_kind(&constraint.value), Some(Ordering::Greater)),
-            CompareOp::Gt => !matches!(max.cmp_same_kind(&constraint.value), Some(Ordering::Greater)),
+            CompareOp::LtEq => matches!(
+                min.cmp_same_kind(&constraint.value),
+                Some(Ordering::Greater)
+            ),
+            CompareOp::Gt => !matches!(
+                max.cmp_same_kind(&constraint.value),
+                Some(Ordering::Greater)
+            ),
             CompareOp::GtEq => matches!(max.cmp_same_kind(&constraint.value), Some(Ordering::Less)),
         };
         if pruned {
@@ -376,9 +382,7 @@ fn tighten_max(current: Option<i64>, bound: i64) -> Option<i64> {
 /// Build one inclusive row-group pruning predicate from extracted constraints.
 /// Prefers `occurred_at`; exclusive timestamp bounds are converted to inclusive
 /// integer bounds. Text/UUID bounds are intentionally over-inclusive.
-pub(crate) fn build_row_group_predicate(
-    constraints: &[BlockConstraint],
-) -> Option<BlockPredicate> {
+pub(crate) fn build_row_group_predicate(constraints: &[BlockConstraint]) -> Option<BlockPredicate> {
     let occurred_at_index = CANONICAL_COLUMNS
         .iter()
         .position(|name| *name == "occurred_at")?;
@@ -416,22 +420,14 @@ pub(crate) fn build_row_group_predicate(
             return None;
         }
         let max = upper.unwrap_or(i64::MAX);
-        return Some(BlockPredicate::range(
-            "occurred_at",
-            json!(min),
-            json!(max),
-        ));
+        return Some(BlockPredicate::range("occurred_at", json!(min), json!(max)));
     }
     if let Some(max) = upper {
         let min = lower.unwrap_or(i64::MIN);
         if min > max {
             return None;
         }
-        return Some(BlockPredicate::range(
-            "occurred_at",
-            json!(min),
-            json!(max),
-        ));
+        return Some(BlockPredicate::range("occurred_at", json!(min), json!(max)));
     }
     for constraint in constraints {
         if constraint.op == CompareOp::NotEq {
@@ -439,7 +435,10 @@ pub(crate) fn build_row_group_predicate(
         }
         let column = CANONICAL_COLUMNS[constraint.column];
         let (min, max) = match constraint.op {
-            CompareOp::Eq => (Some(constraint.value.to_json()), Some(constraint.value.to_json())),
+            CompareOp::Eq => (
+                Some(constraint.value.to_json()),
+                Some(constraint.value.to_json()),
+            ),
             CompareOp::Gt | CompareOp::GtEq => (Some(constraint.value.to_json()), None),
             CompareOp::Lt | CompareOp::LtEq => (None, Some(constraint.value.to_json())),
             CompareOp::NotEq => continue,
@@ -463,7 +462,10 @@ pub(crate) fn row_group_pruned_by_predicate(
         .position(|name| *name == predicate.column)
         .ok_or_else(corrupt_stats)?;
     let kind = column_kind(index);
-    let stats = group.columns.get(&predicate.column).ok_or_else(corrupt_stats)?;
+    let stats = group
+        .columns
+        .get(&predicate.column)
+        .ok_or_else(corrupt_stats)?;
     let Some((group_min, group_max)) = column_bounds(kind, stats)? else {
         return Ok(true);
     };
@@ -550,10 +552,9 @@ fn translate_pg_comparison(
     let op = pg_op(operator)?;
     let (column, scalar_expr, op) = if let Some(column) = pg_column(def, left) {
         (column, right, op)
-    } else if let Some(column) = pg_column(def, right) {
-        (column, left, flip_pg_op(op))
     } else {
-        return None;
+        let column = pg_column(def, right)?;
+        (column, left, flip_pg_op(op))
     };
     let scalar = extract_literal(scalar_expr)?;
     let value = scalar_to_pg_value(column.kind, &scalar)?;
@@ -564,14 +565,16 @@ fn translate_pg_comparison(
     })
 }
 
-fn pg_column<'a>(
+fn pg_column(
     def: &'static PgTableDef,
     expr: &Expr,
 ) -> Option<&'static open_engage_storage::analytics_read::PgColumnDef> {
     let Expr::Column(column) = expr else {
         return None;
     };
-    def.columns.iter().find(|candidate| candidate.name == column.name)
+    def.columns
+        .iter()
+        .find(|candidate| candidate.name == column.name)
 }
 
 fn scalar_to_pg_value(kind: PgColumnKind, scalar: &ScalarValue) -> Option<PgValue> {
@@ -750,8 +753,8 @@ mod tests {
         let below = [occurred_at_constraint(CompareOp::Lt, 100)];
         assert!(block_pruned_by_stats(&stats, &below).unwrap());
 
-        let open_end = build_row_group_predicate(&[occurred_at_constraint(CompareOp::GtEq, 250)])
-            .unwrap();
+        let open_end =
+            build_row_group_predicate(&[occurred_at_constraint(CompareOp::GtEq, 250)]).unwrap();
         assert_eq!(open_end.min, Some(json!(250)));
         assert_eq!(open_end.max, Some(json!(i64::MAX)));
         assert!(row_group_pruned_by_predicate(&stats.row_groups[0], &open_end).unwrap());
@@ -772,11 +775,8 @@ mod tests {
 
         let mut bad_meta = meta_for(&stats_with_groups(&[(10, 100, 200)]));
         bad_meta.row_count = 11;
-        let error = validate_block_stats(
-            &bad_meta,
-            &stats_with_groups(&[(10, 100, 200)]),
-        )
-        .unwrap_err();
+        let error =
+            validate_block_stats(&bad_meta, &stats_with_groups(&[(10, 100, 200)])).unwrap_err();
         assert_eq!(error.code(), "analytics.invalid_block_stats");
 
         let mut inverted = stats_with_groups(&[(10, 200, 100)]);
@@ -788,9 +788,10 @@ mod tests {
 
     #[test]
     fn extracts_timestamp_constraints_and_translates_pg_filters() {
-        let timestamp_expr = Expr::Column(Column::from_name("occurred_at")).gt_eq(
-            Expr::Literal(ScalarValue::TimestampMicrosecond(Some(250), None), None),
-        );
+        let timestamp_expr = Expr::Column(Column::from_name("occurred_at")).gt_eq(Expr::Literal(
+            ScalarValue::TimestampMicrosecond(Some(250), None),
+            None,
+        ));
         let constraints = extract_block_constraints(&timestamp_expr);
         assert_eq!(
             constraints,
@@ -829,15 +830,13 @@ mod tests {
             ))),
         ));
         assert!(translate_pg_filter(def, &disjunction).is_none());
-        assert!(
-            translate_pg_filter(
-                def,
-                &Expr::Column(Column::from_name("missing")).eq(Expr::Literal(
-                    ScalarValue::Utf8(Some("x".to_string())),
-                    None,
-                )),
-            )
-            .is_none()
-        );
+        assert!(translate_pg_filter(
+            def,
+            &Expr::Column(Column::from_name("missing")).eq(Expr::Literal(
+                ScalarValue::Utf8(Some("x".to_string())),
+                None,
+            )),
+        )
+        .is_none());
     }
 }

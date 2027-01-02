@@ -2,18 +2,19 @@
 
 Checked-in dashboard, alert and SLO-gate definitions backing
 `docs/engineering/specifications/observability.md` §6–§8. They are declarative
-fixtures: no external monitoring service is required, and the Rust test in
-`apps/openengage/src/observability.rs` evaluates synthetic trigger/resolve
-series for every alert rule.
+definitions for a deployment's monitoring system. They do not provide a test
+runner or verify alerts against a live monitoring service. The repository policy
+keeps only lightweight unit tests; performance and recovery objectives require
+current deployment-specific evidence.
 
 ## Files
 
 - `dashboards.json` — seven area dashboards (ingest/commit, storage lifecycle,
   delivery/workflows, segments/search/analytics, privacy/security,
   resources/fairness, shards mode 4).
-- `alerts.json` — every alert row from the specification, with metric,
-  selector, aggregation, comparator, threshold, `for_seconds`, severity, owner,
-  runbook link, spec reference and synthetic trigger/resolve series.
+- `alerts.json` — alert definitions with metric, selector, aggregation,
+  comparator, threshold, `for_seconds`, severity, owner, runbook link and spec
+  reference.
 - `slos.json` — eleven SLO gates. Objectives are `null` pending measurement
   (`pending_measurement`) except the erasure historical targets (key destroy
   ≤ 60 s, full saga ≤ 24 h).
@@ -41,9 +42,10 @@ series for every alert rule.
 
 ## Threshold labels
 
-Thresholds marked `[A]` in `alerts.json`/`slos.json` are proposed defaults until
-measured by `EXP-001..EXP-008`; `[H]` marks historical and `[V]` marks verified
-repo defaults. Operators may override thresholds in their monitoring system.
+Thresholds marked `[A]` in `alerts.json`/`slos.json` are proposed defaults and
+remain unverified until supported by current deployment-specific evidence;
+`[H]` marks historical and `[V]` marks verified repository defaults. Operators
+may override thresholds in their monitoring system.
 `denominator_metric` marks ratio rules and `quantile` marks
 `histogram_quantile` rules.
 

@@ -351,34 +351,7 @@ pub async fn resolve(
     }
     apply_vault_fields(conn, keys, &canonical, &vault).await?;
     idb::touch_profile(conn, &canonical).await?;
-    let customer_id = idb::ensure_customer_id(&mut *conn, &canonical).await?;
-    if idb::identity_outbox_enabled() {
-        let resolved = serde_json::json!({
-            "user_id": canonical,
-            "customer_id": customer_id.to_string(),
-            "quarantined": quarantined,
-            "trigger": trigger,
-        });
-        idb::enqueue_identity_outbox(conn, "customer.resolved", &resolved).await?;
-        for (kind, value) in &attached {
-            let payload = serde_json::json!({
-                "user_id": canonical,
-                "customer_id": customer_id.to_string(),
-                "identifier_type": kind.as_str(),
-                "identifier_value": value,
-            });
-            idb::enqueue_identity_outbox(conn, "identity.identifier_attached", &payload).await?;
-        }
-        for merge_id in &quarantine_ids {
-            let payload = serde_json::json!({
-                "merge_id": merge_id.to_string(),
-                "user_id": canonical,
-                "customer_id": customer_id.to_string(),
-                "trigger_type": trigger,
-            });
-            idb::enqueue_identity_outbox(conn, "identity.quarantine_recorded", &payload).await?;
-        }
-    }
+    idb::ensure_customer_id(&mut *conn, &canonical).await?;
     Ok(Resolution {
         user_id: canonical,
         quarantined,

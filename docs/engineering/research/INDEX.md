@@ -77,9 +77,9 @@ reported as a new measurement, as a 512 B-payload measurement, or as a high-rate
 - Decisions: [`../TECHNOLOGY_DECISIONS.md`](../TECHNOLOGY_DECISIONS.md), `../adr/ADR-001…023`
 - Specifications: `../specifications/` (storage, ingestion, analytics, search, segmentation,
   streaming, workflow, retention, compaction, erasure, distributed execution, resources)
-- Benchmark models: [`../benchmarks/storage-cost-model.md`](../benchmarks/storage-cost-model.md),
-  [`../benchmarks/capacity-model.md`](../benchmarks/capacity-model.md),
-  [`../benchmarks/methodology.md`](../benchmarks/methodology.md), `experimental-results.md`
+- Benchmark models: `../benchmarks/storage-cost-model.md` (historical artifact or harness removed; not current evidence),
+  `../benchmarks/capacity-model.md` (historical artifact or harness removed; not current evidence),
+  `../benchmarks/methodology.md` (historical artifact or harness removed; not current evidence), `experimental-results.md`
 - Invariants, risks, open questions: [`../SYSTEM_INVARIANTS.md`](../SYSTEM_INVARIANTS.md),
   [`../RISK_REGISTER.md`](../RISK_REGISTER.md), [`../OPEN_QUESTIONS.md`](../OPEN_QUESTIONS.md),
   [`../IMPLEMENTATION_HANDOFF.md`](../IMPLEMENTATION_HANDOFF.md)

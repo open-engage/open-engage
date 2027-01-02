@@ -1,5 +1,7 @@
 #![allow(clippy::result_large_err)]
 
+use crate::services::ServiceState;
+
 use std::collections::HashMap;
 
 use super::common::*;
@@ -64,9 +66,12 @@ fn next_cursor(rows: &[dstore::ConnectorDeliveryRecord], limit: i64) -> Value {
     }
 }
 
-pub(crate) async fn list_deliveries(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
-    let svc = svc_or_internal().await?;
+pub(crate) async fn list_deliveries(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
+    let svc = svc_or_internal(state).await?;
     let q = query_map(request);
 
     let flow_id = strict_query_uuid(&q, "flow_id")?;
@@ -130,9 +135,12 @@ pub(crate) async fn list_deliveries(request: &Request) -> Result<Response, Respo
     ))
 }
 
-pub(crate) async fn get_delivery(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
-    let svc = svc_or_internal().await?;
+pub(crate) async fn get_delivery(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
+    let svc = svc_or_internal(state).await?;
     let id = parse_uuid_route(request, "delivery_id")?;
     let d = match dstore::get_delivery(&svc.pool, id).await.map_err(log_db)? {
         Some(v) => v,
@@ -146,10 +154,13 @@ pub(crate) async fn get_delivery(request: &Request) -> Result<Response, Response
     ))
 }
 
-pub(crate) async fn replay_delivery(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn replay_delivery(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let id = parse_uuid_route(request, "delivery_id")?;
     let d = match dstore::get_delivery(&svc.pool, id).await.map_err(log_db)? {
         Some(v) => v,
@@ -270,10 +281,13 @@ pub(crate) async fn replay_delivery(request: &Request) -> Result<Response, Respo
     ))
 }
 
-pub(crate) async fn replay_batch(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn replay_batch(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
 
     let obj = body_object(request)?;
     if let Some(resp) = reject_unknown_fields(&obj, &["flow_id", "limit"]) {

@@ -445,10 +445,7 @@ impl CompactionRateLimiter {
     }
 
     pub fn try_acquire_slot(&self) -> Option<OwnedSemaphorePermit> {
-        match self.semaphore.clone().try_acquire_owned() {
-            Ok(permit) => Some(permit),
-            Err(_) => None,
-        }
+        self.semaphore.clone().try_acquire_owned().ok()
     }
 
     pub async fn acquire_slot(&self) -> Result<OwnedSemaphorePermit, LifecycleError> {
@@ -478,10 +475,12 @@ where
 {
     let mut buckets: BTreeMap<K, std::collections::VecDeque<T>> = BTreeMap::new();
     for candidate in candidates {
-        buckets.entry(key(&candidate)).or_default().push_back(candidate);
+        buckets
+            .entry(key(&candidate))
+            .or_default()
+            .push_back(candidate);
     }
-    let mut queues: Vec<std::collections::VecDeque<T>> =
-        buckets.into_values().collect();
+    let mut queues: Vec<std::collections::VecDeque<T>> = buckets.into_values().collect();
     let mut ordered = Vec::new();
     loop {
         let mut progressed = false;
@@ -672,11 +671,10 @@ async fn read_pause_record(
     conn: &mut PgConnection,
     config_paused: bool,
 ) -> Result<PauseRecord, LifecycleError> {
-    let stored: Option<Value> =
-        sqlx::query_scalar("SELECT value FROM app.settings WHERE key = $1")
-            .bind(SCHEDULER_STATE_KEY)
-            .fetch_optional(&mut *conn)
-            .await?;
+    let stored: Option<Value> = sqlx::query_scalar("SELECT value FROM app.settings WHERE key = $1")
+        .bind(SCHEDULER_STATE_KEY)
+        .fetch_optional(&mut *conn)
+        .await?;
     match stored {
         Some(value) => {
             let record: PauseRecord = serde_json::from_value(value).map_err(|error| {
@@ -721,9 +719,7 @@ async fn write_pause_record(
 
 fn audit_actor(actor: Option<&ActorId>) -> (&'static str, Option<String>) {
     match actor.map(|value| value.0.as_str()) {
-        Some(raw) if raw.starts_with("user:") => {
-            ("user", Some(raw["user:".len()..].to_string()))
-        }
+        Some(raw) if raw.starts_with("user:") => ("user", Some(raw["user:".len()..].to_string())),
         Some(raw) if raw.starts_with("api_key:") => {
             ("api_key", Some(raw["api_key:".len()..].to_string()))
         }
@@ -902,9 +898,7 @@ impl PgCompactionScheduler {
             paused_at: None,
             actor: operator.map(|value| value.0.clone()),
         };
-        let updated_by = operator
-            .map(|value| value.0.as_str())
-            .unwrap_or("system");
+        let updated_by = operator.map(|value| value.0.as_str()).unwrap_or("system");
         write_pause_record(conn, &record, Some(updated_by)).await?;
         let mode = if operator.is_some() {
             "operator"
@@ -960,10 +954,7 @@ impl PgCompactionScheduler {
 
     /// Resume with an explicit operator actor. `None` only clears an automatic
     /// pause when the headroom probe succeeds and free >= effective reserve.
-    pub async fn resume_with_actor(
-        &self,
-        operator: Option<ActorId>,
-    ) -> Result<(), LifecycleError> {
+    pub async fn resume_with_actor(&self, operator: Option<ActorId>) -> Result<(), LifecycleError> {
         let mut tx = self.pool.begin().await?;
         lock_scheduler(&mut tx).await?;
         let current = read_pause_record(&mut tx, self.config.paused).await?;
@@ -978,7 +969,8 @@ impl PgCompactionScheduler {
         let Some(operator) = operator else {
             return self.resume_automatic_locked(tx, current).await;
         };
-        self.persist_resume(&mut tx, &current, Some(&operator)).await?;
+        self.persist_resume(&mut tx, &current, Some(&operator))
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1012,14 +1004,8 @@ impl PgCompactionScheduler {
         );
         if snapshot.free_bytes < reserve {
             if current.reason != Some(PauseReason::Headroom) {
-                self.persist_pause(
-                    &mut tx,
-                    &current,
-                    PauseReason::Headroom,
-                    None,
-                    Utc::now(),
-                )
-                .await?;
+                self.persist_pause(&mut tx, &current, PauseReason::Headroom, None, Utc::now())
+                    .await?;
             }
             tx.commit().await?;
             return Err(LifecycleError::HeadroomBelowReserve {
@@ -1110,14 +1096,8 @@ impl PgCompactionScheduler {
         let snapshot = match headroom(&self.config.headroom_path) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.persist_pause(
-                    &mut tx,
-                    &state,
-                    PauseReason::ProbeFailure,
-                    None,
-                    now,
-                )
-                .await?;
+                self.persist_pause(&mut tx, &state, PauseReason::ProbeFailure, None, now)
+                    .await?;
                 tx.commit().await?;
                 return Err(LifecycleError::HeadroomProbeFailed(error.to_string()));
             }
@@ -1158,14 +1138,8 @@ impl PgCompactionScheduler {
         let snapshot = match headroom(&self.config.headroom_path) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.persist_pause(
-                    &mut tx,
-                    &state,
-                    PauseReason::ProbeFailure,
-                    None,
-                    now,
-                )
-                .await?;
+                self.persist_pause(&mut tx, &state, PauseReason::ProbeFailure, None, now)
+                    .await?;
                 tx.commit().await?;
                 return Err(LifecycleError::HeadroomProbeFailed(error.to_string()));
             }
@@ -1192,10 +1166,7 @@ impl PgCompactionScheduler {
             .await?;
         cancel_ineligible_pending_tasks(&mut tx).await?;
 
-        let active = compactor
-            .active_job_count_in_tx(&mut tx)
-            .await?
-            .max(0) as usize;
+        let active = compactor.active_job_count_in_tx(&mut tx).await?.max(0) as usize;
         let slots = self.rate_limiter.concurrency_slots(active).min(max_tasks);
         if slots == 0 {
             tx.commit().await?;
@@ -1230,11 +1201,9 @@ impl PgCompactionScheduler {
             }
             let provisional = provisional_task(&candidate);
             let peak = self.guard.estimated_peak(&provisional);
-            let required = self.guard.required_bytes(
-                snapshot,
-                self.config.headroom_reserve_fraction,
-                peak,
-            );
+            let required =
+                self.guard
+                    .required_bytes(snapshot, self.config.headroom_reserve_fraction, peak);
             if snapshot.free_bytes < required {
                 bump(&SCHEDULER_COUNTERS.deferred, 1);
                 tracing::warn!(
@@ -1299,26 +1268,24 @@ impl PgCompactionScheduler {
             return Ok((Vec::new(), report));
         }
         set_selected_priorities(&mut tx, &selected).await?;
-        let claimed_tasks = self
-            .tasks
-            .claim(
-                &mut tx,
-                COMPACTION_TASK_KIND,
-                self.config
-                    .lease_ttl
-                    .to_std()
-                    .map_err(|_| LifecycleError::InvalidConfig("lease_ttl out of range".into()))?,
-                selected.len(),
-            )
-            .await?;
+        let claimed_tasks =
+            self.tasks
+                .claim(
+                    &mut tx,
+                    COMPACTION_TASK_KIND,
+                    self.config.lease_ttl.to_std().map_err(|_| {
+                        LifecycleError::InvalidConfig("lease_ttl out of range".into())
+                    })?,
+                    selected.len(),
+                )
+                .await?;
 
         let mut tasks = Vec::with_capacity(claimed_tasks.len());
         let mut admitted_bytes: u64 = 0;
         for claimed in claimed_tasks {
             let job_id = job_id_from_claimed(&claimed)?;
-            let Some(selected_candidate) = selected
-                .iter()
-                .find(|item| item.candidate.job_id == job_id)
+            let Some(selected_candidate) =
+                selected.iter().find(|item| item.candidate.job_id == job_id)
             else {
                 return Err(LifecycleError::Unavailable(format!(
                     "claimed compaction task for unexpected job {job_id}"
@@ -1468,8 +1435,7 @@ impl PgCompactionScheduler {
                             peak_extra_bytes,
                             "compaction deferred for headroom; pausing scheduler"
                         );
-                        self.pause_with_actor(PauseReason::Headroom, None)
-                            .await?;
+                        self.pause_with_actor(PauseReason::Headroom, None).await?;
                     }
                 }
                 Ok(outcome)
@@ -1713,9 +1679,7 @@ fn job_id_from_claimed(claimed: &ClaimedTask) -> Result<Uuid, LifecycleError> {
         })
 }
 
-async fn cancel_ineligible_pending_tasks(
-    conn: &mut PgConnection,
-) -> Result<(), LifecycleError> {
+async fn cancel_ineligible_pending_tasks(conn: &mut PgConnection) -> Result<(), LifecycleError> {
     sqlx::query(
         "UPDATE ops.tasks t \
             SET status = 'cancelled', last_error = 'job_not_eligible', updated_at = now() \
@@ -1768,9 +1732,7 @@ async fn load_pending_tasks(
     Ok(map)
 }
 
-async fn load_live_claimed_jobs(
-    conn: &mut PgConnection,
-) -> Result<HashSet<Uuid>, LifecycleError> {
+async fn load_live_claimed_jobs(conn: &mut PgConnection) -> Result<HashSet<Uuid>, LifecycleError> {
     let rows = sqlx::query(
         "SELECT payload->>'job_id' AS job_id \
            FROM ops.tasks \
@@ -1943,10 +1905,7 @@ mod tests {
             limiter.try_admit(now, 10, 3),
             RateLimitDecision::BlocksPerTaskExceeded
         );
-        assert_eq!(
-            limiter.try_admit(now, 10, 2),
-            RateLimitDecision::Admitted
-        );
+        assert_eq!(limiter.try_admit(now, 10, 2), RateLimitDecision::Admitted);
         config.max_bytes_per_sec = 0;
         assert!(matches!(
             CompactionRateLimiter::new(&config),

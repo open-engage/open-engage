@@ -254,107 +254,16 @@ pub(crate) const LATEST_CONSENT: &str =
     FROM identity.consents c WHERE c.user_id = p.user_id \
     ORDER BY c.channel, c.purpose, c.occurred_at DESC, c.recorded_at DESC, c.consent_id DESC)";
 
-fn profile_filter_sql() -> String {
-    format!(
-        "FROM identity.profiles p \
-         WHERE ($1::text IS NULL OR p.user_id ILIKE '%' || $1 || '%' OR p.attributes::text ILIKE '%' || $1 || '%' \
-           OR EXISTS (SELECT 1 FROM unnest(p.tags) t WHERE t ILIKE '%' || $1 || '%') \
-           OR EXISTS (SELECT 1 FROM identity.identifiers i \
-                      WHERE i.user_id = p.user_id AND i.value = ANY($11::text[]))) \
-           AND ($2::text IS NULL OR p.status = $2) \
-           AND (($3::text IS NULL AND $4::text IS NULL AND $5::text IS NULL) OR EXISTS ( \
-             SELECT 1 FROM {LATEST_CONSENT} latest \
-             WHERE ($3::text IS NULL OR latest.channel = $3) \
-               AND ($4::text IS NULL OR latest.purpose = $4) \
-               AND ($5::text IS NULL OR latest.status = $5) \
-           )) \
-           AND ($12::text IS NULL OR \
-             ($12 = 'opted-in' \
-               AND EXISTS (SELECT 1 FROM {LATEST_CONSENT} l WHERE l.channel = 'email' AND l.status = 'granted') \
-               AND EXISTS (SELECT 1 FROM {LATEST_CONSENT} l WHERE l.channel = 'push' AND l.status = 'granted')) \
-             OR ($12 = 'email-only' \
-               AND EXISTS (SELECT 1 FROM {LATEST_CONSENT} l WHERE l.channel = 'email' AND l.status = 'granted') \
-               AND NOT EXISTS (SELECT 1 FROM {LATEST_CONSENT} l WHERE l.channel = 'push' AND l.status = 'granted')) \
-             OR ($12 = 'suppressed' AND ( \
-               EXISTS (SELECT 1 FROM {LATEST_CONSENT} l WHERE l.status = 'revoked') \
-               OR EXISTS (SELECT 1 FROM delivery.suppressions s \
-                          JOIN identity.identifiers i ON i.user_id = p.user_id \
-                            AND i.identifier_type IN ('email', 'phone') \
-                            AND decode(i.value, 'hex') = s.recipient_hash \
-                          WHERE s.expires_at IS NULL OR s.expires_at > clock_timestamp())))) \
-           AND (SELECT count(DISTINCT f.k) FROM unnest($6::text[], $7::text[]) AS f(k, v) \
-                WHERE p.attributes ->> f.k = f.v) = $10"
-    )
-}
-
 pub async fn profiles_index(pool: &PgPool, filter: &ProfileFilter) -> Result<ProfilesPage> {
-    let search = crate::search::EntitySearch::new(pool.clone());
-    match search.mode() {
-        crate::search::QueryMode::Legacy => profiles_index_legacy(pool, filter).await,
-        crate::search::QueryMode::Indexed => {
-            search
-                .profiles_index(filter)
-                .await
-                .map_err(|error| match error {
-                    crate::search::EntitySearchError::InvalidInput { detail, .. } => {
-                        StorageError::Invalid(detail)
-                    }
-                    other => StorageError::Invalid(other.to_string()),
-                })
-        }
-    }
-}
-
-pub(crate) async fn profiles_index_legacy(
-    pool: &PgPool,
-    filter: &ProfileFilter,
-) -> Result<ProfilesPage> {
-    if filter.limit < 1 {
-        return Err(StorageError::Invalid("limit must be positive".to_string()));
-    }
-    let attr_keys: Vec<String> = filter.attributes.iter().map(|(k, _)| k.clone()).collect();
-    let attr_values: Vec<String> = filter.attributes.iter().map(|(_, v)| v.clone()).collect();
-    let distinct_attr_keys = attr_keys
-        .iter()
-        .collect::<std::collections::HashSet<_>>()
-        .len() as i64;
-    let filter_sql = profile_filter_sql();
-    let rows = sqlx::query(&format!(
-        "SELECT p.user_id, p.status, p.attributes, p.tags, p.merged_into, p.erased_at, \
-                p.first_seen_at, p.last_seen_at, \
-                (SELECT count(*) FROM events.events e WHERE e.user_id = p.user_id) AS event_count \
-         {filter_sql} ORDER BY p.last_seen_at DESC, p.user_id ASC LIMIT $8 OFFSET $9"
-    ))
-    .bind(filter.q.as_deref())
-    .bind(filter.status.as_deref())
-    .bind(filter.consent_channel.as_deref())
-    .bind(filter.consent_purpose.as_deref())
-    .bind(filter.consent_status.as_deref())
-    .bind(&attr_keys)
-    .bind(&attr_values)
-    .bind(filter.limit + 1)
-    .bind(filter.offset)
-    .bind(distinct_attr_keys)
-    .bind(&filter.identifier_values)
-    .bind(filter.consent_preset.as_deref())
-    .fetch_all(pool)
-    .await?;
-    let (total,) = sqlx::query_as::<_, (i64,)>(&format!("SELECT count(*) {filter_sql}"))
-        .bind(filter.q.as_deref())
-        .bind(filter.status.as_deref())
-        .bind(filter.consent_channel.as_deref())
-        .bind(filter.consent_purpose.as_deref())
-        .bind(filter.consent_status.as_deref())
-        .bind(&attr_keys)
-        .bind(&attr_values)
-        .bind(filter.limit) // $8 placeholder kept for parameter parity with the paged query
-        .bind(filter.offset) // $9
-        .bind(distinct_attr_keys)
-        .bind(&filter.identifier_values)
-        .bind(filter.consent_preset.as_deref())
-        .fetch_one(pool)
-        .await?;
-    hydrate_profiles_page(pool, rows, total, filter.limit).await
+    crate::search::EntitySearch::new(pool.clone())
+        .profiles_index(filter)
+        .await
+        .map_err(|error| match error {
+            crate::search::EntitySearchError::InvalidInput { detail, .. } => {
+                StorageError::Invalid(detail)
+            }
+            other => StorageError::Invalid(other.to_string()),
+        })
 }
 
 pub(crate) async fn hydrate_profiles_page(
@@ -664,17 +573,6 @@ pub async fn imports_attention_count(pool: &PgPool) -> Result<i64> {
     Ok(n)
 }
 
-/// Analytic view adapter switch. Defaults on; set to `false` to route
-/// dashboard overview/usage reads back to the legacy SQL path.
-pub fn analytics_view_adapter_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
-    !get("OPENENGAGE_ANALYTICS_VIEW_ADAPTER")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("false"))
-}
-
-pub fn analytics_view_adapter_enabled() -> bool {
-    analytics_view_adapter_enabled_from(|name| std::env::var(name).ok())
-}
-
 /// Freshness/resource metadata returned by migrated analytical views.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryMeta {
@@ -704,42 +602,21 @@ async fn view_meta(pool: &PgPool, projection: &str, source: &'static str) -> Que
 /// ANA-004 usage view: existing DTO plus explicit projection freshness source.
 /// When the projection definition/state is unavailable the metadata says so
 /// instead of substituting zero freshness.
-pub async fn usage_projection_with_meta(
-    pool: &PgPool,
-) -> Result<(UsageProjection, QueryMeta)> {
+pub async fn usage_projection_with_meta(pool: &PgPool) -> Result<(UsageProjection, QueryMeta)> {
     let projection = usage_projection(pool).await?;
-    let meta = if analytics_view_adapter_enabled() {
-        view_meta(pool, "usage_counters", "projection").await
-    } else {
-        QueryMeta {
-            source: "legacy_sql",
-            freshness: None,
-            unavailable: None,
-            scanned_bytes: 0,
-        }
-    };
+    let meta = view_meta(pool, "usage_counters", "projection").await;
     Ok((projection, meta))
 }
 
 /// ANA-004 overview view adapter: same DTO, metadata includes event-volume
-/// projection freshness and scan estimate. Legacy SQL is used when the flag is
-/// disabled; errors still surface loudly.
+/// projection freshness and scan estimate; errors still surface loudly.
 pub async fn overview_metrics_with_meta(
     pool: &PgPool,
     range: OverviewRange,
     now: DateTime<Utc>,
 ) -> Result<(OverviewMetrics, QueryMeta)> {
     let metrics = overview_metrics(pool, range, now).await?;
-    let meta = if analytics_view_adapter_enabled() {
-        view_meta(pool, "event_volume_hourly", "projection+datafusion").await
-    } else {
-        QueryMeta {
-            source: "legacy_sql",
-            freshness: None,
-            unavailable: None,
-            scanned_bytes: 0,
-        }
-    };
+    let meta = view_meta(pool, "event_volume_hourly", "projection+datafusion").await;
     Ok((metrics, meta))
 }
 
@@ -1262,20 +1139,4 @@ pub async fn team_members(pool: &PgPool) -> Result<Vec<TeamMemberRow>> {
             created_at: row.get("created_at"),
         })
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn view_adapter_flag_defaults_on_and_only_explicit_false_disables() {
-        assert!(analytics_view_adapter_enabled_from(|_| None));
-        assert!(!analytics_view_adapter_enabled_from(|key| {
-            (key == "OPENENGAGE_ANALYTICS_VIEW_ADAPTER").then(|| " false ".to_string())
-        }));
-        assert!(analytics_view_adapter_enabled_from(|key| {
-            (key == "OPENENGAGE_ANALYTICS_VIEW_ADAPTER").then(|| "true".to_string())
-        }));
-    }
 }

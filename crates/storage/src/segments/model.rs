@@ -27,8 +27,6 @@ pub struct Segment {
     pub rule: Option<Value>,
     pub rule_version: i32,
     pub mode: String,
-    pub planner_mode: String,
-    pub expiry_mode: String,
     pub freshness_slo_secs: i64,
     pub status: String,
     pub membership_origin: String,

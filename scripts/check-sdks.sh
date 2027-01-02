@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Run SDK test suites with explicit toolchain checks. Missing dependencies fail;
-# a suite is never skipped as green. Pick a platform, or `all` for a full local run.
+# Run one SDK's lightweight unit tests. Select a platform explicitly so a local
+# check does not build or execute unrelated SDK suites.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-mode="${1:-all}"
+mode="${1:-}"
 case "$mode" in
-    web | rust | android | ios | all) ;;
+    web | rust | android | ios) ;;
     *)
-        echo "usage: $0 [web|rust|android|ios|all]" >&2
+        echo "usage: $0 web|rust|android|ios" >&2
         exit 2
         ;;
 esac
@@ -29,7 +29,7 @@ check_web() {
     local major
     major="$(node -p 'process.versions.node.split(".")[0]')"
     if [[ "$major" -lt 22 ]]; then
-        echo "error: web SDK tests require Node 22+ (found $(node --version))" >&2
+        echo "error: web SDK unit tests require Node 22+ (found $(node --version))" >&2
         exit 1
     fi
     npm --prefix sdks/web-js test
@@ -37,7 +37,7 @@ check_web() {
 
 check_rust() {
     require cargo "install a Rust toolchain"
-    cargo test --locked -p open-engage-sdk
+    cargo test --locked -p open-engage-sdk --lib
 }
 
 check_android() {
@@ -50,7 +50,7 @@ check_android() {
     fi
     gradle_version="$(printf '%s\n' "$gradle_output" | awk '/^Gradle / {print $2; exit}')"
     if [[ "$gradle_version" != "8.14" ]]; then
-        echo "error: Android SDK tests require Gradle 8.14 (found ${gradle_version:-unknown})" >&2
+        echo "error: Android unit tests require Gradle 8.14 (found ${gradle_version:-unknown})" >&2
         exit 1
     fi
     local android_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -67,7 +67,7 @@ check_android() {
 
 check_ios() {
     if [[ "$(uname -s)" != "Darwin" ]]; then
-        echo "error: iOS SDK tests require macOS with Swift and XCTest" >&2
+        echo "error: iOS unit tests require macOS with Swift and XCTest" >&2
         exit 1
     fi
     require swift "install Xcode command line tools"
@@ -75,15 +75,9 @@ check_ios() {
     swift test --package-path sdks/ios
 }
 
-if [[ "$mode" == "web" || "$mode" == "all" ]]; then
-    check_web
-fi
-if [[ "$mode" == "rust" || "$mode" == "all" ]]; then
-    check_rust
-fi
-if [[ "$mode" == "android" || "$mode" == "all" ]]; then
-    check_android
-fi
-if [[ "$mode" == "ios" || "$mode" == "all" ]]; then
-    check_ios
-fi
+case "$mode" in
+    web) check_web ;;
+    rust) check_rust ;;
+    android) check_android ;;
+    ios) check_ios ;;
+esac

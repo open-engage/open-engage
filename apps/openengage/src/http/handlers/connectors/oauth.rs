@@ -1,4 +1,5 @@
 use super::common::*;
+use crate::services::ServiceState;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -79,9 +80,12 @@ fn setup_redirect(provider: Option<&str>, key: &str, val: &str) -> String {
     format!("/integrations/setup?{query}")
 }
 
-pub(crate) async fn oauth_start(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
-    let svc = svc_or_internal().await?;
+pub(crate) async fn oauth_start(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
+    let svc = svc_or_internal(state).await?;
     let provider = route_param(request, "provider");
     if !matches!(provider, "meta" | "google_ads" | "tiktok") {
         return Err(prob(
@@ -111,8 +115,8 @@ pub(crate) async fn oauth_start(request: &Request) -> Result<Response, Response>
     Ok(redirect302(url))
 }
 
-async fn callback_inner(request: &Request) -> Result<Response, Response> {
-    let svc = svc_or_internal().await?;
+async fn callback_inner(request: &Request, state: &ServiceState) -> Result<Response, Response> {
+    let svc = svc_or_internal(state).await?;
     let q = query_map(request);
     if let Some(err_code) = q.get("error").filter(|s| !s.trim().is_empty()) {
         let provider_opt: Option<String> = q
@@ -147,7 +151,9 @@ async fn callback_inner(request: &Request) -> Result<Response, Response> {
         let expected = expected_base.trim().trim_end_matches('/');
         let actual = public_base_url(request);
         if !expected.is_empty() && expected != actual.trim_end_matches('/') {
-            tracing::warn!("connector oauth callback base URL does not match configured public URL");
+            tracing::warn!(
+                "connector oauth callback base URL does not match configured public URL"
+            );
             return Ok(redirect302(setup_redirect(
                 Some(&provider),
                 "oauth_error",
@@ -281,8 +287,11 @@ async fn callback_inner(request: &Request) -> Result<Response, Response> {
     )))
 }
 
-pub(crate) async fn oauth_callback_handler(request: Request) -> laravel::Result<Response> {
-    Ok(match callback_inner(&request).await {
+pub(crate) async fn oauth_callback_handler(
+    state: laravel::container::Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Response> {
+    Ok(match callback_inner(&request, &state).await {
         Ok(r) => r,
         Err(r) => r,
     })

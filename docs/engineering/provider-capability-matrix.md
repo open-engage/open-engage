@@ -23,7 +23,7 @@ to manual review (`RetryDecision::ManualReview`). This matrix drives
   (Unsupported idempotency means the request failed before acceptance) or
   verified idempotency exists; `Unknown` capability routes to manual review.
 - Deletion/erasure actions report unknown remote guarantees honestly.
-- Contract tests in `crates/engine/src/integration.rs` (`capability_tests`)
-  cover the decision table and timeout classification; ledger integration uses
+- Pure unit tests in `crates/engine/src/integration.rs` (`capability_tests`)
+  cover the decision table and timeout classification; production ledger code uses
   the same conservative proof check (`provider_proves_idempotency`).
 - No exactly-once delivery claim is made.

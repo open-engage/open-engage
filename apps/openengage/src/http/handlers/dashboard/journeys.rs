@@ -4,9 +4,12 @@ use open_engage_engine::journeys as jeng;
 use open_engage_storage::journeys as jstore;
 use serde_json::{Value, json};
 
-pub(super) async fn journeys_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn journeys_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -38,10 +41,11 @@ pub(super) async fn journeys_index(request: Request) -> laravel::Result<Page> {
 
 pub(super) async fn journey_detail(
     Params(params): Params<JourneyPath>,
+    state: Inject<ServiceState>,
     request: Request,
 ) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };

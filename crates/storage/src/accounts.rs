@@ -41,20 +41,19 @@ fn api_key_from_row(r: &sqlx::postgres::PgRow) -> ApiKeyRecord {
 const API_KEY_COLS: &str = "api_key_id, name, key_prefix, scopes, status, created_by, \
     created_at, last_used_at, revoked_at, expires_at";
 
-/// Inserts `app.users` + `app.roles` atomically. `StorageError::Conflict`
-/// when the email is already registered.
+/// Inserts `app.users` + `app.roles` atomically in the caller's transaction.
+/// `StorageError::Conflict` when the email is already registered.
 pub async fn create_user(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     email: &str,
     display_name: Option<&str>,
     password_hash: &str,
     role: &str,
 ) -> Result<Uuid> {
-    let mut tx = pool.begin().await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app.users WHERE email = $1)")
             .bind(email)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *conn)
             .await?;
     if exists {
         return Err(StorageError::Conflict("email_exists".to_string()));
@@ -66,15 +65,14 @@ pub async fn create_user(
     .bind(email)
     .bind(display_name)
     .bind(password_hash)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await
     .map_err(map_unique_email)?;
     sqlx::query("INSERT INTO app.roles (user_id, role) VALUES ($1, $2)")
         .bind(user_id)
         .bind(role)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-    tx.commit().await?;
     Ok(user_id)
 }
 
@@ -105,14 +103,14 @@ pub async fn user_with_role(
     Ok(row)
 }
 
-/// Row-locks the user and returns `(email, current_role)` ("FOR UPDATE OF u"
-/// so the outer join's nullable role side is allowed).
+/// Row-locks the user and returns `(email, current_role, status)` ("FOR UPDATE
+/// OF u" so the outer join's nullable role side is allowed).
 pub async fn lock_user_with_role(
     conn: &mut PgConnection,
     user_id: Uuid,
-) -> Result<Option<(String, Option<String>)>> {
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT u.email, r.role FROM app.users u \
+) -> Result<Option<(String, Option<String>, String)>> {
+    let row: Option<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT u.email, r.role, u.status FROM app.users u \
          LEFT JOIN app.roles r ON r.user_id = u.user_id \
          WHERE u.user_id = $1 FOR UPDATE OF u",
     )
@@ -120,6 +118,12 @@ pub async fn lock_user_with_role(
     .fetch_optional(&mut *conn)
     .await?;
     Ok(row)
+}
+
+/// Serialize role and status mutations that must preserve at least one owner.
+/// Call this before locking an individual user or reading [`owner_count`].
+pub async fn lock_owner_invariant(conn: &mut PgConnection) -> Result<()> {
+    crate::advisory::xact_lock(conn, "openengage:accounts:owner-invariant").await
 }
 
 pub async fn set_role(conn: &mut PgConnection, user_id: Uuid, role: &str) -> Result<()> {
@@ -145,11 +149,15 @@ pub async fn set_user_status(conn: &mut PgConnection, user_id: Uuid, status: &st
     Ok(res.rows_affected() > 0)
 }
 
-/// Count of users holding the owner role.
+/// Count of active users holding the owner role.
 pub async fn owner_count(conn: &mut PgConnection) -> Result<i64> {
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM app.roles WHERE role = 'owner'")
-        .fetch_one(&mut *conn)
-        .await?;
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.roles r \
+         JOIN app.users u ON u.user_id = r.user_id \
+         WHERE r.role = 'owner' AND u.status = 'active'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     Ok(n)
 }
 
@@ -167,7 +175,7 @@ pub async fn first_owner(pool: &PgPool) -> Result<Option<Uuid>> {
 }
 
 pub async fn insert_api_key(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     name: &str,
     key_prefix: &str,
     key_hash: &str,
@@ -185,7 +193,7 @@ pub async fn insert_api_key(
     .bind(scopes)
     .bind(created_by)
     .bind(expires_at)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     Ok(id)
 }
@@ -200,11 +208,12 @@ pub async fn get_api_key(pool: &PgPool, api_key_id: Uuid) -> Result<Option<ApiKe
     Ok(row.as_ref().map(api_key_from_row))
 }
 
-/// Rotate: insert the replacement key and cap the old key's expiry at
-/// `grace_until` (never extending an existing earlier expiry) in one tx.
+/// Rotate once: insert the successor and cap the old key's expiry at
+/// `grace_until` (never extending an existing earlier expiry) in the caller's
+/// transaction. The unique `rotated_from` index fences concurrent successors.
 #[allow(clippy::too_many_arguments)]
 pub async fn rotate_api_key(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     old_id: Uuid,
     name: &str,
     new_prefix: &str,
@@ -214,10 +223,12 @@ pub async fn rotate_api_key(
     new_expires_at: DateTime<Utc>,
     grace_until: DateTime<Utc>,
 ) -> Result<(Uuid, DateTime<Utc>)> {
-    let mut tx = pool.begin().await?;
-    let new_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO app.api_keys (name, key_prefix, key_hash, scopes, created_by, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING api_key_id",
+    let new_id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO app.api_keys \
+         (name, key_prefix, key_hash, scopes, created_by, expires_at, rotated_from) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT (rotated_from) WHERE rotated_from IS NOT NULL DO NOTHING \
+         RETURNING api_key_id",
     )
     .bind(name)
     .bind(new_prefix)
@@ -225,27 +236,35 @@ pub async fn rotate_api_key(
     .bind(scopes)
     .bind(created_by)
     .bind(new_expires_at)
-    .fetch_one(&mut *tx)
+    .bind(old_id)
+    .fetch_optional(&mut *conn)
     .await?;
-    let old_expires: DateTime<Utc> = sqlx::query_scalar(
+    let Some(new_id) = new_id else {
+        return Err(StorageError::Conflict(
+            "api_key_already_rotated".to_string(),
+        ));
+    };
+    let old_expires: Option<DateTime<Utc>> = sqlx::query_scalar(
         "UPDATE app.api_keys SET expires_at = LEAST(COALESCE(expires_at, $2), $2) \
-         WHERE api_key_id = $1 RETURNING expires_at",
+         WHERE api_key_id = $1 AND status = 'active' RETURNING expires_at",
     )
     .bind(old_id)
     .bind(grace_until)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await?;
-    tx.commit().await?;
+    let Some(old_expires) = old_expires else {
+        return Err(StorageError::Conflict("api_key_revoked".to_string()));
+    };
     Ok((new_id, old_expires))
 }
 
-pub async fn revoke_api_key(pool: &PgPool, api_key_id: Uuid) -> Result<bool> {
+pub async fn revoke_api_key(conn: &mut PgConnection, api_key_id: Uuid) -> Result<bool> {
     let res = sqlx::query(
         "UPDATE app.api_keys SET status = 'revoked', revoked_at = clock_timestamp() \
          WHERE api_key_id = $1 AND status = 'active'",
     )
     .bind(api_key_id)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(res.rows_affected() > 0)
 }
@@ -280,12 +299,12 @@ type ApiKeyAuthRow = (
 
 pub async fn api_key_by_hash(pool: &PgPool, key_hash: &str) -> Result<Option<ApiKeyAuthRecord>> {
     let row: Option<ApiKeyAuthRow> = sqlx::query_as(
-            "SELECT api_key_id, key_hash, scopes, created_by, status, expires_at \
+        "SELECT api_key_id, key_hash, scopes, created_by, status, expires_at \
              FROM app.api_keys WHERE key_hash = $1",
-        )
-        .bind(key_hash)
-        .fetch_optional(pool)
-        .await?;
+    )
+    .bind(key_hash)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(
         |(api_key_id, key_hash, scopes, created_by, status, expires_at)| ApiKeyAuthRecord {
             api_key_id,

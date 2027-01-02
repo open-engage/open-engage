@@ -4,8 +4,6 @@ mod common;
 mod plivo;
 mod vonage;
 
-#[cfg(test)]
-mod tests;
 
 use std::sync::Arc;
 

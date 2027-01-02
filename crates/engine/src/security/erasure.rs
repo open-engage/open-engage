@@ -38,7 +38,6 @@ pub struct VerificationReport {
 pub struct TickReport {
     pub erasure_step: Option<String>,
     pub dsar_export_processed: bool,
-    pub retention_ran: bool,
 }
 
 fn valid_erasure_reason(reason: &str) -> bool {
@@ -222,8 +221,7 @@ async fn step_block_sends(
     let connector_outcome =
         super::erasure_connectors::apply_plan(&mut tx, &connector_plan, &req.related_user_ids)
             .await?;
-    open_engage_storage::erasure::lock_subjects_exclusive(&mut tx, &req.related_user_ids)
-        .await?;
+    open_engage_storage::erasure::lock_subjects_exclusive(&mut tx, &req.related_user_ids).await?;
     let tombstones = open_engage_storage::erasure::insert_tombstones(
         &mut tx,
         req.request_id,
@@ -293,6 +291,7 @@ async fn execute_step(
             Ok(json!({
                 "identifiers": c.identifiers, "consents": c.consents,
                 "merge_log": c.merge_log, "pii_vault": c.vault,
+                "provider_responses": c.provider_responses,
                 "profiles": c.profiles, "segment_membership": c.memberships,
                 "segment_dirty_users": c.dirty_users,
             }))
@@ -375,12 +374,10 @@ async fn execute_step(
                 &config,
             )
             .await?;
-            let search_erased = crate::search_service::erase_subjects_from_index(
-                pool,
-                &req.related_user_ids,
-            )
-            .await
-            .map_err(|error| SecurityError::Storage(error.to_string()))?;
+            let search_erased =
+                crate::search_service::erase_subjects_from_index(pool, &req.related_user_ids)
+                    .await
+                    .map_err(|error| SecurityError::Storage(error.to_string()))?;
             let subject_hash =
                 open_engage_storage::erasure::merge_group_hash(&req.related_user_ids);
             let payload = json!({
@@ -501,7 +498,10 @@ async fn execute_step(
                 &req.related_user_ids,
             )
             .await?;
-            canary.insert("blocks_scanned".to_string(), json!(block_scan.blocks_scanned));
+            canary.insert(
+                "blocks_scanned".to_string(),
+                json!(block_scan.blocks_scanned),
+            );
             canary.insert(
                 "block_rows_matching".to_string(),
                 json!(block_scan.matching_rows),
@@ -525,12 +525,10 @@ async fn execute_step(
             if export_files != 0 {
                 failures.push("export_files_existing".to_string());
             }
-            let search_scan = crate::search_service::verify_subjects_absent(
-                pool,
-                &req.related_user_ids,
-            )
-            .await
-            .map_err(|error| SecurityError::Storage(error.to_string()))?;
+            let search_scan =
+                crate::search_service::verify_subjects_absent(pool, &req.related_user_ids)
+                    .await
+                    .map_err(|error| SecurityError::Storage(error.to_string()))?;
             canary.insert(
                 "search_segments_scanned".to_string(),
                 json!(search_scan.segments_scanned),
@@ -558,9 +556,8 @@ async fn execute_step(
             canary.insert("pii_decrypt".to_string(), json!(pii_state));
             let canary_value = Value::Object(canary);
             if !failures.is_empty() {
-                let subject_hash = open_engage_storage::erasure::merge_group_hash(
-                    &req.related_user_ids,
-                );
+                let subject_hash =
+                    open_engage_storage::erasure::merge_group_hash(&req.related_user_ids);
                 if let Ok(mut tx) = pool.begin().await {
                     let _ = open_engage_storage::erasure::insert_erasure_evidence(
                         &mut tx,
@@ -618,6 +615,7 @@ async fn execute_step(
                                 | "journey_runs"
                                 | "send_ledger"
                                 | "provider_events"
+                                | "provider_responses"
                                 | "projection_buckets"
                         ) {
                             rows_deleted.insert(k.clone(), v.clone());
@@ -650,11 +648,7 @@ async fn execute_step(
                 if let Some(provider) = removal
                     .get("provider")
                     .and_then(Value::as_str)
-                    .or_else(|| {
-                        removal
-                            .get("capability")
-                            .and_then(Value::as_str)
-                    })
+                    .or_else(|| removal.get("capability").and_then(Value::as_str))
                 {
                     let caps = crate::integration::provider_capabilities(provider);
                     remote_capabilities.insert(
@@ -702,11 +696,8 @@ async fn execute_step(
             )
             .await
             .map_err(SecurityError::from)?;
-            open_engage_storage::erasure::complete_tombstones(
-                &mut tx,
-                &req.related_user_ids,
-            )
-            .await?;
+            open_engage_storage::erasure::complete_tombstones(&mut tx, &req.related_user_ids)
+                .await?;
             let subject_hash =
                 open_engage_storage::erasure::merge_group_hash(&req.related_user_ids);
             open_engage_storage::erasure::insert_erasure_evidence(
@@ -833,7 +824,10 @@ pub(super) async fn run_one_step_durable(
                 .fail_step(pool, lease, request_id, step_name, &msg)
                 .await
             {
-                tracing::warn!(%error, "erasure durable step failure settlement failed");
+                tracing::warn!(
+                    error_code = error.code(),
+                    "erasure durable step failure settlement failed"
+                );
             }
             Err(e)
         }

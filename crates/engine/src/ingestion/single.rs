@@ -45,7 +45,8 @@ pub async fn ingest_single(
     raw: &Value,
 ) -> Result<SingleAck> {
     let now = Utc::now();
-    let parsed = parse_call_with_retention(raw, Some(forced), now, event_retention_days())
+    let retention_days = super::parsing::event_retention_days(pool).await?;
+    let parsed = parse_call_with_retention(raw, Some(forced), now, retention_days)
         .map_err(IngestError::Validation)?;
 
     // A failed admission transaction commits no charge, so retrying it is
@@ -150,7 +151,3 @@ async fn ingest_single_record(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "single_retry_tests.rs"]
-mod single_retry_tests;

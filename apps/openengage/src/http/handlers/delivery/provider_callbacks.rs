@@ -1,3 +1,4 @@
+use crate::services::ServiceState;
 use chrono::{DateTime, Utc};
 use laravel::http::NoContent;
 use open_engage_connectors::channels::RawCallback;
@@ -232,7 +233,10 @@ fn ses_input_from_message(
     }
 }
 
-pub(super) async fn ses_webhook(request: &Request) -> Result<Response, Response> {
+pub(super) async fn ses_webhook(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
     let ct = request.header("content-type").unwrap_or("").to_string();
     if !ct.contains("text/plain") && !ct.contains("application/json") {
         return Err(prob(
@@ -259,7 +263,7 @@ pub(super) async fn ses_webhook(request: &Request) -> Result<Response, Response>
             "body is not valid JSON",
         )
     })?;
-    let svc = svc_or_unavailable("database unavailable").await?;
+    let svc = svc_or_unavailable(state, "database unavailable").await?;
     // EventBridge envelope (no SNS signature fields): detail carries the
     // SES notification (01 section 13.1 step 7).
     let is_eventbridge = env.get("source").and_then(|v| v.as_str()) == Some("aws.ses")
@@ -288,7 +292,7 @@ pub(super) async fn ses_webhook(request: &Request) -> Result<Response, Response>
     if let Some(connection_id) = environment_connection(&svc.pool, ChannelKind::Email, "ses").await
     {
         let raw = raw_callback(request, body);
-        return delegate_callback(svc, "ses", connection_id, &raw).await;
+        return delegate_callback(&svc, "ses", connection_id, &raw).await;
     }
     let expected_topic = match env_nonempty("OPENENGAGE_SES_SNS_TOPIC_ARN") {
         Some(t) => t,
@@ -353,7 +357,10 @@ pub(super) async fn ses_webhook(request: &Request) -> Result<Response, Response>
     Ok(Response::new(NoContent).with_status(200))
 }
 
-pub(super) async fn twilio_webhook(request: &Request) -> Result<Response, Response> {
+pub(super) async fn twilio_webhook(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
     let ct = request.header("content-type").unwrap_or("");
     if !ct.contains("application/x-www-form-urlencoded") {
         return Err(prob(
@@ -372,11 +379,11 @@ pub(super) async fn twilio_webhook(request: &Request) -> Result<Response, Respon
             "body exceeds 1048576 bytes",
         ));
     }
-    let svc = svc_or_unavailable("database unavailable").await?;
+    let svc = svc_or_unavailable(state, "database unavailable").await?;
     if let Some(connection_id) = environment_connection(&svc.pool, ChannelKind::Sms, "twilio").await
     {
         let raw = raw_callback(request, body);
-        return delegate_callback(svc, "twilio", connection_id, &raw).await;
+        return delegate_callback(&svc, "twilio", connection_id, &raw).await;
     }
     let token = match env_nonempty("TWILIO_AUTH_TOKEN") {
         Some(t) => t,

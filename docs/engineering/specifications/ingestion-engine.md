@@ -213,32 +213,26 @@ error rate, DEFAULT partition hits.
 - Migration backfill for events does not affect ingestion path (dual read/write only at
   storage layer).
 
-## 17. Test requirements
+## 17. Runtime invariants and unit coverage
 
-- Unit: chunk planning, validation/bounds, dedupe key logic, fast-path eligibility predicate,
-  receipt shapes, PII stripping.
-- Integration (disposable PG, `testkit`): ordinary/fast paths differential equality; mixed
-  batch accepted/duplicate/rejected; concurrent duplicate race; crash after commit before
-  response and after response (INV-D1); chunk failure partial receipt; outbox rows atomic.
-- Failure: DB connection loss mid-chunk, timeout, statement cancel; retries with stable IDs
-  create no duplicates in window; window expiry boundary allows replay.
-- Security: decompression bomb, oversized body/records, nested payload, crafted server-owned
-  fields, cross-tenant (if enabled) rejection.
-- Compatibility: frozen receipt v2/v1 fixtures; existing SDK pipeline test passes.
-- Benchmarks: ingest throughput/latency on target hardware (`PERF-001`, `BASE-001`), chunk
-  size sensitivity; no fabricated threshold; historical numbers labelled [H].
+Preserve bounded chunk planning, request validation, dedupe identity, fast-path eligibility,
+receipt shaping, PII stripping, quota responses, and SDK-visible receipt semantics in
+production code. Unit tests may cover pure planning, validation, hashing, and formatting
+rules with in-process inputs. Follow the root `AGENTS.md`; do not add database-backed,
+HTTP/SDK integration, contract, fault-injection, or throughput suites.
 
-## 18. Acceptance criteria
+## 18. Runtime behavior to preserve
 
-- Batch split into bounded transactions; receipt reports per-record outcomes; fast path
-  preserves all ordinary-path semantics and falls back on unsupported cases; signals/dirty
-  markers/outbox in same transaction; crash tests pass (`ING-001`).
-- Dedupe keyed by event_id/message_id/content hash within configurable window; duplicate
-  replay creates no second event/side effect; expiry boundary tests; non-guarantees documented
-  (`ING-002`).
-- Quotas/limits/429/Retry-After; compression-bomb test passes (`ING-003`).
-- Receipt v2/v1 and error/status fixtures match; existing SDK pipeline baseline passes
-  (`ING-004`).
+- Batches split into bounded transactions; receipts report per-record outcomes; the fast
+  path preserves ordinary-path semantics and falls back for unsupported cases. Signals,
+  dirty markers, and outbox rows retain their documented transaction ownership.
+- Dedupe uses the documented event/message identity and bounded retention policy.
+- Quotas and request limits return explicit status and retry information.
+- Receipt versions and error/status fields remain compatible with the production API
+  specification and SDK implementations.
+
+No database, cross-process, crash-recovery, or throughput guarantee is established by unit
+tests alone.
 
 ## 19. Open questions / dependencies
 

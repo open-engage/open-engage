@@ -13,10 +13,6 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::blocks::{BlockError, BlockMeta, BlockRecord, BlockRepo, PgBlockRepo, ReadSnapshot};
-use crate::segments::columnar::{
-    ColumnarCandidateRow, ColumnarEventRow, ColumnarGroupMember, ColumnarLogQuery,
-};
-use crate::segments::Candidates;
 
 /// Typed, sanitized read error surfaced to the analytics engine.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,9 +28,9 @@ pub enum AnalyticsReadError {
 impl AnalyticsReadError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Validation { code, .. } | Self::Block { code, .. } | Self::Database { code, .. } => {
-                code
-            }
+            Self::Validation { code, .. }
+            | Self::Block { code, .. }
+            | Self::Database { code, .. } => code,
         }
     }
 
@@ -592,11 +588,11 @@ impl AnalyticsSnapshot {
             .map_err(map_sqlx)?;
         let repo = PgBlockRepo::new(pool.clone());
         let manifest = repo
-            .manifest_epoch_in(&mut *tx, scope, None)
+            .manifest_epoch_in(&mut tx, scope, None)
             .await
             .map_err(AnalyticsReadError::from)?;
         let visible_blocks = repo
-            .visible_blocks_in(&mut *tx, &ReadSnapshot::latest(scope))
+            .visible_blocks_in(&mut tx, &ReadSnapshot::latest(scope))
             .await
             .map_err(AnalyticsReadError::from)?;
         let manifest_epoch = manifest.as_ref().map(|epoch| epoch.epoch);
@@ -629,9 +625,7 @@ impl AnalyticsSnapshot {
     /// Freshness timestamp of the snapshot: manifest cutoff when sealed data is
     /// visible, otherwise the snapshot open time.
     pub fn as_of(&self) -> DateTime<Utc> {
-        self.inner
-            .manifest_cutoff
-            .unwrap_or(self.inner.opened_at)
+        self.inner.manifest_cutoff.unwrap_or(self.inner.opened_at)
     }
 
     pub fn visible_blocks(&self) -> &[BlockMeta] {
@@ -640,7 +634,7 @@ impl AnalyticsSnapshot {
 
     pub async fn load_block(&self, block_id: Uuid) -> Result<BlockRecord, AnalyticsReadError> {
         let mut guard = self.inner.tx.lock().await;
-        let conn: &mut PgConnection = &mut **guard;
+        let conn: &mut PgConnection = &mut guard;
         self.inner
             .repo
             .load_block_in(conn, block_id)
@@ -648,67 +642,8 @@ impl AnalyticsSnapshot {
             .map_err(AnalyticsReadError::from)
     }
 
-    /// Statement timestamp of the snapshot transaction; window predicates and
-    /// counts are anchored to this single instant.
-    pub async fn transaction_timestamp(&self) -> Result<DateTime<Utc>, AnalyticsReadError> {
-        let mut guard = self.inner.tx.lock().await;
-        let conn: &mut PgConnection = &mut **guard;
-        crate::segments::columnar::fetch_transaction_timestamp(conn).await
-    }
-
-    /// Bounded candidates with current profile attributes, consent statuses,
-    /// input epoch and preview reachability inputs.
-    pub async fn columnar_candidates(
-        &self,
-        candidates: Candidates<'_>,
-        consent_keys: &[(String, String)],
-        max_rows: usize,
-        statement_timeout_ms: u64,
-    ) -> Result<Vec<ColumnarCandidateRow>, AnalyticsReadError> {
-        let mut guard = self.inner.tx.lock().await;
-        let conn: &mut PgConnection = &mut **guard;
-        crate::segments::columnar::fetch_columnar_candidates(
-            conn,
-            candidates,
-            consent_keys,
-            max_rows,
-            statement_timeout_ms,
-        )
-        .await
-    }
-
-    /// Bounded root-to-member edges of the merged-profile groups.
-    pub async fn columnar_group_members(
-        &self,
-        candidates: Candidates<'_>,
-        max_rows: usize,
-        statement_timeout_ms: u64,
-    ) -> Result<Vec<ColumnarGroupMember>, AnalyticsReadError> {
-        let mut guard = self.inner.tx.lock().await;
-        let conn: &mut PgConnection = &mut **guard;
-        crate::segments::columnar::fetch_columnar_group_members(
-            conn,
-            candidates,
-            max_rows,
-            statement_timeout_ms,
-        )
-        .await
-    }
-
-    /// One keyset page of uncompacted event-log rows matching the query.
-    pub async fn columnar_log_page(
-        &self,
-        query: &ColumnarLogQuery<'_>,
-        statement_timeout_ms: u64,
-    ) -> Result<Vec<ColumnarEventRow>, AnalyticsReadError> {
-        let mut guard = self.inner.tx.lock().await;
-        let conn: &mut PgConnection = &mut **guard;
-        crate::segments::columnar::fetch_columnar_log_page(conn, query, statement_timeout_ms)
-            .await
-    }
-
-    /// Execute a bounded, parameterized read of a whitelisted relation.
-    #[allow(clippy::too_many_arguments)]
+    /// Execute a bounded, parameterized read over a registered PG relation
+    /// with projection and predicate validation.
     pub async fn query_table(
         &self,
         table: PgTableId,
@@ -745,14 +680,11 @@ impl AnalyticsSnapshot {
             _ => max_scan_rows.saturating_add(1),
         };
         let fetch_limit = i64::try_from(fetch_limit).map_err(|_| {
-            AnalyticsReadError::validation(
-                "analytics.invalid_limit",
-                "scan limit is out of range",
-            )
+            AnalyticsReadError::validation("analytics.invalid_limit", "scan limit is out of range")
         })?;
 
         let mut guard = self.inner.tx.lock().await;
-        let conn: &mut PgConnection = &mut **guard;
+        let conn: &mut PgConnection = &mut guard;
         sqlx::query("SELECT set_config('statement_timeout', $1, true)")
             .bind(format!("{}ms", statement_timeout_ms.max(1)))
             .execute(&mut *conn)
@@ -794,7 +726,8 @@ impl AnalyticsSnapshot {
                 "relation scan exceeded the configured row bound",
             ));
         }
-        let columns: Vec<PgColumnKind> = selected_columns.iter().map(|column| column.kind).collect();
+        let columns: Vec<PgColumnKind> =
+            selected_columns.iter().map(|column| column.kind).collect();
         let mut decoded = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut cells = Vec::with_capacity(columns.len());
@@ -824,9 +757,7 @@ fn validate_predicate<'a>(
                 "predicate column is not available",
             )
         })?;
-    if column.kind == PgColumnKind::TextArray
-        && !matches!(predicate.op, PgOp::Eq | PgOp::NotEq)
-    {
+    if column.kind == PgColumnKind::TextArray && !matches!(predicate.op, PgOp::Eq | PgOp::NotEq) {
         return Err(AnalyticsReadError::validation(
             "analytics.invalid_predicate",
             "predicate operator is not supported for this column",
@@ -899,9 +830,11 @@ fn decode_cell(
         PgColumnKind::Binary => row
             .try_get::<Option<Vec<u8>>, _>(index)
             .map(|value| value.map_or(PgCell::Null, PgCell::Binary)),
-        PgColumnKind::Timestamp => row
-            .try_get::<Option<DateTime<Utc>>, _>(index)
-            .map(|value| value.map_or(PgCell::Null, |stamp| PgCell::Timestamp(stamp.timestamp_micros()))),
+        PgColumnKind::Timestamp => row.try_get::<Option<DateTime<Utc>>, _>(index).map(|value| {
+            value.map_or(PgCell::Null, |stamp| {
+                PgCell::Timestamp(stamp.timestamp_micros())
+            })
+        }),
         PgColumnKind::Bool => row
             .try_get::<Option<bool>, _>(index)
             .map(|value| value.map_or(PgCell::Null, PgCell::Bool)),

@@ -95,6 +95,26 @@ impl std::error::Error for ImportError {}
 
 pub type IResult<T> = Result<T, ImportError>;
 
+impl From<crate::EngineError> for ImportError {
+    fn from(_: crate::EngineError) -> Self {
+        ImportError::new(
+            503,
+            "import_runtime_unavailable",
+            "import runtime unavailable",
+        )
+    }
+}
+
+impl From<open_engage_storage::retention::RetentionError> for ImportError {
+    fn from(error: open_engage_storage::retention::RetentionError) -> Self {
+        ImportError::new(
+            if error.is_retryable() { 503 } else { 500 },
+            error.code(),
+            "raw event retention policy unavailable",
+        )
+    }
+}
+
 impl From<open_engage_storage::StorageError> for ImportError {
     fn from(e: open_engage_storage::StorageError) -> Self {
         ImportError::new(500, "internal_error", &e.to_string())

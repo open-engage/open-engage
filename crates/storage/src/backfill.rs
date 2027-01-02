@@ -309,6 +309,8 @@ pub struct BackfillProgress {
 }
 
 /// Resumable, fenced backfill worker over `ops.backfill_windows`.
+type BackfillCandidate = (DateTime<Utc>, DateTime<Utc>, String, Vec<String>);
+
 #[derive(Debug, Clone)]
 pub struct BackfillJob {
     pool: PgPool,
@@ -346,9 +348,10 @@ impl BackfillJob {
         let budget_std = budget.time_budget.to_std().map_err(|_| {
             BackfillError::validation("backfill.invalid_budget", "budget out of range")
         })?;
-        let mut progress = BackfillProgress::default();
-
-        progress.holds_released = self.release_verified_holds().await?;
+        let mut progress = BackfillProgress {
+            holds_released: self.release_verified_holds().await?,
+            ..Default::default()
+        };
 
         let plan = self.plan_windows(budget.max_windows).await?;
         progress.planned = plan.blocks;
@@ -563,9 +566,8 @@ impl BackfillJob {
         )
         .execute(&mut *tx)
         .await?;
-        let candidate: Option<(DateTime<Utc>, DateTime<Utc>, String, Vec<String>)> =
-            sqlx::query_as(
-                "SELECT window_start, window_end, mode, source_partitions \
+        let candidate: Option<BackfillCandidate> = sqlx::query_as(
+            "SELECT window_start, window_end, mode, source_partitions \
                    FROM ops.backfill_windows \
                   WHERE ((status IN ('planned', 'failed') \
                             AND next_attempt_at <= clock_timestamp()) \
@@ -575,9 +577,9 @@ impl BackfillJob {
                   ORDER BY window_start ASC, window_end ASC \
                   LIMIT 1 \
                   FOR UPDATE SKIP LOCKED",
-            )
-            .fetch_optional(&mut *tx)
-            .await?;
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
         let Some((window_start, window_end, mode, source_partitions)) = candidate else {
             tx.commit().await?;
             return Ok(None);
@@ -1453,7 +1455,7 @@ impl MultisetHasher {
         hasher.update(length.to_be_bytes());
         hasher.update(encoded.as_bytes());
         let digest: [u8; 32] = hasher.finalize().into();
-        for (index, chunk) in digest.chunks_exact(4).enumerate() {
+        for (index, chunk) in digest.as_chunks::<4>().0.iter().enumerate() {
             let value = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             self.limbs[index] = self.limbs[index].wrapping_add(value);
         }

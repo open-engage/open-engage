@@ -3,7 +3,7 @@
 Status: **Recommended** (ADR-015; ADR-019 awaits owner approval). Scaling is progressive:
 nothing here is required for the default single-instance deployment. Sharding is triggered
 only when the measured single-instance envelope is exceeded, quantified in
-[`benchmarks/capacity-model.md`](../benchmarks/capacity-model.md) (CALCULATED/MODELLED, with
+`benchmarks/capacity-model.md` (historical artifact or harness removed; not current evidence) (CALCULATED/MODELLED, with
 explicit measured gaps from `EXP-008`).
 
 Evidence labels: **[V]** verified in repo, **[H]** historical measurement, **[C]** calculated,
@@ -242,7 +242,7 @@ failures.
 
 ## 11. When sharding is necessary
 
-Single-instance limits are defined by [`benchmarks/capacity-model.md`](../benchmarks/capacity-model.md):
+Single-instance limits are defined by `benchmarks/capacity-model.md` (historical artifact or harness removed; not current evidence):
 ingest throughput (historical single-PG measured ~8.4k events/s at 1,124 B/event [H], not a
 guarantee), 30-day log + blocks + indexes + WAL + compaction headroom, and analytics memory.
 Sharding is justified only when measured production load approaches the modelled envelope

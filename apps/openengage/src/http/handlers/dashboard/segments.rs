@@ -17,9 +17,12 @@ async fn builder_catalog(svc: &Services, days: i64) -> Value {
     })
 }
 
-pub(super) async fn segments_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn segments_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -58,10 +61,11 @@ pub(super) async fn segments_index(request: Request) -> laravel::Result<Page> {
 
 pub(super) async fn segment_detail(
     Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
     request: Request,
 ) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -97,7 +101,7 @@ pub(super) async fn segment_detail(
     let count = sstore::count_members(&svc.pool, params.segment_id)
         .await
         .map_err(|_| laravel::abort(500))?;
-    let retention_days = open_engage_engine::ingestion::event_retention_days();
+    let retention_days = raw_event_retention_days(&svc.pool).await?;
     let incomplete_history = seg.rule.as_ref().is_some_and(|rule| {
         seng::collect_event_preds(rule)
             .iter()
@@ -141,17 +145,20 @@ pub(super) async fn segment_detail(
     ))
 }
 
-pub(super) async fn segment_builder_new(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn segment_builder_new(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
-    let days = open_engage_engine::ingestion::event_retention_days();
+    let days = raw_event_retention_days(&svc.pool).await?;
     Ok(inertia::render(
         "Dashboard/SegmentBuilder",
         props! {
-            "catalog" => builder_catalog(svc, days).await,
+            "catalog" => builder_catalog(&svc, days).await,
             "retention_days" => days,
             "segment" => Value::Null,
             "session" => session_json(&session),
@@ -161,14 +168,15 @@ pub(super) async fn segment_builder_new(request: Request) -> laravel::Result<Pag
 
 pub(super) async fn segment_builder_edit(
     Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
     request: Request,
 ) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
-    let days = open_engage_engine::ingestion::event_retention_days();
+    let days = raw_event_retention_days(&svc.pool).await?;
     match sstore::get_segment(&svc.pool, params.segment_id)
         .await
         .map_err(|_| laravel::abort(500))?
@@ -176,7 +184,7 @@ pub(super) async fn segment_builder_edit(
         Some(seg) => Ok(inertia::render(
             "Dashboard/SegmentBuilder",
             props! {
-                "catalog" => builder_catalog(svc, days).await,
+                "catalog" => builder_catalog(&svc, days).await,
                 "retention_days" => days,
                 "segment" => seng::segment_to_json(&seg),
                 "session" => session_json(&session),

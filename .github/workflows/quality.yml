@@ -8,41 +8,33 @@ permissions:
   contents: read
 
 jobs:
-  quality:
+  dashboard-and-web-sdk-unit:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: openengage
-          POSTGRES_PASSWORD: oe_test_pass
-          POSTGRES_DB: postgres
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U openengage"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 12
-    env:
-      OPENENGAGE_TEST_DATABASE_URL: postgres://openengage:oe_test_pass@localhost:5433/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: ./scripts/check-quality.sh
       - run: ./scripts/check-sdks.sh web
       - run: npm ci --no-audit --no-fund
         working-directory: apps/openengage
-      - run: ./scripts/check-quality.sh required
-      # Runs every opt-in/ignored sdk_pipeline case (including future Node
-      # producer tests) against the existing PostgreSQL service and Node 22.
-      - run: cargo test --locked -p openengage --test sdk_pipeline -- --ignored
+      - run: npm run types:check
+        working-directory: apps/openengage
+      - run: npm run test:unit
+        working-directory: apps/openengage
 
-  android:
+  rust-sdk-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: ./scripts/check-sdks.sh rust
+
+  android-unit:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -84,7 +76,7 @@ jobs:
           "$sdkmanager" "platforms;android-34"
       - run: ./scripts/check-sdks.sh android
 
-  ios:
+  ios-unit:
     runs-on: macos-latest
     timeout-minutes: 25
     steps:

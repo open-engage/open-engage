@@ -1,4 +1,5 @@
 use super::common::*;
+use crate::services::ServiceState;
 
 /// One manifest form field (`auth_fields` / `config_fields` entry).
 fn field(
@@ -281,8 +282,11 @@ pub(crate) fn roadmap_items() -> Vec<Value> {
     ]
 }
 
-pub(crate) async fn catalog_index(request: &Request) -> Result<Response, Response> {
-    authorize_scope(request, Scope::Read).await?;
+pub(crate) async fn catalog_index(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    authorize_scope(request, Scope::Read, state).await?;
     Ok(json_resp(
         json!({"data": manifests(), "env": providers::oauth::env_status()}),
         200,

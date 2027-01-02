@@ -108,7 +108,7 @@ Rules:
 | Event reads (API/dashboard) | Read-your-writes; union rule §3; no lost/duplicated events across compaction | Snapshot + manifest + log union dedupe | Strong on primary; replica reads (mode 5) bounded by replay watermark | `storage-engine.md` |
 | Identity/profile | Read-your-writes; merge transaction updates identifiers/events/projections atomically for hot tables; provenance recorded (INV-I1); merge is serialized per identity group (`advisory_xact_lock` on canonical/related ids) | Tx + unique identifiers + locks | Hot tables strong; derived projections eventual | `customer-identity.md` |
 | Segments | Rule versioning immutable; evaluation snapshot reports `rule_version`, `evaluated_at`, `source_watermark`; incremental results eventual; preview side-effect-free bounded; membership moves recorded | Dirty-user workers fenced by epoch; snapshots swap by version | Eventual; staleness = watermark lag; bounded by SLO/experiment | `segmentation-engine.md` |
-| Workflows/journeys | Deterministic replay (INV-C5); a run's transition and emitted side-effect intents commit atomically; timers fire at-least-once with idempotency; signals deduped by id | Run row lock + history append + outbox; versioned definitions | Strong per-run; delivery via outbox eventual | `workflow-engine.md` |
+| Customer journeys | Deterministic transitions (INV-C5); a run's transition and emitted side-effect intents commit atomically; timers fire at-least-once with idempotency; signals deduped by id | Journey row lock + domain state + outbox; versioned journey revisions | Strong per-run; delivery via outbox eventual | `workflow-engine.md` |
 | Delivery / connectors | At-least-once with idempotency key; consent/suppression read at dispatch time (INV-C4); ambiguous outcome recorded `unknown`/needs review never blind retried (INV-C3) | Side-effect ledger intent → attempt → receipt; dispatch tx re-checks suppression | Eventual; no end-to-end exactly-once claim | `integration-engine.md` |
 | Search | Index derived; visible after segment manifest swap; queries report index watermark; erased subject absent after erasure boundary | Immutable segments + manifest; explicit unsupported-field errors (INV-R4) | Eventual; staleness = index lag | `search-engine.md` |
 | Analytics/projections | Derived, rebuildable; each result carries watermark/as-of; non-decomposable ops explicit; block checksum failure fails query | Incremental refresh + rebuild from canonical blocks; projection metadata | Eventual; staleness exposed | `analytics-engine.md` |
@@ -139,9 +139,13 @@ Rules:
 
 - **Ingest:** dedupe key = `event_id` (+ `message_id` when present) within the dedupe window;
   replayed identical content returns duplicate; same key with different content is a conflict
-  (explicit error, not overwrite). API `Idempotency-Key` middleware on `/v1` [V] keys
-  mutating API calls; stored response returned for the retention of the key (bounded window,
-  documented). Outside the window duplicates are possible (INV-C1 boundary).
+  (explicit error, not overwrite). Ingest owns its durable dedupe transaction.
+- **Generic HTTP writes:** PostgreSQL reservations serialize concurrent requests that reuse
+  an `Idempotency-Key`; completed status/body responses are retained for 24 hours. An
+  in-flight reservation expires after five minutes. Reservation and handler mutation are
+  separate transactions, so process loss after a committed mutation and before replay
+  completion can allow a same-key retry to execute again after the lease. This path does
+  not promise transactional exactly-once behavior.
 - **Internal requests/tasks:** unique constraint on logical key (`(request_id, step_name)`,
   `(kind, window, tenant, level)`, `(work_class, tenant, holder)`); replay is a no-op with
   stored result.
@@ -149,10 +153,11 @@ Rules:
   providers where supported; ambiguity never auto-retried (ADR-013).
 - **Erasure/import/migration/compaction/retention:** idempotent steps/targets/cursors as
   defined in their specs; re-running completed work changes nothing.
-- **Exactly-once boundary statement:** *within the dedupe window, on the primary, for a
-  given idempotency/dedupe key, an accepted event or side-effect intent is created at most
-  once; external effects are at-least-once with provider idempotency where available.* No
-  promise of global exactly-once beyond that window or across external providers.
+- **Exactly-once boundary statement:** *domain-owned ingest dedupe and durable side-effect
+  intent constraints prevent a second accepted row for a matching key on the primary.*
+  External effects remain at-least-once with provider idempotency where available. Generic
+  HTTP replay storage does not atomically cover handler mutations, and there is no global
+  exactly-once guarantee beyond the stated domain transaction boundaries.
 
 ## 8. Conflict handling
 

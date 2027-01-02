@@ -242,6 +242,8 @@ pub type ProviderIntegration = ProviderManifest;
 /// server-side only and are redacted from `Debug`.
 pub struct ProviderContext<'a> {
     pub client: &'a reqwest::Client,
+    /// Bounded correlation headers for a durable delivery attempt.
+    pub(crate) trace_headers: reqwest::header::HeaderMap,
     pub connection_id: Uuid,
     pub channel: ChannelKind,
     pub provider_key: &'a str,
@@ -276,12 +278,31 @@ impl<'a> ProviderContext<'a> {
     ) -> Self {
         ProviderContext {
             client,
+            trace_headers: reqwest::header::HeaderMap::new(),
             connection_id,
             channel,
             provider_key,
             credentials,
             public_config,
             callback_base_url: callback_base_url.into(),
+        }
+    }
+
+    pub fn with_trace_headers(mut self, trace_headers: reqwest::header::HeaderMap) -> Self {
+        self.trace_headers = trace_headers;
+        self
+    }
+
+    /// Add request-scoped correlation headers without changing provider auth
+    /// or other request headers.
+    pub(crate) fn traced_request(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> reqwest::RequestBuilder {
+        if self.trace_headers.is_empty() {
+            request
+        } else {
+            request.headers(self.trace_headers.clone())
         }
     }
 }

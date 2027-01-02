@@ -1,7 +1,7 @@
 //! SRCH-002/SRCH-004 embedded search service: rebuild immutable segments from
 //! canonical events (hybrid log+blocks) and query visible segments with
-//! checksum verification, limits and explicit freshness. Feature-flagged:
-//! callers fall back to SQL/columnar when disabled or no segments exist.
+//! checksum verification, limits and explicit freshness. Callers fall back to
+//! SQL/columnar when no segments exist.
 
 use std::collections::BTreeMap;
 
@@ -10,26 +10,17 @@ use open_engage_search::{
     encode_cursor, EntityKind, FieldSource, LoadedSegment, SearchDocument, SearchError,
     SearchIndex, SearchQuery, SearchResponse, SearchSchema, MAX_QUERY_LIMIT,
 };
-use open_engage_storage::hybrid::{ColumnProjection, EventQuery, HybridEventReader, ProjectedEvent};
+use open_engage_storage::hybrid::{
+    ColumnProjection, EventQuery, HybridEventReader, ProjectedEvent,
+};
 use open_engage_storage::search_segments::{self as store, PersistSegment, SearchSegmentError};
 use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::{EngineError, Result};
 
-pub const SEARCH_ENGINE_ENABLED_ENV: &str = "OPENENGAGE_SEARCH_ENGINE_ENABLED";
 pub const DEFAULT_REBUILD_LIMIT: u64 = 10_000;
 pub const MAX_REBUILD_LIMIT: u64 = 100_000;
-
-/// Search feature switch. Defaults off; only exact trimmed `true` enables the
-/// embedded segment path (SQL/columnar fallback remains authoritative).
-pub fn search_engine_enabled_from(get: impl Fn(&str) -> Option<String>) -> bool {
-    get(SEARCH_ENGINE_ENABLED_ENV).is_some_and(|value| value.trim() == "true")
-}
-
-pub fn search_engine_enabled() -> bool {
-    search_engine_enabled_from(|name| std::env::var(name).ok())
-}
 
 fn map_segment_error(error: SearchSegmentError) -> EngineError {
     match error {
@@ -56,7 +47,9 @@ fn map_search_error(error: SearchError) -> EngineError {
         SearchError::UnsupportedField { field } => {
             EngineError::InvalidInput(format!("search.unsupported_field: {field}"))
         }
-        SearchError::Conflict { code, detail } => EngineError::Conflict(format!("{code}: {detail}")),
+        SearchError::Conflict { code, detail } => {
+            EngineError::Conflict(format!("{code}: {detail}"))
+        }
         SearchError::NotFound { detail } => EngineError::NotFound(detail),
         SearchError::Corrupt { code, detail } => EngineError::Internal(format!("{code}: {detail}")),
         SearchError::ResourceExhausted { detail } => {
@@ -66,10 +59,7 @@ fn map_search_error(error: SearchError) -> EngineError {
 }
 
 /// Map a canonical projected event to configured search fields only.
-fn search_document_from_event(
-    event: &ProjectedEvent,
-    schema: &SearchSchema,
-) -> SearchDocument {
+fn search_document_from_event(event: &ProjectedEvent, schema: &SearchSchema) -> SearchDocument {
     let mut fields = BTreeMap::new();
     for config in schema.fields.iter().filter(|field| field.indexed) {
         let value: Option<Value> = match config.field_source {
@@ -122,14 +112,13 @@ fn required_projection(schema: &SearchSchema) -> ColumnProjection {
 /// Rebuild the visible event search index from canonical log + blocks into a
 /// new immutable segment (Tantivy-style deterministic bytes, checksummed) and
 /// atomically replace the visible set. Bounded by `limit` events.
-pub async fn rebuild_event_index(
-    pool: &PgPool,
-    limit: Option<u64>,
-) -> Result<(uuid::Uuid, i64)> {
+pub async fn rebuild_event_index(pool: &PgPool, limit: Option<u64>) -> Result<(uuid::Uuid, i64)> {
     let schema = store::load_search_schema(pool, EntityKind::Event)
         .await
         .map_err(map_segment_error)?;
-    let limit = limit.unwrap_or(DEFAULT_REBUILD_LIMIT).clamp(1, MAX_REBUILD_LIMIT);
+    let limit = limit
+        .unwrap_or(DEFAULT_REBUILD_LIMIT)
+        .clamp(1, MAX_REBUILD_LIMIT);
     let reader = HybridEventReader::new(pool.clone());
     let query = EventQuery {
         projection: required_projection(&schema),
@@ -179,9 +168,6 @@ pub async fn rebuild_event_index(
 /// loads and keyset pagination. No visible segment is an explicit NotFound so
 /// callers fall back to SQL/columnar rather than returning silent empty hits.
 pub async fn search_events(pool: &PgPool, query: SearchQuery) -> Result<SearchResponse> {
-    if !search_engine_enabled() {
-        return Err(EngineError::Conflict("search.disabled".into()));
-    }
     if query.limit == 0 || query.limit > MAX_QUERY_LIMIT {
         return Err(EngineError::InvalidInput(format!(
             "search.invalid_limit: limit must be 1..={MAX_QUERY_LIMIT}"
@@ -201,8 +187,7 @@ pub async fn search_events(pool: &PgPool, query: SearchQuery) -> Result<SearchRe
         let (bytes, _) = store::load_segment_bytes(pool, meta.segment_id)
             .await
             .map_err(map_segment_error)?;
-        let loaded =
-            LoadedSegment::from_bytes(&bytes, &meta.checksum).map_err(map_search_error)?;
+        let loaded = LoadedSegment::from_bytes(&bytes, &meta.checksum).map_err(map_search_error)?;
         let mut page_query = query.clone();
         page_query.limit = query.limit;
         page_query.cursor = None;
@@ -210,8 +195,12 @@ pub async fn search_events(pool: &PgPool, query: SearchQuery) -> Result<SearchRe
         for hit in hits {
             match merged.get(&hit.doc_id) {
                 Some(existing)
-                    if existing.occurred_at.unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC)
-                        >= hit.occurred_at.unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC) => {}
+                    if existing
+                        .occurred_at
+                        .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC)
+                        >= hit
+                            .occurred_at
+                            .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC) => {}
                 _ => {
                     merged.insert(hit.doc_id.clone(), hit);
                 }
@@ -238,15 +227,15 @@ pub async fn search_events(pool: &PgPool, query: SearchQuery) -> Result<SearchRe
         // Keyset cursor is encoded as hex(score:doc_id); decode via query only.
         let raw = hex::decode(cursor).ok().and_then(|bytes| {
             String::from_utf8(bytes).ok().and_then(|text| {
-                text.split_once(':').map(|(score, doc)| {
-                    (score.parse::<f32>().unwrap_or(0.0), doc.to_string())
-                })
+                text.split_once(':')
+                    .map(|(score, doc)| (score.parse::<f32>().unwrap_or(0.0), doc.to_string()))
             })
         });
         if let Some((last_score, last_doc)) = raw {
             hits.retain(|hit| {
                 let score = hit.score.unwrap_or(0.0);
-                score < last_score || (score == last_score && hit.doc_id.as_str() > last_doc.as_str())
+                score < last_score
+                    || (score == last_score && hit.doc_id.as_str() > last_doc.as_str())
             });
         }
     }
@@ -322,20 +311,15 @@ mod tests {
         };
         let doc = search_document_from_event(&event, &schema);
         assert_eq!(doc.fields.len(), 2);
-        assert_eq!(doc.fields.get("event_type"), Some(&Value::String("order_completed".into())));
-        assert!(doc.fields.get("secret").is_none());
-        assert_eq!(doc.fields.get("note"), Some(&Value::String("shipped north".into())));
-    }
-
-    #[test]
-    fn search_engine_flag_is_opt_in_exact_true() {
-        assert!(!search_engine_enabled_from(|_| None));
-        assert!(!search_engine_enabled_from(|key| {
-            (key == SEARCH_ENGINE_ENABLED_ENV).then(|| "1".into())
-        }));
-        assert!(search_engine_enabled_from(|key| {
-            (key == SEARCH_ENGINE_ENABLED_ENV).then(|| " true ".into())
-        }));
+        assert_eq!(
+            doc.fields.get("event_type"),
+            Some(&Value::String("order_completed".into()))
+        );
+        assert!(!doc.fields.contains_key("secret"));
+        assert_eq!(
+            doc.fields.get("note"),
+            Some(&Value::String("shipped north".into()))
+        );
     }
 }
 
@@ -354,7 +338,9 @@ pub async fn index_event_increment(
     let schema = store::load_search_schema(pool, EntityKind::Event)
         .await
         .map_err(map_segment_error)?;
-    let limit = limit.unwrap_or(DEFAULT_REBUILD_LIMIT).clamp(1, MAX_REBUILD_LIMIT);
+    let limit = limit
+        .unwrap_or(DEFAULT_REBUILD_LIMIT)
+        .clamp(1, MAX_REBUILD_LIMIT);
     let reader = HybridEventReader::new(pool.clone());
     let query = EventQuery {
         time_range: since.map(|start| (start, Utc::now())),
@@ -403,7 +389,10 @@ pub async fn index_event_increment(
 
 /// Merge up to `max_inputs` visible segments into one higher-level segment,
 /// retiring the inputs. Pure merge of segment documents; retry-safe.
-pub async fn merge_event_segments(pool: &PgPool, max_inputs: usize) -> Result<Option<(uuid::Uuid, i64)>> {
+pub async fn merge_event_segments(
+    pool: &PgPool,
+    max_inputs: usize,
+) -> Result<Option<(uuid::Uuid, i64)>> {
     let inputs = max_inputs.clamp(2, 16);
     let metas = store::visible_segments(pool, EntityKind::Event)
         .await
@@ -429,7 +418,8 @@ pub async fn merge_event_segments(pool: &PgPool, max_inputs: usize) -> Result<Op
         }
         loaded.push(segment);
     }
-    let schema = schema.ok_or_else(|| EngineError::NotFound("search.no_visible_segments".into()))?;
+    let schema =
+        schema.ok_or_else(|| EngineError::NotFound("search.no_visible_segments".into()))?;
     let refs: Vec<&LoadedSegment> = loaded.iter().collect();
     let built = SearchIndex::merge_documents(&schema, &refs).map_err(map_search_error)?;
     let new_id = store::persist_segment(
@@ -499,7 +489,8 @@ pub async fn erase_subjects_from_index(pool: &PgPool, subjects: &[String]) -> Re
     if removed == 0 {
         return Ok(0);
     }
-    let schema = schema.ok_or_else(|| EngineError::NotFound("search.no_visible_segments".into()))?;
+    let schema =
+        schema.ok_or_else(|| EngineError::NotFound("search.no_visible_segments".into()))?;
     let generation = metas.iter().map(|meta| meta.generation).max().unwrap_or(0) + 1;
     let mut replacement: Option<uuid::Uuid> = None;
     if !kept.is_empty() {

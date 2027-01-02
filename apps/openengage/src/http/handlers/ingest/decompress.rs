@@ -147,10 +147,7 @@ pub(super) fn decode(
 ) -> Result<Vec<u8>, DecompressionError> {
     // Ratios are only meaningful for non-empty compressed input; both caps
     // still apply, and decoding stops streaming as soon as either is crossed.
-    let ratio_cap = body
-        .len()
-        .saturating_mul(config.max_ratio.max(1))
-        .max(1);
+    let ratio_cap = body.len().saturating_mul(config.max_ratio.max(1)).max(1);
     let cap = config.max_bytes.min(ratio_cap);
     match encoding {
         Encoding::Gzip => decode_gzip_bounded(body, cap, config.max_bytes),
@@ -159,7 +156,10 @@ pub(super) fn decode(
 }
 
 fn gzip_member_header_end(bytes: &[u8], pos: usize) -> Result<usize, String> {
-    if bytes.len() < pos + 18 || bytes[pos] != 0x1f || bytes[pos + 1] != 0x8b || bytes[pos + 2] != 0x08
+    if bytes.len() < pos + 18
+        || bytes[pos] != 0x1f
+        || bytes[pos + 1] != 0x8b
+        || bytes[pos + 2] != 0x08
     {
         return Err("invalid gzip header".to_string());
     }
@@ -214,7 +214,8 @@ fn decode_gzip_bounded(
     let mut pos = 0usize;
     let mut out_buf = [0u8; WINDOW];
     while pos < bytes.len() {
-        let data_start = gzip_member_header_end(bytes, pos).map_err(DecompressionError::Malformed)?;
+        let data_start =
+            gzip_member_header_end(bytes, pos).map_err(DecompressionError::Malformed)?;
         let mut decompressor = DecompressorOxide::new();
         let mut crc = crc32fast::Hasher::new();
         let mut member_out: u64 = 0;
@@ -222,13 +223,8 @@ fn decode_gzip_bounded(
         let mut out_pos: usize = 0;
         loop {
             let input = &bytes[data_start + consumed_total..];
-            let (status, read, written) = decompress(
-                &mut decompressor,
-                input,
-                &mut out_buf,
-                out_pos,
-                0,
-            );
+            let (status, read, written) =
+                decompress(&mut decompressor, input, &mut out_buf, out_pos, 0);
             consumed_total += read;
             if written > 0 {
                 if out.len().saturating_add(written) > cap {
@@ -404,7 +400,10 @@ mod tests {
     fn gzip_round_trip_and_compression_bomb_abort() {
         let payload = b"{\"ok\":true}";
         let compressed = gzip(payload);
-        assert_eq!(decode(&compressed, Encoding::Gzip, enabled()).unwrap(), payload);
+        assert_eq!(
+            decode(&compressed, Encoding::Gzip, enabled()).unwrap(),
+            payload
+        );
 
         // Output larger than the 32 KiB sliding window and multi-member input.
         let mut state = 0x1234_5678u32;
@@ -450,7 +449,10 @@ mod tests {
     fn zstd_round_trip_and_cap() {
         let payload = b"{\"ok\":true}";
         let compressed = zstd::stream::encode_all(&payload[..], 1).unwrap();
-        assert_eq!(decode(&compressed, Encoding::Zstd, enabled()).unwrap(), payload);
+        assert_eq!(
+            decode(&compressed, Encoding::Zstd, enabled()).unwrap(),
+            payload
+        );
 
         let mut small = enabled();
         small.max_bytes = 4;

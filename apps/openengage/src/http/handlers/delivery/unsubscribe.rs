@@ -1,3 +1,4 @@
+use crate::services::ServiceState;
 use chrono::Utc;
 use open_engage_engine::delivery as eng;
 use open_engage_storage::delivery as store;
@@ -24,9 +25,12 @@ fn user_erased() -> Response {
     prob(410, "user_erased", "User erased", "profile has been erased")
 }
 
-pub(super) async fn unsubscribe_get(request: &Request) -> Result<Response, Response> {
+pub(super) async fn unsubscribe_get(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
     let token = route_param(request, "token");
-    let svc = svc_or_unavailable("database unavailable").await?;
+    let svc = svc_or_unavailable(state, "database unavailable").await?;
     let secret = eng::unsubscribe_secret(&svc.config);
     let user_id = eng::verify_unsubscribe_token(&secret, token, Utc::now().timestamp())
         .map_err(|_| invalid_unsubscribe_token())?;
@@ -43,7 +47,10 @@ pub(super) async fn unsubscribe_get(request: &Request) -> Result<Response, Respo
     Ok(Response::new(html).with_header("content-type", "text/html; charset=utf-8"))
 }
 
-pub(super) async fn unsubscribe_post(request: &Request) -> Result<Response, Response> {
+pub(super) async fn unsubscribe_post(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
     let body = body_bytes(request).unwrap_or(&[]);
     if body.len() > 4096 {
         return Err(prob(
@@ -63,7 +70,7 @@ pub(super) async fn unsubscribe_post(request: &Request) -> Result<Response, Resp
         ));
     }
     let token = route_param(request, "token");
-    let svc = svc_or_unavailable("database unavailable").await?;
+    let svc = svc_or_unavailable(state, "database unavailable").await?;
     let secret = eng::unsubscribe_secret(&svc.config);
     let user_id = eng::verify_unsubscribe_token(&secret, token, Utc::now().timestamp())
         .map_err(|_| invalid_unsubscribe_token())?;

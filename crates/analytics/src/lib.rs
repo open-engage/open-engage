@@ -9,7 +9,6 @@ mod error;
 mod metrics;
 pub mod pg;
 mod predicate;
-pub mod segments;
 
 use std::time::Duration;
 
@@ -20,10 +19,6 @@ use chrono::{DateTime, Utc};
 pub use datafusion::{DataFusionEngine, DataFusionEngineConfig};
 pub use error::AnalyticsError;
 pub use open_engage_formats::CancellationToken;
-pub use segments::{
-    ColumnarEvaluation, ColumnarPredicateEvaluator, ColumnarPreviewRow, HitSet, SequenceEvent,
-    SequencePredicate, SequenceStep,
-};
 
 #[async_trait]
 pub trait AnalyticsEngine: Send + Sync {
@@ -196,7 +191,10 @@ mod tests {
             .unwrap();
         assert!(result.batches.is_empty());
         assert_eq!(result.meta.engine, "stub");
-        let explain = engine.explain(&AnalyticsQuery::sql("SELECT 1")).await.unwrap();
+        let explain = engine
+            .explain(&AnalyticsQuery::sql("SELECT 1"))
+            .await
+            .unwrap();
         assert_eq!(explain.engine, "stub");
 
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -209,8 +207,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), "analytics.invalid_query");
 
-        let mut ctx = QueryContext::default();
-        ctx.memory_limit_bytes = 0;
+        let ctx = QueryContext {
+            memory_limit_bytes: 0,
+            ..Default::default()
+        };
         let error = datafusion
             .query(AnalyticsQuery::sql("SELECT 1"), &ctx)
             .await

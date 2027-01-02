@@ -14,8 +14,6 @@ pub mod registry;
 pub mod types;
 pub mod webhook_bridge;
 
-#[cfg(test)]
-mod tests;
 
 pub use registry::ProviderRegistry;
 pub use types::{

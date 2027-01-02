@@ -153,7 +153,12 @@ pub(crate) fn is_retryable_db_error(error: &sqlx::Error) -> bool {
         | sqlx::Error::WorkerCrashed => true,
         sqlx::Error::Database(db) => match db.code().as_deref() {
             Some(code) => {
-                code.starts_with("08") || matches!(code, "40001" | "40P01" | "55P03" | "57014")
+                code.starts_with("08")
+                    || code.starts_with("53")
+                    || matches!(
+                        code,
+                        "40001" | "40P01" | "55P03" | "57014" | "57P01" | "57P02" | "57P03"
+                    )
             }
             None => false,
         },
@@ -483,11 +488,7 @@ impl TaskQueue {
     /// Cancel a pending or claimed task. Idempotent no-op for other or missing
     /// tasks; the fencing token is left unchanged so existing frames stay
     /// invalidated by the status change alone.
-    pub async fn cancel(
-        &self,
-        conn: &mut PgConnection,
-        task_id: i64,
-    ) -> Result<(), RuntimeError> {
+    pub async fn cancel(&self, conn: &mut PgConnection, task_id: i64) -> Result<(), RuntimeError> {
         sqlx::query(
             "UPDATE ops.tasks \
              SET status = 'cancelled', lease_id = NULL, lease_until = NULL, updated_at = now() \

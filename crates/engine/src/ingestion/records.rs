@@ -372,14 +372,9 @@ pub(super) async fn process_record(
         .await
         .map_err(IngestError::from)?;
     }
-    let erased: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM identity.erased_subjects \
-         WHERE subject_id = ANY($1::text[]))",
-    )
-    .bind(&subject_keys)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(IngestError::from)?;
+    let erased = open_engage_storage::erasure::any_subject_erased(&mut *conn, &subject_keys)
+        .await
+        .map_err(IngestError::from)?;
     if erased {
         return Ok((
             RecordOutcome::Invalid(RecordError::new(
@@ -425,13 +420,8 @@ pub(super) async fn process_record(
         open_engage_storage::segments::mark_dirty(&mut *conn, &resolution.user_id, &[], "event")
             .await?;
     } else {
-        open_engage_storage::segments::mark_dirty(
-            &mut *conn,
-            &resolution.user_id,
-            &[],
-            "profile",
-        )
-        .await?;
+        open_engage_storage::segments::mark_dirty(&mut *conn, &resolution.user_id, &[], "profile")
+            .await?;
     }
 
     Ok((
@@ -557,13 +547,8 @@ pub(super) async fn process_record_via_repo(
         }
         let (resolution, _props_clean) =
             resolve_identity_and_properties(conn, keys, parsed, &evaluated.pre_strip).await?;
-        open_engage_storage::segments::mark_dirty(
-            &mut *conn,
-            &resolution.user_id,
-            &[],
-            "profile",
-        )
-        .await?;
+        open_engage_storage::segments::mark_dirty(&mut *conn, &resolution.user_id, &[], "profile")
+            .await?;
         return Ok((
             RecordOutcome::Accepted {
                 user_id: resolution.user_id,
@@ -622,14 +607,9 @@ pub(super) async fn process_record_via_repo(
         AppendDisposition::Rejected(AppendRejectCode::IdConflict) => RecordOutcome::Conflict {
             event_id: result.event_id,
         },
-        AppendDisposition::Rejected(AppendRejectCode::SubjectErased) => {
-            RecordOutcome::Invalid(RecordError::new(
-                422,
-                "subject_erased",
-                "userId",
-                "subject has been erased",
-            ))
-        }
+        AppendDisposition::Rejected(AppendRejectCode::SubjectErased) => RecordOutcome::Invalid(
+            RecordError::new(422, "subject_erased", "userId", "subject has been erased"),
+        ),
     };
     Ok((outcome, result.event_id, message_id))
 }

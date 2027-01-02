@@ -383,9 +383,9 @@ fn find_credential<'a>(
         .find(|c| c.get("credential_id").and_then(Value::as_str) == Some(credential_id))
 }
 
-async fn mfa_webauthn_login_challenge(request: Request) -> Response {
+async fn mfa_webauthn_login_challenge(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let body = parse_json_body(body_bytes(&request))?;
         let email = body
             .get("email")
@@ -426,10 +426,10 @@ async fn mfa_webauthn_login_challenge(request: Request) -> Response {
     .await
 }
 
-async fn mfa_webauthn_assert(request: Request) -> Response {
+async fn mfa_webauthn_assert(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let user_id = session_user(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let user_id = session_user(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let credential_id = body
             .get("credential_id")
@@ -450,7 +450,7 @@ async fn mfa_webauthn_assert(request: Request) -> Response {
         };
         let stored_key = stored.get("public_key").and_then(Value::as_str).unwrap_or_default();
         let stored_count = stored.get("sign_count").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let counter = verify_assertion(&request, svc, &body, stored_key, stored_count)?;
+        let counter = verify_assertion(&request, &svc, &body, stored_key, stored_count)?;
         for cred in &mut credentials {
             if cred.get("credential_id").and_then(Value::as_str) == Some(credential_id) {
                 cred["sign_count"] = json!(counter);
@@ -466,15 +466,15 @@ async fn mfa_webauthn_assert(request: Request) -> Response {
         wstore::upsert_mfa(&svc.pool, user_id, secret.as_deref(), enabled, &hashes, &Value::Array(credentials), true)
             .await
             .map_err(|_| pd_internal())?;
-        audit(&format!("user:{user_id}"), "mfa.webauthn_verified", "user", &user_id.to_string(), json!({})).await;
+        audit(&state, &format!("user:{user_id}"), "mfa.webauthn_verified", "user", &user_id.to_string(), json!({})).await;
         Ok(json_resp(json!({"verified": true}), 200))
     })
     .await
 }
 
-async fn mfa_webauthn_login(request: Request) -> Response {
+async fn mfa_webauthn_login(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let body = parse_json_body(body_bytes(&request))?;
         let email = body
             .get("email")
@@ -510,7 +510,7 @@ async fn mfa_webauthn_login(request: Request) -> Response {
         };
         let stored_key = stored.get("public_key").and_then(Value::as_str).unwrap_or_default();
         let stored_count = stored.get("sign_count").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let counter = verify_assertion(&request, svc, &body, stored_key, stored_count)?;
+        let counter = verify_assertion(&request, &svc, &body, stored_key, stored_count)?;
         for cred in &mut credentials {
             if cred.get("credential_id").and_then(Value::as_str) == Some(credential_id) {
                 cred["sign_count"] = json!(counter);
@@ -529,8 +529,8 @@ async fn mfa_webauthn_login(request: Request) -> Response {
         let _ = &mut mfa;
         let _ = secstore::touch_last_login(&svc.pool, user_id).await;
         let role = secstore::user_role(&svc.pool, user_id).await.ok().flatten();
-        audit(&format!("user:{user_id}"), "auth.login.succeeded", "user", &user_id.to_string(), json!({"via": "webauthn"})).await;
-        let cookie = session_cookie_header(svc, user_id);
+        audit(&state, &format!("user:{user_id}"), "auth.login.succeeded", "user", &user_id.to_string(), json!({"via": "webauthn"})).await;
+        let cookie = session_cookie_header(&svc, user_id);
         Ok(json_resp(json!({"user_id": user_id.to_string(), "role": role}), 200)
             .with_header("set-cookie", cookie))
     })
@@ -619,10 +619,10 @@ async fn enabled_oidc_provider(svc: &crate::services::Services) -> ApiResult<Val
         .ok_or_else(|| pd_problem(404, "oidc_not_configured", "Not found", "No OIDC provider is enabled."))
 }
 
-async fn oidc_login(request: Request) -> Response {
+async fn oidc_login(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let provider = enabled_oidc_provider(svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let provider = enabled_oidc_provider(&svc).await?;
         let issuer = provider.get("issuer").and_then(Value::as_str).unwrap_or_default().to_string();
         let client_id = provider.get("client_id").and_then(Value::as_str).unwrap_or_default().to_string();
         let discovery = oidc_discovery(&issuer).await?;
@@ -685,10 +685,10 @@ fn oidc_role_from_mapping(mapping: &Value, claims: &Value) -> String {
         .to_string()
 }
 
-async fn oidc_callback(request: Request) -> Response {
+async fn oidc_callback(service_state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let provider = enabled_oidc_provider(svc).await?;
+        let svc = service_state.get().await.map_err(|_| pd_internal())?;
+        let provider = enabled_oidc_provider(&svc).await?;
         let provider_id: Uuid = provider
             .get("provider_id")
             .and_then(Value::as_str)
@@ -876,8 +876,8 @@ async fn oidc_callback(request: Request) -> Response {
             }
         };
         let _ = secstore::touch_last_login(&svc.pool, user_id).await;
-        audit(&format!("user:{user_id}"), "auth.login.succeeded", "user", &user_id.to_string(), json!({"via": "oidc"})).await;
-        let cookie = session_cookie_header(svc, user_id);
+        audit(&service_state, &format!("user:{user_id}"), "auth.login.succeeded", "user", &user_id.to_string(), json!({"via": "oidc"})).await;
+        let cookie = session_cookie_header(&svc, user_id);
         Ok(json_resp(json!({}), 302)
             .with_status(302)
             .with_header("location", "/")

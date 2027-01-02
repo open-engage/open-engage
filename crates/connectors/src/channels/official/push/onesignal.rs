@@ -692,14 +692,16 @@ impl ChannelProviderAdapter for OneSignalAdapter {
             let secrets = config.redaction_secrets(ctx.credentials);
             let url = join_url(&config.base_url, "/notifications");
             let response = ctx
-                .client
-                .post(&url)
-                .header(
-                    reqwest::header::AUTHORIZATION,
-                    format!("Key {}", config.api_key),
+                .traced_request(
+                    ctx.client
+                        .post(&url)
+                        .header(
+                            reqwest::header::AUTHORIZATION,
+                            format!("Key {}", config.api_key),
+                        )
+                        .header(reqwest::header::ACCEPT, "application/json")
+                        .json(&body),
                 )
-                .header(reqwest::header::ACCEPT, "application/json")
-                .json(&body)
                 .send()
                 .await
                 .map_err(|err| send_transport_error("OneSignal", err, &secrets))?;

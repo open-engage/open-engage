@@ -156,10 +156,14 @@ CREATE TABLE app.api_keys (
     created_at    timestamptz NOT NULL DEFAULT now(),
     last_used_at  timestamptz,
     revoked_at    timestamptz,
-    expires_at    timestamptz
+    expires_at    timestamptz,
+    rotated_from  uuid        REFERENCES app.api_keys (api_key_id) ON DELETE NO ACTION
 );
 
 CREATE INDEX api_keys_status_idx ON app.api_keys (status);
+CREATE UNIQUE INDEX api_keys_rotated_from_uidx
+    ON app.api_keys (rotated_from)
+    WHERE rotated_from IS NOT NULL;
 
 -- ----------------------------------------------------------------------------
 -- app.audit_log
@@ -276,9 +280,12 @@ CREATE TABLE app.settings (
 -- Owner: apps/api (Idempotency-Key middleware on mutating admin endpoints).
 -- Server-side replay store for the optional Idempotency-Key header
 -- (01-api-contracts.md section 1.6): scoped to (key) and bound to
--- method + path + SHA-256(raw request body). Only 2xx/4xx responses are stored;
--- 5xx responses are never stored. Replays last 24 hours.
--- response_body is the exact response bytes (byte-for-byte replay).
+-- method + path + raw query + SHA-256(raw request body). A status-100 / NULL-body
+-- row is an in-flight claim with a five-minute lease; completion stores 2xx/4xx
+-- status and body for 24 hours. 5xx responses are released for retry. The claim
+-- and a handler's business transaction are separate, so owner loss after mutation
+-- commit can allow same-key re-execution after lease expiry. Response headers are
+-- not stored, and destination signing secrets are redacted from replays.
 -- Cleanup: DELETE rows WHERE expires_at < clock_timestamp().
 -- ----------------------------------------------------------------------------
 CREATE TABLE app.idempotency_keys (
@@ -1098,44 +1105,6 @@ CREATE TABLE segments.segment_membership (
 CREATE INDEX segment_membership_user_idx ON segments.segment_membership (user_id);
 CREATE INDEX segment_membership_segment_matched_idx
     ON segments.segment_membership (segment_id, matched_at DESC);
-
--- ----------------------------------------------------------------------------
--- segments.segment_dirty_users
--- Owner: apps/api (ingest tx upserts distinct users of the micro-batch), apps/worker.
--- One row per (user_id). segment_ids is the affected segment list
--- (empty array = all active dynamic segments of the instance).
--- reason: event | profile | segment_rule_changed | reconcile | absence_sweep | static_import
--- Lease columns (lease_id, lease_until) fence concurrent evaluators.
--- ----------------------------------------------------------------------------
-CREATE TABLE segments.segment_dirty_users (
-    user_id     text        NOT NULL
-                              CHECK (char_length(user_id) BETWEEN 1 AND 128 AND user_id !~ '\s'),
-    segment_ids uuid[]      NOT NULL DEFAULT '{}'::uuid[],
-    reason      text        NOT NULL DEFAULT 'event'
-                              CHECK (reason IN ('event', 'profile', 'segment_rule_changed',
-                                                 'reconcile', 'absence_sweep', 'static_import')),
-    enqueued_at timestamptz NOT NULL DEFAULT now(),
-    due_at      timestamptz NOT NULL DEFAULT now(),
-    attempts    integer     NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    lease_id    uuid,
-    lease_until timestamptz,
-    last_error  text,
-    PRIMARY KEY (user_id)
-);
-
--- Global claim index (single-instance worker loop): due_at leads by design.
-CREATE INDEX segment_dirty_users_claim_idx
-    ON segments.segment_dirty_users (due_at)
-    WHERE lease_id IS NULL;
-CREATE INDEX segment_dirty_users_lease_idx
-    ON segments.segment_dirty_users (lease_until)
-    WHERE lease_id IS NOT NULL;
-
-ALTER TABLE segments.segment_dirty_users SET (
-    fillfactor = 70,
-    autovacuum_vacuum_scale_factor = 0.05,
-    autovacuum_vacuum_threshold = 500
-);
 
 -- ----------------------------------------------------------------------------
 -- segments.segment_runs
@@ -2065,16 +2034,6 @@ END $$;
 
 
 -- ============================================================================
--- Former migration: 0003_sweep_cursor.sql
--- ============================================================================
-
-CREATE TABLE IF NOT EXISTS segments.sweep_cursor (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    after_user_id text REFERENCES identity.profiles(user_id) ON DELETE SET NULL
-);
-
-
--- ============================================================================
 -- Former migration: 0004_waiting_sweep_cursor.sql
 -- ============================================================================
 
@@ -2795,7 +2754,10 @@ CREATE TABLE IF NOT EXISTS delivery.custom_providers (
     auth_type text NOT NULL CHECK (auth_type IN ('none','bearer','basic','hmac')),
     config_schema jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(config_schema) = 'array'),
     request_template jsonb NOT NULL CHECK (jsonb_typeof(request_template) = 'object'),
-    response_mapping jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(response_mapping) = 'object'),
+    response_mapping jsonb NOT NULL DEFAULT '{}'::jsonb,
+    CONSTRAINT custom_providers_response_mapping_keys_check
+        CHECK (jsonb_typeof(response_mapping) = 'object'
+               AND response_mapping - 'provider_message_id' - 'status' - 'retryable' = '{}'::jsonb),
     callback_enabled boolean NOT NULL DEFAULT false,
     capabilities jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(capabilities) = 'object'),
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
@@ -2906,7 +2868,8 @@ CREATE INDEX IF NOT EXISTS provider_events_connection_idx
 -- delivery.provider_responses: connection/provider scope + test source.
 ALTER TABLE delivery.provider_responses
   ADD COLUMN IF NOT EXISTS connection_id uuid,
-  ADD COLUMN IF NOT EXISTS provider_key text;
+  ADD COLUMN IF NOT EXISTS provider_key text,
+  ADD COLUMN IF NOT EXISTS subject_id text;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint
@@ -2915,6 +2878,12 @@ BEGIN
     ALTER TABLE delivery.provider_responses ADD CONSTRAINT provider_responses_connection_id_fkey
       FOREIGN KEY (connection_id) REFERENCES delivery.channel_connections (connection_id) ON DELETE SET NULL;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+      WHERE conrelid='delivery.provider_responses'::regclass
+        AND conname='provider_responses_subject_id_fkey') THEN
+    ALTER TABLE delivery.provider_responses ADD CONSTRAINT provider_responses_subject_id_fkey
+      FOREIGN KEY (subject_id) REFERENCES identity.profiles (user_id) ON DELETE CASCADE;
+  END IF;
 END $$;
 ALTER TABLE delivery.provider_responses DROP CONSTRAINT IF EXISTS provider_responses_source_check;
 ALTER TABLE delivery.provider_responses ADD CONSTRAINT provider_responses_source_check
@@ -2922,6 +2891,9 @@ ALTER TABLE delivery.provider_responses ADD CONSTRAINT provider_responses_source
 CREATE INDEX IF NOT EXISTS provider_responses_connection_idx
     ON delivery.provider_responses (connection_id)
     WHERE connection_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS provider_responses_subject_idx
+    ON delivery.provider_responses (subject_id)
+    WHERE subject_id IS NOT NULL;
 
 -- delivery.suppressions: all channels; provider_opt_out + legacy twilio_opt_out.
 ALTER TABLE delivery.suppressions DROP CONSTRAINT IF EXISTS suppressions_channel_check;
@@ -3115,10 +3087,6 @@ DROP TABLE IF EXISTS public.migrations;
 -- ============================================================================
 
 -- FMT-005: hardened row-log partition policy metadata and maintenance audit.
--- Additive only: events.events columns, PK (occurred_at, event_id), existing
--- daily partitions and events_default are untouched. Runtime cutover remains
--- off until events.partition_policy.cutover_enabled is flipped (or the task
--- flag is set), so the legacy 3-day maintenance path stays the default.
 
 CREATE TABLE IF NOT EXISTS events.partition_policy (
     table_name          text PRIMARY KEY CHECK (table_name = 'events.events'),
@@ -3126,9 +3094,6 @@ CREATE TABLE IF NOT EXISTS events.partition_policy (
                           CHECK (horizon_days BETWEEN 1 AND 90),
     max_default_moves   integer NOT NULL DEFAULT 7
                           CHECK (max_default_moves BETWEEN 0 AND 30),
-    max_drops           integer NOT NULL DEFAULT 7
-                          CHECK (max_drops BETWEEN 1 AND 90),
-    cutover_enabled     boolean NOT NULL DEFAULT false,
     updated_at          timestamptz NOT NULL DEFAULT now()
 );
 
@@ -3137,15 +3102,11 @@ VALUES ('events.events')
 ON CONFLICT (table_name) DO NOTHING;
 
 COMMENT ON TABLE events.partition_policy IS
-  'FMT-005 row-log partition policy; cutover_enabled=false preserves the legacy 3-day maintenance tick.';
+  'FMT-005 row-log partition policy for horizon pre-creation and DEFAULT-partition drain.';
 COMMENT ON COLUMN events.partition_policy.horizon_days IS
   'Days ahead of today (UTC), inclusive, to pre-create; default 7, bounds 1..90.';
 COMMENT ON COLUMN events.partition_policy.max_default_moves IS
   'Maximum stray DEFAULT-partition days moved into daily partitions per maintenance run; bounds 0..30.';
-COMMENT ON COLUMN events.partition_policy.max_drops IS
-  'Maximum expired daily partitions dropped per maintenance run; bounds 1..90.';
-COMMENT ON COLUMN events.partition_policy.cutover_enabled IS
-  'When true, the partition maintenance tick uses PartitionMaintenance::ensure_horizon/drop_expired.';
 
 CREATE TABLE IF NOT EXISTS events.partition_maintenance_log (
     log_id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -3160,7 +3121,7 @@ CREATE TABLE IF NOT EXISTS events.partition_maintenance_log (
 );
 
 COMMENT ON TABLE events.partition_maintenance_log IS
-  'Append-only FMT-005 partition create/move/drop/default-alert audit (partition names and counts only, no PII).';
+  'Append-only FMT-005 partition create/move/default-alert audit (plus historical dropped rows; partition names and counts only, no PII).';
 
 
 -- ============================================================================
@@ -3548,315 +3509,6 @@ CREATE INDEX IF NOT EXISTS promoted_properties_resolve_idx
 
 COMMENT ON TABLE events.promoted_properties IS
   'FMT-004 promoted property registry: event-scoped extraction paths, typed columns, versions, ordering, and activation.';
-
-
--- ============================================================================
--- Former migration: 0022_segment_planner_mode.sql
--- ============================================================================
-
--- SEG-001: per-segment planner rollout switch. Additive and idempotent:
--- existing segments inherit the global OPENENGAGE_SEGMENT_PLANNER default and
--- keep their rule/version/membership state.
-
-ALTER TABLE segments.segment_defs
-    ADD COLUMN IF NOT EXISTS planner_mode text NOT NULL DEFAULT 'inherit';
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_constraint
-        WHERE conrelid = 'segments.segment_defs'::regclass
-          AND conname = 'segment_defs_planner_mode_check'
-    ) THEN
-        ALTER TABLE segments.segment_defs
-            ADD CONSTRAINT segment_defs_planner_mode_check
-            CHECK (planner_mode IN ('inherit', 'legacy', 'planned'));
-    END IF;
-END $$;
-
-
--- ============================================================================
--- Former migration: 0023_workflow_runtime.sql
--- ============================================================================
-
--- WF-001: durable workflow runtime state (definitions, immutable revisions,
--- runs, append-only history, deduped signals). Durable dispatch leases,
--- timers and retry/backoff reuse DUR-001 ops.tasks; no duplicate task table.
--- Additive only: existing journeys.* tables and rows are untouched.
-
-CREATE SCHEMA IF NOT EXISTS workflow;
-
-CREATE TABLE IF NOT EXISTS workflow.definitions (
-    definition_id    uuid PRIMARY KEY,
-    kind             text NOT NULL
-                       CHECK (char_length(kind) BETWEEN 1 AND 64
-                              AND kind ~ '^[a-z][a-z0-9_]*$'),
-    name             text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
-    active_revision  integer CHECK (active_revision IS NULL OR active_revision >= 1),
-    created_at       timestamptz NOT NULL DEFAULT now(),
-    updated_at       timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (definition_id, kind)
-);
-
-CREATE TABLE IF NOT EXISTS workflow.definition_revisions (
-    definition_id    uuid NOT NULL
-                       REFERENCES workflow.definitions (definition_id) ON DELETE RESTRICT,
-    revision         integer NOT NULL CHECK (revision >= 1),
-    kind             text NOT NULL,
-    spec             jsonb NOT NULL
-                       CHECK (jsonb_typeof(spec) = 'object'
-                              AND octet_length(spec::text) <= 262144),
-    checksum         bytea NOT NULL CHECK (octet_length(checksum) = 32),
-    created_at       timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (definition_id, revision),
-    FOREIGN KEY (definition_id, kind)
-        REFERENCES workflow.definitions (definition_id, kind) ON DELETE RESTRICT
-);
-
-CREATE TABLE IF NOT EXISTS workflow.runs (
-    run_id            uuid PRIMARY KEY,
-    definition_id     uuid NOT NULL,
-    revision          integer NOT NULL CHECK (revision >= 1),
-    input             jsonb NOT NULL DEFAULT '{}'::jsonb
-                        CHECK (jsonb_typeof(input) = 'object'
-                               AND octet_length(input::text) <= 65536),
-    correlation_id    text CHECK (correlation_id IS NULL
-                                  OR (char_length(correlation_id) BETWEEN 1 AND 128
-                                      AND correlation_id ~ '^[A-Za-z0-9._:-]+$')),
-    status            text NOT NULL DEFAULT 'running'
-                        CHECK (status IN
-                            ('running','waiting','completed','exited','cancelled','failed')),
-    current_node_id   text CHECK (current_node_id IS NULL
-                                  OR char_length(current_node_id) BETWEEN 1 AND 128),
-    state             jsonb NOT NULL DEFAULT '{}'::jsonb
-                        CHECK (jsonb_typeof(state) = 'object'
-                               AND octet_length(state::text) <= 65536),
-    fencing_token     bigint NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
-    lease_id          uuid,
-    lease_until       timestamptz,
-    started_at        timestamptz NOT NULL DEFAULT now(),
-    updated_at        timestamptz NOT NULL DEFAULT now(),
-    ended_at          timestamptz,
-    end_reason        text CHECK (end_reason IS NULL
-                                  OR char_length(end_reason) BETWEEN 1 AND 256),
-    FOREIGN KEY (definition_id, revision)
-        REFERENCES workflow.definition_revisions (definition_id, revision)
-        ON DELETE RESTRICT,
-    CHECK ((lease_id IS NULL) = (lease_until IS NULL)),
-    CHECK ((status IN ('completed','exited','cancelled','failed'))
-           = (ended_at IS NOT NULL)),
-    CHECK (status NOT IN ('completed','exited','cancelled','failed')
-           OR lease_id IS NULL),
-    CHECK (ended_at IS NULL OR ended_at >= started_at)
-);
-
-CREATE INDEX IF NOT EXISTS workflow_runs_claim_idx
-    ON workflow.runs (updated_at, run_id) WHERE status = 'running';
-DROP INDEX IF EXISTS workflow_runs_lease_expiry_idx;
-CREATE INDEX IF NOT EXISTS workflow_runs_lease_expiry_idx
-    ON workflow.runs (lease_until) WHERE status IN ('running','waiting');
-CREATE INDEX IF NOT EXISTS workflow_runs_waiting_idx
-    ON workflow.runs (updated_at, run_id) WHERE status = 'waiting';
-
-CREATE TABLE IF NOT EXISTS workflow.history_events (
-    run_id        uuid NOT NULL REFERENCES workflow.runs (run_id) ON DELETE RESTRICT,
-    seq           bigint NOT NULL CHECK (seq >= 1),
-    kind          text NOT NULL
-                    CHECK (char_length(kind) BETWEEN 1 AND 64
-                           AND kind ~ '^[a-z][a-z0-9_]*$'),
-    payload       jsonb NOT NULL DEFAULT '{}'::jsonb
-                    CHECK (jsonb_typeof(payload) = 'object'
-                           AND octet_length(payload::text) <= 65536),
-    command_id    uuid,
-    recorded_at   timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (run_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS workflow.signals (
-    signal_id      uuid PRIMARY KEY,
-    run_id         uuid NOT NULL REFERENCES workflow.runs (run_id) ON DELETE RESTRICT,
-    signal_name    text NOT NULL CHECK (char_length(signal_name) BETWEEN 1 AND 128),
-    dedupe_key     text NOT NULL UNIQUE CHECK (char_length(dedupe_key) BETWEEN 1 AND 255),
-    correlation_id text CHECK (correlation_id IS NULL
-                               OR (char_length(correlation_id) BETWEEN 1 AND 128
-                                   AND correlation_id ~ '^[A-Za-z0-9._:-]+$')),
-    payload        jsonb NOT NULL DEFAULT '{}'::jsonb
-                     CHECK (jsonb_typeof(payload) = 'object'
-                            AND octet_length(payload::text) <= 65536),
-    status         text NOT NULL DEFAULT 'pending'
-                     CHECK (status IN ('pending','processed','ignored','failed')),
-    received_at    timestamptz NOT NULL DEFAULT now(),
-    processed_at   timestamptz,
-    error          text CHECK (error IS NULL OR char_length(error) <= 2048),
-    CHECK ((status = 'pending') = (processed_at IS NULL))
-);
-
-CREATE INDEX IF NOT EXISTS workflow_signals_pending_idx
-    ON workflow.signals (run_id, signal_name, received_at, signal_id)
-    WHERE status = 'pending';
-
--- Dead workflow tasks stay observable in ops.tasks (status = 'dead'); this
--- marker makes the dead-task sweep idempotent without erasing the row.
-CREATE TABLE IF NOT EXISTS workflow.dead_task_handling (
-    task_id     bigint PRIMARY KEY
-                    REFERENCES ops.tasks (id) ON DELETE RESTRICT,
-    task_kind   text NOT NULL
-                    CHECK (task_kind IN ('workflow.timer','workflow.activity')),
-    reason      text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 128),
-    handled_at  timestamptz NOT NULL DEFAULT now()
-);
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'workflow.definitions'::regclass
-          AND conname = 'workflow_definitions_active_revision_fkey'
-    ) THEN
-        ALTER TABLE workflow.definitions
-            ADD CONSTRAINT workflow_definitions_active_revision_fkey
-            FOREIGN KEY (definition_id, active_revision)
-            REFERENCES workflow.definition_revisions (definition_id, revision)
-            DEFERRABLE INITIALLY DEFERRED;
-    END IF;
-END $$;
-
-CREATE OR REPLACE FUNCTION workflow.reject_mutation()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-BEGIN
-    RAISE EXCEPTION 'workflow.% is append-only', TG_TABLE_NAME
-        USING ERRCODE = 'check_violation';
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION workflow.guard_definition_update()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        RAISE EXCEPTION 'workflow.definitions rows cannot be deleted'
-            USING ERRCODE = 'check_violation';
-    END IF;
-    IF NEW.definition_id <> OLD.definition_id OR NEW.kind <> OLD.kind THEN
-        RAISE EXCEPTION 'workflow.definitions identity and kind are immutable'
-            USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION workflow.guard_definition_revision_insert()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-DECLARE
-    expected integer;
-BEGIN
-    PERFORM pg_advisory_xact_lock(
-        hashtextextended('workflow:revision:' || NEW.definition_id::text, 0));
-    SELECT COALESCE(MAX(revision), 0) + 1 INTO expected
-    FROM workflow.definition_revisions
-    WHERE definition_id = NEW.definition_id;
-    IF NEW.revision <> expected THEN
-        RAISE EXCEPTION 'workflow revision must be contiguous: expected %, got %',
-            expected, NEW.revision
-            USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION workflow.guard_run_update()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        RAISE EXCEPTION 'workflow.runs rows cannot be deleted'
-            USING ERRCODE = 'check_violation';
-    END IF;
-    IF OLD.status IN ('completed','exited','cancelled','failed') THEN
-        RAISE EXCEPTION 'terminal workflow runs are immutable'
-            USING ERRCODE = 'check_violation';
-    END IF;
-    IF NEW.definition_id <> OLD.definition_id
-       OR NEW.revision <> OLD.revision
-       OR NEW.input <> OLD.input
-       OR NEW.started_at <> OLD.started_at THEN
-        RAISE EXCEPTION 'workflow run definition pin and input are immutable'
-            USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION workflow.guard_history_insert()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-DECLARE
-    expected bigint;
-BEGIN
-    PERFORM pg_advisory_xact_lock(
-        hashtextextended('workflow:history:' || NEW.run_id::text, 0));
-    SELECT COALESCE(MAX(seq), 0) + 1 INTO expected
-    FROM workflow.history_events
-    WHERE run_id = NEW.run_id;
-    IF NEW.seq <> expected THEN
-        RAISE EXCEPTION 'workflow history must be contiguous: expected %, got %',
-            expected, NEW.seq
-            USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS workflow_definitions_guard ON workflow.definitions;
-CREATE TRIGGER workflow_definitions_guard
-    BEFORE UPDATE OR DELETE ON workflow.definitions
-    FOR EACH ROW EXECUTE FUNCTION workflow.guard_definition_update();
-
-DROP TRIGGER IF EXISTS workflow_definition_revisions_insert ON workflow.definition_revisions;
-CREATE TRIGGER workflow_definition_revisions_insert
-    BEFORE INSERT ON workflow.definition_revisions
-    FOR EACH ROW EXECUTE FUNCTION workflow.guard_definition_revision_insert();
-
-DROP TRIGGER IF EXISTS workflow_definition_revisions_immutable ON workflow.definition_revisions;
-CREATE TRIGGER workflow_definition_revisions_immutable
-    BEFORE UPDATE OR DELETE ON workflow.definition_revisions
-    FOR EACH ROW EXECUTE FUNCTION workflow.reject_mutation();
-
-DROP TRIGGER IF EXISTS workflow_runs_guard ON workflow.runs;
-CREATE TRIGGER workflow_runs_guard
-    BEFORE UPDATE OR DELETE ON workflow.runs
-    FOR EACH ROW EXECUTE FUNCTION workflow.guard_run_update();
-
-DROP TRIGGER IF EXISTS workflow_history_events_insert ON workflow.history_events;
-CREATE TRIGGER workflow_history_events_insert
-    BEFORE INSERT ON workflow.history_events
-    FOR EACH ROW EXECUTE FUNCTION workflow.guard_history_insert();
-
-DROP TRIGGER IF EXISTS workflow_history_events_immutable ON workflow.history_events;
-CREATE TRIGGER workflow_history_events_immutable
-    BEFORE UPDATE OR DELETE ON workflow.history_events
-    FOR EACH ROW EXECUTE FUNCTION workflow.reject_mutation();
-
-COMMENT ON TABLE workflow.definitions IS
-  'WF-001 workflow definitions with active revision pointer; follow-up revisions are immutable.';
-COMMENT ON TABLE workflow.definition_revisions IS
-  'WF-001 immutable versioned workflow definition revisions (append-only, content checksum, 256 KiB cap).';
-COMMENT ON TABLE workflow.runs IS
-  'WF-001 workflow runs pinned to a definition revision with leased/fenced state transitions.';
-COMMENT ON TABLE workflow.history_events IS
-  'WF-001 append-only, contiguous per-run history; replay source of truth.';
-COMMENT ON TABLE workflow.signals IS
-  'WF-001 deduped durable signals delivered to waiting runs.';
-COMMENT ON TABLE workflow.dead_task_handling IS
-  'WF-001 marker for dead workflow tasks already handled by the sweep; ops.tasks rows remain status = dead for observability.';
 
 
 -- ============================================================================
@@ -4290,27 +3942,8 @@ COMMENT ON COLUMN ops.backfill_windows.output_block_ids IS
 COMMENT ON COLUMN ops.backfill_windows.query_parity_digest IS
   'STO-005 digest of the window query-parity result (no PII).';
 
--- SEG-004: indexed rolling-window expiry scheduler and per-segment expiry mode.
--- SEG-004: indexed rolling-window expiry scheduler and per-segment expiry mode.
--- Additive and idempotent: existing segment definitions, membership and dirty
--- queues are untouched; existing segments inherit the global legacy default.
-
-ALTER TABLE segments.segment_defs
-    ADD COLUMN IF NOT EXISTS expiry_mode text NOT NULL DEFAULT 'inherit';
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_constraint
-        WHERE conrelid = 'segments.segment_defs'::regclass
-          AND conname = 'segment_defs_expiry_mode_check'
-    ) THEN
-        ALTER TABLE segments.segment_defs
-            ADD CONSTRAINT segment_defs_expiry_mode_check
-            CHECK (expiry_mode IN ('inherit', 'legacy', 'due'));
-    END IF;
-END $$;
+-- SEG-004: indexed rolling-window expiry scheduler owns rolling-window due
+-- times for all dynamic segments.
 
 -- One row per customer/segment/predicate holding the next time a currently
 -- qualifying rolling-window event ages out. NULL due rows are not stored.
@@ -4330,104 +3963,6 @@ CREATE INDEX IF NOT EXISTS segment_window_due_due_idx
 
 CREATE INDEX IF NOT EXISTS segment_window_due_segment_idx
     ON segments.segment_window_due (segment_id);
-
-
--- ============================================================================
--- Former migration: 0024_journey_workflow.sql (WF-002)
--- ============================================================================
-
--- WF-002: journey runtime mapping and bridge markers onto WF-001 workflows.
--- Additive only: journeys.* rows stay the API/dashboard projection and the
--- rollback-visible legacy claim surface.
-
-CREATE TABLE IF NOT EXISTS journeys.workflow_definitions (
-    journey_id               uuid PRIMARY KEY
-                               REFERENCES journeys.journey_defs (journey_id) ON DELETE CASCADE,
-    workflow_definition_id   uuid NOT NULL,
-    synced_revision          integer NOT NULL DEFAULT 0 CHECK (synced_revision >= 0),
-    synced_active_version    integer CHECK (synced_active_version IS NULL OR synced_active_version >= 1),
-    synced_at                timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS journeys.workflow_runs (
-    run_id          uuid PRIMARY KEY
-                      REFERENCES journeys.journey_runs (run_id) ON DELETE CASCADE,
-    definition_id   uuid NOT NULL,
-    revision        integer NOT NULL CHECK (revision >= 1),
-    imported_at     timestamptz NOT NULL DEFAULT now(),
-    updated_at      timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS journeys.workflow_signal_bridge (
-    signal_id      uuid PRIMARY KEY
-                     REFERENCES journeys.journey_signals (signal_id) ON DELETE CASCADE,
-    status         text NOT NULL CHECK (status IN ('claimed', 'processed', 'failed')),
-    lease_id       uuid,
-    lease_until    timestamptz,
-    claimed_at     timestamptz,
-    processed_at   timestamptz,
-    result         text,
-    error          text,
-    updated_at     timestamptz NOT NULL DEFAULT now(),
-    CHECK ((status = 'claimed') = (lease_id IS NOT NULL AND lease_until IS NOT NULL))
-);
-
-CREATE TABLE IF NOT EXISTS journeys.workflow_waiter_bridge (
-    run_id         uuid NOT NULL,
-    node_id        text NOT NULL,
-    status         text NOT NULL CHECK (status IN ('claimed', 'processed', 'failed')),
-    lease_id       uuid,
-    lease_until    timestamptz,
-    claimed_at     timestamptz,
-    processed_at   timestamptz,
-    result         text,
-    error          text,
-    updated_at     timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (run_id, node_id),
-    FOREIGN KEY (run_id, node_id)
-        REFERENCES journeys.journey_waiters (run_id, node_id) ON DELETE CASCADE,
-    CHECK ((status = 'claimed') = (lease_id IS NOT NULL AND lease_until IS NOT NULL))
-);
-
--- Trigger fan-out idempotency: a retried signal never creates a second run
--- for the same (legacy signal id, journey).
-CREATE TABLE IF NOT EXISTS journeys.workflow_trigger_runs (
-    signal_id   uuid NOT NULL
-                  REFERENCES journeys.journey_signals (signal_id) ON DELETE CASCADE,
-    journey_id  uuid NOT NULL
-                  REFERENCES journeys.journey_defs (journey_id) ON DELETE CASCADE,
-    run_id      uuid NOT NULL
-                  REFERENCES journeys.journey_runs (run_id) ON DELETE CASCADE,
-    created_at  timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (signal_id, journey_id)
-);
-
-CREATE INDEX IF NOT EXISTS workflow_runs_definition_idx
-    ON journeys.workflow_runs (definition_id, revision);
-CREATE INDEX IF NOT EXISTS workflow_signal_bridge_open_idx
-    ON journeys.workflow_signal_bridge (status, lease_until)
-    WHERE status = 'claimed';
-CREATE INDEX IF NOT EXISTS workflow_waiter_bridge_open_idx
-    ON journeys.workflow_waiter_bridge (status, lease_until)
-    WHERE status = 'claimed';
-
--- Resumable paged scheduled fan-out cursor over schedule_fanout_members.
-ALTER TABLE journeys.schedule_fanout_progress
-    ADD COLUMN IF NOT EXISTS after_ordinal bigint NOT NULL DEFAULT 0
-        CHECK (after_ordinal >= 0);
-ALTER TABLE journeys.schedule_fanout_progress
-    ADD COLUMN IF NOT EXISTS completed boolean NOT NULL DEFAULT false;
-
-COMMENT ON TABLE journeys.workflow_definitions IS
-  'WF-002 mapping journey definitions to immutable workflow definitions and synced revision pointers.';
-COMMENT ON TABLE journeys.workflow_runs IS
-  'WF-002 mapping legacy journey runs to adopted workflow runs (same run id).';
-COMMENT ON TABLE journeys.workflow_signal_bridge IS
-  'WF-002 fenced idempotent marker for draining legacy journey_signals through the workflow runtime.';
-COMMENT ON TABLE journeys.workflow_waiter_bridge IS
-  'WF-002 fenced idempotent marker for draining legacy journey_waiters through the workflow runtime.';
-COMMENT ON TABLE journeys.workflow_trigger_runs IS
-  'WF-002 idempotency marker for runs created by a legacy trigger signal; prevents duplicate runs on replay.';
 
 
 -- ============================================================================
@@ -4530,8 +4065,11 @@ CREATE TABLE IF NOT EXISTS ops.retention_runs (
                       CHECK (
                           jsonb_typeof(summary) = 'object'
                           AND octet_length(summary::text) <= 1048576
-                      )
+                      ),
+    preview_consumed_by uuid REFERENCES ops.retention_runs (run_id)
 );
+COMMENT ON COLUMN ops.retention_runs.preview_consumed_by IS
+  'Execution run that atomically consumed this complete dry-run preview; NULL means unused.';
 
 CREATE TABLE IF NOT EXISTS ops.retention_deletions (
     deletion_id     uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -4625,7 +4163,7 @@ VALUES
     ('segment_runs',        interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
     ('segment_snapshots',   interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
     ('projections_rollups', interval '180 days',   interval '7 days',    'batched_delete', true, 'system:migration'),
-    ('search_segments',     interval '30 days',    interval '7 days',    'block_manifest', true, 'system:migration'),
+    ('search_segments',     interval '30 days',    interval '7 days',    'manual',         false, 'system:migration'),
     ('provider_events',     interval '30 days',    interval '1 day',     'batched_delete', true, 'system:migration'),
     ('send_ledger',         interval '365 days',   interval '365 days',  'batched_delete', true, 'system:migration'),
     ('connector_deliveries', interval '180 days',  interval '1 day',     'batched_delete', true, 'system:migration'),
@@ -4651,9 +4189,9 @@ COMMENT ON TABLE ops.legal_holds IS
 -- Former migration: 0022_side_effect_ledger.sql (INT-001)
 -- ============================================================================
 
--- INT-001: unified side-effect ledger (ADR-013).
--- Additive only: legacy delivery.send_ledger / send_attempts /
--- operator_dispositions remain authoritative until INT-002/INT-003 cutover.
+-- INT-001: unified side-effect ledger runtime (ADR-013). The delivery worker
+-- keeps send_ledger/send_attempts/operator_dispositions authoritative; the
+-- incomplete ledger cutover adapters were removed pre-release.
 
 CREATE SCHEMA IF NOT EXISTS integration;
 
@@ -4791,7 +4329,7 @@ CREATE TABLE IF NOT EXISTS integration.capabilities (
 );
 
 COMMENT ON TABLE integration.side_effects IS
-  'INT-001 unified side-effect intents; legacy delivery ledger remains authoritative until INT-002/003.';
+  'INT-001 unified side-effect intents; delivery/connector workers remain on the canonical send_ledger/job paths.';
 COMMENT ON TABLE integration.attempts IS
   'INT-001 pre-write dispatch attempts closed under fenced lease commits; open in-flight attempts recover as ambiguous.';
 COMMENT ON TABLE integration.receipts IS
@@ -5495,40 +5033,12 @@ COMMENT ON TABLE ops.erasure_evidence IS
 
 
 -- ============================================================================
--- INT-002 delivery channel ledger bridge
+-- OAuth state single-use consumption
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS integration.delivery_bridge (
-    message_id      text PRIMARY KEY,
-    side_effect_id  uuid NOT NULL REFERENCES integration.side_effects (side_effect_id) ON DELETE CASCADE,
-    bridged_at      timestamptz NOT NULL DEFAULT now(),
-    updated_at      timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS delivery_bridge_side_effect_idx
-    ON integration.delivery_bridge (side_effect_id);
-
-COMMENT ON TABLE integration.delivery_bridge IS
-  'INT-002 mapping from legacy delivery.send_ledger.message_id to the unified side-effect ledger intent for resumable drain and rollback.';
-
-
 -- ============================================================================
--- INT-003 connector/webhook ledger bridge and OAuth state single-use
+-- OAuth state single-use consumption
 -- ============================================================================
-
-CREATE TABLE IF NOT EXISTS integration.connector_bridge (
-    source_kind     text NOT NULL CHECK (source_kind IN ('connector_delivery', 'outbound_webhook')),
-    source_id       text NOT NULL,
-    side_effect_id  uuid NOT NULL REFERENCES integration.side_effects (side_effect_id) ON DELETE CASCADE,
-    bridged_at      timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_kind, source_id)
-);
-
-CREATE INDEX IF NOT EXISTS connector_bridge_side_effect_idx
-    ON integration.connector_bridge (side_effect_id);
-
-COMMENT ON TABLE integration.connector_bridge IS
-  'INT-003 mapping from legacy connector_deliveries/outbound_webhook_events ids to unified side-effect ledger intents.';
 
 CREATE TABLE IF NOT EXISTS app.oauth_state_consumptions (
     state_key   text PRIMARY KEY,

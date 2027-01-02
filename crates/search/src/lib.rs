@@ -281,7 +281,10 @@ impl SearchIndex {
     /// Build a deterministic immutable segment from documents using configured
     /// fields only. Documents are deduplicated by `doc_id` keeping the latest
     /// `occurred_at` (ties: last input wins) so rebuilds are idempotent.
-    pub fn build(schema: &SearchSchema, docs: &[SearchDocument]) -> Result<BuiltSegment, SearchError> {
+    pub fn build(
+        schema: &SearchSchema,
+        docs: &[SearchDocument],
+    ) -> Result<BuiltSegment, SearchError> {
         schema.validate()?;
         let mut by_id: BTreeMap<String, &SearchDocument> = BTreeMap::new();
         for doc in docs {
@@ -457,9 +460,10 @@ impl LoadedSegment {
                 "segment magic/version unsupported",
             ));
         }
-        let file: SegmentFile = serde_json::from_slice(&bytes[SEGMENT_MAGIC.len()..]).map_err(|e| {
-            SearchError::corrupt("search.invalid_segment", format!("decode failed: {e}"))
-        })?;
+        let file: SegmentFile =
+            serde_json::from_slice(&bytes[SEGMENT_MAGIC.len()..]).map_err(|e| {
+                SearchError::corrupt("search.invalid_segment", format!("decode failed: {e}"))
+            })?;
         if file.format_version != SEGMENT_FORMAT_VERSION {
             return Err(SearchError::corrupt(
                 "search.invalid_segment",
@@ -580,9 +584,9 @@ impl LoadedSegment {
                 Some(current) => current.intersection(&term_set).copied().collect(),
             });
         }
-        let candidates: Vec<u32> = candidates.map(|set| set.into_iter().collect()).unwrap_or_else(|| {
-            (0..self.file.docs.len() as u32).collect()
-        });
+        let candidates: Vec<u32> = candidates
+            .map(|set| set.into_iter().collect())
+            .unwrap_or_else(|| (0..self.file.docs.len() as u32).collect());
         let cursor = match &query.cursor {
             Some(raw) => Some(parse_cursor(raw)?),
             None => None,
@@ -608,7 +612,11 @@ impl LoadedSegment {
                 .get(&ordinal)
                 .map(|set| set.iter().cloned().collect())
                 .unwrap_or_default();
-            let score = if query.text.is_some() { matched_fields.len() as f32 } else { 0.0 };
+            let score = if query.text.is_some() {
+                matched_fields.len() as f32
+            } else {
+                0.0
+            };
             if let Some((last_score, last_doc_id)) = &cursor {
                 if !skipped_cursor {
                     if (score < *last_score)
@@ -651,21 +659,19 @@ impl LoadedSegment {
 }
 
 fn parse_cursor(raw: &str) -> Result<(f32, String), SearchError> {
-    let bytes = hex::decode(raw).map_err(|_| {
-        SearchError::invalid("search.invalid_cursor", "cursor is not valid hex")
-    })?;
-    let text = String::from_utf8(bytes).map_err(|_| {
-        SearchError::invalid("search.invalid_cursor", "cursor is not valid utf-8")
-    })?;
+    let bytes = hex::decode(raw)
+        .map_err(|_| SearchError::invalid("search.invalid_cursor", "cursor is not valid hex"))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| SearchError::invalid("search.invalid_cursor", "cursor is not valid utf-8"))?;
     let Some((score, doc_id)) = text.split_once(':') else {
         return Err(SearchError::invalid(
             "search.invalid_cursor",
             "cursor format invalid",
         ));
     };
-    let score = score.parse::<f32>().map_err(|_| {
-        SearchError::invalid("search.invalid_cursor", "cursor score invalid")
-    })?;
+    let score = score
+        .parse::<f32>()
+        .map_err(|_| SearchError::invalid("search.invalid_cursor", "cursor score invalid"))?;
     Ok((score, doc_id.to_string()))
 }
 

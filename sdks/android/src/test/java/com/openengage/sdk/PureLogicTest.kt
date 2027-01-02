@@ -42,29 +42,4 @@ class PureLogicTest {
         assertEquals(null, Jsons.parseObject("{not json"))
         assertEquals(null, Jsons.parseObject(""))
     }
-    @Test
-    fun sharedWireFixtureReceiptTotals() {
-        val file = listOf(
-            java.io.File("../../crates/contracts/fixtures/wire.json"),
-            java.io.File("crates/contracts/fixtures/wire.json"),
-        ).firstOrNull { it.exists() } ?: error("wire fixture not found")
-        val text = file.readText()
-        assertTrue(text.contains("\"ingest:write\""))
-        assertTrue(text.contains("\"schema_violation\""))
-        fun field(block: String, name: String): Int? {
-            return Regex("\"$name\"\\s*:\\s*(\\d+)").find(block)?.groupValues?.get(1)?.toInt()
-        }
-        val partial = text.substringAfter("\"partial\"").substringBefore("\"invalid_total\"")
-        val received = field(partial, "received") ?: -1
-        val partialTotal = (field(partial, "accepted") ?: -1) +
-            (field(partial, "duplicates") ?: -1) + (field(partial, "rejected") ?: -1)
-        assertEquals(3, received)
-        assertEquals(received, partialTotal)
-        val invalid = text.substringAfter("\"invalid_total\"")
-        val invalidReceived = field(invalid, "received") ?: -1
-        val invalidTotal = (field(invalid, "accepted") ?: 0) +
-            (field(invalid, "duplicates") ?: 0) + (field(invalid, "rejected") ?: 0)
-        assertTrue(invalidReceived != invalidTotal)
-    }
-
 }

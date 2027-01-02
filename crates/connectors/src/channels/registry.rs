@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::builtin::builtin_adapters;
 use super::custom::{compile_custom_provider, CustomHttpAdapter, CustomProviderDefinition};
-use super::manifest::{validate_manifest, BUILTIN_APNS_LEGACY, BUILTIN_FCM_LEGACY};
+use super::manifest::validate_manifest;
 use super::official;
 use super::types::{ChannelProviderAdapter, ProviderError, ProviderManifest};
 
@@ -23,22 +23,6 @@ impl std::fmt::Debug for ProviderRegistry {
         f.debug_struct("ProviderRegistry")
             .field("providers", &self.adapters.keys().collect::<Vec<_>>())
             .finish()
-    }
-}
-
-fn legacy_push_provider(provider_key: &str, public_config: &Value) -> Option<&'static str> {
-    let mode = public_config
-        .get("provider_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let legacy_flag = public_config
-        .get("legacy")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    match provider_key {
-        "fcm" if legacy_flag || mode == "legacy_server_key" => Some(BUILTIN_FCM_LEGACY),
-        "apns" if legacy_flag || mode == "legacy_bearer" => Some(BUILTIN_APNS_LEGACY),
-        _ => None,
     }
 }
 
@@ -100,10 +84,8 @@ impl ProviderRegistry {
         self.adapters.remove(provider_key)
     }
 
-    /// Resolve a stored provider key + public config. Legacy FCM/APNs
-    /// environment connections store provider key `fcm`/`apns` with legacy
-    /// metadata and resolve to `fcm_legacy`/`apns_legacy`; modern connections
-    /// resolve to the W8 official adapter when present.
+    /// Resolve a provider key to its registered adapter. Configuration is
+    /// validated by that adapter after credentials are loaded.
     pub fn resolve(
         &self,
         provider_key: &str,
@@ -133,12 +115,7 @@ impl ProviderRegistry {
     }
 
     /// Key that `resolve` will use for a provider/public-config pair.
-    pub fn effective_key(&self, provider_key: &str, public_config: &Value) -> Option<&str> {
-        if let Some(legacy) = legacy_push_provider(provider_key, public_config) {
-            if self.adapters.contains_key(legacy) {
-                return Some(legacy);
-            }
-        }
+    pub fn effective_key(&self, provider_key: &str, _public_config: &Value) -> Option<&str> {
         self.adapters
             .get_key_value(provider_key)
             .map(|(k, _)| k.as_str())

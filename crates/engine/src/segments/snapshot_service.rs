@@ -9,8 +9,6 @@ use open_engage_storage::segments as store;
 
 use crate::{EngineError, Result};
 
-use super::EvaluatorMode;
-
 pub struct SnapshotService<'a> {
     pool: &'a PgPool,
 }
@@ -36,15 +34,6 @@ impl<'a> SnapshotService<'a> {
     /// Evaluate a stored rule capture through the configured planner and
     /// publish frozen membership and provenance atomically.
     pub async fn capture_rule(&self, target_id: Uuid) -> Result<(i64, i64)> {
-        self.capture_rule_with_mode(target_id, super::evaluator_mode())
-            .await
-    }
-
-    pub async fn capture_rule_with_mode(
-        &self,
-        target_id: Uuid,
-        mode: EvaluatorMode,
-    ) -> Result<(i64, i64)> {
-        super::capture_rule_snapshot_with_mode(self.pool, target_id, mode).await
+        super::capture_rule_snapshot(self.pool, target_id).await
     }
 }

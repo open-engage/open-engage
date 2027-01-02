@@ -46,16 +46,12 @@ enum DictionaryColumn<'a> {
 impl<'a> DictionaryColumn<'a> {
     fn string_at(&self, row: usize) -> Result<Option<String>, CodecError> {
         match self {
-            Self::U16(dictionary) => {
-                dictionary_string_at(dictionary, row, |dictionary| {
-                    dictionary.keys().value(row) as usize
-                })
-            }
-            Self::U8(dictionary) => {
-                dictionary_string_at(dictionary, row, |dictionary| {
-                    dictionary.keys().value(row) as usize
-                })
-            }
+            Self::U16(dictionary) => dictionary_string_at(dictionary, row, |dictionary| {
+                dictionary.keys().value(row) as usize
+            }),
+            Self::U8(dictionary) => dictionary_string_at(dictionary, row, |dictionary| {
+                dictionary.keys().value(row) as usize
+            }),
         }
     }
 }
@@ -164,10 +160,13 @@ impl<'a> ProjectedBlockRows<'a> {
             },
             properties: match self.properties {
                 Some(values) if !values.is_null(row) => Some(
-                    open_engage_domain::parse_strict_json(values.value(row).as_bytes())
-                        .map_err(|_| {
-                            CodecError::CorruptBlock("properties column is not valid canonical JSON")
-                        })?,
+                    open_engage_domain::parse_strict_json(values.value(row).as_bytes()).map_err(
+                        |_| {
+                            CodecError::CorruptBlock(
+                                "properties column is not valid canonical JSON",
+                            )
+                        },
+                    )?,
                 ),
                 _ => None,
             },

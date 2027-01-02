@@ -6,29 +6,16 @@ strict v1/v2 batch receipt validation, foreground + background URLSession flush,
 identity-ack ordering, local-only consent with explicit `requires_backend`,
 `openengage-ios` library name.
 
-## Toolchain status (authoring environment, 2026-12-30)
+## Unit tests
 
-Verified on this machine (macOS host, Swift 6.2.4, Xcode present):
+Run the deterministic local unit suite on a Mac host:
 
-```bash
-cd sdks/ios
-swift test --package-path sdks/ios --scratch-path /tmp/oe-phase01.KIdPtd/swift   # 28 XCTest cases pass (macOS host)
-xcodebuild test -scheme OpenEngageSDK \
-  -destination 'platform=iOS Simulator,id=<fresh temp UDID>' \
-  -derivedDataPath /tmp/oe-phase01.KIdPtd/derived-ios-sim                     # 28 XCTest cases pass (iOS Simulator)
-xcodebuild build -scheme OpenEngageSDK -destination 'generic/platform=iOS' \
-  CODE_SIGNING_ALLOWED=NO -derivedDataPath /tmp/oe-phase01.KIdPtd/derived-ios-generic  # BUILD SUCCEEDED
+```sh
+swift test --package-path sdks/ios
 ```
 
-`swift test` runs the pure-logic + fake-transport suite on the Mac host
-(Package.swift lists macOS 12 for that purpose) and consumes the shared
-`sdks/conformance/` vectors (backoff/Retry-After, receipts, stable IDs across
-retry/restart, eviction/shutdown durability). The iOS Simulator suite runs
-the same 28 tests on a fresh temporary device (deleted after the run). Remaining
-device-only evidence: pinned simulator integration (SDK-042 terminate offline →
-relaunch → events once, FIFO), real background URLSession relaunch/`handleEvents`,
-APNs device token registration against a live server, and file-protection
-behavior on device.
+It covers UUID and retry-backoff values and receipt parsing without using a
+database or network service.
 
 ## Durable queue, migration and receipts
 

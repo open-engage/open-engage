@@ -246,20 +246,6 @@ pub(crate) async fn unmerge_in_tx(
         original.target_user_id.clone(),
     ];
     identity_projection::delete_customer_features(conn, &affected).await?;
-    if idb::identity_outbox_enabled() {
-        let source_customer = idb::ensure_customer_id(&mut *conn, &original.source_user_id).await?;
-        let target_customer = idb::ensure_customer_id(&mut *conn, &original.target_user_id).await?;
-        let payload = serde_json::json!({
-            "merge_id": merge_id.to_string(),
-            "unmerge_id": unmerge_id.to_string(),
-            "source_user_id": original.source_user_id,
-            "target_user_id": original.target_user_id,
-            "source_customer_id": source_customer.to_string(),
-            "target_customer_id": target_customer.to_string(),
-            "trigger_type": "merge_api",
-        });
-        idb::enqueue_identity_outbox(conn, "identity.unmerged", &payload).await?;
-    }
     let unmerged_at = open_engage_storage::ingestion::now(&mut *conn).await?;
     Ok(UnmergeOutcome {
         merge_id,

@@ -1,23 +1,24 @@
 //! Ungrouped operational handlers: /healthz, /readyz, /openapi.json.
 
+use laravel::container::Inject;
 use laravel::prelude::*;
 use serde_json::json;
 
 #[cfg(test)]
 use crate::config::role::Role;
 use crate::health::RoleHealth;
-use crate::services::services;
+use crate::services::ServiceState;
 
-pub async fn readiness() -> RoleHealth {
-    crate::health::runtime_health().await
+pub async fn readiness(state: &ServiceState) -> RoleHealth {
+    crate::health::runtime_health(state).await
 }
 
 pub async fn healthz() -> Json<serde_json::Value> {
     Json(json!({"status": "ok"}))
 }
 
-pub async fn readyz() -> Response {
-    let health = readiness().await;
+pub async fn readyz(state: Inject<ServiceState>) -> Response {
+    let health = readiness(&state).await;
     let errors = health.errors();
     if errors.is_empty() {
         return super::common::json_resp(health.snapshot(), 200);
@@ -33,8 +34,7 @@ pub async fn readyz() -> Response {
 
 #[test]
 fn readiness_reports_every_failed_check() {
-    let state = RoleHealth::new(Role::AllInOne, true, false, None, false, true)
-        .with_backfill(true);
+    let state = RoleHealth::new(Role::AllInOne, true, false, None, false, true).with_backfill(true);
     assert_eq!(state.snapshot()["status"], "not_ready");
     assert_eq!(
         state
@@ -74,8 +74,7 @@ fn readiness_exposes_migration_mismatch_detail() {
 
 #[test]
 fn readiness_reports_failed_compaction_loop() {
-    let state = RoleHealth::new(Role::AllInOne, true, true, None, true, false)
-        .with_backfill(true);
+    let state = RoleHealth::new(Role::AllInOne, true, true, None, true, false).with_backfill(true);
     assert_eq!(state.snapshot()["status"], "not_ready");
     assert_eq!(state.snapshot()["checks"]["compaction"], "error");
     let errors = state.errors();
@@ -91,8 +90,8 @@ fn readiness_checks_follow_the_process_role() {
     assert_eq!(api.checks().len(), 2);
     assert!(api.snapshot().get("degraded").is_none());
 
-    let compaction = RoleHealth::new(Role::Compaction, true, true, None, false, false)
-        .with_backfill(true);
+    let compaction =
+        RoleHealth::new(Role::Compaction, true, true, None, false, false).with_backfill(true);
     assert_eq!(compaction.snapshot()["status"], "not_ready");
     assert_eq!(compaction.errors().len(), 1);
     assert_eq!(compaction.errors()[0].field, "compaction");
@@ -112,18 +111,20 @@ pub async fn openapi_json() -> Json<serde_json::Value> {
 
 /// `GET /metrics` — Prometheus text format (01 §12.3). Requires `read`
 /// unless `OPENENGAGE_METRICS_PUBLIC=true`.
-pub async fn metrics(request: Request) -> Response {
-    let svc = match services().await {
+pub async fn metrics(state: Inject<ServiceState>, request: Request) -> Response {
+    let svc = match state.get().await {
         Ok(s) => s,
         Err(_) => return problem_unavailable(),
     };
     if !svc.config.metrics_public
         && let Err(err) =
-            crate::http::auth::authorize(&request, open_engage_domain::Scope::Read).await
+            crate::http::auth::authorize(&request, open_engage_domain::Scope::Read, &state).await
     {
         return crate::http::handlers::common::auth_problem(err);
     }
-    let body = crate::metrics::render_for(svc).await;
+    let Some(body) = crate::metrics::render_for(&svc).await else {
+        return problem_unavailable();
+    };
     Response::new(body).with_header("content-type", "text/plain; version=0.0.4; charset=utf-8")
 }
 
@@ -132,6 +133,6 @@ fn problem_unavailable() -> Response {
         503,
         open_engage_contracts::codes::SERVICE_UNAVAILABLE,
         "Service Unavailable",
-        "metrics are unavailable: services not initialized",
+        "metrics snapshot is temporarily unavailable.",
     )
 }

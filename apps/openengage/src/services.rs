@@ -11,9 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use open_engage_analytics::{
-    AnalyticsEngine, DataFusionEngine, DataFusionEngineConfig,
-};
+use open_engage_analytics::{AnalyticsEngine, DataFusionEngine, DataFusionEngineConfig};
 use open_engage_contracts::Config;
 use open_engage_storage::query::{QueryLimits, QueryRole};
 use open_engage_storage::resources::{
@@ -43,6 +41,7 @@ pub struct Services {
     pub scheduler: Scheduler,
     pub analytics_engine: Arc<dyn AnalyticsEngine>,
     pub analytics_cache: AnalyticsCache,
+    pub(crate) metrics_cache: crate::metrics::MetricsCache,
 }
 
 impl Services {
@@ -75,12 +74,7 @@ impl Services {
 
     /// Per-query memory share of the deployment analytics memory budget.
     pub fn analytics_query_memory_bytes(&self) -> usize {
-        let concurrency = self
-            .resources
-            .scheduler
-            .analytics
-            .max_concurrent
-            .max(1);
+        let concurrency = self.resources.scheduler.analytics.max_concurrent.max(1);
         (self.resources.analytics_memory_limit_bytes / concurrency)
             .max(1)
             .min(self.resources.analytics_memory_limit_bytes)
@@ -147,14 +141,36 @@ impl From<open_engage_storage::StorageError> for ServicesError {
     }
 }
 
-static SERVICES: OnceCell<Services> = OnceCell::const_new();
-
-pub async fn services() -> Result<&'static Services, ServicesError> {
-    SERVICES.get_or_try_init(init_services).await
+/// Lazily initialized services owned by one configured Laravel application.
+/// Failed startup attempts are not cached, preserving recovery on later
+/// requests while preventing process-global role/service cross-talk.
+pub struct ServiceState {
+    role: Role,
+    services: OnceCell<Arc<Services>>,
 }
 
-async fn init_services() -> Result<Services, ServicesError> {
-    let role = Role::process_role();
+impl ServiceState {
+    pub fn new(role: Role) -> Self {
+        Self {
+            role,
+            services: OnceCell::const_new(),
+        }
+    }
+
+    pub const fn role(&self) -> Role {
+        self.role
+    }
+
+    pub async fn get(&self) -> Result<Arc<Services>, ServicesError> {
+        let services = self
+            .services
+            .get_or_try_init(|| async { init_services(self.role).await.map(Arc::new) })
+            .await?;
+        Ok(Arc::clone(services))
+    }
+}
+
+async fn init_services(role: Role) -> Result<Services, ServicesError> {
     let config = runtime::from_env()?;
     let resources = ResourceConfig::from_process(role)?;
     let primary_role = if role == Role::AllInOne {
@@ -162,12 +178,13 @@ async fn init_services() -> Result<Services, ServicesError> {
     } else {
         role
     };
-    let primary_budget = resources.pool_budget(primary_role).ok_or_else(|| {
-        ConfigError::InvalidValue {
-            key: "OPENENGAGE_ROLE",
-            detail: format!("role '{}' has no pool budget", role.as_str()),
-        }
-    })?;
+    let primary_budget =
+        resources
+            .pool_budget(primary_role)
+            .ok_or_else(|| ConfigError::InvalidValue {
+                key: "OPENENGAGE_ROLE",
+                detail: format!("role '{}' has no pool budget", role.as_str()),
+            })?;
     if resources.pools_autoscaled {
         tracing::warn!(
             role = role.as_str(),
@@ -196,12 +213,13 @@ async fn init_services() -> Result<Services, ServicesError> {
                     key: "OPENENGAGE_ROLE",
                     detail: "missing worker pool budget".to_string(),
                 })?;
-        let analytics_budget = resources.pool_budget(Role::Analytics).ok_or_else(|| {
-            ConfigError::InvalidValue {
-                key: "OPENENGAGE_ROLE",
-                detail: "missing analytics pool budget".to_string(),
-            }
-        })?;
+        let analytics_budget =
+            resources
+                .pool_budget(Role::Analytics)
+                .ok_or_else(|| ConfigError::InvalidValue {
+                    key: "OPENENGAGE_ROLE",
+                    detail: "missing analytics pool budget".to_string(),
+                })?;
         let compaction_budget =
             resources
                 .pool_budget(Role::Compaction)
@@ -231,6 +249,7 @@ async fn init_services() -> Result<Services, ServicesError> {
             scheduler,
             analytics_engine,
             analytics_cache,
+            metrics_cache: crate::metrics::MetricsCache::default(),
         })
     } else {
         let available = server_available_connections(&pool).await?;
@@ -262,6 +281,7 @@ async fn init_services() -> Result<Services, ServicesError> {
             scheduler,
             analytics_engine,
             analytics_cache,
+            metrics_cache: crate::metrics::MetricsCache::default(),
         };
         match role {
             Role::ServeApi => services.api_pool = Some(pool),

@@ -7,7 +7,9 @@
 //! console endpoints are ungrouped web paths registered via
 //! `register_plain` (wired by the orchestrator in routes/plain.rs).
 
+use crate::services::ServiceState;
 use chrono::{DateTime, Utc};
+use laravel::container::Inject;
 use laravel::prelude::*;
 use open_engage_contracts::codes;
 use open_engage_domain::Scope;
@@ -93,15 +95,18 @@ fn audit_json(row: &store::AuditRow) -> Value {
     })
 }
 
-async fn list_audit_log(request: Request) -> laravel::Result<Response> {
-    if let Err(err) = authorize(&request, Scope::Read).await {
+async fn list_audit_log(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Response> {
+    if let Err(err) = authorize(&request, Scope::Read, &state).await {
         return Ok(auth_problem(err));
     }
     let limit = match query_limit(&request) {
         Ok(n) => n,
         Err(resp) => return Ok(resp),
     };
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -154,11 +159,11 @@ async fn list_audit_log(request: Request) -> laravel::Result<Response> {
     }
 }
 
-async fn usage(request: Request) -> laravel::Result<Response> {
-    if let Err(err) = authorize(&request, Scope::Read).await {
+async fn usage(state: Inject<ServiceState>, request: Request) -> laravel::Result<Response> {
+    if let Err(err) = authorize(&request, Scope::Read, &state).await {
         return Ok(auth_problem(err));
     }
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -195,11 +200,15 @@ async fn usage(request: Request) -> laravel::Result<Response> {
     ))
 }
 
-async fn limits(request: Request) -> laravel::Result<Response> {
-    if let Err(err) = authorize(&request, Scope::Read).await {
+async fn limits(state: Inject<ServiceState>, request: Request) -> laravel::Result<Response> {
+    if let Err(err) = authorize(&request, Scope::Read, &state).await {
         return Ok(auth_problem(err));
     }
-    match super::dashboard::limits_value() {
+    let svc = match svc_or_internal(&state).await {
+        Ok(svc) => svc,
+        Err(response) => return Ok(response),
+    };
+    match super::dashboard::limits_value(&svc.pool).await? {
         Value::Null => Ok(internal()),
         limits => Ok(json_resp(limits, 200)),
     }
@@ -261,7 +270,7 @@ fn login_rate_limited(retry_after: u64) -> Response {
     .with_header("retry-after", retry_after.to_string())
 }
 
-async fn console_login(request: Request) -> laravel::Result<Response> {
+async fn console_login(state: Inject<ServiceState>, request: Request) -> laravel::Result<Response> {
     let content_type_ok = request
         .header("content-type")
         .is_some_and(|ct| ct.contains("application/x-www-form-urlencoded"));
@@ -284,7 +293,7 @@ async fn console_login(request: Request) -> laravel::Result<Response> {
             ));
         }
     };
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -466,8 +475,11 @@ async fn console_login(request: Request) -> laravel::Result<Response> {
     )
 }
 
-async fn console_logout(request: Request) -> laravel::Result<Response> {
-    let svc = match svc_or_internal().await {
+async fn console_logout(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };
@@ -501,8 +513,11 @@ async fn console_logout(request: Request) -> laravel::Result<Response> {
     Ok(json_resp(json!({"ok": true}), 200))
 }
 
-async fn console_session(request: Request) -> laravel::Result<Response> {
-    let svc = match svc_or_internal().await {
+async fn console_session(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return Ok(resp),
     };

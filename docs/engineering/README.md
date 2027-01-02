@@ -1,9 +1,9 @@
 # Open-Engage engineering blueprint
 
-Foundation-first research, architecture and implementation blueprint for the reconstruction
-of Open-Engage's infrastructure. This goal is **research and architecture only** — no
-production code in this tree was modified, no production schema was changed, and the
-generated task graph has not been executed.
+Historical foundation-first research and implementation blueprint. Its repository map,
+approval state, test gates, and performance-measurement plans predate the current first-
+release implementation. Follow the root `AGENTS.md` and current subsystem source for active
+work and validation.
 
 **Status of every decision:** recommended for owner review, not owner-approved. See
 [`IMPLEMENTATION_HANDOFF.md`](IMPLEMENTATION_HANDOFF.md) for the approval boundary.
@@ -31,12 +31,11 @@ generated task graph has not been executed.
 
 - [`research/`](research/INDEX.md) — primary-source findings per research workstream plus [`sources.yaml`](research/sources.yaml).
 - [`specifications/`](specifications/) — implementation-ready subsystem specifications (21 documents).
-- [`benchmarks/`](benchmarks/methodology.md) — measurement methodology, historical baseline, experiments, capacity and storage-cost models, limitations.
 - [`migration/`](migration/migration-strategy.md) — migration, database/storage/API/dashboard migration, legacy removal and rollback.
-- [`implementation/`](implementation/ROADMAP.md) — roadmap, milestones, [`TASK_GRAPH.yaml`](implementation/TASK_GRAPH.yaml), acceptance criteria and test strategy.
+- [`implementation/TEST_STRATEGY.md`](implementation/TEST_STRATEGY.md) — current unit-only validation policy. Other roadmap/task documents retain historical gates.
 - [`adr/`](adr/) — individual architectural decision records (ADR-001…ADR-023).
 
-## Reading order for the implementation swarm
+## Reading order for architecture context
 
 1. [`IMPLEMENTATION_HANDOFF.md`](IMPLEMENTATION_HANDOFF.md)
 2. [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SYSTEM_INVARIANTS.md`](SYSTEM_INVARIANTS.md)
@@ -50,6 +49,8 @@ generated task graph has not been executed.
 - Rust is the implementation language. Embedded libraries (Apache Arrow/Parquet, DataFusion, Tantivy, Zstandard) are allowed; external services are not mandatory.
 - Durability is never traded for benchmark numbers. The durable acknowledgement boundary is a committed PostgreSQL transaction with `synchronous_commit = on` (or the operator's explicit durability setting).
 - Every claim in ahead-of-time research is labelled **verified**, **measured**, **calculated**, **modelled** or **assumption**.
+- The unit-only testing policy in the root `AGENTS.md` supersedes test and benchmark commands
+  retained in historical blueprint documents.
 - Historical measurements from the archived 2026-12-30 research were **not** re-run in this goal unless stated; they are quoted as *historical measurements requiring reproduction*.
 
 ## Relationship to archived documents

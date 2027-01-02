@@ -5,64 +5,18 @@ FIFO queue surviving process death, WorkManager unique-work flush on
 connectivity/background, identity-ack ordering, local purpose-scoped consent,
 `openengage-android` library `0.2.0`.
 
-## Build and test
+## Build and unit test
 
-Use a JDK compatible with Android Gradle Plugin 8.5.2 and set `ANDROID_HOME` to an SDK containing platform 34. The SDK builds as a standalone Gradle project. The following command was verified with Gradle 8.14 from `sdks/android`.
-
-```sh
-gradle testDebugUnitTest assembleDebug lintDebug
-```
-
-Robolectric covers Room persistence across reopen, v1→v2 migration (dedupe +
-quarantine), SharedPreferences migration, storage failure, consent/revocation,
-logout/`forgetLocal`, v1/v2 receipt fixtures, retry budget/clock-backwards,
-429/401 pause persistence, 413 batch splitting, background diagnostics and the
-shared `sdks/conformance/` vectors (backoff/Retry-After, receipts, stable IDs
-across retry/restart, eviction/shutdown durability).
-The manifest supplies internet and network-state permissions. The minimum
-supported Android API level is 24.
-
-## Disposable emulator process-restart verification
-
-`scripts/verify-disposable-emulator.sh` verifies A05 across real Android
-process death on a new disposable headless emulator. It builds
-`assembleDebugAndroidTest` offline with cached Gradle 8.14 and JDK21 (using the
-SDK's local `aapt2` via `-Pandroid.aapt2FromMavenOverride` when the Maven aapt2
-artifact is not cached), creates a unique AVD in an isolated `ANDROID_AVD_HOME`
-under `/tmp/oe-phase01.KIdPtd`, selects an explicit free even port, and confirms
-the AVD name on every `adb -s emulator-<port>` command. It never lists, installs
-on, stops or alters existing devices or AVDs; it removes only its own temporary
-AVD directory and emulator process.
+Use a JDK compatible with Android Gradle Plugin 8.5.2 and set `ANDROID_HOME` to an SDK containing platform 34. The SDK builds as a standalone Gradle project.
 
 ```sh
-ANDROID_HOME="$HOME/Library/Android/sdk" \
-JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
-sdks/android/scripts/verify-disposable-emulator.sh
+gradle assembleDebug
+gradle testDebugUnitTest
 ```
 
-`src/androidTest/.../ProcessRestartInstrumentationTest.kt` uses fake transports
-and synthetic data only (no HTTP, live API or provider) and runs three separate
-instrumentation processes with `adb shell am force-stop com.openengage.sdk.test`
-between phases:
-
-1. Offline phase: persists local consent, enqueues identify/analytics/marketing
-   events, revokes the marketing purpose (blocking its queued row and denying
-   new marketing events), and flushes against an offline transport. Assertions
-   require all four rows to remain with their original IDs and the revoked row
-   in `blocked_consent`.
-2. Relaunch phase: reads the phase-1 manifest, confirms a new PID, confirms the
-   prior marketing revocation still denies capture, and flushes with a recording
-   fake transport returning valid v2 `202` receipts. Assertions require exactly
-   the two expected batches (identify alone, then the two allowed analytics
-   events), the same IDs once in order, no marketing/denied sends, and only the
-   blocked row left queued. A second flush sends nothing.
-3. Second relaunch phase: confirms another new PID, revocation still blocks, and
-   no duplicate request is emitted.
-
-Limits: this checks a single API 36.1 `google_apis_playstore` `arm64-v8a` AVD
-with a fake transport and immediate force-stop between phases; it does not cover
-Doze, airplane-mode transitions, WorkManager timing, disk-full or physical
-devices.
+The remaining unit tests cover UUID and retry-backoff behavior plus JSON edge
+cases using local values only. The manifest supplies internet and network-state
+permissions. The minimum supported Android API level is 24.
 
 ## Usage
 

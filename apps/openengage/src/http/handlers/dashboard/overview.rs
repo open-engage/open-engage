@@ -18,9 +18,12 @@ fn rate(converted: Option<i64>, entered: Option<i64>) -> Option<f64> {
     }
 }
 
-pub(super) async fn overview(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn overview(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -52,7 +55,9 @@ pub(super) async fn overview(request: Request) -> laravel::Result<Page> {
         laravel::abort(500)
     })?;
     let usage = json!({"counters": usage_counters_json(&counters)});
-    let health = crate::http::handlers::ops::readiness().await.snapshot();
+    let health = crate::http::handlers::ops::readiness(&state)
+        .await
+        .snapshot();
     let counts = dashstore::overview_counts(&svc.pool)
         .await
         .map_err(|error| {
@@ -154,15 +159,14 @@ pub(super) async fn overview(request: Request) -> laravel::Result<Page> {
             })
         })
         .collect();
-    let setup = dashstore::setup_progress(
-        &svc.pool,
-        open_engage_engine::ingestion::event_retention_days(),
-    )
-    .await
-    .unwrap_or_else(|error| {
-        tracing::warn!(%error, "workspace setup progress unavailable");
-        Value::Null
-    });
+    let retention_days = raw_event_retention_days(&svc.pool).await?;
+    let limits = limits_value_for_days(retention_days);
+    let setup = dashstore::setup_progress(&svc.pool, retention_days)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "workspace setup progress unavailable");
+            Value::Null
+        });
     Ok(inertia::render(
         "Dashboard/Overview",
         props! {
@@ -182,7 +186,7 @@ pub(super) async fn overview(request: Request) -> laravel::Result<Page> {
                 "data": audit_rows.iter().map(audit_json).collect::<Vec<_>>(),
                 "next_cursor": Value::Null,
             }),
-            "limits" => limits_value(),
+            "limits" => limits,
             "metrics" => json!({
                 "range": metrics.range.as_str(),
                 "start": fmt_ts(metrics.start),

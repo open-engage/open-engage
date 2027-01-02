@@ -1,5 +1,10 @@
 # Dashboard migration
 
+> Pre-release note (2027-01-01): SEG-002 columnar runtime evaluation and SEG-003
+> bitmap were removed from runtime as dead/experiment-only paths; planned SQL
+> evaluation is canonical and dashboard contracts are unchanged.
+
+
 Status: **Recommended for owner review** (not owner-approved). Date: 2026-12-31.
 Repository state: HEAD `4606307`.
 Tasks: `PROD-002` (dashboard verification, M11), supported by `PROD-001`, `ANA-004`,
@@ -57,7 +62,7 @@ page does not change.
 | Overview/diagnostics (`Overview`) | Inertia props + overview/usage/analytics JSON envelope, setup-guide derived from real state, unavailable/error states, freshness/rounding | `ANA-004`, `PROD-001` |
 | Profiles/directory (`Profiles`, `ProfileDetail`) | List filters/pagination/search envelope, profile detail/timeline/events/consents/inspector props, merge/unmerge/suppress/tags/erasure actions, explicit not-found/error states | `ID-001`, `STO-004`, `SRCH-004`, `LIFE-003` |
 | Segment builder (`Segments`, `SegmentBuilder`, `SegmentDetail`) | Rule AST JSON + `rule_version`, preview/count envelope, freshness/lifecycle fields, membership/snapshot/CSV export shapes, validation errors | `SEG-001`..`SEG-006` |
-| Journeys (`Journeys`, `JourneyDetail`) | Definition/revision JSON, graph node/edge vocabulary, run/state history, validate/activate/pause/trigger/cancel envelopes, schedule/waits semantics | `WF-001/002`, `DUR-004` |
+| Journeys (`Journeys`, `JourneyDetail`) | Definition/revision JSON, graph node/edge vocabulary, run/state history, validate/activate/pause/trigger/cancel envelopes, schedule/waits semantics | `WF-002`, `DUR-001`, `DUR-004` |
 | Sends / delivery logs (`Sends`, `DeliveryLogs`) | Send/template/recipient/status fields, delivery feedback/retry/discard actions, callback states, explicit error states | `INT-001/002/004`, `DUR-005` |
 | Templates / destinations | Template CRUD/preview JSON, destination CRUD/provider fields, masked secrets, test/validation errors | `INT-002` (template path kept behind storage API), `PROD-001` |
 | Channels (`Channels`, `ChannelSetup`) | Channel summary/capability fields, provider manifest keys/assets, custom providers, connections (secret one-time display), route rules, OAuth start/callback redirect behavior | `INT-002/003` |
@@ -81,7 +86,7 @@ Migration must preserve:
 - **AST shape and versioning**: all node types, nested boolean groups, operator/comparator
   names, property/event/trait fields, value types, rolling-window/relative-time units and
   anchors, negation/limits; `rule_version` semantics and snapshot snapshots unchanged.
-  The new planner (`SEG-001`/`SEG-002`, optional bitmap `SEG-003`) evaluates the same AST —
+  The canonical planned SQL evaluator (`SEG-001`) evaluates the same AST —
   it does not introduce a new rule language or normalize stored rules in a way that changes
   client-visible JSON.
 - **Preview/count semantics**: sample preview payload (`SegmentPreview`), exact count vs
@@ -109,9 +114,9 @@ Migration must preserve:
 
 - **Definition/revision JSON**: node/edge types, ids, labels, branch conditions/weights,
   wait/timer/relative-time config, parallel/merge semantics, goals/exit/re-entry/frequency
-  caps/quiet hours, version/revision metadata and validation errors. New durable workflow
-  runtime (`WF-001`/`WF-002`) compiles/executes this vocabulary; it does not rename node
-  types, change graph inputs or require a new canvas format.
+  caps/quiet hours, version/revision metadata and validation errors. The current Journey
+  runtime (`WF-002`) executes this vocabulary through `JourneyRuntimeAdapter`; it does not
+  rename node types, change graph inputs or require a new canvas format.
 - **Graph layout inputs**: the canvas receives the same `nodes`/`edges` props (including
   `raw` fields it inspects); unknown-extension handling and labels stay unchanged. If the
   runtime persists compiled/expanded internals, they are additive and not exposed as

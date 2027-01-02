@@ -19,7 +19,7 @@ calculated, **[M]** modelled, **[A]** assumption, **[U]** unresolved.
 - Provide **one** tested durable execution substrate on PostgreSQL for all asynchronous
   consumers: outbox rows, task claiming, lease expiry/reclaim, fencing tokens, timers,
   idempotency keys, retry/backoff, checkpoints and side-effect ledger semantics.
-- **Not** workflow-specific state machines ([workflow-engine.md](workflow-engine.md)),
+- **Not** customer-journey state machines ([workflow-engine.md](workflow-engine.md)),
   provider adapters ([integration-engine.md](integration-engine.md)), segment evaluation
   logic ([segmentation-engine.md](segmentation-engine.md)), or projection definitions
   ([analytics-engine.md](analytics-engine.md)). Those build on these primitives.
@@ -183,9 +183,9 @@ adapters (`DUR-003`..`DUR-005`).
 - **Segments dirty users (`DUR-003`):** ingestion enqueues dirty-user intents in the same
   transaction; worker claims/evaluates via durable task primitives with fencing; dedupe per
   (segment, customer) window; no lost dirty work; placement/claims tested under stale tokens.
-- **Journeys (`DUR-004`):** signals/waiters/timers use primitive tasks/timers with fencing;
-  bounded sweep cursors/fan-out; crash recovery tests; later moved onto workflow runtime
-  (`WF-002`).
+- **Journeys:** signals/waiters/timers use durable task/timer primitives with fencing;
+  bounded sweep cursors/fan-out and crash recovery are owned by `JourneyRuntimeAdapter`
+  (`WF-002`); this path does not depend on generic WF-001.
 - **Delivery, connectors, imports, privacy (`DUR-005`):** existing queues run on runtime
   primitives through adapter bridges; lease/fencing semantics equivalent or stronger;
   in-flight legacy rows drain through a bridge while new work uses primitives; rollback to
@@ -263,7 +263,7 @@ loud error when queue is stuck/dead letters exceed threshold. OBS-001 integratio
   skipped committed row; effects idempotent under replay.
 - Failure: DB restart, connection loss, clock via DB now, cancellation; bounded retry/dead.
 - Benchmark: claim throughput/latency, poll overhead, `LISTEN/NOTIFY` wake latency vs polling;
-  no fabricated numbers; methodology in [benchmarks/methodology.md](../benchmarks/methodology.md).
+  no fabricated numbers; methodology in benchmarks/methodology.md (historical artifact or harness removed; not current evidence).
 
 ## 13. Acceptance criteria
 

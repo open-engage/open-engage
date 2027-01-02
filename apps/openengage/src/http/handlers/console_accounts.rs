@@ -9,6 +9,7 @@
 // Keep the same by-value ProblemDetails interface as the other HTTP adapters.
 #![allow(clippy::result_large_err)]
 
+use laravel::container::Inject;
 use laravel::prelude::*;
 use open_engage_contracts::{ProblemDetails, codes};
 use open_engage_domain::{ChannelKind, Role, Scope};
@@ -28,7 +29,7 @@ use super::common::{
     ApiResult, body_bytes, field_error, fmt_ts, json_resp, parse_json_body, pd_internal,
     pd_invalid_payload, pd_problem, reject_unknown, respond, session_cookie,
 };
-use crate::services::{Services, services};
+use crate::services::{ServiceState, Services};
 
 #[derive(Deserialize)]
 struct ApiKeyPath {
@@ -330,7 +331,8 @@ fn map_engine_error(error: EngineError) -> ProblemDetails {
         | EngineError::Compaction(_)
         | EngineError::Backfill(_)
         | EngineError::Lifecycle(_)
-        | EngineError::Projection(_) => {
+        | EngineError::Projection(_)
+        | EngineError::Retention(_) => {
             tracing::error!(%error, "console account operation failed");
             pd_internal()
         }
@@ -401,10 +403,10 @@ async fn require_owner(request: &Request, svc: &Services) -> ApiResult<OwnerSess
     })
 }
 
-async fn create_api_key(request: Request) -> Response {
+async fn create_api_key(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let input = parse_create_key_body(&body)?;
         let creator_id = input.creator_user_id.unwrap_or(owner.user_id);
@@ -439,10 +441,14 @@ async fn create_api_key(request: Request) -> Response {
     .await
 }
 
-async fn rotate_api_key(Params(path): Params<ApiKeyPath>, request: Request) -> Response {
+async fn rotate_api_key(
+    Params(path): Params<ApiKeyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let id = parse_uuid_param(&path.api_key_id, "api_key_not_found", "API key not found.")?;
         let body = parse_json_body(body_bytes(&request))?;
         let grace = parse_rotate_body(&body)?;
@@ -490,10 +496,14 @@ async fn rotate_api_key(Params(path): Params<ApiKeyPath>, request: Request) -> R
     .await
 }
 
-async fn revoke_api_key(Params(path): Params<ApiKeyPath>, request: Request) -> Response {
+async fn revoke_api_key(
+    Params(path): Params<ApiKeyPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let id = parse_uuid_param(&path.api_key_id, "api_key_not_found", "API key not found.")?;
         let body = parse_json_body(body_bytes(&request))?;
         parse_empty_object(&body)?;
@@ -512,10 +522,10 @@ async fn revoke_api_key(Params(path): Params<ApiKeyPath>, request: Request) -> R
     .await
 }
 
-async fn create_user(request: Request) -> Response {
+async fn create_user(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let input = parse_create_user_body(&body)?;
         let email = input.email.trim().to_lowercase();
@@ -543,10 +553,14 @@ async fn create_user(request: Request) -> Response {
     .await
 }
 
-async fn set_user_role(Params(path): Params<UserPath>, request: Request) -> Response {
+async fn set_user_role(
+    Params(path): Params<UserPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let id = parse_uuid_param(&path.user_id, "user_not_found", "User not found.")?;
         let body = parse_json_body(body_bytes(&request))?;
         let role = parse_set_role_body(&body)?;
@@ -561,10 +575,14 @@ async fn set_user_role(Params(path): Params<UserPath>, request: Request) -> Resp
     .await
 }
 
-async fn disable_user(Params(path): Params<UserPath>, request: Request) -> Response {
+async fn disable_user(
+    Params(path): Params<UserPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let id = parse_uuid_param(&path.user_id, "user_not_found", "User not found.")?;
         let body = parse_json_body(body_bytes(&request))?;
         parse_empty_object(&body)?;
@@ -579,10 +597,14 @@ async fn disable_user(Params(path): Params<UserPath>, request: Request) -> Respo
     .await
 }
 
-async fn enable_user(Params(path): Params<UserPath>, request: Request) -> Response {
+async fn enable_user(
+    Params(path): Params<UserPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let id = parse_uuid_param(&path.user_id, "user_not_found", "User not found.")?;
         let body = parse_json_body(body_bytes(&request))?;
         parse_empty_object(&body)?;
@@ -649,10 +671,10 @@ fn parse_update_limit_body(value: &Value) -> ApiResult<UpdateLimitBody> {
     })
 }
 
-async fn update_limit(request: Request) -> Response {
+async fn update_limit(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let input = parse_update_limit_body(&body)?;
         match secstore::set_limit_versioned(
@@ -708,10 +730,10 @@ async fn update_limit(request: Request) -> Response {
     .await
 }
 
-async fn verify_audit(request: Request) -> Response {
+async fn verify_audit(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let _owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let _owner = require_owner(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         parse_empty_object(&body)?;
         let report = sec::verify_audit(&svc.pool)
@@ -736,13 +758,14 @@ async fn verify_audit(request: Request) -> Response {
 }
 
 async fn audit(
+    state: &ServiceState,
     actor: &str,
     event_type: &str,
     subject_type: &str,
     subject_id: &str,
     payload: Value,
 ) {
-    if let Ok(svc) = services().await {
+    if let Ok(svc) = state.get().await {
         let _ = sec::record_audit(
             &svc.pool,
             secstore::NewAudit {
@@ -758,10 +781,10 @@ async fn audit(
     }
 }
 
-async fn create_invitation(request: Request) -> Response {
+async fn create_invitation(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let object = body
             .as_object()
@@ -816,6 +839,7 @@ async fn create_invitation(request: Request) -> Response {
             )
         })?;
         audit(
+            &state,
             &owner.actor,
             "invitation.created",
             "invitation",
@@ -843,10 +867,14 @@ struct InvitationPath {
     invitation_id: String,
 }
 
-async fn revoke_invitation(Params(path): Params<InvitationPath>, request: Request) -> Response {
+async fn revoke_invitation(
+    Params(path): Params<InvitationPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let id = parse_uuid_param(
             &path.invitation_id,
             "invitation_not_found",
@@ -857,6 +885,7 @@ async fn revoke_invitation(Params(path): Params<InvitationPath>, request: Reques
             .await
             .map_err(|_| pd_internal())?;
         audit(
+            &state,
             &owner.actor,
             "invitation.revoked",
             "invitation",
@@ -872,9 +901,9 @@ async fn revoke_invitation(Params(path): Params<InvitationPath>, request: Reques
     .await
 }
 
-async fn accept_invitation(request: Request) -> Response {
+async fn accept_invitation(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let body = parse_json_body(body_bytes(&request))?;
         let object = body
             .as_object()
@@ -917,7 +946,7 @@ async fn accept_invitation(request: Request) -> Response {
         if !marked {
             return Err(pd_problem(410, "invitation_expired", "Gone", "This invitation was already used."));
         }
-        audit(
+        audit(&state,
             &format!("user:{user_id}"),
             "invitation.accepted",
             "user",
@@ -930,9 +959,9 @@ async fn accept_invitation(request: Request) -> Response {
     .await
 }
 
-async fn invitation_preview(request: Request) -> Response {
+async fn invitation_preview(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let token = request
             .uri()
             .query()
@@ -974,10 +1003,14 @@ struct RolePath {
     role: String,
 }
 
-async fn update_role_permissions(Params(path): Params<RolePath>, request: Request) -> Response {
+async fn update_role_permissions(
+    Params(path): Params<RolePath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let role = path.role.trim();
         if !matches!(role, "admin" | "growth" | "analyst" | "member") {
             return Err(invalid_field(
@@ -1016,6 +1049,7 @@ async fn update_role_permissions(Params(path): Params<RolePath>, request: Reques
         {
             wstore::PermissionWrite::Updated(updated) => {
                 audit(
+                    &state,
                     &owner.actor,
                     "role.permissions_updated",
                     "role",
@@ -1039,10 +1073,10 @@ async fn update_role_permissions(Params(path): Params<RolePath>, request: Reques
     .await
 }
 
-async fn upsert_identity_provider(request: Request) -> Response {
+async fn upsert_identity_provider(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let object = body
             .as_object()
@@ -1105,6 +1139,7 @@ async fn upsert_identity_provider(request: Request) -> Response {
         .await
         .map_err(|_| pd_internal())?;
         audit(
+            &state,
             &owner.actor,
             "identity_provider.updated",
             "identity_provider",
@@ -1147,10 +1182,10 @@ async fn session_user(request: &Request, svc: &Services) -> ApiResult<Uuid> {
     Ok(session.user_id)
 }
 
-async fn enroll_mfa(request: Request) -> Response {
+async fn enroll_mfa(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let user_id = session_user(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let user_id = session_user(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         parse_empty_object(&body)?;
         let secret = wf::generate_totp_secret();
@@ -1176,10 +1211,10 @@ async fn enroll_mfa(request: Request) -> Response {
     .await
 }
 
-async fn verify_mfa(request: Request) -> Response {
+async fn verify_mfa(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let user_id = session_user(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let user_id = session_user(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let code = body.get("code").and_then(Value::as_str).unwrap_or("");
         let mfa = wstore::get_mfa(&svc.pool, user_id)
@@ -1225,6 +1260,7 @@ async fn verify_mfa(request: Request) -> Response {
         .await
         .map_err(|_| pd_internal())?;
         audit(
+            &state,
             &format!("user:{user_id}"),
             "mfa.totp_enabled",
             "user",
@@ -1237,10 +1273,10 @@ async fn verify_mfa(request: Request) -> Response {
     .await
 }
 
-async fn recover_mfa(request: Request) -> Response {
+async fn recover_mfa(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let user_id = session_user(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let user_id = session_user(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let code = body
             .get("recovery_code")
@@ -1280,6 +1316,7 @@ async fn recover_mfa(request: Request) -> Response {
         .await
         .map_err(|_| pd_internal())?;
         audit(
+            &state,
             &format!("user:{user_id}"),
             "mfa.recovery_used",
             "user",
@@ -1295,10 +1332,10 @@ async fn recover_mfa(request: Request) -> Response {
     .await
 }
 
-async fn mfa_webauthn_challenge(request: Request) -> Response {
+async fn mfa_webauthn_challenge(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let user_id = session_user(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let user_id = session_user(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request)).unwrap_or_else(|_| json!({}));
         let purpose = if body.get("purpose").and_then(Value::as_str) == Some("login") {
             "webauthn-login"
@@ -1307,6 +1344,7 @@ async fn mfa_webauthn_challenge(request: Request) -> Response {
         };
         let (challenge, challenge_token) = issue_signed_challenge(&svc.config.master_key, purpose);
         audit(
+            &state,
             &format!("user:{user_id}"),
             "mfa.webauthn_challenge",
             "user",
@@ -1330,17 +1368,17 @@ async fn mfa_webauthn_challenge(request: Request) -> Response {
     .await
 }
 
-async fn mfa_webauthn_register(request: Request) -> Response {
+async fn mfa_webauthn_register(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let user_id = session_user(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let user_id = session_user(&request, &svc).await?;
         let body = parse_json_body(body_bytes(&request))?;
         let credential_id = body
             .get("credential_id")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty() && value.len() <= 2048)
             .ok_or_else(|| invalid_field("credential_id", "credential_id is required."))?;
-        let public_key = verify_attestation_none(&request, svc, &body)?;
+        let public_key = verify_attestation_none(&request, &svc, &body)?;
         let transports = body.get("transports").cloned().unwrap_or_else(|| json!([]));
         let existing = wstore::get_mfa(&svc.pool, user_id)
             .await
@@ -1389,6 +1427,7 @@ async fn mfa_webauthn_register(request: Request) -> Response {
         .await
         .map_err(|_| pd_internal())?;
         audit(
+            &state,
             &format!("user:{user_id}"),
             "mfa.webauthn_registered",
             "user",
@@ -1409,10 +1448,14 @@ struct ChannelPath {
     channel: String,
 }
 
-async fn update_channel_limit(Params(path): Params<ChannelPath>, request: Request) -> Response {
+async fn update_channel_limit(
+    Params(path): Params<ChannelPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let owner = require_owner(&request, svc).await?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
+        let owner = require_owner(&request, &svc).await?;
         let channel = path.channel.trim();
         if ChannelKind::validate_write(channel).is_err() {
             return Err(invalid_field("channel", "Unknown channel."));
@@ -1457,6 +1500,7 @@ async fn update_channel_limit(Params(path): Params<ChannelPath>, request: Reques
         {
             wstore::ChannelLimitWrite::Updated(updated) => {
                 audit(
+                    &state,
                     &owner.actor,
                     "channel_limit.updated",
                     "channel",

@@ -138,14 +138,10 @@ impl QueryError {
 
     pub fn backpressure(&self) -> Option<Backpressure> {
         match self {
-            Self::Timeout | Self::LockTimeout => Some(Backpressure::new(
-                Signal::Admission,
-                Duration::from_secs(1),
-            )),
-            Self::PoolTimeout => Some(Backpressure::new(
-                Signal::PoolBusy,
-                Duration::from_secs(1),
-            )),
+            Self::Timeout | Self::LockTimeout => {
+                Some(Backpressure::new(Signal::Admission, Duration::from_secs(1)))
+            }
+            Self::PoolTimeout => Some(Backpressure::new(Signal::PoolBusy, Duration::from_secs(1))),
             Self::Cancelled { .. }
             | Self::LimitExceeded
             | Self::WorkMemExceeded { .. }
@@ -169,10 +165,7 @@ impl QueryError {
 /// Map PostgreSQL/driver failures to typed query errors. `57014` is
 /// cancellation when a local cancel was requested, otherwise statement
 /// timeout; `55P03` is lock timeout and `53400` a configuration/temp limit.
-pub fn map_query_error(
-    error: sqlx::Error,
-    cancel_reason: Option<&'static str>,
-) -> QueryError {
+pub fn map_query_error(error: sqlx::Error, cancel_reason: Option<&'static str>) -> QueryError {
     if let sqlx::Error::Database(database) = &error {
         match database.code().as_deref() {
             Some("57014") => {
@@ -279,9 +272,8 @@ impl std::fmt::Debug for CancelToken {
 }
 
 /// Boxed query future carrying the borrowed connection lifetime.
-pub type QueryFuture<'a, T> = Pin<
-    Box<dyn Future<Output = std::result::Result<T, sqlx::Error>> + Send + 'a>,
->;
+pub type QueryFuture<'a, T> =
+    Pin<Box<dyn Future<Output = std::result::Result<T, sqlx::Error>> + Send + 'a>>;
 
 /// Applies per-transaction limits and cancellation metadata around a closure
 /// that runs SQL on the provided connection.
@@ -341,14 +333,11 @@ impl QueryGuard {
             Ok(tx) => tx,
             Err(error) => return Err(self.fail(started, error, cancel)),
         };
-        if let Err(error) = self
-            .configure_transaction(&mut tx, cancel, read_only)
-            .await
-        {
+        if let Err(error) = self.configure_transaction(&mut tx, cancel, read_only).await {
             let _ = tx.rollback().await;
             return Err(self.fail(started, error, cancel));
         }
-        match run(&mut *tx, cancel).await {
+        match run(&mut tx, cancel).await {
             Ok(value) => match tx.commit().await {
                 Ok(()) => {
                     record_query_duration(self.role, "success", started.elapsed());
@@ -494,7 +483,7 @@ fn record_query_duration(role: QueryRole, kind: &'static str, duration: Duration
     registry
         .durations
         .entry((role as usize, kind))
-        .or_insert_with(DurationHistogram::new)
+        .or_default()
         .observe(duration);
 }
 
@@ -524,9 +513,7 @@ pub fn query_metrics_snapshot() -> QueryMetricsSnapshot {
         durations: registry
             .durations
             .iter()
-            .map(|((role, kind), histogram)| {
-                (QueryRole::ALL[*role], *kind, histogram.snapshot())
-            })
+            .map(|((role, kind), histogram)| (QueryRole::ALL[*role], *kind, histogram.snapshot()))
             .collect(),
         work_mem_estimated_bytes: registry
             .work_mem_estimated_bytes
@@ -610,10 +597,11 @@ mod tests {
         assert_eq!(token.cancel_reason(), Some("client_disconnect"));
         assert!(token.application_name().starts_with("openengage:"));
         let snapshot = query_metrics_snapshot();
-        assert!(snapshot.cancellations.iter().any(
-            |(role, reason, count)| *role == QueryRole::Analytics
+        assert!(snapshot
+            .cancellations
+            .iter()
+            .any(|(role, reason, count)| *role == QueryRole::Analytics
                 && *reason == "client_disconnect"
-                && *count >= 1
-        ));
+                && *count >= 1));
     }
 }

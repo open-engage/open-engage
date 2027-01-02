@@ -221,13 +221,15 @@ pub struct ImportRuntime {
 }
 
 impl ImportRuntime {
-    pub async fn from_config(pool: &PgPool, cfg: &Config) -> Self {
+    pub async fn from_config(pool: &PgPool, cfg: &Config) -> Result<Self, ImportError> {
         let import_dir = std::env::var("OPENENGAGE_IMPORT_DIR")
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(&cfg.export_dir).join("imports"));
-        let retention_days = crate::ingestion::event_retention_days();
+        let retention_days = open_engage_storage::retention::raw_event_retention_days(pool)
+            .await
+            .map_err(ImportError::from)?;
         let dry_run_validity_hours = std::env::var("OPENENGAGE_IMPORT_VALIDITY_HOURS")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
@@ -238,19 +240,19 @@ impl ImportRuntime {
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(MAX_CONCURRENT_IMPORTS)
             .clamp(1, 10);
-        ImportRuntime {
+        Ok(ImportRuntime {
             import_dir,
             keys: IdentityKeys {
                 pii_hash_key: cfg.pii_hash_key.clone(),
                 master_key: cfg.master_key.clone(),
-                kdl: crate::security::kdl_pool(pool, cfg)
-                    .await
-                    .unwrap_or_else(|_| pool.clone()),
+                kdl: crate::security::kdl_pool(pool, cfg).await.map_err(|_| {
+                    ImportError::new(503, "kdl_unavailable", "key-destruction ledger unavailable")
+                })?,
             },
             retention_days,
             dry_run_validity_hours,
             max_concurrent,
-        }
+        })
     }
 }
 

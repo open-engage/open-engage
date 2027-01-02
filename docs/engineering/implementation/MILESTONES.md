@@ -1,3 +1,5 @@
+> **Historical engineering record:** This document preserves earlier planning, test commands and results. Removed integration, database, end-to-end, contract, OpenAPI-test, fault-injection, load and benchmark checks are not current gates or current-tree evidence. Follow root `AGENTS.md` and `implementation/TEST_STRATEGY.md` for current validation.
+
 # Implementation milestones
 
 Each milestone: entry conditions, required tasks, dependencies, deliverables, integration
@@ -134,12 +136,12 @@ requirements, validation requirements, acceptance gates, exit conditions. Task I
 ## M09 — Durable workflows and integration execution
 
 - **Entry:** DUR-001/002; DUR-004/005.
-- **Required tasks:** WF-001/002, INT-001..004.
+- **Required tasks:** WF-002 (customer Journeys), INT-001..004. WF-001 is retained as historical prototype evidence, not an active release task.
 - **Dependencies:** DUR-001/002/004/005.
-- **Deliverables:** workflow runtime (definitions/revisions/history/replay/activities);
-  journey migration; side-effect ledger; delivery and connector/webhook migration; provider
-  idempotency matrix.
-- **Validation:** replay determinism/crash/lease expiry/versioning; journey scenario parity;
+- **Deliverables:** customer Journey execution on PostgreSQL durable tasks; side-effect
+  ledger; delivery and connector/webhook integration; provider idempotency matrix. The
+  separate generic WF-001 runtime prototype is not part of the first-release product.
+- **Validation:** Journey transition determinism/crash/lease expiry/versioning; scenario parity;
   ambiguous-ack tests; consent revocation; OAuth state single-use; DLQ scope.
 - **Acceptance gate:** INV-C3, INV-C4, INV-C5, INV-I2 proven; legacy queues drain.
 - **Exit:** M09 tasks completed.
@@ -158,7 +160,7 @@ requirements, validation requirements, acceptance gates, exit conditions. Task I
 
 ## M11 — Dashboard and product migration with parity
 
-- **Entry:** Ingestion/segmentation/analytics/integration/workflow/search cutover paths ready.
+- **Entry:** Ingestion/segmentation/analytics/integration/Journey/search paths ready.
 - **Required tasks:** PROD-001..PROD-003.
 - **Dependencies:** ING-004, SEG-006, ANA-004, INT-004, WF-002, SRCH-004, ID-001, LIFE-003.
 - **Deliverables:** API compatibility adapters; dashboard verification; full feature parity

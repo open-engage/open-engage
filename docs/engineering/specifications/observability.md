@@ -2,9 +2,9 @@
 
 Status: **Recommended** (ADR-021). Every subsystem spec defines its own metrics/logs/alerts;
 this document owns the shared conventions, readiness semantics, SLO gates and operator
-surface. Performance targets are experiment-gated (`EXP-001..EXP-008`) and quantified in
-[`benchmarks/capacity-model.md`](../benchmarks/capacity-model.md); no target below is
-claimed as measured.
+surface. Performance, capacity, and restore objectives below are unverified unless the
+deployment owner has current direct evidence. This repository does not maintain benchmark,
+load, fault-injection, or restore-drill harnesses.
 
 Evidence labels: **[V]** verified in repo, **[H]** historical measurement, **[C]** calculated,
 **[M]** modelled, **[A]** assumption, **[U]** unresolved.
@@ -30,6 +30,17 @@ Evidence labels: **[V]** verified in repo, **[H]** historical measurement, **[C]
   `openengage_erasure_duration_seconds`, `openengage_import_*`, `openengage_build_info`,
   `openengage_db_up` [V `metrics.rs`]. New metrics below extend the same `openengage_`
   namespace; existing names are preserved during migration.
+- DB-backed exposition is refreshed single-flight at most once per 15 seconds.
+  Concurrent scrapes receive the last complete snapshot without waiting behind
+  the query batch; one refresh is bounded to 5 seconds and cached data is served
+  for up to 60 seconds while refresh recovers. If no usable snapshot exists, the
+  endpoint returns 503. Runtime and DB gauges share the same snapshot lifetime.
+  `openengage_metrics_snapshot_age_seconds` and
+  `openengage_metrics_snapshot_stale` report cache age and whether it exceeds
+  the 15-second refresh interval; alerts should treat DB gauges as stale when
+  this marker is `1`.
+  Release scrape configurations should use 15 seconds or longer; shorter
+  intervals may receive the same cached snapshot for up to 15 seconds.
 
 ## 2. Metric catalogue (required families)
 
@@ -56,28 +67,42 @@ reviewed against observations; no metric may be added without bounded labels and
 
 ## 3. Tracing (OpenTelemetry-compatible)
 
-- Use the OpenTelemetry data model (W3C `traceparent`/`tracestate`, baggage restricted to
-  non-sensitive values). Export via OTLP when `OPENENGAGE_OTLP_ENDPOINT` is configured;
-  no-op by default. Spans carry service role, version (build_info) and bounded attributes.
-- **Request ID:** every HTTP request gets a request id (generated if absent, echoed in
-  response header and logs); validated/allowed characters only; propagated through
-  background jobs (job row remembers originating request id/trace context) and outbound
-  provider calls (without leaking internal data).
-- Span model:
-  - HTTP server span `http.server` (route template, method, status, request_id) with
-    middleware/child spans: `auth`, `authz`, `ingest.parse`, `ingest.commit`,
-    `ingest.dedupe`, `db.query` (operation/duration only, no SQL text/params).
-  - Ingest batch: one child span per chunk; database commit span attributes
-    `rows_accepted`, `rows_duplicate`, `rows_rejected`, `commit_latency`.
-  - Workers: `worker.tick` → `job.claim` → job span named by logic
-    (`compaction.job` with `block_encode`, `block_verify`, `manifest_commit`, `cleanup`;
-    `erasure.step` with per-target rewrites; `retention.batch`; `delivery.attempt`;
-    `workflow.transition`; `import.chunk`; `search.segment_build`; `analytics.query` with
-    child `block_scan`/`partial_aggregate`).
-  - Outbound calls: `http.client` with provider/operation, sanitized URL host, status,
-    retry attempt, no tokens/body.
-  - Shard routing: span `shard.route` (shard, epoch) and `shard.scatter` aggregating child
-    shard spans.
+- Use the OpenTelemetry data model for W3C `traceparent`/`tracestate`; baggage is not
+  accepted or propagated. Laravel's optional tracing layer exports via OTLP when standard
+  `OTEL_*` settings configure an exporter; otherwise span export is no-op. Spans carry
+  service role, version (build_info) and bounded attributes.
+- **Request ID:** API requests get a normalized request id (generated when absent or
+  invalid, echoed in `x-request-id` and request logs). `TraceMiddleware` installs one typed
+  context used by handlers; ingest Problem Details and receipts reuse that same id. Direct
+  API send jobs persist request id, locally-rooted `traceparent` and optional `tracestate`
+  in their job metadata. Journey-created send jobs persist the active worker span's W3C
+  context when OpenTelemetry is active; they have no originating request ID. Other job
+  types do not currently persist trace context. Delivery provider requests receive the
+  available correlation headers.
+- **Trace continuation:** the public API does not continue caller-supplied W3C context;
+  Laravel's `continue_incoming_traces(false)` prevents untrusted callers from choosing trace
+  IDs, parent-based sampling flags or outgoing `tracestate`. When Laravel's OpenTelemetry
+  layer is active, the worker uses the framework-created request span as the durable send's
+  parent. Without an active OpenTelemetry layer, the app mints a local W3C root; the durable
+  send metadata stores that context and provider calls emit a child `traceparent`, but no
+  trace span is exported. Baggage is not accepted or persisted.
+- Current spans verified in code:
+  - Laravel request span plus app `http.server` (route class, method, status,
+    request_id); `auth`, `authz`, `ingest.parse`, `ingest.request`, `ingest.chunk`,
+    `ingest.commit`, `db.query` (operation/duration only, no SQL text/params), and
+    `analytics.query`.
+  - Worker and delivery: `worker.tick`; `delivery.send`; and its `http.client` child
+    around routed, push and legacy channel provider adapters. `delivery.send` records
+    `processing_outcome` for the processor result and the observed durable `job_status`
+    separately (`pending`, `processing`, `completed`, `failed`, or `dead`). The provider
+    child records bounded provider, operation, attempt and outcome; `status_code` is
+    present when the adapter returns a successful `ProviderSendOutcome`. Typed provider
+    errors currently do not retain non-2xx response status. Side-effect dispatch also has
+    `delivery.attempt`; compaction has `compaction.job`, `block_encode`, `block_verify`,
+    `manifest_commit` and `cleanup` spans.
+  - Other workflows, imports, search, retention, destination webhooks and connector
+    delivery do not yet have the complete job-specific spans or propagation described by
+    earlier design targets. No baggage or request payloads are recorded.
 - Sampling: head-based default (e.g., 10% configurable [A]), always sample errors and
   slow traces (> target); tail sampling at collector if deployed. Traces never contain
   event payloads/PII/secrets; high-cardinality ids limited to request/job ids.
@@ -131,6 +156,7 @@ until measured):
 | Alert | Condition (starting point) | Severity |
 | --- | --- | --- |
 | DB unavailable | `openengage_db_up == 0` for > 30 s | critical |
+| Metrics snapshot stale | `openengage_metrics_snapshot_stale == 1` for > 30 s | warning |
 | Ingest error/commit latency | 5xx/commit p99 > SLO for 5 min | critical |
 | Disk headroom | used > 85% or headroom < reserve (warning 70% [H]) | warning→critical |
 | Compaction lag | unsealed closed window older than target | warning |
@@ -145,36 +171,33 @@ until measured):
 | Audit | chain verification failure | critical |
 | Security | auth throttle spike, cross-tenant/SSRF rejections | warning/critical |
 | Migration (mode 4) | stuck state, barrier > target, failed | warning/critical |
-| Restore drill | `openengage_restore_drill_duration_seconds` missing/failed [V] | critical |
 
-Alerts link to runbook steps and the owning spec; no alert without a metric, threshold,
-owner and test (rule unit test with synthetic series).
+Alerts link to runbook steps and the owning spec; no alert without a runtime metric,
+threshold, owner, and operational response.
 
 ## 7. SLOs and performance gates
 
-SLIs/objectives are defined with sources and evaluated in benchmarks/EXP tasks; **no
-numeric objective is asserted without measurement** (links:
-[`benchmarks/methodology.md`](../benchmarks/methodology.md),
-[`benchmarks/capacity-model.md`](../benchmarks/capacity-model.md), `EXP-001..008`).
+SLIs and objectives are recorded for deployment planning. No numeric objective is a verified
+performance guarantee unless the operator has current direct measurements. The repository
+does not provide a benchmark or load-test harness.
 
 | Gate | SLI (metric) | Objective source |
 | --- | --- | --- |
-| Ingest availability | non-5xx accepted / total over window | SLO set with `EXP-001` + capacity model |
-| Ingest ack latency | `ingest_ack_duration_seconds` p95/p99 at target rate | `EXP-001`/capacity model [U] |
-| Ingest → compacted | `compaction_lag_seconds`, late rows | `EXP-002`/`EXP-003` |
-| Delivery handoff | `delivery_handoff_duration_seconds`, outbox lag [V metrics] | delivery spec + capacity model |
-| Segment freshness | `segment_membership_delay_seconds`, dirty backlog age [V] | segmentation spec / experiment [U] |
+| Ingest availability | non-5xx accepted / total over window | deployment target; unverified |
+| Ingest ack latency | `ingest_ack_duration_seconds` p95/p99 at target rate | deployment target; unverified |
+| Ingest → compacted | `compaction_lag_seconds`, late rows | deployment target; unverified |
+| Delivery handoff | `delivery_handoff_duration_seconds`, outbox lag [V metrics] | delivery spec; deployment target unverified |
+| Segment freshness | `segment_membership_delay_seconds`, dirty backlog age [V] | segmentation spec; deployment target unverified |
 | Projection/search freshness | watermark/index lag gauges | analytics/search specs [U] |
 | Erasure | key destroy ≤ 60 s, full saga ≤ 24 h, canary pass | historical targets [V] |
 | Retention | due jobs complete within window; zero blocked-by-bug | `retention.md` |
-| Durability | restore drill success + duration [V metric] | INV-R3, ops RPO/RTO |
+| Durability | operator-owned backup age and restore evidence | INV-R3; no current repository restore measurement |
 | Resource bounds | no OOM/queue overflow; limits enforced | `resource-management.md` tests |
 | Analytics query | p95 latency, memory limit failures, cancellation rate | `EXP-006` |
 
-Release gates: benchmarks must run at documented workload (capacity model) and record
-results; a regression beyond agreed tolerance blocks release (gate values decided with the
-owner after baseline measurements). Observability gates: every new endpoint/job emits the
-required metrics/spans, bound tests pass, dashboards/alerts updated.
+Release owners set performance objectives from deployment-specific evidence. No release
+claim may infer throughput, latency, or restore readiness from unit tests. Observability
+review checks metric ownership, bounded labels, useful spans, dashboards, and runbooks.
 
 ## 8. Operator CLI and ops tooling
 
@@ -191,34 +214,24 @@ A single `openengage` CLI (sharing `engine`/`storage`, no SQL outside storage; A
   pause/resume obeys admission.
 - `openengage erasure status|verify` — saga steps/targets, canary evidence bundle, KDL check.
 - `openengage audit verify` — hash-chain verification (leading gap allowed [V]).
-- `openengage restore verify|drill` — restore + KDL/tombstone replay + invariant checks.
+- Backup and restore operations use the PostgreSQL procedures in
+  [`backup-restore-runbook.md`](../../operations/backup-restore-runbook.md); this CLI does
+  not provide an automated restore-drill command.
 - `openengage migrations status|apply` — single migration chain (ADR-017).
 - `openengage shards status|migrate` (mode 4) — catalog, epochs, migration status.
 
 CLI commands that mutate require explicit operator identity, audit where security-relevant,
 and clear dry-run defaults; output redacts secrets/PII.
 
-## 9. Testing and acceptance
+## 9. Lightweight validation and acceptance
 
-Required tests:
-1. **Metric contract:** all documented families present with expected type and bounded
-   labels; existing metric names preserved; scrape works when DB is down (`db_up 0` and
-   in-process metrics still served [V]); no PII/high-cardinality labels (lint).
-2. **Readiness/liveness:** `/healthz` stays 200 when DB down; `/readyz` 503 on DB/migrations/
-   worker beat stale, 200 when recovered; background lag does not flip readiness; role
-   processes report their own freshness.
-3. **Tracing:** trace context propagates HTTP → job → outbound call; request id echoed and
-   logged; spans contain no payload/PII/secrets; sampling and error sampling.
-4. **Log redaction:** fixture secrets/PII never appear in logs/traces/errors/metrics.
-5. **Alert rules:** synthetic series trigger/resolve each rule; thresholds documented.
-6. **SLO harness:** benchmark runs emit the metrics used by gates and record results
-   against capacity-model workload; regression gate test.
-7. **CLI:** dry-run defaults, redaction, audit entries, cancellation uses verified PID.
-8. **Failure telemetry:** injected failures (F-01..F-20) emit `openengage_failures_total`
-   and dashboards show explicit error state, never zero/empty substitute (INV-R4).
+Keep runtime metric definitions, request/worker trace propagation, redaction, readiness
+behavior, and operator runbooks in production code. A code change may add only a small,
+deterministic unit test for an important pure rule, such as metric-name normalization or
+bounded label selection. Follow the root `AGENTS.md`; do not add service-backed telemetry,
+alert, OpenAPI, restore-drill, benchmark, or end-to-end test infrastructure.
 
-**Acceptance criteria:** every subsystem spec's observability section maps to implemented
-metrics/spans/logs; dashboards and alerts exist with runbook links; readiness/liveness
-semantics tested; SLO gates tied to benchmarks and EXP results with no invented numbers;
-CLI supports the listed operator workflows with audit/redaction; observability tests run in
-CI.
+Review that implemented metric families have bounded labels and owners, traces carry no
+customer payloads or secrets, failures remain visible, and operational alerts have a
+runtime source plus a documented response. Performance and recovery claims remain
+unverified without deployment-specific direct evidence.

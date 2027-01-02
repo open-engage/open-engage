@@ -60,8 +60,7 @@ const ADMISSION_ANALYTICS_MAX_CONCURRENT_KEY: &str =
 const ADMISSION_ANALYTICS_MAX_TENANT_KEY: &str =
     "OPENENGAGE_ADMISSION_ANALYTICS_MAX_TENANT_CONCURRENT";
 const ADMISSION_IMPORT_MAX_CONCURRENT_KEY: &str = "OPENENGAGE_ADMISSION_IMPORT_MAX_CONCURRENT";
-const ADMISSION_IMPORT_MAX_TENANT_KEY: &str =
-    "OPENENGAGE_ADMISSION_IMPORT_MAX_TENANT_CONCURRENT";
+const ADMISSION_IMPORT_MAX_TENANT_KEY: &str = "OPENENGAGE_ADMISSION_IMPORT_MAX_TENANT_CONCURRENT";
 const ADMISSION_COMPACTION_MAX_CONCURRENT_KEY: &str =
     "OPENENGAGE_ADMISSION_COMPACTION_MAX_CONCURRENT";
 const ADMISSION_COMPACTION_MAX_TENANT_KEY: &str =
@@ -276,12 +275,8 @@ impl ResourceConfig {
                 1,
                 MAX_POOL_CONNECTIONS,
             )?;
-            sizes[index] = u32::try_from(parsed).map_err(|_| {
-                invalid(
-                    workload.pool,
-                    format!("{parsed} is out of range"),
-                )
-            })?;
+            sizes[index] = u32::try_from(parsed)
+                .map_err(|_| invalid(workload.pool, format!("{parsed} is out of range")))?;
         }
 
         let mut pools_autoscaled = false;
@@ -332,9 +327,8 @@ impl ResourceConfig {
             0,
             MAX_TEMP_MB,
         )?;
-        let analytics_temp_limit_kb = analytics_temp_mb
-            .checked_mul(KIB_PER_MIB)
-            .ok_or_else(|| {
+        let analytics_temp_limit_kb =
+            analytics_temp_mb.checked_mul(KIB_PER_MIB).ok_or_else(|| {
                 invalid(
                     "OPENENGAGE_ANALYTICS_TEMP_MB",
                     format!("{analytics_temp_mb}MB overflows kilobytes"),
@@ -343,8 +337,7 @@ impl ResourceConfig {
 
         let api_session = parse_session(&WORKLOADS[0], &get, None)?;
         let worker_session = parse_session(&WORKLOADS[1], &get, None)?;
-        let analytics_session =
-            parse_session(&WORKLOADS[2], &get, Some(analytics_temp_limit_kb))?;
+        let analytics_session = parse_session(&WORKLOADS[2], &get, Some(analytics_temp_limit_kb))?;
         let compaction_session = parse_session(&WORKLOADS[3], &get, None)?;
 
         let queue_max_bytes = usize_from_u64(
@@ -476,11 +469,8 @@ impl ResourceConfig {
                 )
             })?,
         )?;
-        let decompression_enabled = parse_bool_key(
-            &get,
-            "OPENENGAGE_DECOMPRESSION_ENABLED",
-            false,
-        )?;
+        let decompression_enabled =
+            parse_bool_key(&get, "OPENENGAGE_DECOMPRESSION_ENABLED", false)?;
         let decompression_max_bytes = usize_from_u64(
             "OPENENGAGE_DECOMPRESSION_MAX_BYTES",
             parse_u64_key(
@@ -493,14 +483,14 @@ impl ResourceConfig {
         )?;
 
         if role.runs_workers() {
-            let batch_bytes = claim_batch_size.checked_mul(MAX_PAYLOAD_BYTES).ok_or_else(
-                || {
+            let batch_bytes = claim_batch_size
+                .checked_mul(MAX_PAYLOAD_BYTES)
+                .ok_or_else(|| {
                     invalid(
                         "OPENENGAGE_CLAIM_BATCH_SIZE",
                         "batch byte estimate overflows",
                     )
-                },
-            )?;
+                })?;
             if queue_max_bytes < batch_bytes {
                 return Err(invalid(
                     "OPENENGAGE_QUEUE_MAX_BYTES",
@@ -582,13 +572,9 @@ fn admission_max_key(class: &'static str, tenant: bool) -> &'static str {
 /// Map scheduler validation failures to the offending environment key.
 pub fn map_scheduler_error(error: SchedulerConfigError) -> ConfigError {
     let key = match &error {
-        SchedulerConfigError::InvalidMaxConcurrent { class } => {
-            admission_max_key(class, false)
-        }
+        SchedulerConfigError::InvalidMaxConcurrent { class } => admission_max_key(class, false),
         SchedulerConfigError::InvalidTenantConcurrent { class }
-        | SchedulerConfigError::TenantExceedsGlobal { class, .. } => {
-            admission_max_key(class, true)
-        }
+        | SchedulerConfigError::TenantExceedsGlobal { class, .. } => admission_max_key(class, true),
         SchedulerConfigError::InvalidDefaultWeight => FAIRNESS_TENANT_WEIGHT_KEY,
         SchedulerConfigError::InvalidTenantWeight | SchedulerConfigError::InvalidTenantId => {
             FAIRNESS_TENANT_WEIGHTS_KEY
@@ -599,9 +585,7 @@ pub fn map_scheduler_error(error: SchedulerConfigError) -> ConfigError {
     invalid(key, error.to_string())
 }
 
-fn parse_scheduler<R: Fn(&str) -> Option<String>>(
-    get: &R,
-) -> Result<SchedulerConfig, ConfigError> {
+fn parse_scheduler<R: Fn(&str) -> Option<String>>(get: &R) -> Result<SchedulerConfig, ConfigError> {
     let defaults = SchedulerConfig::default();
     let enabled = !parse_bool_key(get, SCHEDULER_DISABLED_KEY, false)?;
     let mut limits = [defaults.analytics, defaults.import, defaults.compaction];
@@ -636,8 +620,7 @@ fn parse_scheduler<R: Fn(&str) -> Option<String>>(
                 ),
             ));
         }
-        limits[keys.class as usize] =
-            ClassLimit::new(max_concurrent, max_tenant_concurrent);
+        limits[keys.class as usize] = ClassLimit::new(max_concurrent, max_tenant_concurrent);
     }
     let default_tenant_weight = u32::try_from(parse_u64_key(
         get,
@@ -753,12 +736,9 @@ fn parse_u64_raw(
     let Some(raw) = raw else {
         return Ok(default);
     };
-    let parsed: u64 = raw.parse().map_err(|_| {
-        invalid(
-            key,
-            format!("expected a non-negative integer, got '{raw}'"),
-        )
-    })?;
+    let parsed: u64 = raw
+        .parse()
+        .map_err(|_| invalid(key, format!("expected a non-negative integer, got '{raw}'")))?;
     if parsed < min || parsed > max {
         return Err(invalid(
             key,
@@ -793,10 +773,7 @@ fn parse_bool_key<R: Fn(&str) -> Option<String>>(
     match raw.to_ascii_lowercase().as_str() {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
-        _ => Err(invalid(
-            key,
-            format!("expected true or false, got '{raw}'"),
-        )),
+        _ => Err(invalid(key, format!("expected true or false, got '{raw}'"))),
     }
 }
 
@@ -824,12 +801,10 @@ fn parse_work_mem_kb(
     } else {
         (lower.as_str(), 1_u64)
     };
-    let amount: u64 = number.trim().parse().map_err(|_| {
-        invalid(
-            key,
-            format!("expected a size in kB/MB/GB, got '{raw}'"),
-        )
-    })?;
+    let amount: u64 = number
+        .trim()
+        .parse()
+        .map_err(|_| invalid(key, format!("expected a size in kB/MB/GB, got '{raw}'")))?;
     amount
         .checked_mul(multiplier)
         .filter(|kb| *kb > 0 && *kb <= MAX_WORK_MEM_KB)
@@ -931,9 +906,7 @@ fn autoscale(sizes: [u32; 4], max: u32) -> [u32; 4] {
     while sum > max64 {
         let mut target: Option<usize> = None;
         for index in 0..scaled.len() {
-            if scaled[index] > 1
-                && target.is_none_or(|current| scaled[index] >= scaled[current])
-            {
+            if scaled[index] > 1 && target.is_none_or(|current| scaled[index] >= scaled[current]) {
                 target = Some(index);
             }
         }
@@ -962,10 +935,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    fn parse(
-        role: Role,
-        pairs: &[(&str, &str)],
-    ) -> Result<ResourceConfig, ConfigError> {
+    fn parse(role: Role, pairs: &[(&str, &str)]) -> Result<ResourceConfig, ConfigError> {
         let map: HashMap<String, String> = pairs
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -997,7 +967,10 @@ mod tests {
         assert_eq!(cfg.pools.api.session.lock_timeout_ms, 2_000);
         assert_eq!(cfg.pools.api.session.work_mem_kb, 4 * 1024);
         assert_eq!(cfg.pools.worker.session.statement_timeout_ms, 30_000);
-        assert_eq!(cfg.pools.worker.session.idle_in_transaction_timeout_ms, 30_000);
+        assert_eq!(
+            cfg.pools.worker.session.idle_in_transaction_timeout_ms,
+            30_000
+        );
         assert_eq!(cfg.pools.worker.session.lock_timeout_ms, 5_000);
         assert_eq!(cfg.pools.worker.session.work_mem_kb, 8 * 1024);
         assert_eq!(cfg.pools.analytics.session.statement_timeout_ms, 60_000);
@@ -1021,10 +994,7 @@ mod tests {
 
         let worker_budget = cfg.pool_budget(Role::Worker).unwrap();
         assert_eq!(worker_budget.max_conns, 6);
-        assert_eq!(
-            worker_budget.acquire_timeout,
-            Duration::from_millis(5_000)
-        );
+        assert_eq!(worker_budget.acquire_timeout, Duration::from_millis(5_000));
         assert!(cfg.pool_budget(Role::AllInOne).is_none());
     }
 
@@ -1062,10 +1032,7 @@ mod tests {
         assert_eq!(cfg.pools.compaction.session.statement_timeout_ms, 9_000);
         assert_eq!(cfg.pools.api.session.work_mem_kb, 16 * 1024);
         assert_eq!(cfg.pools.analytics.session.work_mem_kb, 128 * 1024);
-        assert_eq!(
-            cfg.pools.api.session.idle_in_transaction_timeout_ms,
-            2_500
-        );
+        assert_eq!(cfg.pools.api.session.idle_in_transaction_timeout_ms, 2_500);
     }
 
     #[test]
@@ -1079,17 +1046,9 @@ mod tests {
             let cfg = parse(Role::ServeApi, &[("OPENENGAGE_DB_API_WORK_MEM", raw)]).unwrap();
             assert_eq!(cfg.pools.api.session.work_mem_kb, expected_kb, "{raw}");
         }
-        let error = parse(
-            Role::ServeApi,
-            &[("OPENENGAGE_DB_API_WORK_MEM", "4XB")],
-        )
-        .unwrap_err();
+        let error = parse(Role::ServeApi, &[("OPENENGAGE_DB_API_WORK_MEM", "4XB")]).unwrap_err();
         assert!(error.to_string().contains("OPENENGAGE_DB_API_WORK_MEM"));
-        let error = parse(
-            Role::ServeApi,
-            &[("OPENENGAGE_DB_API_WORK_MEM", "0MB")],
-        )
-        .unwrap_err();
+        let error = parse(Role::ServeApi, &[("OPENENGAGE_DB_API_WORK_MEM", "0MB")]).unwrap_err();
         assert!(error.to_string().contains("OPENENGAGE_DB_API_WORK_MEM"));
     }
 
@@ -1105,17 +1064,10 @@ mod tests {
             ("OPENENGAGE_ANALYTICS_MEMORY_LIMIT_MB", "-1", Role::AllInOne),
             ("OPENENGAGE_SEARCH_BUILDER_MEMORY_MB", "0", Role::AllInOne),
             ("OPENENGAGE_DECOMPRESSION_ENABLED", "maybe", Role::AllInOne),
-            (
-                "OPENENGAGE_DECOMPRESSION_MAX_BYTES",
-                "0",
-                Role::AllInOne,
-            ),
+            ("OPENENGAGE_DECOMPRESSION_MAX_BYTES", "0", Role::AllInOne),
         ] {
             let error = parse(role, &[(key, value)]).unwrap_err();
-            assert!(
-                error.to_string().contains(key),
-                "{key}={value}: {error}"
-            );
+            assert!(error.to_string().contains(key), "{key}={value}: {error}");
         }
     }
 
@@ -1130,17 +1082,16 @@ mod tests {
         )
         .unwrap_err();
         let message = error.to_string();
-        assert!(message.contains("OPENENGAGE_DB_MAX_CONNECTIONS"), "{message}");
+        assert!(
+            message.contains("OPENENGAGE_DB_MAX_CONNECTIONS"),
+            "{message}"
+        );
         assert!(message.contains("OPENENGAGE_DB_POOL_WORKER"), "{message}");
     }
 
     #[test]
     fn all_in_one_autoscales_defaults_when_max_is_lower() {
-        let cfg = parse(
-            Role::AllInOne,
-            &[("OPENENGAGE_DB_MAX_CONNECTIONS", "10")],
-        )
-        .unwrap();
+        let cfg = parse(Role::AllInOne, &[("OPENENGAGE_DB_MAX_CONNECTIONS", "10")]).unwrap();
         assert!(cfg.pools_autoscaled);
         let sum = cfg.pools.api.max_conns
             + cfg.pools.worker.max_conns
@@ -1157,11 +1108,7 @@ mod tests {
             (4, 3, 2, 1)
         );
 
-        let cfg = parse(
-            Role::AllInOne,
-            &[("OPENENGAGE_DB_MAX_CONNECTIONS", "5")],
-        )
-        .unwrap();
+        let cfg = parse(Role::AllInOne, &[("OPENENGAGE_DB_MAX_CONNECTIONS", "5")]).unwrap();
         assert!(cfg.pools_autoscaled);
         assert_eq!(
             cfg.pools.api.max_conns
@@ -1173,11 +1120,7 @@ mod tests {
         assert!(cfg.pools.api.max_conns >= 1);
         assert!(cfg.pools.compaction.max_conns >= 1);
 
-        let error = parse(
-            Role::AllInOne,
-            &[("OPENENGAGE_DB_MAX_CONNECTIONS", "3")],
-        )
-        .unwrap_err();
+        let error = parse(Role::AllInOne, &[("OPENENGAGE_DB_MAX_CONNECTIONS", "3")]).unwrap_err();
         assert!(error.to_string().contains("OPENENGAGE_DB_MAX_CONNECTIONS"));
     }
 
@@ -1202,11 +1145,7 @@ mod tests {
             ],
         )
         .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("OPENENGAGE_DB_MAX_CONNECTIONS")
-        );
+        assert!(error.to_string().contains("OPENENGAGE_DB_MAX_CONNECTIONS"));
     }
 
     #[test]
@@ -1243,15 +1182,17 @@ mod tests {
         assert_eq!(cfg.claim_batch_size, 2);
 
         // API-only processes do not admit worker claims.
-        assert!(parse(
-            Role::ServeApi,
-            &[
-                ("OPENENGAGE_CLAIM_BATCH_SIZE", "50"),
-                ("OPENENGAGE_QUEUE_MAX_ITEMS", "10"),
-                ("OPENENGAGE_QUEUE_MAX_BYTES", "10"),
-            ],
-        )
-        .is_ok());
+        assert!(
+            parse(
+                Role::ServeApi,
+                &[
+                    ("OPENENGAGE_CLAIM_BATCH_SIZE", "50"),
+                    ("OPENENGAGE_QUEUE_MAX_ITEMS", "10"),
+                    ("OPENENGAGE_QUEUE_MAX_BYTES", "10"),
+                ],
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1292,15 +1233,9 @@ mod tests {
             &[
                 ("OPENENGAGE_SCHEDULER_DISABLED", "true"),
                 ("OPENENGAGE_ADMISSION_ANALYTICS_MAX_CONCURRENT", "4"),
-                (
-                    "OPENENGAGE_ADMISSION_ANALYTICS_MAX_TENANT_CONCURRENT",
-                    "2",
-                ),
+                ("OPENENGAGE_ADMISSION_ANALYTICS_MAX_TENANT_CONCURRENT", "2"),
                 ("OPENENGAGE_ADMISSION_COMPACTION_MAX_CONCURRENT", "2"),
-                (
-                    "OPENENGAGE_ADMISSION_COMPACTION_MAX_TENANT_CONCURRENT",
-                    "1",
-                ),
+                ("OPENENGAGE_ADMISSION_COMPACTION_MAX_TENANT_CONCURRENT", "1"),
                 ("OPENENGAGE_FAIRNESS_TENANT_WEIGHT", "2"),
                 ("OPENENGAGE_FAIRNESS_TENANT_WEIGHTS", "noisy=3,quiet=1"),
                 ("OPENENGAGE_ADMISSION_MAX_WAITING", "16"),

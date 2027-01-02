@@ -3,6 +3,7 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
 
+use laravel::container::Inject;
 use laravel::foundation::ApplicationBuilder;
 use laravel::time::ToSpan;
 use laravel::{Application, inertia};
@@ -11,7 +12,7 @@ use tracing::Instrument;
 use crate::config::role::Role;
 use crate::http::middleware::{HandleInertiaRequests, TraceMiddleware};
 use crate::routes;
-use crate::services::services;
+use crate::services::ServiceState;
 
 pub fn configure() -> ApplicationBuilder {
     configure_for_role(Role::AllInOne)
@@ -45,7 +46,6 @@ pub fn run_with_default_role(default_role: Role) -> ExitCode {
         // leading `--role` options and carry the resolved role through env.
         return relaunch(&clean_rest, role);
     }
-    Role::set_process_role(role);
     if serve_invocation(&clean_rest)
         && let Err(error) = crate::config::resources::ResourceConfig::from_process(role)
     {
@@ -101,17 +101,17 @@ fn relaunch(args: &[OsString], role: Role) -> ExitCode {
 /// Build the application for a selected role. All-in-one keeps the exact
 /// registration order of the original single-process entry point.
 pub fn configure_for_role(role: Role) -> ApplicationBuilder {
-    if let Err(error) = crate::compatibility::validate_startup_flags() {
-        panic!("invalid compatibility capability flags: {error}");
-    }
-    Role::set_process_role(role);
-    let segment_runtime = if crate::config::runtime::segment_runtime_enabled() {
-        open_engage_engine::segments::SegmentRuntime::Durable
-    } else {
-        open_engage_engine::segments::SegmentRuntime::Legacy
-    };
-    open_engage_storage::segments::set_segment_runtime(segment_runtime);
-    let builder = Application::configure().with_commands(|commands, _| {
+    let builder = Application::configure()
+        .with_logging(|logging, _| {
+            // The API is exposed to untrusted callers, so they must not be able
+            // to select trace IDs, parent-based sampling or outgoing tracestate.
+            logging.continue_incoming_traces(false);
+        })
+        .with_services(move |services| {
+            services.instance(role);
+            services.singleton(move |_| async move { Ok(ServiceState::new(role)) });
+        });
+    let builder = builder.with_commands(|commands, _| {
         commands.add::<crate::console::UserCli>();
         commands.add::<crate::console::ApiKeyCli>();
         commands.add::<crate::console::AuditCli>();
@@ -146,9 +146,7 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
     } else {
         builder
             .with_routing(|routing, _| {
-                routing
-                    .routes(routes::plain::health_routes)
-                    .health("/up");
+                routing.routes(routes::plain::health_routes).health("/up");
             })
             .with_middleware(|middleware, _| {
                 middleware.global.append(TraceMiddleware);
@@ -158,64 +156,18 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
         let workers = role.runs_workers();
         let compaction = role.runs_compaction();
         let analytics = role.runs_analytics();
-        let journey_runtime = match crate::config::runtime::journey_runtime_mode() {
-            crate::config::runtime::JourneyRuntimeMode::Workflow => {
-                open_engage_engine::journeys::JourneyRuntime::Workflow
-            }
-            crate::config::runtime::JourneyRuntimeMode::Durable => {
-                open_engage_engine::journeys::JourneyRuntime::Durable
-            }
-            crate::config::runtime::JourneyRuntimeMode::Legacy => {
-                open_engage_engine::journeys::JourneyRuntime::Legacy
-            }
-        };
-        let delivery_runtime = if crate::config::runtime::delivery_runtime_enabled() {
-            open_engage_engine::delivery::DeliveryRuntime::Durable
-        } else {
-            open_engage_engine::delivery::DeliveryRuntime::Legacy
-        };
-        let connector_runtime = if crate::config::runtime::connector_runtime_enabled() {
-            open_engage_engine::connectors::ConnectorRuntime::Durable
-        } else {
-            open_engage_engine::connectors::ConnectorRuntime::Legacy
-        };
-        let import_runtime = if crate::config::runtime::import_runtime_enabled() {
-            open_engage_engine::import_engine::ImportQueueRuntime::Durable
-        } else {
-            open_engage_engine::import_engine::ImportQueueRuntime::Legacy
-        };
-        let privacy_runtime = if crate::config::runtime::privacy_runtime_enabled() {
-            open_engage_engine::security::PrivacyRuntime::Durable
-        } else {
-            open_engage_engine::security::PrivacyRuntime::Legacy
-        };
-        let workflow_runtime = if crate::config::runtime::workflow_runtime_enabled() {
-            match open_engage_engine::workflow_runtime::WorkflowRuntime::new(
-                workflow_runtime_config(),
-            ) {
-                Ok(runtime) => Some(Arc::new(runtime)),
-                Err(error) => {
-                    tracing::warn!(worker = "workflow", %error, "workflow runtime disabled");
-                    None
-                }
-            }
-        } else {
-            None
-        };
         builder.with_ticks(move |ticks, _| {
             if workers {
                 // Each domain gets its own cadence. A slow provider or import must
                 // not delay timers, privacy work or segment freshness.
                 ticks
-                    .every(1.seconds(), move || async move {
-                        let svc = services().await?;
+                    .every(1.seconds(), move |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
                         run_worker_tick(svc, &SEGMENTS, "segments", move |svc| async move {
                             let batch = svc.resources.claim_batch_size;
-                            open_engage_engine::segments::tick_with_runtime_batch(
+                            open_engage_engine::segments::tick_with_batch(
                                 svc.worker_pool(),
                                 &svc.config,
-                                open_engage_engine::segments::evaluator_mode(),
-                                segment_runtime,
                                 batch,
                             )
                             .await
@@ -226,14 +178,13 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("segments")
                     .immediately();
                 ticks
-                    .every(1.seconds(), move || async move {
-                        let svc = services().await?;
+                    .every(1.seconds(), move |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
                         run_worker_tick(svc, &JOURNEYS, "journeys", |svc| async move {
                             let batch = svc.resources.claim_batch_size;
-                            open_engage_engine::journeys::tick_with_mode_batch(
+                            open_engage_engine::journeys::tick_with_batch(
                                 svc.worker_pool(),
                                 &svc.config,
-                                journey_runtime,
                                 batch,
                             )
                             .await
@@ -244,14 +195,13 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("journeys")
                     .immediately();
                 ticks
-                    .every(1.seconds(), move || async move {
-                        let svc = services().await?;
+                    .every(1.seconds(), move |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
                         run_worker_tick(svc, &DELIVERY, "delivery", move |svc| async move {
                             let batch = svc.resources.claim_batch_size;
-                            open_engage_engine::delivery::tick_with_mode_batch(
+                            open_engage_engine::delivery::tick_with_batch(
                                 svc.worker_pool(),
                                 &svc.config,
-                                delivery_runtime,
                                 batch,
                             )
                             .await
@@ -262,16 +212,13 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("delivery")
                     .immediately();
                 ticks
-                    .every(1.seconds(), move || async move {
-                        let svc = services().await?;
+                    .every(1.seconds(), move |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
                         run_worker_tick(svc, &PRIVACY, "security", move |svc| async move {
                             let started = std::time::Instant::now();
-                            let result = open_engage_engine::security::tick_with_mode(
-                                svc.worker_pool(),
-                                &svc.config,
-                                privacy_runtime,
-                            )
-                            .await;
+                            let result =
+                                open_engage_engine::security::tick(svc.worker_pool(), &svc.config)
+                                    .await;
                             let elapsed = started.elapsed();
                             if let Ok(report) = &result
                                 && let Some(step) = report.erasure_step.as_deref()
@@ -286,8 +233,8 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("security")
                     .immediately();
                 ticks
-                    .every(1.seconds(), move || async move {
-                        let svc = services().await?;
+                    .every(1.seconds(), move |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
                         run_worker_tick(svc, &IMPORT, "import_engine", move |svc| async move {
                             let _permit = match svc
                                 .scheduler
@@ -306,13 +253,9 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                                     return Ok(());
                                 }
                             };
-                            open_engage_engine::import_engine::tick_with_mode(
-                                svc.worker_pool(),
-                                &svc.config,
-                                import_runtime,
-                            )
-                            .await
-                            .map(|_| ())
+                            open_engage_engine::import_engine::tick(svc.worker_pool(), &svc.config)
+                                .await
+                                .map(|_| ())
                         })
                         .await;
                         Ok(())
@@ -320,14 +263,13 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     .name("import_engine")
                     .immediately();
                 ticks
-                    .every(1.seconds(), move || async move {
-                        let svc = services().await?;
+                    .every(1.seconds(), move |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
                         run_worker_tick(svc, &CONNECTORS, "connectors", move |svc| async move {
                             let batch = svc.resources.claim_batch_size;
-                            open_engage_engine::connectors::tick_with_mode_batch(
+                            open_engage_engine::connectors::tick_with_batch(
                                 svc.worker_pool(),
                                 &svc.config,
-                                connector_runtime,
                                 batch,
                             )
                             .await
@@ -337,82 +279,51 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
                     })
                     .name("connectors")
                     .immediately();
-                if let Some(runtime) = workflow_runtime.clone() {
-                    ticks
-                        .every(1.seconds(), move || {
-                            let runtime = Arc::clone(&runtime);
-                            async move {
-                                let svc = services().await?;
-                                run_worker_tick(svc, &WORKFLOW, "workflow", |svc| {
-                                    let runtime = Arc::clone(&runtime);
-                                    async move {
-                                        let batch = svc.resources.claim_batch_size;
-                                        runtime
-                                            .tick_with_budget(svc.worker_pool(), batch)
-                                            .await
-                                            .map(|report| {
-                                                crate::metrics::record_worker_lease_events(
-                                                    "worker",
-                                                    report.tasks_reclaimed
-                                                        .saturating_add(report.runs_reclaimed),
-                                                    report.skipped,
-                                                );
-                                            })
-                                    }
-                                })
-                                .await;
-                                Ok(())
-                            }
-                        })
-                        .name("workflow")
-                        .immediately();
-                }
             }
             if compaction {
                 ticks
-                    .every(60.seconds(), || async {
-                        let svc = services().await?;
-                        maintain_compaction(svc).await;
+                    .every(60.seconds(), |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
+                        maintain_compaction(&svc).await;
                         Ok(())
                     })
                     .name("compaction")
                     .immediately();
                 ticks
-                    .every(60.seconds(), || async {
-                        let svc = services().await?;
-                        maintain_partitions(svc).await;
+                    .every(60.seconds(), |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
+                        maintain_partitions(&svc).await;
                         Ok(())
                     })
                     .name("event-partitions")
                     .immediately();
                 ticks
-                    .every(60.seconds(), || async {
-                        let svc = services().await?;
-                        maintain_backfill(svc).await;
+                    .every(60.seconds(), |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
+                        maintain_backfill(&svc).await;
                         Ok(())
                     })
                     .name("compaction-backfill")
                     .immediately();
                 ticks
-                    .every(60.seconds(), || async {
-                        let svc = services().await?;
-                        maintain_retention(svc).await;
+                    .every(60.seconds(), |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
+                        maintain_retention(&svc).await;
                         Ok(())
                     })
                     .name("retention")
                     .immediately();
             }
-            if (workers || analytics) && crate::config::runtime::projections_enabled() {
+            if workers || analytics {
                 ticks
-                    .every(1.seconds(), || async {
-                        let svc = services().await?;
-                        match open_engage_engine::projection::tick(&svc.pool).await {
-                            Ok(_) => PROJECTIONS
-                                .store(chrono::Utc::now().timestamp(), Ordering::Relaxed),
-                            Err(error) => {
-                                tracing::warn!(worker = "projections", %error, "worker tick failed")
-                            }
-                        }
+                    .every(1.seconds(), |state: Inject<ServiceState>| async move {
+                        let svc = state.get().await?;
+                        run_worker_tick(svc, &PROJECTIONS, "projections", |svc| async move {
+                            open_engage_engine::projection::tick(svc.worker_pool())
+                                .await
+                                .map(|_| ())
+                        })
+                        .await;
                         Ok(())
                     })
                     .name("projections")
@@ -427,7 +338,7 @@ pub fn configure_for_role(role: Role) -> ApplicationBuilder {
 /// Reserve the configured claim batch from the worker queue budget for one
 /// tick. Exhaustion defers the tick (transient backpressure keeps readiness).
 fn admit_worker(
-    svc: &'static crate::services::Services,
+    svc: &crate::services::Services,
 ) -> Option<open_engage_storage::resources::QueuePermit> {
     let batch = svc.resources.claim_batch_size;
     let bytes = batch.saturating_mul(open_engage_storage::durable::MAX_PAYLOAD_BYTES);
@@ -443,21 +354,17 @@ fn admit_worker(
 }
 
 async fn run_worker_tick<F, Fut, E>(
-    svc: &'static crate::services::Services,
+    svc: Arc<crate::services::Services>,
     beat: &'static AtomicI64,
     worker: &'static str,
     run: F,
 ) where
-    F: FnOnce(&'static crate::services::Services) -> Fut,
+    F: FnOnce(Arc<crate::services::Services>) -> Fut,
     Fut: std::future::Future<Output = Result<(), E>>,
     E: std::fmt::Display,
 {
-    let span = tracing::info_span!(
-        "worker.tick",
-        worker,
-        outcome = tracing::field::Empty,
-    );
-    let Some(_permit) = admit_worker(svc) else {
+    let span = tracing::info_span!("worker.tick", worker, outcome = tracing::field::Empty,);
+    let Some(_permit) = admit_worker(&svc) else {
         beat.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
         span.record("outcome", "deferred");
         return;
@@ -487,13 +394,12 @@ pub struct WorkerStatus {
     pub freshness_seconds: i64,
 }
 
-pub fn worker_statuses() -> Vec<WorkerStatus> {
-    let role = Role::process_role();
+pub fn worker_statuses(role: Role) -> Vec<WorkerStatus> {
     let workers = role.runs_workers();
     let now = chrono::Utc::now().timestamp();
-    let workflow = workers && crate::config::runtime::workflow_runtime_enabled();
     let compaction = role.runs_compaction()
         && open_engage_engine::maintenance::compaction_enabled().unwrap_or(false);
+    let projections = workers || role.runs_analytics();
     let entries: [(&'static str, bool, i64); 8] = [
         ("segments", workers, SEGMENTS.load(Ordering::Relaxed)),
         ("journeys", workers, JOURNEYS.load(Ordering::Relaxed)),
@@ -501,7 +407,11 @@ pub fn worker_statuses() -> Vec<WorkerStatus> {
         ("security", workers, PRIVACY.load(Ordering::Relaxed)),
         ("import", workers, IMPORT.load(Ordering::Relaxed)),
         ("connectors", workers, CONNECTORS.load(Ordering::Relaxed)),
-        ("workflow", workflow, WORKFLOW.load(Ordering::Relaxed)),
+        (
+            "projections",
+            projections,
+            PROJECTIONS.load(Ordering::Relaxed),
+        ),
         ("compaction", compaction, COMPACTION.load(Ordering::Relaxed)),
     ];
     entries
@@ -526,7 +436,6 @@ static DELIVERY: AtomicI64 = AtomicI64::new(0);
 static PRIVACY: AtomicI64 = AtomicI64::new(0);
 static IMPORT: AtomicI64 = AtomicI64::new(0);
 static CONNECTORS: AtomicI64 = AtomicI64::new(0);
-static WORKFLOW: AtomicI64 = AtomicI64::new(0);
 static PROJECTIONS: AtomicI64 = AtomicI64::new(0);
 static COMPACTION: AtomicI64 = AtomicI64::new(0);
 static BACKFILL: AtomicI64 = AtomicI64::new(0);
@@ -543,35 +452,7 @@ pub(crate) fn workers_ready() -> bool {
     ]
     .iter()
     .all(|beat| fresh(now, beat.load(Ordering::Relaxed)));
-    legacy
-        && workflow_ready(
-            now,
-            crate::config::runtime::workflow_runtime_enabled(),
-            WORKFLOW.load(Ordering::Relaxed),
-        )
-        && projections_ready(
-            now,
-            crate::config::runtime::projections_enabled(),
-            PROJECTIONS.load(Ordering::Relaxed),
-        )
-}
-
-fn workflow_ready(now: i64, enabled: bool, beat: i64) -> bool {
-    !enabled || fresh(now, beat)
-}
-
-fn projections_ready(now: i64, enabled: bool, beat: i64) -> bool {
-    !enabled || fresh(now, beat)
-}
-
-/// Enabled app worker ticks run state but registers no activity handlers, so
-/// activity dispatch is disabled to keep tasks pending instead of failing them.
-pub(crate) fn workflow_runtime_config()
--> open_engage_engine::workflow_runtime::WorkflowRuntimeConfig {
-    open_engage_engine::workflow_runtime::WorkflowRuntimeConfig {
-        activity_dispatch: false,
-        ..Default::default()
-    }
+    legacy && fresh(now, PROJECTIONS.load(Ordering::Relaxed))
 }
 
 fn fresh(now: i64, beat: i64) -> bool {
@@ -616,18 +497,6 @@ fn worker_readiness_requires_a_recent_successful_pass() {
     assert!(!fresh(100, 39));
     assert!(fresh_within(100, 40, 120));
     assert!(!fresh_within(100, 100 - 121, 120));
-    assert!(workflow_ready(100, false, 0));
-    assert!(!workflow_ready(100, true, 0));
-    assert!(workflow_ready(100, true, 40));
-    assert!(projections_ready(100, false, 0));
-    assert!(!projections_ready(100, true, 0));
-    assert!(projections_ready(100, true, 40));
-    assert!(!projections_ready(100, true, 39));
-}
-
-#[test]
-fn enabled_workflow_worker_disables_activity_dispatch_without_handlers() {
-    assert!(!workflow_runtime_config().activity_dispatch);
 }
 
 #[test]
@@ -678,21 +547,13 @@ async fn maintain_partitions(svc: &crate::services::Services) {
         return;
     }
     LAST_PARTITION_MAINTENANCE.store(now, Ordering::Relaxed);
-    match open_engage_engine::maintenance::maintain_event_partitions(svc.compaction_pool()).await
-    {
+    match open_engage_engine::maintenance::maintain_event_partitions(svc.compaction_pool()).await {
         Ok(report) => {
             if let Some(alert) = report.default_alert {
                 tracing::warn!(
                     detected_rows = alert.detected_rows,
                     remaining_rows = alert.remaining_rows,
                     "events DEFAULT partition rows require attention"
-                );
-            }
-            for skipped in report.skipped {
-                tracing::warn!(
-                    partition = %skipped.partition,
-                    reason = ?skipped.reason,
-                    "skipped expired partition drop"
                 );
             }
         }
@@ -732,8 +593,7 @@ async fn maintain_compaction(svc: &crate::services::Services) {
             return;
         }
     };
-    let result =
-        open_engage_engine::maintenance::maintain_compaction(svc.compaction_pool()).await;
+    let result = open_engage_engine::maintenance::maintain_compaction(svc.compaction_pool()).await;
     handle_compaction_result(result, emit_compaction_alerts(svc)).await;
 }
 
@@ -954,7 +814,10 @@ async fn emit_compaction_alerts(svc: &crate::services::Services) {
         Ok(pause) => {
             if pause.paused {
                 tracing::warn!(
-                    reason = pause.reason.map(|value| value.as_str()).unwrap_or("unknown"),
+                    reason = pause
+                        .reason
+                        .map(|value| value.as_str())
+                        .unwrap_or("unknown"),
                     paused_by = pause.actor.as_deref().unwrap_or("unknown"),
                     "compaction scheduler is paused"
                 );

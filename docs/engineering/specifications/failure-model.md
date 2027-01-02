@@ -2,7 +2,10 @@
 
 Status: **Recommended** (ADR-012, ADR-013, ADR-018). Each failure below is detected,
 bounded and recovered without violating [`SYSTEM_INVARIANTS.md`](../SYSTEM_INVARIANTS.md).
-Fault-injection tests are first-class deliverables, not optional hardening.
+Failure cases remain design and operational requirements. The repository does not maintain
+database-backed fault-injection, chaos, or restore-drill suites; any older test commands and
+experiment evidence below are historical. Follow the root `AGENTS.md` for current
+validation.
 
 Evidence labels: **[V]** verified in repo, **[H]** historical measurement, **[C]** calculated,
 **[M]** modelled, **[A]** assumption, **[U]** unresolved.
@@ -262,36 +265,24 @@ For each: detection, state impact, recovery, invariant, required test.
   detection alert fires.
 
 ### F-20 Restore/backup failure (supporting INV-R3)
-- **Detection:** scheduled restore drill fails, checksum mismatch, KDL replay mismatch,
-  migration version mismatch.
+- **Detection:** operator restore review finds a checksum, KDL replay, or migration-version
+  mismatch. The repository has no scheduled restore-drill job or result publisher.
 - **Impact:** unverified backups = no disaster recovery.
 - **Recovery:** restore previous verified backup; replay KDL + tombstones before serving
   (`customer-erasure.md` §8); verify checksums/invariants; record drill result.
-- **Invariant:** INV-R3, INV-I3. **Test:** scheduled restore drill with synthetic traffic
-  and erasure fixture; fail drill blocks release/deployment gate. Baseline harness
-  `experiments/EXP-008/` (Measured (this goal), run `20261231T182911Z`) covers
-  backup/PITR/latest/logical restore, checksum/digest/audit/consumer checks and
-  target-validation/missing-WAL failure injection; erasure fixture/KDL-tombstone replay,
-  `/readyz`, storage corruption/disk-full, timestamp-target restore and scheduling in CI
-  remain to be added.
+- **Invariant:** INV-R3, INV-I3. Use the operator procedures in
+  [`backup-restore-runbook.md`](../../operations/backup-restore-runbook.md). Current
+  RPO/RTO and restore readiness are unverified and deployment-specific.
 
-## 4. Fault-injection and chaos requirements
+## 4. Failure review and recovery
 
-- **Testkit** [V `testkit` planned] provides: crash injection hooks at named transitions
-  (compaction, erasure, imports, retention, migration, manifest commits), process kill
-  helpers, PostgreSQL stop/start, network partition proxy, disk-space limiter, clock skew
-  control, checksum corruptor, provider mock (timeout/accept-then-drop/ambiguous), memory
-  cap harness.
-- **CI (required):** deterministic fault tests for F-01..F-13, F-19 on PostgreSQL 18 for
-  every invariant: D2/D3 property tests, C2 commit-order test, R2 stale-worker test, R1
-  limits/bombs, R4 storage failure injection, I3 erasure crash resume, I4 audit tamper
-  fixture, F-14 bomb, F-15 cross-tenant matrix.
-- **Nightly/staging:** longer chaos runs (random kill loops under synthetic ingest),
-  PostgreSQL failover/failback, restore drill (F-20), disk fill, provider outage, multi-node
-  partition in mode 2/3.
-- **Acceptance gate:** any new durable task type or state machine ships with its crash
-  points listed and at least one injected-crash test; a failure without a catalog entry,
-  detection signal and test is not considered handled (fail loudly, INV-R4).
+For a change to a durable state machine, document its state transitions, ownership, retry
+behavior, stale-worker fencing, terminal failure signal, and operator recovery path. Keep
+production retries, ledgers, checksums, and resumable workflows where they protect data.
+The unit-only repository policy does not add database crash injection, network partitions,
+chaos infrastructure, or automated restore drills. Readiness and runtime validation remain
+production behavior. Do not infer failure-recovery guarantees from lightweight unit tests;
+deployment owners must supply direct operational evidence for any recovery objective.
 
 ## 5. Limitations
 

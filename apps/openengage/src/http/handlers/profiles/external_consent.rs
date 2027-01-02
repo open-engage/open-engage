@@ -17,6 +17,7 @@
 //! never falls back to interpreting the value as an internal `usr_` ID, and
 //! never writes a consent or audit row.
 
+use laravel::container::Inject;
 use laravel::prelude::*;
 use open_engage_contracts::FieldError;
 use open_engage_domain::Scope;
@@ -28,6 +29,7 @@ use super::{
     svc_or_internal,
 };
 use crate::http::handlers::common::{fmt_ts, identity_keys, req_internal, req_problem, request_id};
+use crate::services::ServiceState;
 
 #[derive(Debug, Deserialize)]
 struct ExternalUserIdParam {
@@ -79,14 +81,15 @@ fn resolve_problem(e: &ExternalConsentError, req: &str) -> Response {
 
 async fn post_consent_by_external_id(
     Params(params): Params<ExternalUserIdParam>,
+    state: Inject<ServiceState>,
     request: Request,
 ) -> Response {
     let req = request_id(&request);
-    let principal = match auth_scope(&request, Scope::Admin, &req).await {
+    let principal = match auth_scope(&request, Scope::Admin, &req, &state).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let svc = match svc_or_internal(&req).await {
+    let svc = match svc_or_internal(&state, &req).await {
         Ok(svc) => svc,
         Err(resp) => return resp,
     };
@@ -109,7 +112,7 @@ async fn post_consent_by_external_id(
     let actor = actor_label(&principal);
     match identity::record_consent_by_external_id(
         &svc.pool,
-        &identity_keys(svc).await,
+        &identity_keys(&svc).await,
         &params.external_user_id,
         &consent.channel,
         &consent.purpose,

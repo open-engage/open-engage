@@ -9,8 +9,6 @@ use super::types::{FieldOption, FieldSpec, ProviderError, ProviderManifest, Prov
 
 pub const BUILTIN_SES: &str = "ses";
 pub const BUILTIN_TWILIO: &str = "twilio";
-pub const BUILTIN_FCM_LEGACY: &str = "fcm_legacy";
-pub const BUILTIN_APNS_LEGACY: &str = "apns_legacy";
 pub const BUILTIN_IN_APP: &str = "openengage_in_app";
 pub const BUILTIN_SIGNED_WEBHOOK: &str = "signed_webhook";
 

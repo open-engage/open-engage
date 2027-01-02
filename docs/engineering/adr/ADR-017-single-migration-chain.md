@@ -1,3 +1,5 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # ADR-017: Single ordered checksummed migration chain
 
 - **Decision ID / Title:** ADR-017 — One ordered, checksummed migration chain replacing embedded DDL and the duplicate upgrade path

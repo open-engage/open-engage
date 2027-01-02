@@ -4,10 +4,17 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+opentelemetry = [
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:tracing-opentelemetry",
+]
+
 [dependencies]
 open-engage-domain = { path = "../domain" }
 open-engage-search = { path = "../search" }
-open-engage-analytics = { path = "../analytics" }
 open-engage-contracts = { path = "../contracts" }
 open-engage-storage = { path = "../storage" }
 open-engage-connectors = { path = "../connectors" }
@@ -32,13 +39,13 @@ sqlx = { workspace = true }
 tokio = { workspace = true, features = ["io-util"] }
 sha1 = { workspace = true }
 reqwest = { workspace = true }
+opentelemetry = { version = "0.33", features = ["trace"], default-features = false, optional = true }
+opentelemetry_sdk = { version = "0.33", features = ["trace"], default-features = false, optional = true }
+tracing-opentelemetry = { version = "0.34", default-features = false, optional = true }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-arrow-array = { workspace = true }
-open-engage-formats = { path = "../formats" }
-open-engage-migrators = { path = "../migrators" }
-open-engage-testkit = { path = "../../crates/testkit" }
-tokio = { workspace = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+opentelemetry_sdk = { version = "0.33", features = ["trace", "testing"], default-features = false }

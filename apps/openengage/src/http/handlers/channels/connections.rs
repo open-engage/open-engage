@@ -1,4 +1,5 @@
 use super::common::*;
+use crate::services::ServiceState;
 
 use chrono::Utc;
 use open_engage_connectors::channels::credentials::{redact_text, secret_strings_in};
@@ -113,11 +114,14 @@ fn string_field(
     }
 }
 
-pub(crate) async fn list_connections(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
+pub(crate) async fn list_connections(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
     let channel = channel_from_route(request)?;
     let include_disabled = query_flag(request, "include_disabled");
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let rows = cstore::list_channel_connections(&svc.pool, Some(channel))
         .await
         .map_err(|error| {
@@ -140,8 +144,11 @@ pub(crate) async fn list_connections(request: &Request) -> Result<Response, Resp
     ))
 }
 
-pub(crate) async fn create_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn create_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let channel = channel_from_route(request)?;
     let obj = body_object(request)?;
     if let Some(problem) = reject_unknown_fields(
@@ -182,7 +189,7 @@ pub(crate) async fn create_connection(request: &Request) -> Result<Response, Res
             ));
         }
     };
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let registry = registry_or_internal(&svc.pool).await?;
     let adapter = resolve_adapter(&registry, &provider_key, channel, &public_config)?;
     let manifest = adapter.manifest();
@@ -243,10 +250,13 @@ async fn load_connection(
         .ok_or_else(connection_not_found)
 }
 
-pub(crate) async fn get_connection(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
+pub(crate) async fn get_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let connection = load_connection(&svc.pool, id).await?;
     let registry = registry_or_internal(&svc.pool).await?;
     Ok(json_resp(
@@ -289,10 +299,13 @@ fn merge_credentials(existing: &Value, incoming: &Value) -> Result<(Value, bool)
     Ok((merged, changed))
 }
 
-pub(crate) async fn patch_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn patch_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = load_connection(&svc.pool, id).await?;
     if existing.is_environment() {
         return Err(connection_read_only());
@@ -391,10 +404,13 @@ pub(crate) async fn patch_connection(request: &Request) -> Result<Response, Resp
     ))
 }
 
-pub(crate) async fn delete_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn delete_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = load_connection(&svc.pool, id).await?;
     if existing.is_environment() {
         return Err(connection_read_only());
@@ -440,10 +456,13 @@ fn status_for_enable(
     }
 }
 
-pub(crate) async fn disable_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn disable_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = load_connection(&svc.pool, id).await?;
     if existing.is_environment() {
         return Err(connection_read_only());
@@ -481,10 +500,13 @@ pub(crate) async fn disable_connection(request: &Request) -> Result<Response, Re
     ))
 }
 
-pub(crate) async fn enable_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn enable_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = load_connection(&svc.pool, id).await?;
     if existing.is_environment() {
         return Err(connection_read_only());
@@ -539,10 +561,13 @@ fn is_auth_failure(error: &ProviderError) -> bool {
     }
 }
 
-pub(crate) async fn test_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn test_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let connection = load_connection(&svc.pool, id).await?;
     if connection.status == "disabled" {
         return Err(prob(

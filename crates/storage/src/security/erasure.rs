@@ -319,6 +319,7 @@ pub async fn insert_request(
     reason: &str,
     requested_by: &str,
 ) -> Result<uuid::Uuid> {
+    crate::retention::lock_retention_safety_exclusive(conn).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('identity.deletion_requests', 0))")
         .execute(&mut *conn)
         .await?;
@@ -680,6 +681,7 @@ pub struct IdentityDeleteCounts {
     pub consents: i64,
     pub merge_log: i64,
     pub vault: i64,
+    pub provider_responses: i64,
     pub profiles: i64,
     pub memberships: i64,
     pub dirty_users: i64,
@@ -726,6 +728,15 @@ pub async fn delete_identity_rows(
         related,
     )
     .await?;
+    // Count and remove subject-owned captures before deleting profiles. The
+    // FK cascade remains a backstop, but would otherwise hide these rows from
+    // the erasure result because this saga step runs before delivery cleanup.
+    let provider_responses = delete_where(
+        conn,
+        "DELETE FROM delivery.provider_responses WHERE subject_id = ANY($1::text[])",
+        related,
+    )
+    .await?;
     let profiles = delete_where(
         conn,
         "DELETE FROM identity.profiles WHERE user_id = ANY($1::text[])",
@@ -760,12 +771,6 @@ pub async fn delete_identity_rows(
     .bind(related)
     .execute(&mut *conn)
     .await?;
-    let legacy_dirty = delete_where(
-        conn,
-        "DELETE FROM segments.segment_dirty_users WHERE user_id = ANY($1::text[])",
-        related,
-    )
-    .await?;
     let durable_dirty = delete_where(
         conn,
         "DELETE FROM ops.tasks \
@@ -779,12 +784,13 @@ pub async fn delete_identity_rows(
         related,
     )
     .await?;
-    let dirty_users = legacy_dirty + durable_dirty + window_due;
+    let dirty_users = durable_dirty + window_due;
     Ok(IdentityDeleteCounts {
         identifiers,
         consents,
         merge_log,
         vault,
+        provider_responses,
         profiles,
         memberships,
         dirty_users,
@@ -981,13 +987,14 @@ pub async fn canary_counts(
          UNION ALL SELECT 'merge_log', count(*) FROM identity.merge_log WHERE source_user_id = ANY($1::text[]) OR target_user_id = ANY($1::text[]) \
          UNION ALL SELECT 'events', count(*) FROM events.events WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'segment_membership', count(*) FROM segments.segment_membership WHERE user_id = ANY($1::text[]) \
-         UNION ALL SELECT 'segment_dirty_users', (SELECT count(*) FROM segments.segment_dirty_users WHERE user_id = ANY($1::text[])) + (SELECT count(*) FROM ops.tasks WHERE kind = 'segment.dirty_user' AND payload ->> 'user_id' = ANY($1::text[])) + (SELECT count(*) FROM segments.segment_window_due WHERE user_id = ANY($1::text[])) \
+         UNION ALL SELECT 'segment_dirty_users', (SELECT count(*) FROM ops.tasks WHERE kind = 'segment.dirty_user' AND payload ->> 'user_id' = ANY($1::text[])) + (SELECT count(*) FROM segments.segment_window_due WHERE user_id = ANY($1::text[])) \
          UNION ALL SELECT 'journey_runs', count(*) FROM journeys.journey_runs WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'journey_waiters', count(*) FROM journeys.journey_waiters WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'journey_signals', count(*) FROM journeys.journey_signals WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'journey_goals', count(*) FROM journeys.journey_goals WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'send_ledger', count(*) FROM delivery.send_ledger WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'provider_events', count(*) FROM delivery.provider_events WHERE encode(recipient_hash,'hex') = ANY($2::text[]) \
+         UNION ALL SELECT 'provider_responses', count(*) FROM delivery.provider_responses WHERE subject_id = ANY($1::text[]) \
          UNION ALL SELECT 'outbound_webhook_events', count(*) FROM delivery.outbound_webhook_events WHERE subject_id = ANY($1::text[]) \
          UNION ALL SELECT 'user_daily_features', count(*) FROM analytics.user_daily_features WHERE user_id = ANY($1::text[]) \
          UNION ALL SELECT 'usage_counters', count(*) FROM app.usage_counters WHERE user_id = ANY($1::text[]) \

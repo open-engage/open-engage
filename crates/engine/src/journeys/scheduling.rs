@@ -11,84 +11,18 @@ use super::decisions::*;
 use super::signals::*;
 use super::transitions::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JourneyRuntime {
-    Legacy,
-    Durable,
-    Workflow,
+/// One worker pass: signals, due waiters, running runs, exit scan through the
+/// canonical durable journey runtime.
+pub async fn tick(pool: &PgPool, _cfg: &Config) -> Result<()> {
+    tick_with_batch(pool, _cfg, 100).await
 }
 
-/// One worker pass: signals, due waiters, running runs, exit scan.
-pub async fn tick(pool: &PgPool, cfg: &Config) -> Result<()> {
-    tick_with_mode(pool, cfg, JourneyRuntime::Legacy).await
-}
-
-pub async fn tick_with_mode(pool: &PgPool, _cfg: &Config, runtime: JourneyRuntime) -> Result<()> {
-    tick_with_mode_batch(pool, _cfg, runtime, 100).await
-}
-
-pub async fn tick_with_mode_batch(
-    pool: &PgPool,
-    _cfg: &Config,
-    runtime: JourneyRuntime,
-    batch: usize,
-) -> Result<()> {
+pub async fn tick_with_batch(pool: &PgPool, _cfg: &Config, batch: usize) -> Result<()> {
     // 0) Materialize due cron occurrences for scheduled journeys.
     if let Err(error) = materialize_scheduled(pool).await {
         tracing::warn!(%error, "scheduled journey materialization failed");
     }
-    match runtime {
-        JourneyRuntime::Legacy => tick_legacy(pool, batch).await?,
-        JourneyRuntime::Durable => tick_durable(pool, batch).await?,
-        JourneyRuntime::Workflow => {
-            let _ = super::workflow_runtime::tick(pool).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn tick_legacy(pool: &PgPool, batch: usize) -> Result<()> {
-    let batch = batch.max(1) as i64;
-    // 1) Signals (event waits/exits/triggers, segment enters).
-    let lease = Uuid::now_v7();
-    let signals = store::claim_signals(pool, lease, batch).await?;
-    for signal in &signals {
-        let outcome = match signal.signal_type.as_str() {
-            "event" => process_event_signal(pool, signal, lease, None).await,
-            "segment_enter" => process_segment_signal(pool, signal, true).await,
-            "segment_exit" | "api_trigger" => Ok("processed".to_string()),
-            "scheduled" => process_scheduled_signal(pool, signal, lease).await,
-            _ => Ok("processed".to_string()),
-        };
-        match outcome {
-            Ok(status) if status == "processed" => {
-                let _ =
-                    store::complete_signal(pool, signal.signal_id, lease, "processed", None).await;
-            }
-            Ok(status) => {
-                let err = status.strip_prefix("failed:").unwrap_or("reentry_blocked");
-                let _ = store::complete_signal(pool, signal.signal_id, lease, "failed", Some(err))
-                    .await;
-            }
-            Err(e) => {
-                let _ = store::complete_signal(
-                    pool,
-                    signal.signal_id,
-                    lease,
-                    "failed",
-                    Some(&e.to_string()),
-                )
-                .await;
-            }
-        }
-    }
-
-    // 2) Due waiters (duration timers + event-wait timeouts).
-    let due = store::claim_due_waiters(pool, lease, batch).await?;
-    for w in &due {
-        advance_due_waiter(pool, w, lease).await?;
-    }
-    run_running_and_sweep(pool, lease, batch).await
+    tick_durable(pool, batch).await
 }
 
 async fn tick_durable(pool: &PgPool, batch: usize) -> Result<()> {

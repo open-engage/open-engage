@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use open_engage_analytics::{
-    AnalyticsError, CancellationToken, QueryMeta, QueryResult,
-};
+use open_engage_analytics::{AnalyticsError, CancellationToken, QueryMeta, QueryResult};
 use open_engage_storage::analytics::VolumeBucket;
 use open_engage_storage::resources::{MemPermit, QueuePermit};
 use open_engage_storage::scheduler::AdmissionPermit;
@@ -70,6 +68,7 @@ pub struct AnalyticsPayload {
 
 /// Outcome of a bounded result-cache lookup.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum CacheLookup {
     Disabled,
     Miss,
@@ -337,8 +336,7 @@ pub fn serialize_query_result(
     if sink.exceeded {
         return Err(result_too_large());
     }
-    let rows: Vec<Value> =
-        serde_json::from_slice(&sink.buffer).map_err(|_| engine_error())?;
+    let rows: Vec<Value> = serde_json::from_slice(&sink.buffer).map_err(|_| engine_error())?;
     let bytes = sink.buffer.len();
     Ok(AnalyticsPayload {
         columns,
@@ -352,10 +350,7 @@ pub fn serialize_query_result(
 /// Build the wire response body with freshness metadata recomputed at
 /// response time from the result's `as_of`.
 pub fn response_json(payload: &AnalyticsPayload, cached: bool) -> Value {
-    let age_seconds = (Utc::now() - payload.meta.as_of)
-        .num_milliseconds()
-        .max(0) as f64
-        / 1000.0;
+    let age_seconds = (Utc::now() - payload.meta.as_of).num_milliseconds().max(0) as f64 / 1000.0;
     let meta = &payload.meta;
     json!({
         "columns": &payload.columns,
@@ -422,27 +417,48 @@ mod tests {
     #[test]
     fn cache_ttl_disabled_miss_stale_hit_and_evicts_oldest() {
         let disabled = AnalyticsCache::new(Duration::ZERO, 2, 100);
-        assert!(matches!(disabled.lookup("select 1", None), CacheLookup::Disabled));
+        assert!(matches!(
+            disabled.lookup("select 1", None),
+            CacheLookup::Disabled
+        ));
 
         let cache = AnalyticsCache::new(Duration::from_secs(60), 2, 100);
         assert!(matches!(cache.lookup("select 1", None), CacheLookup::Miss));
         cache.insert("select 1".to_string(), stub_payload(30, Utc::now()));
         cache.insert("select 2".to_string(), stub_payload(30, Utc::now()));
-        assert!(matches!(cache.lookup("select 1", None), CacheLookup::Hit(_)));
+        assert!(matches!(
+            cache.lookup("select 1", None),
+            CacheLookup::Hit(_)
+        ));
         cache.insert("select 3".to_string(), stub_payload(30, Utc::now()));
-        assert!(matches!(cache.lookup("select 2", None), CacheLookup::Stale | CacheLookup::Miss));
-        assert!(matches!(cache.lookup("select 3", None), CacheLookup::Hit(_)));
+        assert!(matches!(
+            cache.lookup("select 2", None),
+            CacheLookup::Stale | CacheLookup::Miss
+        ));
+        assert!(matches!(
+            cache.lookup("select 3", None),
+            CacheLookup::Hit(_)
+        ));
 
         let old = stub_payload(10, Utc::now() - chrono::Duration::seconds(10));
         cache.insert("old".to_string(), old);
-        assert!(matches!(cache.lookup("old", Some(1000)), CacheLookup::Stale));
+        assert!(matches!(
+            cache.lookup("old", Some(1000)),
+            CacheLookup::Stale
+        ));
         assert!(matches!(cache.lookup("old", None), CacheLookup::Hit(_)));
 
         let expired = AnalyticsCache::new(Duration::from_millis(1), 2, 100);
         expired.insert("select 1".to_string(), stub_payload(10, Utc::now()));
         std::thread::sleep(Duration::from_millis(5));
-        assert!(matches!(expired.lookup("select 1", None), CacheLookup::Stale));
-        assert!(matches!(expired.lookup("select 1", None), CacheLookup::Miss));
+        assert!(matches!(
+            expired.lookup("select 1", None),
+            CacheLookup::Stale
+        ));
+        assert!(matches!(
+            expired.lookup("select 1", None),
+            CacheLookup::Miss
+        ));
     }
 
     #[test]

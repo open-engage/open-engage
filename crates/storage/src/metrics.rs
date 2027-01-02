@@ -60,15 +60,12 @@ pub struct DirtyBacklog {
 
 pub async fn dirty_backlog(pool: &PgPool) -> Result<DirtyBacklog> {
     let row: (i64, f64) = sqlx::query_as(
-        "SELECT (legacy.n + tasks.n)::bigint, \
+        "SELECT count(*)::bigint, \
                 GREATEST(COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() \
-                  - LEAST(legacy.min_due, tasks.min_due))), 0), 0)::float8 \
-           FROM (SELECT count(*) AS n, min(due_at) AS min_due \
-                   FROM segments.segment_dirty_users) legacy, \
-                (SELECT count(*) AS n, min(due_at) AS min_due \
-                   FROM ops.tasks \
-                  WHERE kind = 'segment.dirty_user' \
-                    AND status IN ('pending', 'claimed')) tasks",
+                  - min(due_at))), 0), 0)::float8 \
+           FROM ops.tasks \
+          WHERE kind = 'segment.dirty_user' \
+            AND status IN ('pending', 'claimed')",
     )
     .fetch_one(pool)
     .await?;
@@ -785,10 +782,9 @@ pub async fn compaction_deferred_counts(pool: &PgPool) -> Result<Vec<(String, i6
 
 /// Cumulative WAL bytes reported by PostgreSQL (`pg_stat_wal`).
 pub async fn db_wal_bytes(pool: &PgPool) -> Result<i64> {
-    let (wal,): (i64,) =
-        sqlx::query_as("SELECT COALESCE(wal_bytes, 0)::bigint FROM pg_stat_wal")
-            .fetch_one(pool)
-            .await?;
+    let (wal,): (i64,) = sqlx::query_as("SELECT COALESCE(wal_bytes, 0)::bigint FROM pg_stat_wal")
+        .fetch_one(pool)
+        .await?;
     Ok(wal)
 }
 

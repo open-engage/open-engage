@@ -16,16 +16,17 @@ use crate::blocks::{
     lock_manifest, BlockError, BlockRepo, ManifestTransition, PgBlockRepo, SupersedeBlock,
 };
 use crate::dedupe::{
-    DEFAULT_DEDUPE_WINDOW_SECONDS, DEDUPE_WINDOW_ENV, MAX_DEDUPE_WINDOW_SECONDS,
+    DEDUPE_WINDOW_ENV, DEFAULT_DEDUPE_WINDOW_SECONDS, MAX_DEDUPE_WINDOW_SECONDS,
     MIN_DEDUPE_WINDOW_SECONDS,
 };
 use crate::durable::is_retryable_db_error;
 use crate::maintenance::{lock_partitions, partition_bound};
-use crate::security::{append_audit, drop_event_partition, NewAudit};
+use crate::security::{append_audit, NewAudit};
 use crate::StorageError;
 
 const STALE_LEASE_CODE: &str = "retention.stale_lease";
 const DATASET_SCOPE: &str = "dataset";
+pub(crate) const RETENTION_SAFETY_LOCK_NAME: &str = "openengage:retention:safety";
 const RAW_MIN_SECONDS: i64 = 7 * 86_400;
 const RAW_MAX_SECONDS: i64 = 90 * 86_400;
 const LEGAL_FLOOR_SECONDS: i64 = 365 * 86_400;
@@ -39,6 +40,94 @@ const BLOCKED_REASONS: [&str; 7] = [
     "blocks_present",
     "partition_held",
 ];
+
+/// Drop only a canonical daily event partition after checking its held state.
+/// The caller owns the transaction and holds the retention safety guard.
+pub async fn drop_event_partition(
+    conn: &mut PgConnection,
+    name: &str,
+) -> Result<(), RetentionError> {
+    let digits = name.strip_prefix("events_p").ok_or_else(|| {
+        RetentionError::validation("retention.invalid_partition", "invalid event partition")
+    })?;
+    if digits.len() != 8 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(RetentionError::validation(
+            "retention.invalid_partition",
+            "invalid event partition",
+        ));
+    }
+    let day = NaiveDate::parse_from_str(digits, "%Y%m%d").map_err(|_| {
+        RetentionError::validation("retention.invalid_partition", "invalid event partition")
+    })?;
+    let day_start = day.and_time(NaiveTime::MIN).and_utc().timestamp();
+    let day_end = day_start + 86_400;
+    let cutoff = DateTime::from_timestamp(day_end, 0).ok_or_else(|| {
+        RetentionError::validation("retention.invalid_partition", "invalid event partition")
+    })?;
+    lock_retention_safety_shared(conn).await?;
+    if let Some(reason) = guard_block_reason(conn, DataClass::RawEvents, cutoff, None).await? {
+        return Err(RetentionError::validation(
+            "retention.partition_guarded",
+            format!("event partition deletion blocked: {reason}"),
+        ));
+    }
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM events.partition_holds WHERE partition_name = $1)",
+    )
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await?;
+    if held {
+        return Err(RetentionError::validation(
+            "retention.partition_held",
+            "partition held for backfill",
+        ));
+    }
+    sqlx::query(&format!("DROP TABLE IF EXISTS events.{name}"))
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "DELETE FROM analytics.projection_buckets b \
+         USING analytics.projection_defs d \
+         WHERE d.projection_id = b.projection_id AND d.version = b.version \
+         AND (d.definition->>'bucket' = 'none' \
+              OR (d.definition->>'bucket' = 'week' \
+                  AND b.bucket_start > to_timestamp($1) - interval '7 days' \
+                  AND b.bucket_start < to_timestamp($2)) \
+              OR (d.definition->>'bucket' IN ('hour','day') \
+                  AND b.bucket_start >= to_timestamp($1) \
+                  AND b.bucket_start < to_timestamp($2)))",
+    )
+    .bind(day_start)
+    .bind(day_end)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE analytics.projection_state \
+         SET watermark_floor = GREATEST(COALESCE(watermark_floor, to_timestamp($1)), to_timestamp($1)), \
+             updated_at = now()",
+    )
+    .bind(day_end)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn lock_retention_safety_shared(conn: &mut PgConnection) -> crate::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
+        .bind(RETENTION_SAFETY_LOCK_NAME)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn lock_retention_safety_exclusive(conn: &mut PgConnection) -> crate::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(RETENTION_SAFETY_LOCK_NAME)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
 
 /// Canonical data classes persisted in `ops.retention_policies`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -127,7 +216,10 @@ impl DataClass {
     pub const fn default_mechanism(self) -> RetentionMechanism {
         match self {
             Self::RawEvents => RetentionMechanism::PartitionDrop,
-            Self::EventBlocks | Self::SearchSegments => RetentionMechanism::BlockManifest,
+            Self::EventBlocks => RetentionMechanism::BlockManifest,
+            // Search segment reclamation needs generation pinning support. Keep
+            // the class explicit and non-destructive until that contract exists.
+            Self::SearchSegments => RetentionMechanism::Manual,
             Self::ExportFiles => RetentionMechanism::FileThenRow,
             _ => RetentionMechanism::BatchedDelete,
         }
@@ -204,6 +296,8 @@ pub enum RetentionError {
     Validation { code: &'static str, detail: String },
     #[error("retention lease is stale ({code})")]
     StaleLease { code: &'static str },
+    #[error("retention operation conflict ({code})")]
+    Conflict { code: &'static str },
     #[error("retention database failure ({code})")]
     Database {
         code: &'static str,
@@ -220,13 +314,20 @@ impl RetentionError {
         match self {
             Self::Validation { code, .. }
             | Self::StaleLease { code }
+            | Self::Conflict { code }
             | Self::Database { code, .. }
             | Self::Io { code, .. } => code,
         }
     }
 
     pub fn is_retryable(&self) -> bool {
-        matches!(self, Self::Database { retryable: true, .. } | Self::Io { .. })
+        matches!(
+            self,
+            Self::Database {
+                retryable: true,
+                ..
+            } | Self::Io { .. }
+        )
     }
 
     fn validation(code: &'static str, detail: impl Into<String>) -> Self {
@@ -271,9 +372,10 @@ impl From<BlockError> for RetentionError {
         match error {
             BlockError::Validation { code, detail } => Self::Validation { code, detail },
             BlockError::Corrupt { code, detail } => Self::Validation { code, detail },
-            BlockError::NotFound { .. } => {
-                Self::validation("retention.manifest_missing", "required manifest/block row missing")
-            }
+            BlockError::NotFound { .. } => Self::validation(
+                "retention.manifest_missing",
+                "required manifest/block row missing",
+            ),
             BlockError::Conflict { code, .. } => Self::Database {
                 code,
                 sqlstate: None,
@@ -309,6 +411,17 @@ impl From<StorageError> for RetentionError {
 }
 
 /// Deployment-level retention worker configuration (env-driven in the app).
+type RetentionJobCandidate = (
+    Uuid,
+    String,
+    DateTime<Utc>,
+    DateTime<Utc>,
+    bool,
+    Value,
+    i64,
+    i64,
+);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RetentionConfig {
     pub enabled: bool,
@@ -364,8 +477,7 @@ impl RetentionConfig {
         {
             return Err(invalid("statement_timeout must be between 1ms and 10m"));
         }
-        if self.lock_timeout < Duration::milliseconds(1)
-            || self.lock_timeout > Duration::minutes(1)
+        if self.lock_timeout < Duration::milliseconds(1) || self.lock_timeout > Duration::minutes(1)
         {
             return Err(invalid("lock_timeout must be between 1ms and 1m"));
         }
@@ -505,6 +617,14 @@ pub const fn blocked_reasons() -> &'static [&'static str] {
 }
 
 type PolicyRow = (String, i64, i64, String, bool, String, DateTime<Utc>);
+type PreviewRunRow = (
+    String,
+    bool,
+    Option<DateTime<Utc>>,
+    Value,
+    bool,
+    Option<Uuid>,
+);
 
 fn parse_policy_row(row: PolicyRow) -> Result<RetentionPolicy, RetentionError> {
     Ok(RetentionPolicy {
@@ -528,11 +648,36 @@ pub async fn load_policies(pool: &PgPool) -> Result<Vec<RetentionPolicy>, Retent
     rows.into_iter().map(parse_policy_row).collect()
 }
 
-async fn load_policies_locked(conn: &mut PgConnection) -> Result<Vec<RetentionPolicy>, RetentionError> {
-    let rows: Vec<PolicyRow> =
-        sqlx::query_as(&format!("{POLICY_SELECT} FOR UPDATE"))
-            .fetch_all(&mut *conn)
-            .await?;
+/// Return the raw event window shared by ingestion validation and retention.
+/// Raw event retention is intentionally configured in whole days.
+pub async fn raw_event_retention_days(pool: &PgPool) -> Result<i64, RetentionError> {
+    let policies = load_policies(pool).await?;
+    let policy = policies
+        .iter()
+        .find(|policy| policy.data_class == DataClass::RawEvents)
+        .ok_or_else(|| {
+            RetentionError::validation(
+                "retention.policy_missing",
+                "missing retention policy for raw_events",
+            )
+        })?;
+    if !(RAW_MIN_SECONDS..=RAW_MAX_SECONDS).contains(&policy.retention_seconds)
+        || policy.retention_seconds % 86_400 != 0
+    {
+        return Err(RetentionError::validation(
+            "retention.invalid_retention",
+            "raw_events retention must be a whole number of days between 7 and 90",
+        ));
+    }
+    Ok(policy.retention_seconds / 86_400)
+}
+
+async fn load_policies_locked(
+    conn: &mut PgConnection,
+) -> Result<Vec<RetentionPolicy>, RetentionError> {
+    let rows: Vec<PolicyRow> = sqlx::query_as(&format!("{POLICY_SELECT} FOR UPDATE"))
+        .fetch_all(&mut *conn)
+        .await?;
     rows.into_iter().map(parse_policy_row).collect()
 }
 
@@ -582,10 +727,9 @@ fn parse_rule_duration(raw: &str) -> Option<i64> {
         if !date_part.is_empty() {
             let (digits, unit) = if let Some(d) = date_part.strip_suffix('D') {
                 (d, 86_400i64)
-            } else if let Some(w) = date_part.strip_suffix('W') {
-                (w, 604_800i64)
             } else {
-                return None;
+                let w = date_part.strip_suffix('W')?;
+                (w, 604_800i64)
             };
             let value: i64 = digits.parse().ok()?;
             total = total.checked_add(value.checked_mul(unit)?)?;
@@ -668,9 +812,7 @@ fn max_window_seconds(value: &Value) -> Option<i64> {
     max
 }
 
-async fn active_windows_in(
-    conn: &mut PgConnection,
-) -> Result<Vec<ActiveWindow>, RetentionError> {
+async fn active_windows_in(conn: &mut PgConnection) -> Result<Vec<ActiveWindow>, RetentionError> {
     let mut windows = Vec::new();
     let segments: Vec<(String, Value)> = sqlx::query_as(
         "SELECT name, rule FROM segments.segment_defs \
@@ -782,6 +924,12 @@ pub fn validate_policy_set(
             "raw_events retention must be between 7 and 90 days",
         ));
     }
+    if raw.retention_seconds % 86_400 != 0 {
+        return Err(RetentionError::validation(
+            "retention.invalid_retention",
+            "raw_events retention must use whole days",
+        ));
+    }
     let mut blockers: Vec<String> = active_windows
         .iter()
         .filter(|window| window.seconds > raw.retention_seconds)
@@ -882,6 +1030,20 @@ pub async fn update_policy(
 ) -> Result<RetentionPolicy, RetentionError> {
     validate_actor(actor)?;
     let mut tx = pool.begin().await?;
+    lock_retention_safety_exclusive(&mut tx).await?;
+    let active_job: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM ops.retention_jobs \
+          WHERE data_class = $1 AND status IN ('claimed', 'running', 'verifying') \
+            AND lease_until > clock_timestamp())",
+    )
+    .bind(policy.data_class.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    if active_job {
+        return Err(RetentionError::Conflict {
+            code: "retention.policy_update_active_job",
+        });
+    }
     let existing = load_policies_locked(&mut tx).await?;
     let mut candidate: Vec<RetentionPolicy> = existing
         .iter()
@@ -1007,6 +1169,7 @@ pub async fn create_legal_hold(
         .map_or("*", DataClass::as_str)
         .to_string();
     let mut tx = pool.begin().await?;
+    lock_retention_safety_exclusive(&mut tx).await?;
     let row: LegalHoldRow = sqlx::query_as(
         "INSERT INTO ops.legal_holds \
             (data_class, subject_id, window_start, window_end, reason, created_by) \
@@ -1066,10 +1229,9 @@ pub async fn release_legal_hold(
     };
     let mut hold = legal_hold_from_row(row);
     if hold.released_at.is_some() {
-        return Err(RetentionError::validation(
-            "retention.legal_hold_already_released",
-            "legal hold is already released",
-        ));
+        return Err(RetentionError::Conflict {
+            code: "retention.legal_hold_already_released",
+        });
     }
     let released_at: DateTime<Utc> = sqlx::query_scalar(
         "UPDATE ops.legal_holds SET released_by = $2, released_at = now() \
@@ -1128,12 +1290,47 @@ fn policy_json(policy: &RetentionPolicy) -> Value {
 fn policies_snapshot(policies: &[RetentionPolicy]) -> Value {
     let mut map = serde_json::Map::new();
     for policy in policies {
-        map.insert(
-            policy.data_class.as_str().to_string(),
-            policy_json(policy),
-        );
+        map.insert(policy.data_class.as_str().to_string(), policy_json(policy));
     }
     Value::Object(map)
+}
+
+async fn validate_preview(
+    conn: &mut PgConnection,
+    preview_run_id: Uuid,
+    actor: &str,
+    current_snapshot: &Value,
+) -> Result<(), RetentionError> {
+    let preview: Option<PreviewRunRow> = sqlx::query_as(
+        "SELECT actor, dry_run, finished_at, policy_snapshot, \
+                summary @> '{\"preview_complete\": true}'::jsonb, \
+                preview_consumed_by \
+           FROM ops.retention_runs WHERE run_id = $1 FOR UPDATE",
+    )
+    .bind(preview_run_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((preview_actor, dry_run, finished_at, snapshot, complete, consumed)) = preview else {
+        return Err(RetentionError::Conflict {
+            code: "retention.preview_invalid",
+        });
+    };
+    if preview_actor != actor
+        || !dry_run
+        || !complete
+        || consumed.is_some()
+        || !finished_at.is_some_and(|finished_at| finished_at >= Utc::now() - Duration::minutes(15))
+    {
+        return Err(RetentionError::Conflict {
+            code: "retention.preview_invalid",
+        });
+    }
+    if &snapshot != current_snapshot {
+        return Err(RetentionError::Conflict {
+            code: "retention.preview_stale",
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -1199,11 +1396,13 @@ async fn set_timeouts(
 ) -> Result<(), RetentionError> {
     let statement = format!("{}ms", config.statement_timeout.num_milliseconds().max(1));
     let lock = format!("{}ms", config.lock_timeout.num_milliseconds().max(1));
-    sqlx::query("SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)")
-        .bind(statement)
-        .bind(lock)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
+    )
+    .bind(statement)
+    .bind(lock)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -1237,19 +1436,33 @@ async fn guard_block_reason(
     conn: &mut PgConnection,
     class: DataClass,
     cutoff: DateTime<Utc>,
+    expected_policy: Option<&RetentionPolicy>,
 ) -> Result<Option<String>, RetentionError> {
-    let policy: Option<(bool, String)> = sqlx::query_as(
-        "SELECT enabled, mechanism FROM ops.retention_policies WHERE data_class = $1",
+    // Hold and erasure creation acquire the exclusive counterpart. Keep this
+    // shared lock until the caller commits the guarded destructive batch.
+    lock_retention_safety_shared(conn).await?;
+    let policy: Option<(i64, i64, bool, String)> = sqlx::query_as(
+        "SELECT (EXTRACT(EPOCH FROM retention))::bigint, \
+                (EXTRACT(EPOCH FROM min_retention))::bigint, enabled, mechanism \
+           FROM ops.retention_policies WHERE data_class = $1",
     )
     .bind(class.as_str())
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((enabled, mechanism)) = policy else {
+    let Some((retention_seconds, min_retention_seconds, enabled, mechanism)) = policy else {
         return Err(RetentionError::validation(
             "retention.policy_missing",
             format!("missing retention policy for {}", class.as_str()),
         ));
     };
+    if expected_policy.is_some_and(|expected| {
+        expected.retention_seconds != retention_seconds
+            || expected.min_retention_seconds != min_retention_seconds
+            || expected.enabled != enabled
+            || expected.mechanism.as_str() != mechanism
+    }) {
+        return Ok(Some("policy_changed".to_string()));
+    }
     if !enabled {
         return Ok(Some("policy_disabled".to_string()));
     }
@@ -1391,6 +1604,24 @@ impl LifecycleJob {
     /// Run one bounded pass: enqueue due windows, sweep expired leases, claim
     /// and process up to `max_jobs_per_run` jobs, then finalise the run record.
     pub async fn run_once(&self, now: DateTime<Utc>) -> Result<LifecycleReport, RetentionError> {
+        self.run_once_inner(now, None).await
+    }
+
+    /// Execute only after validating and consuming a complete, recent operator
+    /// preview made with the same persisted retention policies.
+    pub async fn run_once_after_preview(
+        &self,
+        now: DateTime<Utc>,
+        preview_run_id: Uuid,
+    ) -> Result<LifecycleReport, RetentionError> {
+        self.run_once_inner(now, Some(preview_run_id)).await
+    }
+
+    async fn run_once_inner(
+        &self,
+        now: DateTime<Utc>,
+        preview_run_id: Option<Uuid>,
+    ) -> Result<LifecycleReport, RetentionError> {
         if !self.config.enabled {
             return Ok(LifecycleReport {
                 run_id: None,
@@ -1398,18 +1629,46 @@ impl LifecycleJob {
                 ..Default::default()
             });
         }
-        let policies_vec = load_policies(&self.pool).await?;
-        let windows = load_active_windows(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        lock_retention_safety_shared(&mut tx).await?;
+        let policies_vec = load_policies_locked(&mut tx).await?;
+        let windows = active_windows_in(&mut tx).await?;
         let dedupe = dedupe_ttl_seconds()?;
         validate_policy_set(&policies_vec, &windows, dedupe)?;
+        let snapshot = policies_snapshot(&policies_vec);
+        if let Some(preview_run_id) = preview_run_id {
+            validate_preview(&mut tx, preview_run_id, &self.config.actor, &snapshot).await?;
+        }
+        let run_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO ops.retention_runs (actor, dry_run, policy_snapshot) \
+             VALUES ($1, $2, $3) RETURNING run_id",
+        )
+        .bind(&self.config.actor)
+        .bind(self.config.dry_run)
+        .bind(&snapshot)
+        .fetch_one(&mut *tx)
+        .await?;
+        if let Some(preview_run_id) = preview_run_id {
+            let consumed = sqlx::query(
+                "UPDATE ops.retention_runs SET preview_consumed_by = $2 \
+                 WHERE run_id = $1 AND preview_consumed_by IS NULL",
+            )
+            .bind(preview_run_id)
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await?;
+            if consumed.rows_affected() != 1 {
+                return Err(RetentionError::Conflict {
+                    code: "retention.preview_invalid",
+                });
+            }
+        }
+        tx.commit().await?;
         let policies = policies_vec
             .iter()
             .map(|policy| (policy.data_class, policy.clone()))
             .collect::<std::collections::HashMap<_, _>>();
-        let run_id = self
-            .create_run(policies_snapshot(&policies_vec))
-            .await?;
-        self.enqueue_due_jobs(now, &policies).await?;
+        self.enqueue_due_jobs(now).await?;
         self.sweep_expired_leases().await?;
         let mut report = LifecycleReport {
             run_id: Some(run_id),
@@ -1421,9 +1680,8 @@ impl LifecycleJob {
                 break;
             };
             let started = Instant::now();
-            let (outcome, deleted_rows, bytes_reclaimed) = self
-                .process_job(&job, run_id, now, started)
-                .await?;
+            let (outcome, deleted_rows, bytes_reclaimed) =
+                self.process_job(&job, run_id, now, started).await?;
             match &outcome {
                 LifecycleOutcome::DryRun { .. } => report.dry_run_jobs += 1,
                 LifecycleOutcome::Completed => report.completed_jobs += 1,
@@ -1443,6 +1701,12 @@ impl LifecycleJob {
                 duration_ms: elapsed_ms(started),
             });
         }
+        let preview_complete = self.config.dry_run
+            && report.failed_jobs == 0
+            && report.deferred_jobs == 0
+            && DataClass::ALL
+                .iter()
+                .all(|data_class| report.jobs.iter().any(|job| job.data_class == *data_class));
         let summary = json!({
             "jobs": report.jobs.len(),
             "completed": report.completed_jobs,
@@ -1450,22 +1714,10 @@ impl LifecycleJob {
             "blocked": report.blocked_jobs,
             "failed": report.failed_jobs,
             "deferred": report.deferred_jobs,
+            "preview_complete": preview_complete,
         });
         self.finish_run(run_id, summary).await?;
         Ok(report)
-    }
-
-    async fn create_run(&self, snapshot: Value) -> Result<Uuid, RetentionError> {
-        let run_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO ops.retention_runs (actor, dry_run, policy_snapshot) \
-             VALUES ($1, $2, $3) RETURNING run_id",
-        )
-        .bind(&self.config.actor)
-        .bind(self.config.dry_run)
-        .bind(&snapshot)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(run_id)
     }
 
     async fn finish_run(&self, run_id: Uuid, summary: Value) -> Result<(), RetentionError> {
@@ -1481,20 +1733,22 @@ impl LifecycleJob {
         Ok(())
     }
 
-    async fn enqueue_due_jobs(
-        &self,
-        now: DateTime<Utc>,
-        policies: &std::collections::HashMap<DataClass, RetentionPolicy>,
-    ) -> Result<(), RetentionError> {
+    async fn enqueue_due_jobs(&self, now: DateTime<Utc>) -> Result<(), RetentionError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('openengage:retention:enqueue', 0))")
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('openengage:retention:enqueue', 0))",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let operator_preview = self.config.dry_run && actor_type_of(&self.config.actor) != "system";
         for class in DataClass::ALL {
             let bucket = class.bucket_seconds();
             let bucket_start_secs = now.timestamp().div_euclid(bucket) * bucket;
             let window_start = DateTime::from_timestamp(bucket_start_secs, 0).ok_or_else(|| {
-                RetentionError::validation("retention.invalid_window", "bucket timestamp out of range")
+                RetentionError::validation(
+                    "retention.invalid_window",
+                    "bucket timestamp out of range",
+                )
             })?;
             let window_end = window_start + Duration::seconds(bucket);
             let latest: Option<(String,)> = sqlx::query_as(
@@ -1509,31 +1763,31 @@ impl LifecycleJob {
             .bind(self.config.dry_run)
             .fetch_optional(&mut *tx)
             .await?;
-            match latest {
+            let enqueue = match latest {
                 Some((status,))
-                    if matches!(status.as_str(), "completed" | "cancelled" | "dead") => {}
-                Some(_) => {}
-                None => {
-                    let max_attempts = policies
-                        .get(&class)
-                        .map(|_| self.config.max_attempts)
-                        .unwrap_or(self.config.max_attempts);
-                    sqlx::query(
-                        "INSERT INTO ops.retention_jobs \
-                            (data_class, window_start, window_end, dry_run, status, \
-                             max_attempts, due_at) \
-                         VALUES ($1, $2, $3, $4, 'pending', $5, $6) \
-                         ON CONFLICT DO NOTHING",
-                    )
-                    .bind(class.as_str())
-                    .bind(window_start)
-                    .bind(window_end)
-                    .bind(self.config.dry_run)
-                    .bind(max_attempts)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
+                    if matches!(status.as_str(), "completed" | "cancelled" | "dead") =>
+                {
+                    operator_preview
                 }
+                Some(_) => false,
+                None => true,
+            };
+            if enqueue {
+                sqlx::query(
+                    "INSERT INTO ops.retention_jobs \
+                        (data_class, window_start, window_end, dry_run, status, \
+                         max_attempts, due_at) \
+                     VALUES ($1, $2, $3, $4, 'pending', $5, $6) \
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(class.as_str())
+                .bind(window_start)
+                .bind(window_end)
+                .bind(self.config.dry_run)
+                .bind(self.config.max_attempts)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
             }
         }
         tx.commit().await?;
@@ -1550,10 +1804,12 @@ impl LifecycleJob {
               WHERE job_id IN ( \
                   SELECT job_id FROM ops.retention_jobs \
                    WHERE status IN ('claimed', 'running', 'verifying') \
+                     AND dry_run = $1 \
                      AND lease_until <= clock_timestamp() AND attempt >= max_attempts \
                    ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED \
               ) RETURNING job_id",
         )
+        .bind(self.config.dry_run)
         .fetch_all(&mut *tx)
         .await?;
         let retried: Vec<(Uuid,)> = sqlx::query_as(
@@ -1565,11 +1821,13 @@ impl LifecycleJob {
               WHERE job_id IN ( \
                   SELECT job_id FROM ops.retention_jobs \
                    WHERE status IN ('claimed', 'running', 'verifying') \
+                     AND dry_run = $2 \
                      AND lease_until <= clock_timestamp() AND attempt < max_attempts \
                    ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED \
               ) RETURNING job_id",
         )
         .bind(defer_ms)
+        .bind(self.config.dry_run)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1589,25 +1847,17 @@ impl LifecycleJob {
         policies: &std::collections::HashMap<DataClass, RetentionPolicy>,
     ) -> Result<Option<ClaimedJob>, RetentionError> {
         let mut tx = self.pool.begin().await?;
-        let candidate: Option<(
-            Uuid,
-            String,
-            DateTime<Utc>,
-            DateTime<Utc>,
-            bool,
-            Value,
-            i64,
-            i64,
-        )> = sqlx::query_as(
+        let candidate: Option<RetentionJobCandidate> = sqlx::query_as(
             "SELECT job_id, data_class, window_start, window_end, dry_run, \
                     cursor, deleted_count, bytes_reclaimed \
                FROM ops.retention_jobs \
               WHERE status IN ('pending', 'failed') \
-                AND due_at <= $1 AND attempt < max_attempts \
+                AND due_at <= $1 AND attempt < max_attempts AND dry_run = $2 \
               ORDER BY due_at, job_id \
               LIMIT 1 FOR UPDATE SKIP LOCKED",
         )
         .bind(now)
+        .bind(self.config.dry_run)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((
@@ -1687,6 +1937,31 @@ impl LifecycleJob {
         };
         let mut state = job.state.clone();
         if job.dry_run {
+            let mut tx = self.pool.begin().await?;
+            set_timeouts(&mut tx, &self.config).await?;
+            verify_lease_tx(&mut tx, job.lease).await?;
+            let blocked =
+                guard_block_reason(&mut tx, job.data_class, ctx.cutoff, Some(&ctx.policy)).await?;
+            tx.commit().await?;
+            if let Some(reason) = blocked {
+                if reason == "policy_changed" {
+                    let duration_ms = elapsed_ms(started);
+                    self.defer_job(&ctx, &state, json!({ "reason": reason }), duration_ms)
+                        .await?;
+                    return Ok((
+                        LifecycleOutcome::Deferred,
+                        state.deleted_count,
+                        state.bytes_reclaimed,
+                    ));
+                }
+                self.complete_blocked(&ctx, &state, &reason, elapsed_ms(started))
+                    .await?;
+                return Ok((
+                    LifecycleOutcome::Blocked { reason },
+                    state.deleted_count,
+                    state.bytes_reclaimed,
+                ));
+            }
             match self.dry_run_counts(&ctx).await {
                 Ok((result, candidates, bytes)) => {
                     let duration_ms = elapsed_ms(started);
@@ -1734,6 +2009,15 @@ impl LifecycleJob {
             }
             Ok(ClassExec::Blocked { reason }) => {
                 let duration_ms = elapsed_ms(started);
+                if reason == "policy_changed" {
+                    self.defer_job(&ctx, &state, json!({ "reason": reason }), duration_ms)
+                        .await?;
+                    return Ok((
+                        LifecycleOutcome::Deferred,
+                        state.deleted_count,
+                        state.bytes_reclaimed,
+                    ));
+                }
                 self.complete_blocked(&ctx, &state, &reason, duration_ms)
                     .await?;
                 Ok((
@@ -1985,10 +2269,7 @@ impl LifecycleJob {
         }
     }
 
-        async fn dry_run_counts(
-        &self,
-        ctx: &JobCtx<'_>,
-    ) -> Result<(Value, i64, i64), RetentionError> {
+    async fn dry_run_counts(&self, ctx: &JobCtx<'_>) -> Result<(Value, i64, i64), RetentionError> {
         match ctx.data_class {
             DataClass::RawEvents => {
                 let (rows, bytes) = self.dry_run_raw_events(ctx).await?;
@@ -2055,10 +2336,7 @@ impl LifecycleJob {
         }
     }
 
-    async fn dry_run_batched(
-        &self,
-        ctx: &JobCtx<'_>,
-    ) -> Result<(i64, i64), RetentionError> {
+    async fn dry_run_batched(&self, ctx: &JobCtx<'_>) -> Result<(i64, i64), RetentionError> {
         let mut rows = 0i64;
         let mut bytes = 0i64;
         for step in batch_steps(ctx.data_class) {
@@ -2077,10 +2355,7 @@ impl LifecycleJob {
         Ok((rows, bytes))
     }
 
-    async fn dry_run_raw_events(
-        &self,
-        ctx: &JobCtx<'_>,
-    ) -> Result<(i64, i64), RetentionError> {
+    async fn dry_run_raw_events(&self, ctx: &JobCtx<'_>) -> Result<(i64, i64), RetentionError> {
         let names: Vec<(String,)> = sqlx::query_as(
             "SELECT child.relname \
                FROM pg_inherits i \
@@ -2101,17 +2376,15 @@ impl LifecycleJob {
                 continue;
             };
             if day_start(day + Duration::days(1)) <= ctx.cutoff {
-                let count: i64 = sqlx::query_scalar(&format!(
-                    "SELECT count(*)::bigint FROM events.{name}"
-                ))
-                .fetch_one(&self.pool)
-                .await?;
-                let size: i64 = sqlx::query_scalar(
-                    "SELECT pg_total_relation_size($1::regclass)::bigint",
-                )
-                .bind(format!("events.{name}"))
-                .fetch_one(&self.pool)
-                .await?;
+                let count: i64 =
+                    sqlx::query_scalar(&format!("SELECT count(*)::bigint FROM events.{name}"))
+                        .fetch_one(&self.pool)
+                        .await?;
+                let size: i64 =
+                    sqlx::query_scalar("SELECT pg_total_relation_size($1::regclass)::bigint")
+                        .bind(format!("events.{name}"))
+                        .fetch_one(&self.pool)
+                        .await?;
                 rows += count;
                 bytes += size;
             }
@@ -2159,7 +2432,7 @@ impl LifecycleJob {
             set_timeouts(&mut tx, ctx.config).await?;
             verify_lease_tx(&mut tx, ctx.lease).await?;
             if let Some(reason) =
-                guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff).await?
+                guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy)).await?
             {
                 tx.rollback().await?;
                 return Ok(ClassExec::Blocked { reason });
@@ -2227,14 +2500,14 @@ impl LifecycleJob {
                     });
                 }
                 let candidate =
-                    next_expired_partition(&self.pool, cursor.after.as_deref(), ctx.cutoff)
-                        .await?;
+                    next_expired_partition(&self.pool, cursor.after.as_deref(), ctx.cutoff).await?;
                 let Some((name, day, ws, we)) = candidate else {
                     let mut tx = self.pool.begin().await?;
                     set_timeouts(&mut tx, ctx.config).await?;
                     verify_lease_tx(&mut tx, ctx.lease).await?;
                     if let Some(reason) =
-                        guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff).await?
+                        guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy))
+                            .await?
                     {
                         tx.rollback().await?;
                         return Ok(ClassExec::Blocked { reason });
@@ -2251,15 +2524,16 @@ impl LifecycleJob {
                 let mut tx = self.pool.begin().await?;
                 set_timeouts(&mut tx, ctx.config).await?;
                 lock_partitions(&mut tx).await?;
-                lock_manifest(&mut *tx, DATASET_SCOPE).await?;
+                lock_manifest(&mut tx, DATASET_SCOPE).await?;
                 verify_lease_tx(&mut tx, ctx.lease).await?;
                 if let Some(reason) =
-                    guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff).await?
+                    guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy))
+                        .await?
                 {
                     tx.rollback().await?;
                     return Ok(ClassExec::Blocked { reason });
                 }
-                match partition_bound(&mut *tx, &name, day).await? {
+                match partition_bound(&mut tx, &name, day).await? {
                     Some((actual, expected)) if actual == expected => {}
                     _ => {
                         return Err(RetentionError::validation(
@@ -2303,12 +2577,11 @@ impl LifecycleJob {
                     sqlx::query_scalar(&format!("SELECT count(*)::bigint FROM events.{name}"))
                         .fetch_one(&mut *tx)
                         .await?;
-                let bytes: i64 = sqlx::query_scalar(
-                    "SELECT pg_total_relation_size($1::regclass)::bigint",
-                )
-                .bind(format!("events.{name}"))
-                .fetch_one(&mut *tx)
-                .await?;
+                let bytes: i64 =
+                    sqlx::query_scalar("SELECT pg_total_relation_size($1::regclass)::bigint")
+                        .bind(format!("events.{name}"))
+                        .fetch_one(&mut *tx)
+                        .await?;
                 let visible: Vec<Uuid> = sqlx::query_scalar(
                     "SELECT visible_blocks FROM events.block_manifest \
                       WHERE scope COLLATE \"C\" = $1 ORDER BY epoch DESC LIMIT 1",
@@ -2317,8 +2590,7 @@ impl LifecycleJob {
                 .fetch_optional(&mut *tx)
                 .await?
                 .unwrap_or_default();
-                let mut transition =
-                    ManifestTransition::new(DATASET_SCOPE, ws, we, visible, we);
+                let mut transition = ManifestTransition::new(DATASET_SCOPE, ws, we, visible, we);
                 transition.notes = json!({
                     "retention_expired": true,
                     "reason": "raw_events",
@@ -2327,7 +2599,7 @@ impl LifecycleJob {
                     "bytes": bytes,
                 });
                 let repo = PgBlockRepo::new(self.pool.clone());
-                let epoch = repo.commit_generation(&mut *tx, transition).await?;
+                let epoch = repo.commit_generation(&mut tx, transition).await?;
                 sqlx::query(
                     "INSERT INTO events.compaction_windows \
                         (window_start, window_end, tenant_id, state, \
@@ -2346,7 +2618,7 @@ impl LifecycleJob {
                 .bind(epoch.epoch)
                 .execute(&mut *tx)
                 .await?;
-                drop_event_partition(&mut *tx, &name).await?;
+                drop_event_partition(&mut tx, &name).await?;
                 let entry = LedgerEntry {
                     object_kind: "partition",
                     object_key: name.clone(),
@@ -2358,8 +2630,7 @@ impl LifecycleJob {
                         "window_end": we.to_rfc3339(),
                     }),
                 };
-                insert_ledger(&mut tx, ctx.run_id, ctx.job_id, ctx.data_class, &entry)
-                    .await?;
+                insert_ledger(&mut tx, ctx.run_id, ctx.job_id, ctx.data_class, &entry).await?;
                 cursor.after = Some(name);
                 let json = raw_cursor_json(&cursor);
                 persist_progress(&mut tx, ctx.lease, &json, rows, bytes, state).await?;
@@ -2385,7 +2656,7 @@ impl LifecycleJob {
             lock_partitions(&mut tx).await?;
             verify_lease_tx(&mut tx, ctx.lease).await?;
             if let Some(reason) =
-                guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff).await?
+                guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy)).await?
             {
                 tx.rollback().await?;
                 return Ok(ClassExec::Blocked { reason });
@@ -2458,7 +2729,8 @@ impl LifecycleJob {
                     set_timeouts(&mut tx, ctx.config).await?;
                     verify_lease_tx(&mut tx, ctx.lease).await?;
                     if let Some(reason) =
-                        guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff).await?
+                        guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy))
+                            .await?
                     {
                         tx.rollback().await?;
                         return Ok(ClassExec::Blocked { reason });
@@ -2471,10 +2743,11 @@ impl LifecycleJob {
                 };
                 let mut tx = self.pool.begin().await?;
                 set_timeouts(&mut tx, ctx.config).await?;
-                lock_manifest(&mut *tx, DATASET_SCOPE).await?;
+                lock_manifest(&mut tx, DATASET_SCOPE).await?;
                 verify_lease_tx(&mut tx, ctx.lease).await?;
                 if let Some(reason) =
-                    guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff).await?
+                    guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy))
+                        .await?
                 {
                     tx.rollback().await?;
                     return Ok(ClassExec::Blocked { reason });
@@ -2566,7 +2839,7 @@ impl LifecycleJob {
                     "bytes": bytes_total,
                 });
                 let repo = PgBlockRepo::new(self.pool.clone());
-                let epoch = repo.commit_generation(&mut *tx, transition).await?;
+                let epoch = repo.commit_generation(&mut tx, transition).await?;
                 sqlx::query(
                     "INSERT INTO events.compaction_windows \
                         (window_start, window_end, tenant_id, state, \
@@ -2598,14 +2871,12 @@ impl LifecycleJob {
                             "block_id": block_id.to_string(),
                         }),
                     };
-                    insert_ledger(&mut tx, ctx.run_id, ctx.job_id, ctx.data_class, &entry)
-                        .await?;
+                    insert_ledger(&mut tx, ctx.run_id, ctx.job_id, ctx.data_class, &entry).await?;
                 }
                 cursor.after_start = Some(ws);
                 cursor.after_end = Some(we);
                 let json = blocks_cursor_json(&cursor);
-                persist_progress(&mut tx, ctx.lease, &json, rows_total, bytes_total, state)
-                    .await?;
+                persist_progress(&mut tx, ctx.lease, &json, rows_total, bytes_total, state).await?;
                 tx.commit().await?;
                 *units += 1;
             }
@@ -2626,9 +2897,11 @@ impl LifecycleJob {
             }
             let mut tx = self.pool.begin().await?;
             set_timeouts(&mut tx, ctx.config).await?;
-            lock_manifest(&mut *tx, DATASET_SCOPE).await?;
+            lock_manifest(&mut tx, DATASET_SCOPE).await?;
             verify_lease_tx(&mut tx, ctx.lease).await?;
-            if let Some(reason) = guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff).await? {
+            if let Some(reason) =
+                guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy)).await?
+            {
                 tx.rollback().await?;
                 return Ok(ClassExec::Blocked { reason });
             }
@@ -2655,7 +2928,15 @@ impl LifecycleJob {
     }
 
     async fn exec_search_segments(&self, ctx: &JobCtx<'_>) -> Result<ClassExec, RetentionError> {
-        let _ = ctx;
+        let mut tx = self.pool.begin().await?;
+        set_timeouts(&mut tx, ctx.config).await?;
+        verify_lease_tx(&mut tx, ctx.lease).await?;
+        let blocked =
+            guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy)).await?;
+        tx.commit().await?;
+        if let Some(reason) = blocked {
+            return Ok(ClassExec::Blocked { reason });
+        }
         if self.search_tables_present().await? {
             return Err(RetentionError::validation(
                 "retention.search_schema_unknown",
@@ -2696,13 +2977,14 @@ impl LifecycleJob {
             let mut tx = self.pool.begin().await?;
             set_timeouts(&mut tx, ctx.config).await?;
             verify_lease_tx(&mut tx, ctx.lease).await?;
-            if let Some(reason) = guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff).await? {
+            if let Some(reason) =
+                guard_block_reason(&mut tx, ctx.data_class, ctx.cutoff, Some(&ctx.policy)).await?
+            {
                 tx.rollback().await?;
                 return Ok(ClassExec::Blocked { reason });
             }
-            let candidate: Option<(Uuid, Option<String>, Option<i64>, DateTime<Utc>)> =
-                sqlx::query_as(
-                    "SELECT export_id, file_path, file_bytes, created_at \
+            let candidate: Option<ExportJobCandidate> = sqlx::query_as(
+                "SELECT export_id, file_path, file_bytes, created_at \
                        FROM analytics.export_jobs \
                       WHERE status IN ('completed', 'failed', 'cancelled') \
                         AND created_at < $1 \
@@ -2710,12 +2992,12 @@ impl LifecycleJob {
                              OR (created_at, export_id) > ($2::timestamptz, $3::uuid)) \
                       ORDER BY created_at, export_id \
                       LIMIT 1 FOR UPDATE SKIP LOCKED",
-                )
-                .bind(ctx.cutoff)
-                .bind(cursor.after_ts)
-                .bind(cursor.after_id)
-                .fetch_optional(&mut *tx)
-                .await?;
+            )
+            .bind(ctx.cutoff)
+            .bind(cursor.after_ts)
+            .bind(cursor.after_id)
+            .fetch_optional(&mut *tx)
+            .await?;
             let Some((export_id, file_path, file_bytes, created_at)) = candidate else {
                 tx.commit().await?;
                 return Ok(ClassExec::Complete {
@@ -2757,14 +3039,12 @@ impl LifecycleJob {
     }
 
     async fn search_tables_present(&self) -> Result<bool, RetentionError> {
-        let present: bool = sqlx::query_scalar(
-            "SELECT to_regclass('search.segment_blocks') IS NOT NULL",
-        )
-        .fetch_one(&self.pool)
-        .await?;
+        let present: bool =
+            sqlx::query_scalar("SELECT to_regclass('search.segment_blocks') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
         Ok(present)
     }
-
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3004,9 +3284,10 @@ fn parse_opt_ts(
     }
 }
 
-fn parse_batch_cursor(
-    value: &Value,
-) -> Result<(usize, Option<DateTime<Utc>>, Option<String>), RetentionError> {
+type ExportJobCandidate = (Uuid, Option<String>, Option<i64>, DateTime<Utc>);
+type BatchCursor = (usize, Option<DateTime<Utc>>, Option<String>);
+
+fn parse_batch_cursor(value: &Value) -> Result<BatchCursor, RetentionError> {
     let map = match value {
         Value::Null => return Ok((0, None, None)),
         Value::Object(map) => map,
@@ -3353,18 +3634,15 @@ fn parse_export_cursor(value: &Value) -> Result<ExportCursor, RetentionError> {
     let after_ts = parse_opt_ts(map.get("after_ts"), "after_ts")?;
     let after_id = match map.get("after_id") {
         None | Some(Value::Null) => None,
-        Some(Value::String(raw)) => Some(
-            Uuid::parse_str(raw).map_err(|_| invalid_cursor("invalid export cursor id"))?,
-        ),
+        Some(Value::String(raw)) => {
+            Some(Uuid::parse_str(raw).map_err(|_| invalid_cursor("invalid export cursor id"))?)
+        }
         _ => return Err(invalid_cursor("invalid export cursor id")),
     };
     if after_ts.is_some() != after_id.is_some() {
         return Err(invalid_cursor("cursor ts/id must be paired"));
     }
-    Ok(ExportCursor {
-        after_ts,
-        after_id,
-    })
+    Ok(ExportCursor { after_ts, after_id })
 }
 
 fn export_cursor_json(cursor: &ExportCursor) -> Value {
@@ -3433,10 +3711,7 @@ fn resolve_export_path(export_dir: &str, raw: &str) -> Result<PathBuf, Retention
     Ok(Path::new(export_dir).join(relative))
 }
 
-async fn delete_export_file(
-    path: &Path,
-    row_fallback: i64,
-) -> Result<(i64, bool), RetentionError> {
+async fn delete_export_file(path: &Path, row_fallback: i64) -> Result<(i64, bool), RetentionError> {
     match tokio::fs::metadata(path).await {
         Ok(meta) => {
             let bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
@@ -3449,9 +3724,7 @@ async fn delete_export_file(
                 }),
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok((row_fallback, false))
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((row_fallback, false)),
         Err(error) => Err(RetentionError::Io {
             code: "retention.export_file_delete_failed",
             detail: format!("metadata failed: {:?}", error.kind()),
@@ -3536,6 +3809,7 @@ pub async fn metrics_snapshot(pool: &PgPool) -> Result<RetentionMetrics, Retenti
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

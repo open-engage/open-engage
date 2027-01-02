@@ -225,27 +225,8 @@ pub(super) async fn execute_merge(
     }
     // Invalidate both leases atomically. The inactive source must leave
     // dynamic audiences even if it never receives another event.
-    open_engage_storage::segments::mark_dirty_batch(
-        &mut *conn,
-        &[source, target],
-        &[],
-        "profile",
-    )
-    .await?;
-    if idb::identity_outbox_enabled() {
-        let source_customer = idb::ensure_customer_id(conn, source).await?;
-        let target_customer = idb::ensure_customer_id(conn, target).await?;
-        let payload = serde_json::json!({
-            "merge_id": merge_id.to_string(),
-            "source_user_id": source,
-            "target_user_id": target,
-            "source_customer_id": source_customer.to_string(),
-            "target_customer_id": target_customer.to_string(),
-            "trigger_type": trigger,
-            "moved_events": counts.events,
-        });
-        idb::enqueue_identity_outbox(conn, "identity.merged", &payload).await?;
-    }
+    open_engage_storage::segments::mark_dirty_batch(&mut *conn, &[source, target], &[], "profile")
+        .await?;
     Ok((merge_id, counts))
 }
 
@@ -409,7 +390,7 @@ pub async fn dismiss_quarantine(
     reason: Option<&str>,
 ) -> Result<QuarantineDisposition> {
     let mut tx = pool.begin().await?;
-    open_engage_storage::segments::lock_privacy_exclusive(&mut *tx).await?;
+    open_engage_storage::segments::lock_privacy_exclusive(&mut tx).await?;
     let row = lock_open_quarantine(&mut tx, merge_id).await?;
     let provenance = quarantine_provenance(&row.provenance, "dismissed", actor, reason, None);
     idb::set_quarantine_status(&mut tx, merge_id, "dismissed", &provenance).await?;
@@ -446,7 +427,7 @@ pub async fn resolve_quarantine_merge(
     reason: Option<&str>,
 ) -> Result<QuarantineDisposition> {
     let mut tx = pool.begin().await?;
-    open_engage_storage::segments::lock_privacy_exclusive(&mut *tx).await?;
+    open_engage_storage::segments::lock_privacy_exclusive(&mut tx).await?;
     let row = lock_open_quarantine(&mut tx, merge_id).await?;
     let (applied_merge_id, _) = execute_merge(
         &mut tx,

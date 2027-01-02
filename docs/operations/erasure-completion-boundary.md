@@ -33,7 +33,9 @@ unverified providers) and the completion boundary statement.
   commit.
 - Backups/WAL archives: pre-erasure backups may still contain subject data
   until they expire under the backup retention policy (policy wording per
-  OQ-18; restore requires re-running erasure; see LIFE-004 drill caveats).
+  OQ-18; after restore, re-run erasure before serving affected data, following
+  the backup and restore runbook. The repository does not verify this with an
+  automated restore harness.
 - Remote providers: deletion requests are issued where capability is
   supported; unsupported/unknown capabilities are recorded honestly and never
   reported as erased. Deletion responses are bounded by provider behavior.

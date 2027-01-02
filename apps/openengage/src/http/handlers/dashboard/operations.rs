@@ -9,9 +9,12 @@ use open_engage_storage::imports as istore;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub(super) async fn sends_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn sends_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -66,9 +69,9 @@ pub(super) async fn sends_index(request: Request) -> laravel::Result<Page> {
         .get("journey_id")
         .and_then(|v| Uuid::parse_str(v).ok());
     let run_id = query.get("run_id").and_then(|v| Uuid::parse_str(v).ok());
-    let after = signed_after(svc, &query);
+    let after = signed_after(&svc, &query);
     let rows = match list_ledger_filtered(
-        svc,
+        &svc,
         &LedgerQuery {
             user_id: user_id.clone(),
             status: status.clone(),
@@ -120,9 +123,12 @@ pub(super) async fn sends_index(request: Request) -> laravel::Result<Page> {
     ))
 }
 
-pub(super) async fn destinations_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn destinations_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -133,7 +139,7 @@ pub(super) async fn destinations_index(request: Request) -> laravel::Result<Page
         .filter(|s| *s == "active" || *s == "disabled")
         .cloned();
     let after =
-        signed_after(svc, &query).and_then(|(ts, id)| id.parse::<Uuid>().ok().map(|u| (ts, u)));
+        signed_after(&svc, &query).and_then(|(ts, id)| id.parse::<Uuid>().ok().map(|u| (ts, u)));
     let rows = dstore::list_destinations(&svc.pool, status.as_deref(), after, limit + 1)
         .await
         .map_err(|_| laravel::abort(500))?;
@@ -167,7 +173,7 @@ pub(super) async fn destinations_index(request: Request) -> laravel::Result<Page
         "Dashboard/Destinations",
         props! {
             "destinations" => json!({
-                "data": page.iter().map(|d| destination_json(svc, d)).collect::<Vec<_>>(),
+                "data": page.iter().map(|d| destination_json(&svc, d)).collect::<Vec<_>>(),
                 "next_cursor": next_cursor,
             }),
             "deliveries_by_destination" => Value::Object(deliveries),
@@ -177,16 +183,19 @@ pub(super) async fn destinations_index(request: Request) -> laravel::Result<Page
     ))
 }
 
-pub(super) async fn imports_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn imports_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
     let query = query_map(&request);
     let limit = parse_limit(&query);
     let cursor =
-        signed_after(svc, &query).and_then(|(ts, id)| id.parse::<Uuid>().ok().map(|u| (ts, u)));
+        signed_after(&svc, &query).and_then(|(ts, id)| id.parse::<Uuid>().ok().map(|u| (ts, u)));
     let state = query.get("state").cloned();
     let dry_run = query.get("dry_run").and_then(|v| v.parse::<bool>().ok());
     let source_type = query.get("source_type").cloned();
@@ -233,10 +242,11 @@ pub(super) async fn imports_index(request: Request) -> laravel::Result<Page> {
 
 pub(super) async fn import_detail(
     Params(params): Params<ImportPath>,
+    state: Inject<ServiceState>,
     request: Request,
 ) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -274,7 +284,7 @@ pub(super) async fn import_detail(
     let query = query_map(&request);
     let limit = parse_limit(&query);
     let cursor =
-        signed_after(svc, &query).and_then(|(ts, raw)| raw.parse::<Uuid>().ok().map(|u| (ts, u)));
+        signed_after(&svc, &query).and_then(|(ts, raw)| raw.parse::<Uuid>().ok().map(|u| (ts, u)));
     let mut errors = istore::list_errors(&svc.pool, id, None, None, None, None, cursor, limit + 1)
         .await
         .map_err(|error| {
@@ -311,9 +321,12 @@ pub(super) async fn import_detail(
     ))
 }
 
-pub(super) async fn delivery_logs_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn delivery_logs_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -448,7 +461,7 @@ pub(super) async fn delivery_logs_index(request: Request) -> laravel::Result<Pag
         None => None,
     };
     let limit = parse_limit(&query);
-    let cursor = signed_after(svc, &query);
+    let cursor = signed_after(&svc, &query);
     let filter_active = provider.is_some() || connection_filter.is_some();
     let mut ledger_cache: HashMap<String, Option<dstore::LedgerRecord>> = HashMap::new();
     let connection_providers: HashMap<Uuid, String> = if provider.is_some() {

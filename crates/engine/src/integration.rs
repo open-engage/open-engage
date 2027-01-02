@@ -688,8 +688,8 @@ pub fn provider_capabilities(provider_key: &str) -> ProviderCapabilities {
             receipts: ReceiptGranularity::AcceptedOnly,
             callback_verification: CallbackKind::SignatureVerified,
         },
-        "meta" | "google_ads" | "tiktok" | "google_analytics" | "hubspot"
-        | "mailchimp" | "slack" => ProviderCapabilities {
+        "meta" | "google_ads" | "tiktok" | "google_analytics" | "hubspot" | "mailchimp"
+        | "slack" => ProviderCapabilities {
             idempotency_keys: Capability::Unknown,
             remote_deletion: Capability::Unknown,
             receipts: ReceiptGranularity::Unknown,

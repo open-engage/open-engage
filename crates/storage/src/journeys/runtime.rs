@@ -210,6 +210,19 @@ impl JourneyRuntimeAdapter {
                 outcome.waiters_bridged += 1;
             }
         }
+        // A rescheduled waiter changes the domain due time; keep fresh pending
+        // timer tasks aligned without overriding retry backoff.
+        sqlx::query(
+            "UPDATE ops.tasks t SET due_at = w.due_at, updated_at = now() \
+             FROM journeys.journey_waiters w \
+             WHERE t.kind = 'journey.timer' AND t.status = 'pending' \
+               AND t.last_error IS NULL \
+               AND t.dedupe_key = 'journey.waiter:' || w.run_id::text || ':' || w.node_id \
+               AND w.status = 'waiting' \
+               AND w.due_at IS NOT NULL AND t.due_at IS DISTINCT FROM w.due_at",
+        )
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(outcome)
     }

@@ -4,6 +4,11 @@ Goal: research, architecture and an implementation-ready blueprint for reconstru
 Open-Engage's infrastructure. **No production code, schema or dashboard was modified, and
 no task in the graph has been executed.** Every decision is recommended for owner review.
 
+> This is the historical research snapshot at HEAD `4606307`, not a current release
+> inventory. The customer-facing Journeys API, dashboard and PostgreSQL-backed journey
+> worker are active. The separate generic WF-001 `WorkflowRuntime` prototype is not shipped;
+> see the current [Journey execution specification](specifications/workflow-engine.md).
+
 ## 1. What the repository is today (verified at HEAD `4606307`)
 
 - A single Rust application (in-tree Laravel-style framework + axum + Inertia/React dashboard)
@@ -61,9 +66,9 @@ no task in the graph has been executed.** Every decision is recommended for owne
   decompression limits.
 - **Durable runtime**: transactional outbox + task queue with leases/fencing/timers +
   commit-order-safe checkpoints (row-state claims for queues; snapshot-horizon watermark for
-  ordered streams — never bare sequence cursors); Temporal-inspired workflow runtime on
-  PostgreSQL; unified side-effect ledger with idempotency keys and ambiguous-outcome manual
-  review.
+  ordered streams — never bare sequence cursors); customer Journeys execute on these
+  PostgreSQL primitives; the unified side-effect ledger uses idempotency keys and keeps
+  ambiguous outcomes visible for manual review.
 - **Analytics**: embedded **DataFusion** over Parquet blocks + PostgreSQL tables (custom
   TableProvider, pushdown, memory pools, cancellation) — **experiment-gated vs DuckDB**.
   Declarative rebuildable projections replace trigger rollups.

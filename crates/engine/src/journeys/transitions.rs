@@ -72,7 +72,8 @@ pub(super) async fn quiet_adjusted_due_conn(
             .unwrap_or_else(|| "UTC".to_string());
     }
     let first =
-        open_engage_storage::delivery::quiet_hours_next_at(&mut *conn, &tz, &start, &end, due).await;
+        open_engage_storage::delivery::quiet_hours_next_at(&mut *conn, &tz, &start, &end, due)
+            .await;
     let (in_quiet, next_allowed) = match first {
         Ok(result) => result,
         Err(_) => {
@@ -370,10 +371,14 @@ pub(super) async fn execute_run(
                     connection_id.is_none(),
                 )
                 .await?;
+                let mut job_payload = serde_json::json!({ "message_id": message_id });
+                if let Some(trace_context) = crate::delivery::current_trace_metadata() {
+                    job_payload["trace_context"] = trace_context;
+                }
                 open_engage_storage::delivery::insert_job(
                     &mut tx,
                     "delivery.send",
-                    &serde_json::json!({"message_id": message_id}),
+                    &job_payload,
                     Some(&message_id),
                     5,
                     None,

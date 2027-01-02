@@ -22,7 +22,3 @@ ring = { workspace = true }
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-open-engage-testkit = { path = "../../crates/testkit" }
-tokio = { workspace = true }

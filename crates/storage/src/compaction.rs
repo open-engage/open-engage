@@ -1813,7 +1813,7 @@ impl Compactor {
         conn: &mut PgConnection,
         job_id: Uuid,
     ) -> Result<CompactionLease, CompactionError> {
-        let row: Option<(String, DateTime<Utc>, DateTime<Utc>, i16, bool)> = sqlx::query_as(
+        let row: Option<CompactionJobHeader> = sqlx::query_as(
             "SELECT kind, window_start, window_end, level, \
                     (output_block_id IS NOT NULL) AS committed \
                FROM ops.compaction_jobs \
@@ -1826,9 +1826,8 @@ impl Compactor {
         let Some((kind_text, window_start, window_end, level, committed)) = row else {
             return Err(CompactionError::stale_lease());
         };
-        let kind = CompactionJobKind::parse(&kind_text).ok_or_else(|| {
-            CompactionError::reconciliation("compaction job has an unknown kind")
-        })?;
+        let kind = CompactionJobKind::parse(&kind_text)
+            .ok_or_else(|| CompactionError::reconciliation("compaction job has an unknown kind"))?;
         let lease_id = Uuid::now_v7();
         let lease_secs = self.config.lease_seconds();
         let fencing_token: i64 = sqlx::query_scalar(
@@ -2300,7 +2299,10 @@ impl Sealer {
         let peak_extra = u64::try_from(estimated_bytes)
             .unwrap_or(0)
             .saturating_mul(2);
-        if self.config.should_defer_headroom(headroom_snapshot, peak_extra) {
+        if self
+            .config
+            .should_defer_headroom(headroom_snapshot, peak_extra)
+        {
             return self
                 .defer_headroom(window, lease, headroom_snapshot, peak_extra)
                 .await;
@@ -3780,7 +3782,10 @@ impl Sealer {
                 .unwrap_or(0)
                 .saturating_mul(2);
             self.renew_lease_fenced(window, lease).await?;
-            if self.config.should_defer_headroom(headroom_snapshot, output_peak) {
+            if self
+                .config
+                .should_defer_headroom(headroom_snapshot, output_peak)
+            {
                 self.discard_staged_blocks(&staged_ids).await?;
                 return self
                     .defer_merge_family(window, lease, headroom_snapshot, output_peak)
@@ -4669,6 +4674,8 @@ fn encode_chunk_recursive(
     }
 }
 
+type CompactionJobHeader = (String, DateTime<Utc>, DateTime<Utc>, i16, bool);
+
 /// Late-event re-seal eligibility state for one sealed window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResealWindow {
@@ -4684,6 +4691,7 @@ pub struct ResealWindow {
 }
 
 impl ResealWindow {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         window: CompactionWindow,
         generation: i32,
@@ -5280,6 +5288,7 @@ async fn refresh_late_marks(pool: &PgPool) -> Result<(), CompactionError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

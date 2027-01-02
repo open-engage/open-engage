@@ -2,6 +2,7 @@
 //! snapshot, reconciliation and exports.
 #![allow(clippy::result_large_err)]
 
+use laravel::container::Inject;
 use laravel::http::middleware::LimitBody;
 use laravel::prelude::*;
 use open_engage_contracts::{ProblemDetails, codes};
@@ -13,12 +14,13 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::common::{
-    ApiResult, body_bytes, encode_offset_cursor, field_error, json_resp_location, offset_cursor,
-    parse_json_body, parse_limit_range, pd_auth_problem, pd_internal, pd_invalid_payload,
-    pd_problem, query_map, reject_unknown, request_id, require_content_type, respond,
+    ApiResult, body_bytes, check_content_type, encode_offset_cursor, field_error,
+    json_resp_location, offset_cursor, parse_json_body, parse_limit_range, pd_auth_problem,
+    pd_internal, pd_invalid_payload, pd_problem, query_map, reject_unknown, request_id,
+    require_content_type, respond,
 };
 use crate::http::auth::authorize;
-use crate::services::services;
+use crate::services::ServiceState;
 
 #[derive(Deserialize)]
 struct SegmentPath {
@@ -47,8 +49,14 @@ async fn load_segment(pool: &sqlx::PgPool, id: Uuid) -> ApiResult<store::Segment
         })
 }
 
-fn validate_rule(rule: &Value) -> ApiResult<()> {
-    let errors = eng::validate_rule(rule);
+async fn validate_rule(pool: &sqlx::PgPool, rule: &Value) -> ApiResult<()> {
+    let retention_days = open_engage_engine::ingestion::event_retention_days(pool)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "raw event retention policy read failed");
+            pd_internal()
+        })?;
+    let errors = eng::validate_rule_with_retention(rule, retention_days);
     if errors.is_empty() {
         return Ok(());
     }
@@ -87,44 +95,6 @@ fn validate_description(value: Option<&Value>) -> ApiResult<Option<Option<String
     }
 }
 
-const PLANNER_MODES: [&str; 3] = ["inherit", "legacy", "planned"];
-
-fn parse_planner_mode(value: Option<&Value>) -> ApiResult<Option<&'static str>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    value
-        .as_str()
-        .and_then(|text| PLANNER_MODES.iter().copied().find(|mode| *mode == text))
-        .map(Some)
-        .ok_or_else(|| {
-            pd_invalid_payload(vec![field_error(
-                "planner_mode",
-                codes::INVALID_PAYLOAD,
-                "planner_mode must be inherit, legacy or planned",
-            )])
-        })
-}
-
-const EXPIRY_MODES: [&str; 3] = ["inherit", "legacy", "due"];
-
-fn parse_expiry_mode(value: Option<&Value>) -> ApiResult<Option<&'static str>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    value
-        .as_str()
-        .and_then(|text| EXPIRY_MODES.iter().copied().find(|mode| *mode == text))
-        .map(Some)
-        .ok_or_else(|| {
-            pd_invalid_payload(vec![field_error(
-                "expiry_mode",
-                codes::INVALID_PAYLOAD,
-                "expiry_mode must be inherit, legacy or due",
-            )])
-        })
-}
-
 fn write_error(error: open_engage_storage::StorageError) -> ProblemDetails {
     if let open_engage_storage::StorageError::Db(sqlx::Error::Database(cause)) = &error
         && cause.constraint() == Some("segment_defs_name_uidx")
@@ -139,9 +109,9 @@ fn write_error(error: open_engage_storage::StorageError) -> ProblemDetails {
     pd_internal()
 }
 
-async fn create_segment(request: Request) -> Response {
+async fn create_segment(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        let principal = authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         require_content_type(&request, "application/json")?;
@@ -155,18 +125,7 @@ async fn create_segment(request: Request) -> Response {
             ));
         }
         let body = parse_json_body(bytes)?;
-        reject_unknown(
-            &body,
-            &[
-                "name",
-                "description",
-                "kind",
-                "rule",
-                "idempotency_key",
-                "planner_mode",
-                "expiry_mode",
-            ],
-        )?;
+        reject_unknown(&body, &["name", "description", "kind", "rule"])?;
         let obj = body.as_object().ok_or_else(pd_internal)?;
         let mut errors = Vec::new();
         let name = obj.get("name").and_then(Value::as_str).unwrap_or("");
@@ -191,9 +150,8 @@ async fn create_segment(request: Request) -> Response {
         if !errors.is_empty() {
             return Err(pd_invalid_payload(errors));
         }
-        let planner_mode = parse_planner_mode(obj.get("planner_mode"))?;
-        let expiry_mode = parse_expiry_mode(obj.get("expiry_mode"))?;
         let rule = obj.get("rule").cloned().filter(|v| !v.is_null());
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         if kind == "dynamic" {
             let rule = rule.as_ref().ok_or_else(|| {
                 pd_invalid_payload(vec![field_error(
@@ -202,21 +160,18 @@ async fn create_segment(request: Request) -> Response {
                     "rule is required for dynamic segments",
                 )])
             })?;
-            validate_rule(rule)?;
+            validate_rule(&svc.pool, rule).await?;
         } else if let Some(rule) = rule.as_ref() {
             // kind=static with a rule is a frozen snapshot capture.
-            validate_rule(rule)?;
+            validate_rule(&svc.pool, rule).await?;
         }
         let created_by = principal.actor.clone();
-        let svc = services().await.map_err(|_| pd_internal())?;
-        let seg = store::create_segment_with_modes(
+        let seg = store::create_segment(
             &svc.pool,
             name,
             description.as_deref(),
             kind,
             rule,
-            planner_mode,
-            expiry_mode,
             Some(&created_by),
         )
         .await
@@ -230,9 +185,9 @@ async fn create_segment(request: Request) -> Response {
     .await
 }
 
-async fn list_segments(request: Request) -> Response {
+async fn list_segments(state: Inject<ServiceState>, request: Request) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
         let query = query_map(&request);
@@ -247,7 +202,7 @@ async fn list_segments(request: Request) -> Response {
         let limit = parse_limit_range(&query, 50, 200)?;
         let offset = offset_cursor(&query)?;
         let q = query.get("q").map(String::as_str);
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let mut rows = store::list_segments(&svc.pool, kind, q, offset, limit + 1)
             .await
             .map_err(|_| pd_internal())?;
@@ -269,21 +224,29 @@ async fn list_segments(request: Request) -> Response {
     .await
 }
 
-async fn get_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
+async fn get_segment(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let seg = load_segment(&svc.pool, params.segment_id).await?;
         Ok(json_resp_location(200, eng::segment_to_json(&seg), None))
     })
     .await
 }
 
-async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
+async fn patch_segment(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let principal = authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         require_content_type(&request, "application/json")?;
@@ -297,12 +260,9 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
             ));
         }
         let body = parse_json_body(bytes)?;
-        reject_unknown(
-            &body,
-            &["name", "description", "rule", "planner_mode", "expiry_mode"],
-        )?;
+        reject_unknown(&body, &["name", "description", "rule"])?;
         let id = params.segment_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let seg = load_segment(&svc.pool, id).await?;
         let obj = body.as_object().ok_or_else(pd_internal)?;
         if obj.is_empty() {
@@ -323,8 +283,6 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
             )]));
         }
         let description = validate_description(obj.get("description"))?;
-        let planner_mode = parse_planner_mode(obj.get("planner_mode"))?;
-        let expiry_mode = parse_expiry_mode(obj.get("expiry_mode"))?;
         if seg.kind == "dynamic" && obj.get("rule").is_some_and(Value::is_null) {
             return Err(pd_invalid_payload(vec![field_error(
                 "rule",
@@ -341,16 +299,14 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
                     "static segments have no rule",
                 )]));
             }
-            validate_rule(rule)?;
+            validate_rule(&svc.pool, rule).await?;
         }
-        let updated = store::update_segment_with_modes(
+        let updated = store::update_segment(
             &svc.pool,
             id,
             name,
             description,
             rule_to_set.cloned(),
-            planner_mode,
-            expiry_mode,
             Some(&principal.actor),
         )
         .await
@@ -364,13 +320,17 @@ async fn patch_segment(Params(params): Params<SegmentPath>, request: Request) ->
     .await
 }
 
-async fn delete_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
+async fn delete_segment(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let principal = authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         let id = params.segment_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let _ = load_segment(&svc.pool, id).await?;
         if store::segment_in_use(&svc.pool, id)
             .await
@@ -391,17 +351,21 @@ async fn delete_segment(Params(params): Params<SegmentPath>, request: Request) -
     .await
 }
 
-async fn preview_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
-    preview(request, Some(params.segment_id)).await
+async fn preview_segment(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
+    preview(request, Some(params.segment_id), &state).await
 }
 
-async fn preview_draft(request: Request) -> Response {
-    preview(request, None).await
+async fn preview_draft(state: Inject<ServiceState>, request: Request) -> Response {
+    preview(request, None, &state).await
 }
 
-async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
+async fn preview(request: Request, segment_id: Option<Uuid>, state: &ServiceState) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, state)
             .await
             .map_err(pd_auth_problem)?;
         require_content_type(&request, "application/json")?;
@@ -416,10 +380,10 @@ async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
                 "limit must be between 1 and 50",
             )]));
         }
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         if let Some(rule) = obj.get("rule").filter(|v| !v.is_null()) {
-            validate_rule(rule)?;
+            validate_rule(&svc.pool, rule).await?;
         }
-        let svc = services().await.map_err(|_| pd_internal())?;
         let segment = match segment_id {
             Some(id) => Some(load_segment(&svc.pool, id).await?),
             None => None,
@@ -443,16 +407,10 @@ async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
                     "estimate requires a saved audience without a rule override",
                 )]));
             }
-            let mode = match &segment {
-                Some(seg) => eng::resolve_evaluator_mode(&seg.planner_mode, eng::evaluator_mode())
-                    .map_err(preview_engine_error)?,
-                None => eng::evaluator_mode(),
-            };
-            let keys = crate::http::handlers::common::identity_keys(svc).await;
-            let mut result =
-                eng::preview_rule_with_mode(&svc.pool, &keys, rule, limit as usize, mode)
-                    .await
-                    .map_err(preview_engine_error)?;
+            let keys = crate::http::handlers::common::identity_keys(&svc).await;
+            let mut result = eng::preview_rule(&svc.pool, &keys, rule, limit as usize)
+                .await
+                .map_err(preview_engine_error)?;
             if let Some(seg) = segment {
                 result["segment_id"] = serde_json::json!(seg.segment_id);
                 result["rule_version"] = seg.rule_version.into();
@@ -519,13 +477,17 @@ async fn preview(request: Request, segment_id: Option<Uuid>) -> Response {
     .await
 }
 
-async fn list_members(Params(params): Params<SegmentPath>, request: Request) -> Response {
+async fn list_members(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
         let id = params.segment_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let _ = load_segment(&svc.pool, id).await?;
         let query = query_map(&request);
         let limit = parse_limit_range(&query, 50, 200)?;
@@ -561,9 +523,13 @@ async fn list_members(Params(params): Params<SegmentPath>, request: Request) -> 
     .await
 }
 
-async fn upload_members(Params(params): Params<SegmentPath>, request: Request) -> Response {
+async fn upload_members(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Admin)
+        authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         require_content_type(&request, "text/csv")?;
@@ -579,7 +545,7 @@ async fn upload_members(Params(params): Params<SegmentPath>, request: Request) -
             ));
         }
         let id = params.segment_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let seg = load_segment(&svc.pool, id).await?;
         if seg.kind != "static" {
             return Err(pd_problem(
@@ -645,16 +611,21 @@ async fn upload_members(Params(params): Params<SegmentPath>, request: Request) -
     .await
 }
 
-async fn snapshot_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
+async fn snapshot_segment(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let principal = authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
-        require_content_type(&request, "application/json")?;
-        let body = parse_json_body(body_bytes(&request))?;
+        let bytes = body_bytes(&request);
+        check_content_type(&request, bytes)?;
+        let body = parse_json_body(bytes)?;
         reject_unknown(&body, &["name"])?;
         let id = params.segment_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let seg = load_segment(&svc.pool, id).await?;
         if seg.kind != "dynamic" {
             return Err(pd_problem(
@@ -736,13 +707,17 @@ async fn snapshot_segment(Params(params): Params<SegmentPath>, request: Request)
     .await
 }
 
-async fn reconcile_segment(Params(params): Params<SegmentPath>, request: Request) -> Response {
+async fn reconcile_segment(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Admin)
+        authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         let id = params.segment_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let seg = load_segment(&svc.pool, id).await?;
         if seg.kind != "dynamic" || seg.membership_origin != "dynamic" {
             return Err(pd_problem(
@@ -773,9 +748,13 @@ async fn reconcile_segment(Params(params): Params<SegmentPath>, request: Request
     .await
 }
 
-async fn create_export(Params(params): Params<SegmentPath>, request: Request) -> Response {
+async fn create_export(
+    Params(params): Params<SegmentPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        let principal = authorize(&request, Scope::Admin)
+        let principal = authorize(&request, Scope::Admin, &state)
             .await
             .map_err(pd_auth_problem)?;
         require_content_type(&request, "application/json")?;
@@ -791,7 +770,7 @@ async fn create_export(Params(params): Params<SegmentPath>, request: Request) ->
             )]));
         }
         let id = params.segment_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let _ = load_segment(&svc.pool, id).await?;
         let created_by = principal.actor.clone();
         let export = store::create_export(
@@ -807,14 +786,18 @@ async fn create_export(Params(params): Params<SegmentPath>, request: Request) ->
     .await
 }
 
-async fn poll_export(Params(params): Params<SegmentExportPath>, request: Request) -> Response {
+async fn poll_export(
+    Params(params): Params<SegmentExportPath>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
     respond(async move {
-        authorize(&request, Scope::Read)
+        authorize(&request, Scope::Read, &state)
             .await
             .map_err(pd_auth_problem)?;
         let segment_id = params.segment_id;
         let export_id = params.export_id;
-        let svc = services().await.map_err(|_| pd_internal())?;
+        let svc = state.get().await.map_err(|_| pd_internal())?;
         let _ = load_segment(&svc.pool, segment_id).await?;
         let export = store::get_export(&svc.pool, export_id)
             .await

@@ -364,11 +364,13 @@ pub async fn delete_customer_features(
     Ok(res.rows_affected() as i64)
 }
 
+type CustomerFeatureTuple = (String, String, Value, DateTime<Utc>, Option<DateTime<Utc>>);
+
 pub async fn read_customer_features(
     conn: &mut PgConnection,
     customer_id: &str,
 ) -> Result<Vec<CustomerFeatureRow>> {
-    let rows: Vec<(String, String, Value, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+    let rows: Vec<CustomerFeatureTuple> = sqlx::query_as(
         "SELECT customer_id, feature_key, value, computed_at, source_watermark \
              FROM identity.customer_features WHERE customer_id = $1 \
              ORDER BY feature_key",

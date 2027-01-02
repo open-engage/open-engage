@@ -78,7 +78,6 @@ pub mod imports;
 pub mod ingestion;
 pub mod integration;
 pub mod journeys;
-pub mod legacy_drain;
 pub mod lifecycle;
 pub mod maintenance;
 pub mod metrics;
@@ -92,11 +91,10 @@ pub mod retention;
 pub mod scheduler;
 pub mod search;
 pub mod search_segments;
-pub mod sharding;
 pub mod security;
 pub mod segments;
+pub mod sharding;
 pub mod stores;
-pub mod workflow;
 pub mod workflows;
 
 /// Start a repeatable-read transaction snapshot (caller holds `conn` in a tx).

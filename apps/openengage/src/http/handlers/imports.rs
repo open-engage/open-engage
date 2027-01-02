@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use laravel::axum::extract::Request as AxumRequest;
+use laravel::container::Inject;
 use laravel::http::middleware::{LimitBody, LimitUploads, Timeout};
 use laravel::prelude::*;
 use open_engage_contracts::{FieldError, ProblemDetails};
@@ -49,12 +50,15 @@ use super::common::{
 };
 use crate::http::auth::{Principal, authorize};
 use crate::http::handlers::problem_response;
-use crate::services::services;
+use crate::services::ServiceState;
 
 const MAX_BUFFERED_BODY: usize = 512 * 1024 * 1024;
 
-async fn list_presets(request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
+async fn list_presets(state: Inject<ServiceState>, request: Request) -> Response {
+    if let Err(resp) = authorize(&request, Scope::Read, &state)
+        .await
+        .map_err(auth_problem)
+    {
         return resp;
     }
     Response::new(Json(serde_json::json!({
@@ -65,8 +69,11 @@ async fn list_presets(request: Request) -> Response {
     })))
 }
 
-async fn preview_mapping_handler(request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
+async fn preview_mapping_handler(state: Inject<ServiceState>, request: Request) -> Response {
+    if let Err(resp) = authorize(&request, Scope::Read, &state)
+        .await
+        .map_err(auth_problem)
+    {
         return resp;
     }
     let content_type = request.header("content-type").unwrap_or("");
@@ -164,8 +171,11 @@ fn not_found() -> Response {
 /// laravel `Request` (its extractor would consume the multipart body), so
 /// header auth (API key or console session + CSRF) is shared via
 /// `auth::authorize_raw_headers`.
-async fn authorize_headers(headers: &laravel::http::HeaderMap) -> Result<Principal, Response> {
-    crate::http::auth::authorize_raw_headers(headers, Scope::ImportManage)
+async fn authorize_headers(
+    headers: &laravel::http::HeaderMap,
+    state: &ServiceState,
+) -> Result<Principal, Response> {
+    crate::http::auth::authorize_raw_headers(headers, Scope::ImportManage, state)
         .await
         .map_err(auth_problem)
 }
@@ -426,9 +436,9 @@ fn cleanup_staging(dir: Option<&Path>, staged: &[StagedFile]) {
     }
 }
 
-async fn create_import_handler(request: AxumRequest) -> Response {
+async fn create_import_handler(state: Inject<ServiceState>, request: AxumRequest) -> Response {
     let headers = request.headers().clone();
-    let principal = match authorize_headers(&headers).await {
+    let principal = match authorize_headers(&headers, &state).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -520,12 +530,15 @@ async fn create_import_handler(request: AxumRequest) -> Response {
             }],
         );
     };
-    let svc = match services().await {
+    let svc = match state.get().await {
         Ok(s) => s,
         Err(_) => return internal(),
     };
     let pool = &svc.pool;
-    let rt = ImportRuntime::from_config(pool, &svc.config).await;
+    let rt = match ImportRuntime::from_config(pool, &svc.config).await {
+        Ok(runtime) => runtime,
+        Err(error) => return problem_from(error),
+    };
 
     // Real runs linked to a completed dry run may omit file parts: the dry
     // job's staged files are copied (never moved) under fingerprint checks.
@@ -755,11 +768,14 @@ fn query_map(query: &str) -> serde_json::Map<String, Value> {
 // GET list / detail
 // ---------------------------------------------------------------------------
 
-async fn list_imports(request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
+async fn list_imports(state: Inject<ServiceState>, request: Request) -> Response {
+    if let Err(resp) = authorize(&request, Scope::Read, &state)
+        .await
+        .map_err(auth_problem)
+    {
         return resp;
     }
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -822,15 +838,22 @@ async fn get_job_required(
     Ok((id, job, files))
 }
 
-async fn get_import(Params(id): Params<String>, request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
+async fn get_import(
+    Params(id): Params<String>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
+    if let Err(resp) = authorize(&request, Scope::Read, &state)
+        .await
+        .map_err(auth_problem)
+    {
         return resp;
     }
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    match get_job_required(svc, &id).await {
+    match get_job_required(&svc, &id).await {
         Ok((_id, job, files)) => Response::new(Json(job_json(&job, Some(&files)))),
         Err(resp) => resp,
     }
@@ -862,19 +885,23 @@ async fn audit_transition(
     }
 }
 
-async fn pause_import(Params(id): Params<String>, request: Request) -> Response {
-    let principal = match authorize(&request, Scope::ImportManage)
+async fn pause_import(
+    Params(id): Params<String>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
+    let principal = match authorize(&request, Scope::ImportManage, &state)
         .await
         .map_err(auth_problem)
     {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let (iid, job, _files) = match get_job_required(svc, &id).await {
+    let (iid, job, _files) = match get_job_required(&svc, &id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -902,25 +929,29 @@ async fn pause_import(Params(id): Params<String>, request: Request) -> Response 
         iid,
     )
     .await;
-    match get_job_required(svc, &id).await {
+    match get_job_required(&svc, &id).await {
         Ok((_, job, files)) => Response::new(Json(job_json(&job, Some(&files)))),
         Err(resp) => resp,
     }
 }
 
-async fn resume_import(Params(id): Params<String>, request: Request) -> Response {
-    let principal = match authorize(&request, Scope::ImportManage)
+async fn resume_import(
+    Params(id): Params<String>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
+    let principal = match authorize(&request, Scope::ImportManage, &state)
         .await
         .map_err(auth_problem)
     {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let (iid, job, _files) = match get_job_required(svc, &id).await {
+    let (iid, job, _files) = match get_job_required(&svc, &id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -931,7 +962,10 @@ async fn resume_import(Params(id): Params<String>, request: Request) -> Response
             "only paused/failed jobs can be resumed",
         );
     }
-    let rt = ImportRuntime::from_config(&svc.pool, &svc.config).await;
+    let rt = match ImportRuntime::from_config(&svc.pool, &svc.config).await {
+        Ok(runtime) => runtime,
+        Err(error) => return problem_from(error),
+    };
     let mut conn = match svc.pool.acquire().await {
         Ok(c) => c,
         Err(_) => return internal(),
@@ -984,25 +1018,29 @@ async fn resume_import(Params(id): Params<String>, request: Request) -> Response
     if tx.commit().await.is_err() {
         return internal();
     }
-    match get_job_required(svc, &id).await {
+    match get_job_required(&svc, &id).await {
         Ok((_, job, files)) => Response::new(Json(job_json(&job, Some(&files)))),
         Err(resp) => resp,
     }
 }
 
-async fn cancel_import(Params(id): Params<String>, request: Request) -> Response {
-    let principal = match authorize(&request, Scope::ImportManage)
+async fn cancel_import(
+    Params(id): Params<String>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
+    let principal = match authorize(&request, Scope::ImportManage, &state)
         .await
         .map_err(auth_problem)
     {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let (iid, job, _files) = match get_job_required(svc, &id).await {
+    let (iid, job, _files) = match get_job_required(&svc, &id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1047,7 +1085,7 @@ async fn cancel_import(Params(id): Params<String>, request: Request) -> Response
         iid,
     )
     .await;
-    match get_job_required(svc, &id).await {
+    match get_job_required(&svc, &id).await {
         Ok((_, job, files)) => Response::new(Json(job_json(&job, Some(&files)))),
         Err(resp) => resp,
     }
@@ -1093,11 +1131,18 @@ fn parse_errors_query(q: &serde_json::Map<String, Value>) -> Result<ErrorsQuery,
     })
 }
 
-async fn list_errors(Params(id): Params<String>, request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
+async fn list_errors(
+    Params(id): Params<String>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
+    if let Err(resp) = authorize(&request, Scope::Read, &state)
+        .await
+        .map_err(auth_problem)
+    {
         return resp;
     }
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -1106,7 +1151,7 @@ async fn list_errors(Params(id): Params<String>, request: Request) -> Response {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let iid = match get_job_required(svc, &id).await {
+    let iid = match get_job_required(&svc, &id).await {
         Ok((iid, _job, _files)) => iid,
         Err(resp) => return resp,
     };
@@ -1137,12 +1182,19 @@ async fn list_errors(Params(id): Params<String>, request: Request) -> Response {
     ))
 }
 
-async fn export_errors(Params(id): Params<String>, request: Request) -> Response {
-    let principal = match authorize(&request, Scope::Read).await.map_err(auth_problem) {
+async fn export_errors(
+    Params(id): Params<String>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
+    let principal = match authorize(&request, Scope::Read, &state)
+        .await
+        .map_err(auth_problem)
+    {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -1164,7 +1216,7 @@ async fn export_errors(Params(id): Params<String>, request: Request) -> Response
             }],
         );
     }
-    let iid = match get_job_required(svc, &id).await {
+    let iid = match get_job_required(&svc, &id).await {
         Ok((iid, _job, _files)) => iid,
         Err(resp) => return resp,
     };
@@ -1203,15 +1255,22 @@ async fn export_errors(Params(id): Params<String>, request: Request) -> Response
         .with_header("cache-control", "no-store")
 }
 
-async fn get_report(Params(id): Params<String>, request: Request) -> Response {
-    if let Err(resp) = authorize(&request, Scope::Read).await.map_err(auth_problem) {
+async fn get_report(
+    Params(id): Params<String>,
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Response {
+    if let Err(resp) = authorize(&request, Scope::Read, &state)
+        .await
+        .map_err(auth_problem)
+    {
         return resp;
     }
-    let svc = match svc_or_internal().await {
+    let svc = match svc_or_internal(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let (iid, job, _files) = match get_job_required(svc, &id).await {
+    let (iid, job, _files) = match get_job_required(&svc, &id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1232,7 +1291,10 @@ async fn get_report(Params(id): Params<String>, request: Request) -> Response {
             ),
         };
     }
-    let rt = ImportRuntime::from_config(&svc.pool, &svc.config).await;
+    let rt = match ImportRuntime::from_config(&svc.pool, &svc.config).await {
+        Ok(runtime) => runtime,
+        Err(error) => return problem_from(error),
+    };
     match open_engage_engine::import_engine::recompute_and_store_parity(&svc.pool, &rt, iid).await {
         Ok(report) => Response::new(Json(report)),
         Err(e) => problem_from(e),

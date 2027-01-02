@@ -49,10 +49,9 @@ fn pg_data_type(kind: PgColumnKind) -> DataType {
         PgColumnKind::Bool => DataType::Boolean,
         PgColumnKind::Int32 => DataType::Int32,
         PgColumnKind::Int64 => DataType::Int64,
-        PgColumnKind::TextArray => DataType::List(Arc::new(Field::new_list_field(
-            DataType::Utf8,
-            true,
-        ))),
+        PgColumnKind::TextArray => {
+            DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true)))
+        }
     }
 }
 
@@ -189,7 +188,7 @@ impl TableProvider for PgTableProvider {
     }
 }
 
-/// Compatibility adapter exposing `analytics.event_volume_hourly` as a view
+/// Compatibility adapter exposing the event-volume projection buckets as a view
 /// while recording projection usage.
 #[derive(Debug)]
 pub struct ProjectionTableProvider {
@@ -268,7 +267,11 @@ impl fmt::Debug for PgScanExec {
 }
 
 impl DisplayAs for PgScanExec {
-    fn fmt_as(&self, _format: DisplayFormatType, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt_as(
+        &self,
+        _format: DisplayFormatType,
+        formatter: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
         write!(
             formatter,
             "PgScanExec: table={} columns={} predicates={} limit={}",
@@ -413,10 +416,7 @@ fn build_pg_batch(
         )
         .map_err(|_| invalid_result());
     }
-    let chunk = rows
-        .rows
-        .get(start..end)
-        .ok_or_else(invalid_result)?;
+    let chunk = rows.rows.get(start..end).ok_or_else(invalid_result)?;
     let mut arrays = Vec::with_capacity(projected.len());
     for (position, source) in projected.iter().enumerate() {
         let kind = *rows.columns.get(position).ok_or_else(invalid_result)?;

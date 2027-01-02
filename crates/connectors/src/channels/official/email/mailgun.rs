@@ -343,7 +343,7 @@ impl ChannelProviderAdapter for MailgunAdapter {
                     "application/x-www-form-urlencoded",
                 )
                 .body(body);
-            let result = execute_send(request, &secrets).await?;
+            let result = execute_send(ctx.traced_request(request), &secrets).await?;
             if !is_success(result.status) {
                 return Err(map_error(&result, &secrets));
             }

@@ -365,27 +365,12 @@ pub struct Evaluation<'a> {
 async fn apply_evaluations_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     rows: &[Evaluation<'_>],
-    claim: Option<(&str, Uuid)>,
-) -> Result<Option<(i32, i32)>> {
+) -> Result<(i32, i32)> {
     let mut users: Vec<String> = rows.iter().map(|r| r.user_id.to_string()).collect();
-    if let Some((user, _)) = claim {
-        users.push(user.to_string());
-    }
     users.sort();
     users.dedup();
     lock_user_epochs(tx, &users).await?;
-    if let Some((user, lease)) = claim {
-        let Some(reason) = complete_dirty_reason(&mut **tx, user, lease).await? else {
-            return Ok(None);
-        };
-        if reason == "absence_sweep" {
-            // Time-window outcomes must invalidate reconcile pages read before
-            // the sweep evaluated. Advance the durable epoch in the same write
-            // transaction that consumes the sweep.
-            advance_user_epoch(&mut **tx, user).await?;
-        }
-    }
-    Ok(Some(apply_evaluation_rows(&mut **tx, rows).await?))
+    apply_evaluation_rows(tx, rows).await
 }
 
 /// Apply membership changes/outbox signals for already epoch-locked rows.
@@ -507,63 +492,13 @@ pub async fn current_user_epoch(pool: &PgPool, user: &str) -> Result<i64> {
 
 /// Publish one user's evaluations or one reconciliation page atomically.
 /// Locks durable per-user epochs first (consistent lock order with ingest and
-/// erasure), consumes the dirty claim, then applies only current rule-version
-/// and epoch-matched rows for active profiles. On error everything rolls back.
-pub async fn apply_evaluations(
-    pool: &PgPool,
-    rows: &[Evaluation<'_>],
-    claim: Option<(&str, Uuid)>,
-) -> Result<(i32, i32)> {
+/// erasure), then applies only current rule-version and epoch-matched rows for
+/// active profiles. On error everything rolls back.
+pub async fn apply_evaluations(pool: &PgPool, rows: &[Evaluation<'_>]) -> Result<(i32, i32)> {
     let mut tx = pool.begin().await?;
-    match apply_evaluations_in_tx(&mut tx, rows, claim).await? {
-        Some(result) => {
-            tx.commit().await?;
-            Ok(result)
-        }
-        None => {
-            tx.rollback().await?;
-            Ok((0, 0))
-        }
-    }
-}
-
-/// Apply evaluations for a still-live dirty claim and schedule a retry with the
-/// error instead of consuming the row. Rolls back all writes if the lease is
-/// no longer owned or has expired.
-pub async fn apply_evaluations_and_release_dirty(
-    pool: &PgPool,
-    rows: &[Evaluation<'_>],
-    user_id: &str,
-    lease_id: Uuid,
-    error: &str,
-) -> Result<Option<(i32, i32)>> {
-    let mut tx = pool.begin().await?;
-    let mut users: Vec<String> = rows.iter().map(|r| r.user_id.to_string()).collect();
-    users.push(user_id.to_string());
-    users.sort();
-    users.dedup();
-    lock_user_epochs(&mut tx, &users).await?;
-    let released = sqlx::query(
-        "UPDATE segments.segment_dirty_users \
-         SET lease_id = NULL, lease_until = NULL, last_error = $3, \
-             due_at = clock_timestamp() + interval '5 seconds' \
-         WHERE user_id = $1 AND lease_id = $2 AND lease_until > clock_timestamp()",
-    )
-    .bind(user_id)
-    .bind(lease_id)
-    .bind(error)
-    .execute(&mut *tx)
-    .await?;
-    if released.rows_affected() == 0 {
-        tx.rollback().await?;
-        return Ok(None);
-    }
-    let Some(result) = apply_evaluations_in_tx(&mut tx, rows, None).await? else {
-        tx.rollback().await?;
-        return Ok(None);
-    };
+    let result = apply_evaluations_in_tx(&mut tx, rows).await?;
     tx.commit().await?;
-    Ok(Some(result))
+    Ok(result)
 }
 
 /// Reconciliation page write guarded by the owning job claim. Returns None
@@ -587,14 +522,7 @@ pub async fn apply_evaluations_for_job(
         tx.rollback().await?;
         return Ok(None);
     }
-    match apply_evaluations_in_tx(&mut tx, rows, None).await? {
-        Some(result) => {
-            tx.commit().await?;
-            Ok(Some(result))
-        }
-        None => {
-            tx.rollback().await?;
-            Ok(None)
-        }
-    }
+    let result = apply_evaluations_in_tx(&mut tx, rows).await?;
+    tx.commit().await?;
+    Ok(Some(result))
 }

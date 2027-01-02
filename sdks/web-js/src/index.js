@@ -1203,7 +1203,7 @@ function emptyFlushResult() {
 }
 
 // Strict receipt validation. Returns {ok:true, v2, statuses?:[...], errors:[...]}
-// or {ok:false}. Never throws. See frozen agreement / wire.json receipts_v2.
+// or {ok:false}. Never throws. Follows the production POST /v1/batch contract.
 function mapErrorDetails(entries) {
   return entries.map((e) => ({
     field: typeof e.field === "string" ? e.field : "",

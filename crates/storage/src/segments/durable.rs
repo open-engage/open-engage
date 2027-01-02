@@ -3,21 +3,19 @@
 //! Durable mode marks dirty work as `segment.dirty_user` tasks in `ops.tasks`
 //! (deduped per segment/customer/time window), claims them with leases and
 //! fencing tokens, and settles membership changes atomically with the task.
-//! The legacy `segments.segment_dirty_users` queue remains authoritative in
-//! legacy mode; the bridge drains claimable legacy rows into tasks, and
-//! `drain_dirty_bridge` restores tasks back to legacy rows for rollback.
+//! Dirty-user work lives only in `ops.tasks`; input epochs fence replay and
+//! membership changes settle atomically with task completion.
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use open_engage_domain::CustomerId;
 use serde_json::{json, Value};
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::durable::{
-    ClaimedTask, Completion, EnqueueOutcome, FailOutcome, Failure, Lease, NewTask,
-    ReclaimOutcome, RuntimeConfig, RuntimeError, TaskQueue, MAX_BATCH_SIZE,
+    ClaimedTask, Completion, FailOutcome, Failure, Lease, ReclaimOutcome, RuntimeConfig,
+    RuntimeError, TaskQueue, MAX_BATCH_SIZE,
 };
 use crate::{Result, StorageError};
 
@@ -29,7 +27,6 @@ use super::lock_user_epochs;
 pub const KIND_DIRTY_USER: &str = "segment.dirty_user";
 const DEDUPE_PREFIX: &str = "segment.dirty_user:";
 const ALL_SCOPE: &str = "all";
-const ABSENCE_SWEEP_SCOPE: &str = "absence_sweep";
 const ALLOWED_REASONS: [&str; 6] = [
     "event",
     "profile",
@@ -81,21 +78,13 @@ pub struct ClaimedDirtyUser {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirtyTaskOutcome {
-    Completed { added: i32, removed: i32 },
+    Completed {
+        added: i32,
+        removed: i32,
+    },
     Failed(FailOutcome),
     /// New input arrived after the claim; the task is re-armed with no writes.
     Replayed,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DirtyBridgeOutcome {
-    pub rows_bridged: u64,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DirtyDrainOutcome {
-    pub tasks_deleted: u64,
-    pub legacy_restored: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -204,18 +193,8 @@ impl DirtyUsers {
         .execute(&mut *conn)
         .await?;
         let window = self.window_bucket(conn).await?;
-        let scopes = scopes_for(&segment_ids);
-        for user in &users {
-            for (scope, scoped_ids) in &scopes {
-                let key = format!("{DEDUPE_PREFIX}{scope}:{user}:{window}");
-                let payload = json!({
-                    "user_id": user,
-                    "segment_ids": scoped_ids,
-                    "reason": reason,
-                });
-                self.arm_task(conn, &key, payload, None, false).await?;
-            }
-        }
+        self.enqueue_user_tasks(conn, &users, &segment_ids, reason, window, false)
+            .await?;
         Ok(())
     }
 
@@ -225,7 +204,7 @@ impl DirtyUsers {
         let tasks = self
             .queue
             .claim(
-                &mut *tx,
+                &mut tx,
                 KIND_DIRTY_USER,
                 self.config.lease_ttl,
                 self.config.claim_batch,
@@ -236,14 +215,14 @@ impl DirtyUsers {
             let Some((user_id, segment_ids, reason)) = parse_payload(&task.payload) else {
                 self.queue
                     .fail(
-                        &mut *tx,
+                        &mut tx,
                         &task.lease,
                         Failure::permanent("segment.invalid_payload"),
                     )
                     .await?;
                 continue;
             };
-            let epoch = current_user_epoch_conn(&mut *tx, &user_id).await?;
+            let epoch = current_user_epoch_conn(&mut tx, &user_id).await?;
             claimed.push(ClaimedDirtyUser {
                 task,
                 user_id,
@@ -260,7 +239,7 @@ impl DirtyUsers {
         let mut tx = pool.begin().await?;
         let outcome = self
             .queue
-            .reclaim_expired(&mut *tx, KIND_DIRTY_USER, self.config.claim_batch)
+            .reclaim_expired(&mut tx, KIND_DIRTY_USER, self.config.claim_batch)
             .await?;
         tx.commit().await?;
         Ok(outcome)
@@ -282,22 +261,22 @@ impl DirtyUsers {
         users.push(claim.user_id.clone());
         users.sort();
         users.dedup();
-        lock_user_epochs(&mut *tx, &users).await?;
-        if !lock_owned_task(&mut *tx, &claim.task.lease).await? {
+        lock_user_epochs(&mut tx, &users).await?;
+        if !lock_owned_task(&mut tx, &claim.task.lease).await? {
             tx.rollback().await?;
             return Err(stale(claim.task.lease.task_id));
         }
-        if self.drifted(&mut *tx, claim, evaluations).await? {
-            self.rearm_replay(&mut *tx, &claim.task.lease).await?;
+        if self.drifted(&mut tx, claim, evaluations).await? {
+            self.rearm_replay(&mut tx, &claim.task.lease).await?;
             tx.commit().await?;
             return Ok(DirtyTaskOutcome::Replayed);
         }
-        let (added, removed) = apply_evaluation_rows(&mut *tx, evaluations).await?;
+        let (added, removed) = apply_evaluation_rows(&mut tx, evaluations).await?;
         if claim.reason == "absence_sweep" {
-            advance_user_epoch(&mut *tx, &claim.user_id).await?;
+            advance_user_epoch(&mut tx, &claim.user_id).await?;
         }
         self.queue
-            .complete(&mut *tx, &claim.task.lease, Completion::done())
+            .complete(&mut tx, &claim.task.lease, Completion::done())
             .await?;
         tx.commit().await?;
         Ok(DirtyTaskOutcome::Completed { added, removed })
@@ -320,8 +299,8 @@ impl DirtyUsers {
         users.push(claim.user_id.clone());
         users.sort();
         users.dedup();
-        lock_user_epochs(&mut *tx, &users).await?;
-        if !lock_owned_task(&mut *tx, &claim.task.lease).await? {
+        lock_user_epochs(&mut tx, &users).await?;
+        if !lock_owned_task(&mut tx, &claim.task.lease).await? {
             tx.rollback().await?;
             tracing::warn!(
                 task_id = claim.task.lease.task_id,
@@ -329,18 +308,18 @@ impl DirtyUsers {
             );
             return Ok(None);
         }
-        if self.drifted(&mut *tx, claim, evaluations).await? {
-            self.rearm_replay(&mut *tx, &claim.task.lease).await?;
+        if self.drifted(&mut tx, claim, evaluations).await? {
+            self.rearm_replay(&mut tx, &claim.task.lease).await?;
             tx.commit().await?;
             return Ok(Some(DirtyTaskOutcome::Replayed));
         }
-        apply_evaluation_rows(&mut *tx, evaluations).await?;
+        apply_evaluation_rows(&mut tx, evaluations).await?;
         if claim.reason == "absence_sweep" {
-            advance_user_epoch(&mut *tx, &claim.user_id).await?;
+            advance_user_epoch(&mut tx, &claim.user_id).await?;
         }
         match self
             .queue
-            .fail(&mut *tx, &claim.task.lease, Failure::transient(error))
+            .fail(&mut tx, &claim.task.lease, Failure::transient(error))
             .await
         {
             Ok(outcome) => {
@@ -349,10 +328,7 @@ impl DirtyUsers {
             }
             Err(RuntimeError::StaleLease { task_id }) => {
                 tx.rollback().await?;
-                tracing::warn!(
-                    task_id,
-                    "dirty task lease lost before failure settlement"
-                );
+                tracing::warn!(task_id, "dirty task lease lost before failure settlement");
                 Ok(None)
             }
             Err(error) => Err(error.into()),
@@ -367,127 +343,15 @@ impl DirtyUsers {
         failure: Failure,
     ) -> Result<FailOutcome> {
         let mut tx = pool.begin().await?;
-        if !lock_owned_task(&mut *tx, &claim.task.lease).await? {
+        if !lock_owned_task(&mut tx, &claim.task.lease).await? {
             tx.rollback().await?;
             return Err(stale(claim.task.lease.task_id));
         }
-        let outcome = self
-            .queue
-            .fail(&mut *tx, &claim.task.lease, failure)
-            .await?;
+        let outcome = self.queue.fail(&mut tx, &claim.task.lease, failure).await?;
         tx.commit().await?;
         Ok(outcome)
     }
 
-    /// Map claimable legacy dirty rows to durable tasks in bounded batches.
-    /// Does not bump epochs; active unexpired legacy claims are left alone.
-    pub async fn bridge_legacy_rows(&self, pool: &PgPool) -> Result<DirtyBridgeOutcome> {
-        let limit = i64::try_from(self.config.bridge_batch).map_err(|_| {
-            RuntimeError::invalid("bridge_batch", "runtime.invalid_batch_size", "overflow")
-        })?;
-        let mut tx = pool.begin().await?;
-        let window = self.window_bucket(&mut *tx).await?;
-        let rows = sqlx::query(
-            "WITH candidates AS ( \
-               SELECT user_id FROM segments.segment_dirty_users \
-               WHERE lease_id IS NULL OR lease_until < clock_timestamp() \
-               ORDER BY due_at, user_id LIMIT $1 FOR UPDATE SKIP LOCKED \
-             ) \
-             DELETE FROM segments.segment_dirty_users d USING candidates c \
-             WHERE d.user_id = c.user_id \
-             RETURNING d.user_id, d.segment_ids, d.reason, d.due_at",
-        )
-        .bind(limit)
-        .fetch_all(&mut *tx)
-        .await?;
-        let mut outcome = DirtyBridgeOutcome::default();
-        for row in &rows {
-            let user_id: String = row.try_get("user_id")?;
-            let mut segment_ids: Vec<Uuid> = row.try_get("segment_ids")?;
-            let reason: String = row.try_get("reason")?;
-            let due_at: DateTime<Utc> = row.try_get("due_at")?;
-            let user = CustomerId::try_new(user_id).map_err(|_| invalid_user_id())?;
-            validate_reason(&reason)?;
-            segment_ids.sort();
-            segment_ids.dedup();
-            for (scope, scoped_ids) in scopes_for(&segment_ids) {
-                let key = format!("{DEDUPE_PREFIX}{scope}:{}:{window}", user.as_str());
-                let payload = json!({
-                    "user_id": user.as_str(),
-                    "segment_ids": scoped_ids,
-                    "reason": reason,
-                });
-                self.arm_task(&mut *tx, &key, payload, Some(due_at), true)
-                    .await?;
-            }
-            outcome.rows_bridged += 1;
-        }
-        tx.commit().await?;
-        Ok(outcome)
-    }
-
-    /// Durable absence sweep: no epoch bump on enqueue; active/dead sweep
-    /// tasks are skipped, terminal tasks are re-armed, otherwise insert.
-    pub async fn enqueue_absence_sweep(&self, pool: &PgPool, limit: i64) -> Result<u64> {
-        if limit <= 0 {
-            return Err(RuntimeError::invalid(
-                "limit",
-                "runtime.invalid_batch_size",
-                "must be greater than zero",
-            )
-            .into());
-        }
-        let mut tx = pool.begin().await?;
-        let candidates = super::dirty::absence_sweep_page(&mut *tx, limit).await?;
-        let mut changed = 0_u64;
-        for user_id in &candidates {
-            let user = CustomerId::try_new(user_id.as_str()).map_err(|_| invalid_user_id())?;
-            let key = format!("{DEDUPE_PREFIX}{ABSENCE_SWEEP_SCOPE}:{}", user.as_str());
-            let existing: Option<(i64, String)> = sqlx::query_as(
-                "SELECT id, status FROM ops.tasks WHERE kind = $1 AND dedupe_key = $2",
-            )
-            .bind(KIND_DIRTY_USER)
-            .bind(&key)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let payload = json!({
-                "user_id": user.as_str(),
-                "segment_ids": [],
-                "reason": "absence_sweep",
-            });
-            match existing {
-                Some((_, status))
-                    if matches!(status.as_str(), "pending" | "claimed" | "dead") => {}
-                Some((id, _)) => {
-                    let res = sqlx::query(
-                        "UPDATE ops.tasks \
-                         SET status = 'pending', payload = $2, due_at = now(), attempts = 0, \
-                             lease_id = NULL, lease_until = NULL, last_error = NULL, \
-                             updated_at = now() \
-                         WHERE id = $1 AND status IN ('done', 'cancelled')",
-                    )
-                    .bind(id)
-                    .bind(&payload)
-                    .execute(&mut *tx)
-                    .await?;
-                    if res.rows_affected() == 1 {
-                        changed += 1;
-                    }
-                }
-                None => {
-                    let task = NewTask::new(KIND_DIRTY_USER, payload).dedupe_key(&key);
-                    self.queue.enqueue(&mut *tx, task).await?;
-                    changed += 1;
-                }
-            }
-        }
-        super::dirty::advance_absence_sweep_cursor(&mut *tx, &candidates, limit).await?;
-        tx.commit().await?;
-        Ok(changed)
-    }
-
-    /// Enqueue targeted dirty work without bumping input epochs, used by the
-    /// due-time expiry scheduler (time-only observation, like absence sweep).
     pub(crate) async fn enqueue_without_epoch(
         &self,
         conn: &mut PgConnection,
@@ -513,28 +377,91 @@ impl DirtyUsers {
         segment_ids.sort();
         segment_ids.dedup();
         let window = self.window_bucket(&mut *conn).await?;
-        let scopes = scopes_for(&segment_ids);
-        let mut enqueued = 0_u64;
-        for user in &users {
-            for (scope, scoped_ids) in &scopes {
-                let key = format!("{DEDUPE_PREFIX}{scope}:{user}:{window}");
-                let payload = json!({
-                    "user_id": user,
-                    "segment_ids": scoped_ids,
-                    "reason": reason,
-                });
-                self.arm_task(&mut *conn, &key, payload, None, false).await?;
-                enqueued += 1;
-            }
-        }
-        Ok(enqueued)
+        self.enqueue_user_tasks(&mut *conn, &users, &segment_ids, reason, window, true)
+            .await
     }
 
     async fn window_bucket(&self, conn: &mut PgConnection) -> Result<i64> {
-        Ok(sqlx::query_scalar("SELECT floor(extract(epoch FROM now()) / $1)::bigint")
-            .bind(self.config.dedupe_window_secs)
-            .fetch_one(&mut *conn)
-            .await?)
+        Ok(
+            sqlx::query_scalar("SELECT floor(extract(epoch FROM now()) / $1)::bigint")
+                .bind(self.config.dedupe_window_secs)
+                .fetch_one(&mut *conn)
+                .await?,
+        )
+    }
+
+    /// Upsert dirty tasks in bounded multi-row statements. Ingestion calls
+    /// this once per accepted batch, so one round trip per customer would
+    /// hold the input transaction open and serialize writes on `ops.tasks`.
+    async fn enqueue_user_tasks(
+        &self,
+        conn: &mut PgConnection,
+        users: &[String],
+        segment_ids: &[Uuid],
+        reason: &str,
+        window: i64,
+        replay_claimed: bool,
+    ) -> Result<u64> {
+        const TASKS_PER_STATEMENT: usize = 500;
+
+        let scopes = scopes_for(segment_ids);
+        let mut rows = Vec::with_capacity(users.len().saturating_mul(scopes.len()));
+        for user in users {
+            for (scope, scoped_ids) in &scopes {
+                rows.push((
+                    format!("{DEDUPE_PREFIX}{scope}:{user}:{window}"),
+                    json!({
+                        "user_id": user,
+                        "segment_ids": scoped_ids,
+                        "reason": reason,
+                    }),
+                ));
+            }
+        }
+
+        let mut affected = 0_u64;
+        for chunk in rows.chunks(TASKS_PER_STATEMENT) {
+            let mut query = QueryBuilder::<Postgres>::new(
+                "INSERT INTO ops.tasks (kind, payload, dedupe_key, max_attempts) ",
+            );
+            query.push_values(chunk, |mut row, (key, payload)| {
+                row.push_bind(KIND_DIRTY_USER)
+                    .push_bind(payload)
+                    .push_bind(key)
+                    .push_bind(self.queue.config().default_max_attempts);
+            });
+            query.push(format!(
+                " ON CONFLICT (kind, dedupe_key) DO UPDATE SET \
+                    payload = EXCLUDED.payload, \
+                    attempts = CASE WHEN ops.tasks.status IN ('done','cancelled','dead') \
+                                    THEN 0 \
+                                    WHEN ops.tasks.status = 'claimed' AND {replay_claimed} \
+                                    THEN GREATEST(ops.tasks.attempts - 1, 0) \
+                                    ELSE ops.tasks.attempts END, \
+                    lease_id = CASE WHEN ops.tasks.status IN ('done','cancelled','dead') \
+                                      OR (ops.tasks.status = 'claimed' AND {replay_claimed}) \
+                                    THEN NULL ELSE ops.tasks.lease_id END, \
+                    lease_until = CASE WHEN ops.tasks.status IN ('done','cancelled','dead') \
+                                         OR (ops.tasks.status = 'claimed' AND {replay_claimed}) \
+                                       THEN NULL ELSE ops.tasks.lease_until END, \
+                    last_error = CASE WHEN ops.tasks.status IN ('done','cancelled','dead') \
+                                        OR (ops.tasks.status = 'claimed' AND {replay_claimed}) \
+                                      THEN NULL ELSE ops.tasks.last_error END, \
+                    due_at = CASE WHEN ops.tasks.status IN ('done','cancelled','dead') \
+                                  THEN now() \
+                                  WHEN ops.tasks.status = 'pending' \
+                                    OR (ops.tasks.status = 'claimed' AND {replay_claimed}) \
+                                  THEN LEAST(ops.tasks.due_at, now()) \
+                                  ELSE ops.tasks.due_at END, \
+                    status = CASE WHEN ops.tasks.status IN ('done','cancelled','dead') \
+                                    OR (ops.tasks.status = 'claimed' AND {replay_claimed}) \
+                                  THEN 'pending' ELSE ops.tasks.status END, \
+                    updated_at = now()",
+                replay_claimed = if replay_claimed { "TRUE" } else { "FALSE" },
+            ));
+            affected += query.build().execute(&mut *conn).await?.rows_affected();
+        }
+        Ok(affected)
     }
 
     async fn drifted(
@@ -569,132 +496,6 @@ impl DirtyUsers {
         }
         Ok(())
     }
-
-    async fn arm_task(
-        &self,
-        conn: &mut PgConnection,
-        dedupe_key: &str,
-        payload: Value,
-        due_at: Option<DateTime<Utc>>,
-        replay_claimed: bool,
-    ) -> Result<()> {
-        let mut task = NewTask::new(KIND_DIRTY_USER, payload.clone()).dedupe_key(dedupe_key);
-        if let Some(due) = due_at {
-            task = task.due_at(due);
-        }
-        match self.queue.enqueue(&mut *conn, task).await? {
-            EnqueueOutcome::Enqueued(_) => Ok(()),
-            EnqueueOutcome::Deduplicated(id) => {
-                // Enqueue bumps epochs so a claimed task replays through epoch
-                // drift. The legacy bridge does not bump epochs, so it must
-                // release a claimed task to prevent lost work from the changed
-                // payload.
-                let updated = sqlx::query(
-                    "UPDATE ops.tasks \
-                     SET payload = $2, \
-                         attempts = CASE WHEN status IN ('done','cancelled','dead') \
-                                         THEN 0 \
-                                        WHEN status = 'claimed' AND $4 \
-                                         THEN GREATEST(attempts - 1, 0) \
-                                        ELSE attempts END, \
-                         lease_id = CASE WHEN status IN ('done','cancelled','dead') \
-                                           OR (status = 'claimed' AND $4) \
-                                         THEN NULL ELSE lease_id END, \
-                         lease_until = CASE WHEN status IN ('done','cancelled','dead') \
-                                              OR (status = 'claimed' AND $4) \
-                                            THEN NULL ELSE lease_until END, \
-                         last_error = CASE WHEN status IN ('done','cancelled','dead') \
-                                             OR (status = 'claimed' AND $4) \
-                                           THEN NULL ELSE last_error END, \
-                         due_at = CASE \
-                             WHEN status IN ('done','cancelled','dead') \
-                               THEN COALESCE($3, now()) \
-                             WHEN (status = 'pending' OR (status = 'claimed' AND $4)) \
-                               THEN LEAST(due_at, COALESCE($3, now())) \
-                             ELSE due_at END, \
-                         status = CASE WHEN status IN ('done','cancelled','dead') \
-                                         OR (status = 'claimed' AND $4) \
-                                       THEN 'pending' ELSE status END, \
-                         updated_at = now() \
-                     WHERE id = $1",
-                )
-                .bind(id)
-                .bind(&payload)
-                .bind(due_at)
-                .bind(replay_claimed)
-                .execute(&mut *conn)
-                .await?;
-                if updated.rows_affected() != 1 {
-                    return Err(RuntimeError::Conflict { field: "task" }.into());
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-/// Rollback bridge: delete nonterminal dirty-user tasks and merge their work
-/// back into the legacy queue without bumping epochs. Run after stopping
-/// durable segment workers; repeat until `tasks_deleted` is zero.
-pub async fn drain_dirty_bridge(pool: &PgPool, limit: usize) -> Result<DirtyDrainOutcome> {
-    if limit == 0 || limit > MAX_BATCH_SIZE {
-        return Err(RuntimeError::invalid(
-            "limit",
-            "runtime.invalid_batch_size",
-            format!("must be between 1 and {MAX_BATCH_SIZE}"),
-        )
-        .into());
-    }
-    let limit = i64::try_from(limit).map_err(|_| {
-        RuntimeError::invalid("limit", "runtime.invalid_batch_size", "overflow")
-    })?;
-    let mut tx = pool.begin().await?;
-    let deleted = sqlx::query(
-        "WITH doomed AS ( \
-           SELECT id FROM ops.tasks \
-           WHERE kind = $2 AND status IN ('pending', 'claimed', 'dead') \
-           ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED \
-         ) \
-         DELETE FROM ops.tasks t USING doomed d WHERE t.id = d.id \
-         RETURNING t.payload",
-    )
-    .bind(limit)
-    .bind(KIND_DIRTY_USER)
-    .fetch_all(&mut *tx)
-    .await?;
-    let mut outcome = DirtyDrainOutcome {
-        tasks_deleted: u64::try_from(deleted.len()).unwrap_or(u64::MAX),
-        ..DirtyDrainOutcome::default()
-    };
-    for row in &deleted {
-        let payload: Value = row.try_get("payload")?;
-        let Some((user_id, segment_ids, reason)) = parse_payload(&payload) else {
-            continue;
-        };
-        let res = sqlx::query(
-            "INSERT INTO segments.segment_dirty_users (user_id, segment_ids, reason, due_at) \
-             VALUES ($1, $2, $3, clock_timestamp()) \
-             ON CONFLICT (user_id) DO UPDATE SET \
-               lease_id = NULL, lease_until = NULL, reason = EXCLUDED.reason, \
-               segment_ids = CASE \
-                 WHEN cardinality(EXCLUDED.segment_ids) = 0 \
-                   OR cardinality(segments.segment_dirty_users.segment_ids) = 0 THEN '{}'::uuid[] \
-                 ELSE ARRAY(SELECT DISTINCT v FROM unnest( \
-                   segments.segment_dirty_users.segment_ids || EXCLUDED.segment_ids) AS t(v) ORDER BY v) \
-               END, \
-               due_at = clock_timestamp()",
-        )
-        .bind(&user_id)
-        .bind(&segment_ids)
-        .bind(&reason)
-        .execute(&mut *tx)
-        .await?;
-        if res.rows_affected() == 1 {
-            outcome.legacy_restored += 1;
-        }
-    }
-    tx.commit().await?;
-    Ok(outcome)
 }
 
 fn scopes_for(segment_ids: &[Uuid]) -> Vec<(String, Vec<Uuid>)> {
@@ -722,12 +523,7 @@ fn validate_reason(reason: &str) -> Result<()> {
 }
 
 fn invalid_user_id() -> StorageError {
-    RuntimeError::invalid(
-        "user_id",
-        "runtime.invalid_user_id",
-        "invalid customer id",
-    )
-    .into()
+    RuntimeError::invalid("user_id", "runtime.invalid_user_id", "invalid customer id").into()
 }
 
 fn stale(task_id: i64) -> StorageError {

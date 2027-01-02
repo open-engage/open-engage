@@ -1,3 +1,4 @@
+use crate::services::ServiceState;
 use std::collections::BTreeMap;
 
 use open_engage_connectors::channels::RawCallback;
@@ -45,7 +46,10 @@ fn not_found() -> Response {
     )
 }
 
-pub(crate) async fn provider_callback(request: &Request) -> Result<Response, Response> {
+pub(crate) async fn provider_callback(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
     let provider_key = route_param(request, "provider_key").to_string();
     let connection_id =
         Uuid::parse_str(route_param(request, "connection_id")).map_err(|_| not_found())?;
@@ -75,7 +79,7 @@ pub(crate) async fn provider_callback(request: &Request) -> Result<Response, Res
         path,
         url: format!("{}{}", base.trim_end_matches('/'), path_and_query),
     };
-    let svc = svc_or_unavailable("database unavailable").await?;
+    let svc = svc_or_unavailable(state, "database unavailable").await?;
     let registry = open_engage_engine::channels::build_registry(&svc.pool)
         .await
         .map_err(|error| {

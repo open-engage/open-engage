@@ -915,19 +915,6 @@ pub async fn count_open_runs(conn: &mut PgConnection, user_id: &str) -> Result<i
 
 // ---------------------------------------------------------------- ID-001 customer ids
 
-pub const IDENTITY_OUTBOX_ENV: &str = "OPENENGAGE_IDENTITY_OUTBOX";
-
-pub fn identity_outbox_enabled() -> bool {
-    std::env::var(IDENTITY_OUTBOX_ENV)
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
-        .unwrap_or(false)
-}
-
 /// Stable UUID for a profile id: `usr_<uuid>` carries its UUID forward;
 /// arbitrary legacy ids get a generated UUIDv7 persisted in customer_ids.
 pub fn customer_uuid_for_user_id(user_id: &str) -> Uuid {
@@ -1015,13 +1002,13 @@ pub async fn effective_consent_row(
     channel: &str,
     purpose: &str,
 ) -> Result<Option<ConsentRow>> {
-    let sql = format!(
+    let sql =
         "SELECT consent_id, user_id, channel, purpose, status, source, occurred_at, recorded_at \
          FROM identity.consents \
          WHERE user_id IN (SELECT user_id FROM identity.resolve_merge_group($1)) \
            AND channel = $2 AND purpose = $3 \
          ORDER BY occurred_at DESC, recorded_at DESC, consent_id DESC LIMIT 1"
-    );
+            .to_string();
     let row = sqlx::query(&sql)
         .bind(user_id)
         .bind(channel)
@@ -1032,22 +1019,6 @@ pub async fn effective_consent_row(
         Some(r) => Ok(Some(map_consent(&r)?)),
         None => Ok(None),
     }
-}
-
-pub async fn enqueue_identity_outbox(
-    conn: &mut PgConnection,
-    topic: &str,
-    payload: &Value,
-) -> Result<bool> {
-    if !identity_outbox_enabled() {
-        return Ok(false);
-    }
-    sqlx::query("INSERT INTO ops.outbox (topic, payload) VALUES ($1, $2)")
-        .bind(topic)
-        .bind(payload)
-        .execute(conn)
-        .await?;
-    Ok(true)
 }
 
 /// Lock a merge_log row for explicit quarantine disposition.

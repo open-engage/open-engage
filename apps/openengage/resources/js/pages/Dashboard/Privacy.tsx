@@ -6,7 +6,7 @@ import { toast } from '../../lib/toast';
 import DashboardLayout from '../../layouts/DashboardLayout';
 import { apiPost } from '../../lib/api';
 import { usePermissions } from '../../lib/session';
-import type { Erasure, JsonObject, PageList, SessionInfo } from '../../lib/types';
+import type { Erasure, PageList, SessionInfo } from '../../lib/types';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
@@ -23,19 +23,12 @@ import {
     DialogTitle,
 } from '../../components/ui/dialog';
 import { EmptyState, JsonView, PageHeader, ShortId, StatusBadge, Ts } from '../../components/shared';
+import { isCompletePurgePreview, type PurgeJobReport, type PurgeReport } from './privacy-purge';
 
 interface Props {
     erasures: PageList<Erasure>;
     session?: SessionInfo;
 }
-
-type PurgeReport = {
-    executed?: boolean;
-    retention_days?: number;
-    candidates?: JsonObject;
-    events_partitions?: unknown;
-    [key: string]: unknown;
-};
 
 export default function Privacy({ erasures }: Props) {
     const { csrf, canErase } = usePermissions();
@@ -48,6 +41,7 @@ export default function Privacy({ erasures }: Props) {
     const [newReason, setNewReason] = React.useState('user_request');
     const [purgeReport, setPurgeReport] = React.useState<PurgeReport | null>(null);
     const [purgeDryRunDone, setPurgeDryRunDone] = React.useState(false);
+    const [purgePreviewRunId, setPurgePreviewRunId] = React.useState<string | null>(null);
     const [purgeOpen, setPurgeOpen] = React.useState(false);
     const openedFromQuery = React.useRef(false);
 
@@ -97,22 +91,70 @@ export default function Privacy({ erasures }: Props) {
     };
 
     const runPurge = async (dryRun: boolean) => {
-        const result = await apiPost('/v1/privacy/retention/purge', { dry_run: dryRun }, { csrf });
+        if (dryRun) {
+            setPurgeDryRunDone(false);
+            setPurgePreviewRunId(null);
+            setPurgeReport(null);
+        } else if (!purgePreviewRunId) {
+            setPurgeDryRunDone(false);
+            toast.error('Run a fresh dry run before executing retention.');
+            return false;
+        }
+        const result = await apiPost(
+            '/v1/privacy/retention/purge',
+            dryRun ? { dry_run: true } : { dry_run: false, preview_run_id: purgePreviewRunId },
+            { csrf },
+        );
         if (result.ok) {
-            setPurgeReport(result.data as PurgeReport);
+            const report =
+                result.data !== null && typeof result.data === 'object' ? (result.data as PurgeReport) : {};
+            setPurgeReport(report);
             if (dryRun) {
-                setPurgeDryRunDone(true);
-                toast.success('Dry-run report ready.');
+                const complete = isCompletePurgePreview(report);
+                setPurgeDryRunDone(complete);
+                setPurgePreviewRunId(complete ? (report.run_id ?? null) : null);
+                const blocked = report.summary?.blocked ?? 0;
+                const failed = report.summary?.failed ?? 0;
+                if (!complete) {
+                    toast.error('Dry-run report was incomplete. Execution remains disabled.');
+                } else if (blocked > 0 || failed > 0) {
+                    toast.error('Dry run: ' + blocked + ' blocked, ' + failed + ' failed.');
+                } else {
+                    toast.success('Dry-run report ready.');
+                }
             } else {
-                toast.success('Retention purge executed.');
+                const jobs = report.summary?.jobs ?? 0;
+                const blocked = report.summary?.blocked ?? 0;
+                const failed = report.summary?.failed ?? 0;
+                const deferred = report.summary?.deferred ?? 0;
+                if (blocked > 0 || failed > 0 || deferred > 0) {
+                    toast.error(
+                        'Retention pass: ' + failed + ' failed, ' + blocked + ' blocked, ' + deferred + ' deferred.',
+                    );
+                } else {
+                    toast.success(jobs > 0 ? 'Retention pass processed ' + jobs + ' jobs.' : 'No retention jobs were due.');
+                }
+                setPurgeDryRunDone(false);
+                setPurgePreviewRunId(null);
                 setPurgeOpen(false);
                 router.reload();
             }
+        } else if (
+            !dryRun &&
+            (result.error?.code === 'retention.preview_stale' ||
+                result.error?.code === 'retention.preview_invalid' ||
+                result.error?.code === 'retention.preview_required')
+        ) {
+            setPurgeDryRunDone(false);
+            setPurgePreviewRunId(null);
+            setPurgeReport(null);
+            setPurgeOpen(false);
+            toast.error('Retention policies changed or the preview expired. Run a new dry run.');
         }
         return result.ok;
     };
 
-    const candidateRows = purgeReport?.candidates ? Object.entries(purgeReport.candidates) : [];
+    const purgeJobs = purgeReport?.jobs ?? [];
 
     return (
         <DashboardLayout>
@@ -276,7 +318,8 @@ export default function Privacy({ erasures }: Props) {
                     <CardHeader>
                         <CardTitle>Retention purge</CardTitle>
                         <CardDescription>
-                            Report candidates first (dry run). Executing requires the owner role.
+                            Report candidates first. The preview is valid for 15 minutes and only while retention
+                            policies remain unchanged.
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-3">
@@ -292,26 +335,48 @@ export default function Privacy({ erasures }: Props) {
                         {purgeReport ? (
                             <div className="rounded-md border p-3 text-sm">
                                 <p className="font-medium">
-                                    {purgeReport.executed ? 'Executed' : 'Dry run'} · retention_days:{' '}
+                                    {purgeReport.dry_run
+                                        ? 'Dry run'
+                                        : purgeReport.summary?.jobs === 0
+                                          ? 'No work due'
+                                          : 'Execution report'}{' '}
+                                    · retention policy:{' '}
                                     {purgeReport.retention_days ?? '—'}
                                 </p>
-                                {candidateRows.length > 0 ? (
+                                {purgeReport.summary ? (
+                                    <p className="mt-2 text-xs text-muted-foreground">
+                                        {purgeReport.summary.jobs ?? 0} jobs · {purgeReport.summary.completed ?? 0} completed ·{' '}
+                                        {purgeReport.summary.dry_run ?? 0} dry-run · {purgeReport.summary.blocked ?? 0} blocked ·{' '}
+                                        {purgeReport.summary.failed ?? 0} failed · {purgeReport.summary.deferred ?? 0} deferred
+                                    </p>
+                                ) : null}
+                                {purgeJobs.length > 0 ? (
                                     <ul className="mt-2 space-y-1 text-xs">
-                                        {candidateRows.map(([key, value]) => (
-                                            <li key={key} className="flex justify-between">
-                                                <span className="font-mono">{key}</span>
+                                        {purgeJobs.map((job) => (
+                                            <li key={job.job_id} className="flex justify-between gap-3">
                                                 <span>
-                                                    {typeof value === 'number' ||
-                                                    typeof value === 'string' ||
-                                                    typeof value === 'boolean'
-                                                        ? String(value)
-                                                        : JSON.stringify(value)}
+                                                    <span className="font-mono">{job.data_class}</span>
+                                                    <span> · {job.state}</span>
+                                                    <span className="block text-muted-foreground">
+                                                        {job.window_start} → {job.window_end}
+                                                    </span>
+                                                    {job.reason || job.code ? (
+                                                        <span className="block text-muted-foreground">
+                                                            {job.reason ?? job.code}
+                                                        </span>
+                                                    ) : null}
+                                                </span>
+                                                <span className="shrink-0 text-right">
+                                                    {job.rows ?? job.deleted_rows ?? 0} rows
+                                                    <span className="block text-muted-foreground">
+                                                        {job.bytes ?? job.bytes_reclaimed ?? 0} bytes
+                                                    </span>
                                                 </span>
                                             </li>
                                         ))}
                                     </ul>
                                 ) : (
-                                    <p className="mt-2 text-xs text-muted-foreground">No candidate counts returned.</p>
+                                    <p className="mt-2 text-xs text-muted-foreground">No retention jobs were returned.</p>
                                 )}
                             </div>
                         ) : (
@@ -321,7 +386,7 @@ export default function Privacy({ erasures }: Props) {
                             type="button"
                             variant="destructive"
                             className="w-full"
-                            disabled={!canErase || !purgeDryRunDone}
+                            disabled={!canErase || !purgeDryRunDone || !purgePreviewRunId}
                             onClick={() => setPurgeOpen(true)}
                         >
                             Execute purge

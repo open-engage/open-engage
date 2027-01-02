@@ -1,7 +1,9 @@
 # Feature parity and migration matrix
 
-For each capability: preservation class, backend migration requirement, parity acceptance
-test, and legacy removal condition.
+Historical parity and migration matrix. The capability and behavior columns remain design
+context; test suites and legacy-removal gates below are not current instructions. Follow the
+root `AGENTS.md` for lightweight unit-only validation. API specifications and runtime
+validation remain production assets.
 
 Legend — **Keep**: dashboard untouched; **Adapt**: wire/semantic translation needed;
 **Redesign**: backend internals replaced behind preserved contract; **Replace**: legacy

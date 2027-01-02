@@ -2,8 +2,8 @@
 //!
 //! The rule AST is compiled once into a logical plan; the planner chooses a
 //! physical strategy per node from the supplied statistics. PostgreSQL and
-//! columnar scan strategies are executable; projection and bitmap remain
-//! explicit hooks gated on later experiments/cutover.
+//! columnar scans are executable; projection and bitmap choices require the
+//! caller to mark those capabilities available.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

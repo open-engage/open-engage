@@ -26,7 +26,6 @@ pub use open_engage_connectors::webhooks::{
 
 mod adapters;
 mod dispatch;
-mod ledger_adapter;
 mod message;
 mod policy;
 mod provider_events;
@@ -35,21 +34,14 @@ mod template;
 mod webhooks;
 
 pub use adapters::*;
+pub use dispatch::current_trace_context;
+pub(crate) use dispatch::current_trace_metadata;
 pub(crate) use dispatch::enqueue_message_event;
 pub use dispatch::exit_user_runs;
-pub use ledger_adapter::{
-    delivery_ledger_enabled, delivery_ledger_enabled_from, tick_with_ledger,
-    DeliveryLedgerAdapter, DeliveryProviderAdapter,
-};
 pub use message::*;
-pub use open_engage_connectors::push::{PushAdapter, PushError, PushSendRequest};
 pub(crate) use provider_events::apply_suppression_for_recipients;
 pub use provider_events::*;
-pub(crate) use recovery::process_webhook_for_ledger;
-pub use recovery::{
-    tick, tick_with_adapters, tick_with_batch, tick_with_mode, tick_with_mode_batch,
-    tick_with_registry, DeliveryRuntime,
-};
+pub use recovery::{tick, tick_with_adapters, tick_with_batch, tick_with_registry};
 pub use template::*;
 
 #[cfg(test)]

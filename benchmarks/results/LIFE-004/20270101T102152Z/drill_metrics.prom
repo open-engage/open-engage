@@ -1,9 +1,0 @@
-# HELP openengage_restore_drill_duration_seconds Wall-clock duration of the last restore drill in seconds.
-# TYPE openengage_restore_drill_duration_seconds gauge
-openengage_restore_drill_duration_seconds{drill="life004",mode="full",deployment="single-node-disposable-pg18-local-archive"} 25.1665
-# HELP openengage_restore_drill_success Whether the last restore drill passed all required checks (1=pass, 0=fail).
-# TYPE openengage_restore_drill_success gauge
-openengage_restore_drill_success{drill="life004",mode="full",deployment="single-node-disposable-pg18-local-archive"} 1
-# HELP openengage_restore_drill_last_success_timestamp_seconds Unix timestamp of the last successful restore drill (0 if none).
-# TYPE openengage_restore_drill_last_success_timestamp_seconds gauge
-openengage_restore_drill_last_success_timestamp_seconds{drill="life004",mode="full",deployment="single-node-disposable-pg18-local-archive"} 1798798942.241

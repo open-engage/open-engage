@@ -79,10 +79,7 @@ pub struct AdmissionCtx {
 
 impl AdmissionCtx {
     pub fn new(kind: RequestKind) -> Self {
-        Self {
-            tenant: None,
-            kind,
-        }
+        Self { tenant: None, kind }
     }
     pub fn single() -> Self {
         Self::new(RequestKind::Single)
@@ -225,7 +222,11 @@ fn scoped_counter(ctx: &AdmissionCtx, base: &str) -> String {
     }
 }
 
-fn buckets_for(config: AdmissionConfig, ctx: &AdmissionCtx, cost: AdmissionCost) -> Vec<BucketSpec> {
+fn buckets_for(
+    config: AdmissionConfig,
+    ctx: &AdmissionCtx,
+    cost: AdmissionCost,
+) -> Vec<BucketSpec> {
     let (requests, rps_key, rps_default, rps_limit_key, rpm_default) = match ctx.kind {
         RequestKind::Batch => (
             "rl.ingest.batch",
@@ -381,7 +382,8 @@ impl<'a> Admission<'a> {
                 .get(&(counter, bucket.kind.to_string()))
                 .copied()
                 .unwrap_or(0);
-            let retry_after = (start.timestamp() + bucket_seconds(bucket.kind) - now.timestamp()).max(1);
+            let retry_after =
+                (start.timestamp() + bucket_seconds(bucket.kind) - now.timestamp()).max(1);
             let rate = RateInfo {
                 limit,
                 remaining: (limit - used - bucket.delta).max(0),
@@ -547,16 +549,18 @@ impl InFlightBudget {
         let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
         let mut state = self.lock();
         let now = Utc::now();
-        let rejection = |detail: String, limit: i64| RateLimited::limit(
-            "rate_limited",
-            detail,
-            RateInfo {
-                limit,
-                remaining: 0,
-                reset: now.timestamp() + 1,
-                retry_after: 1,
-            },
-        );
+        let rejection = |detail: String, limit: i64| {
+            RateLimited::limit(
+                "rate_limited",
+                detail,
+                RateInfo {
+                    limit,
+                    remaining: 0,
+                    reset: now.timestamp() + 1,
+                    retry_after: 1,
+                },
+            )
+        };
         if state.requests + 1 > limits.max_requests {
             return Err(rejection(
                 format!(

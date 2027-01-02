@@ -3,5 +3,5 @@ pub mod idempotency;
 pub mod trace;
 
 pub use handle_inertia_requests::HandleInertiaRequests;
-pub use idempotency::IdempotencyKey;
+pub use idempotency::idempotency_key;
 pub use trace::TraceMiddleware;

@@ -44,7 +44,7 @@ maintenance tick every 60 s with a DEFAULT partition.
 ### 2.1 Partition policy (FMT-005)
 
 - Pre-create partitions for a horizon (default 7 days ahead, configurable); maintenance role
-  creates ahead and drops past-retention partitions after retention policy.
+  creates ahead and (retention lifecycle owns expired-partition deletion; maintenance tick creates horizon/drains DEFAULT) after retention policy.
 - **DEFAULT partition:** retained for safety, but alerts when rows land in it; inserting
   out-of-range events is prevented by pre-creation + acceptance range check; a maintenance
   path moves stray rows into proper partitions and surfaces failures (fixes TD-06).

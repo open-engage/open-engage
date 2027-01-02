@@ -1,5 +1,11 @@
 # Storage migration
 
+This migration plan is retained as historical architecture context. Its former benchmark,
+database integration, and fault-injection references are not active commands; generated
+evidence was removed under the current unit-only policy in the root `AGENTS.md`. Storage
+durability and migration behavior remain production concerns, while capacity and restore
+claims require deployment-specific evidence.
+
 Status: **Recommended for owner review** (not owner-approved). Date: 2026-12-31.
 Repository state: HEAD `4606307`.
 Tasks: `STO-001`..`STO-008` (M02–M03/M10), `FMT-001`..`FMT-005`, `LIFE-001`..`LIFE-003`;

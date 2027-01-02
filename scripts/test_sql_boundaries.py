@@ -78,7 +78,6 @@ class SqlBoundaryTests(unittest.TestCase):
     def test_allowed_crates_are_exempt(self):
         write(self.root, "crates/storage/src/lib.rs", 'pub fn q() { sqlx::query("SELECT 1"); }\n')
         write(self.root, "crates/migrators/src/lib.rs", 'pub fn q() { sqlx::raw_sql("DDL"); }\n')
-        write(self.root, "crates/testkit/src/lib.rs", 'pub fn q() { sqlx::query("CREATE DATABASE"); }\n')
         result = run_checker(self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
 

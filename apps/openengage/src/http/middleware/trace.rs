@@ -9,7 +9,7 @@ use std::time::Instant;
 use laravel::http::{Middleware, Next, Request, Response};
 use tracing::Instrument;
 
-use crate::observability::{request_id_or_mint, route_class, TraceContext};
+use crate::observability::{RequestContext, TraceContext, request_id_or_mint, route_class};
 
 pub struct TraceMiddleware;
 
@@ -21,20 +21,36 @@ impl Middleware for TraceMiddleware {
         }
         let route = route_class(&path);
         let method = request.method().as_str().to_string();
-        let traceparent = request.header("traceparent").map(str::to_owned);
-        let tracestate = request.header("tracestate").map(str::to_owned);
-        let request_id = request_id_or_mint(request.header("x-request-id"));
-        let context = TraceContext::from_headers(traceparent.as_deref(), tracestate.as_deref());
+        // Laravel created and attached the canonical ID before global
+        // middleware runs. Reuse it so framework request spans/logs, this
+        // middleware, handlers and the response all agree. The fallback is
+        // only for requests constructed outside the application kernel.
+        let request_id = request
+            .id()
+            .map(str::to_owned)
+            .unwrap_or_else(|| request_id_or_mint(request.header("x-request-id")));
+        // Public API clients are untrusted: do not let them choose trace IDs,
+        // sampling flags or tracestate. The composition root disables Laravel's
+        // inbound continuation. When tracing is active, use the framework's
+        // locally created request span; otherwise mint a local W3C root.
+        let (traceparent_out, tracestate_out) =
+            open_engage_engine::delivery::current_trace_context().unwrap_or_else(|| {
+                let root = TraceContext::mint();
+                (root.to_traceparent(), root.tracestate().map(str::to_owned))
+            });
+        let context = TraceContext::from_headers(Some(&traceparent_out), tracestate_out.as_deref());
         let trace_id = context.trace_id_hex();
-        let span_id = context.span_id_hex();
-        let traceparent_out = context.to_traceparent();
-        request.extensions_mut().insert(context);
+        let request_context = RequestContext::new(
+            request_id.clone(),
+            traceparent_out.clone(),
+            tracestate_out.clone(),
+        );
+        request.extensions_mut().insert(request_context);
 
         let started = Instant::now();
         let span = tracing::info_span!(
             "http.server",
             trace_id = %trace_id,
-            span_id = %span_id,
             request_id = %request_id,
             method = %method,
             route_class = route,
@@ -59,8 +75,12 @@ impl Middleware for TraceMiddleware {
             duration_ms,
             "request completed"
         );
-        Ok(response
+        let response = response
             .with_header("traceparent", traceparent_out)
-            .with_header("x-request-id", request_id))
+            .with_header("x-request-id", request_id);
+        Ok(match tracestate_out {
+            Some(tracestate) => response.with_header("tracestate", tracestate),
+            None => response,
+        })
     }
 }

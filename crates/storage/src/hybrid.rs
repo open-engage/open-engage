@@ -14,8 +14,8 @@ use chrono::{DateTime, Utc};
 use open_engage_domain::canonicalize;
 pub use open_engage_formats::ColumnProjection;
 use open_engage_formats::{
-    BlockCodecV1, BlockPredicate, BlockReadOptions, BlockStats, CodecError,
-    DecodedBlockRow, ProjectedBlockRows,
+    BlockCodecV1, BlockPredicate, BlockReadOptions, BlockStats, CodecError, DecodedBlockRow,
+    ProjectedBlockRows,
 };
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnection, PgRow};
@@ -328,15 +328,15 @@ impl Default for HybridReaderOptions {
 
 impl HybridReaderOptions {
     fn validate(&self) -> Result<(), HybridError> {
-        let invalid = |detail: &str| {
-            HybridError::validation("hybrid.invalid_options", detail.to_string())
-        };
+        let invalid =
+            |detail: &str| HybridError::validation("hybrid.invalid_options", detail.to_string());
         if self.max_scanned_rows_per_source == 0
             || self.max_scanned_rows_per_source > MAX_SCANNED_ROWS_PER_SOURCE
         {
             return Err(invalid("max_scanned_rows_per_source is out of range"));
         }
-        if self.max_block_bytes == 0 || self.max_block_bytes > open_engage_formats::MAX_BLOCK_BYTES {
+        if self.max_block_bytes == 0 || self.max_block_bytes > open_engage_formats::MAX_BLOCK_BYTES
+        {
             return Err(invalid("max_block_bytes is out of range"));
         }
         if self.max_uncompressed_block_bytes == 0
@@ -558,10 +558,7 @@ fn record_trace_fields(span: &Span, trace: &ScanTrace) {
     span.record("scanned_blocks", trace.scanned_blocks);
     span.record("pruned_blocks", trace.pruned_blocks);
     span.record("block_row_groups_total", trace.block_row_groups_total);
-    span.record(
-        "block_row_groups_selected",
-        trace.block_row_groups_selected,
-    );
+    span.record("block_row_groups_selected", trace.block_row_groups_selected);
     span.record("block_row_groups_pruned", trace.block_row_groups_pruned);
     span.record("block_rows_scanned", trace.block_rows_scanned);
     span.record("log_rows_scanned", trace.log_rows_scanned);
@@ -1860,7 +1857,7 @@ impl HybridEventReader {
             }
             Vec::new()
         } else {
-            repo.visible_blocks_in(&mut *tx, &snapshot)
+            repo.visible_blocks_in(&mut tx, &snapshot)
                 .await
                 .map_err(HybridError::from)?
         };
@@ -1923,6 +1920,7 @@ impl HybridEventReader {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn scan_blocks(
         &self,
         repo: &PgBlockRepo,
@@ -2070,14 +2068,9 @@ impl HybridEventReader {
         let mut cursor: Option<(DateTime<Utc>, Uuid)> = None;
         loop {
             control.check()?;
-            let rows = query_log_chunk(
-                conn,
-                context.compiled,
-                context.plan,
-                cursor,
-                context.sealed,
-            )
-            .await?;
+            let rows =
+                query_log_chunk(conn, context.compiled, context.plan, cursor, context.sealed)
+                    .await?;
             control.check()?;
             let fetched = rows.len();
             let mut last_key: Option<(DateTime<Utc>, Uuid)> = None;
@@ -2670,6 +2663,7 @@ fn merge_topks(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn reconcile_overlaps(
     conn: &mut PgConnection,
     repo: &PgBlockRepo,
@@ -2707,8 +2701,7 @@ async fn reconcile_overlaps(
         let mut log_rows: HashMap<Uuid, RawEvent> = HashMap::new();
         for chunk in ids.chunks(RECONCILE_FETCH_CHUNK) {
             control.check()?;
-            let rows =
-                query_log_by_ids(conn, &reconcile_plan, chunk, context.sealed).await?;
+            let rows = query_log_by_ids(conn, &reconcile_plan, chunk, context.sealed).await?;
             control.check()?;
             for row in &rows {
                 let raw = raw_from_pg_row(row, &reconcile_plan)?;

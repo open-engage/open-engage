@@ -272,7 +272,9 @@ pub(crate) fn build_session(
         .with_target_partitions(1)
         .with_batch_size(config.max_block_batch_rows);
     let session = SessionContext::new_with_config_rt(session_config, runtime);
-    let statement_timeout_ms = u64::try_from(ctx.timeout.as_millis()).unwrap_or(u64::MAX).max(1);
+    let statement_timeout_ms = u64::try_from(ctx.timeout.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1);
     let options = ProviderOptions {
         max_pg_scan_rows: config.max_pg_scan_rows,
         batch_rows: config.max_block_batch_rows,
@@ -362,8 +364,15 @@ pub(crate) async fn next_batch_with_cancel(
 fn build_meta(metrics: &QueryMetrics, snapshot: &AnalyticsSnapshot, executed: bool) -> QueryMeta {
     let as_of = snapshot.as_of();
     let age_seconds = (Utc::now() - as_of).num_milliseconds().max(0) as f64 / 1000.0;
-    let (scanned_blocks, row_groups_total, row_groups_scanned, row_groups_pruned, bytes_read,
-        rows_scanned, pg_rows_scanned) = if executed {
+    let (
+        scanned_blocks,
+        row_groups_total,
+        row_groups_scanned,
+        row_groups_pruned,
+        bytes_read,
+        rows_scanned,
+        pg_rows_scanned,
+    ) = if executed {
         (
             metrics.exec_scanned_blocks(),
             metrics.exec_row_groups_total(),

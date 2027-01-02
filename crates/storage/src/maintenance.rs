@@ -2,9 +2,8 @@
 //!
 //! Only validated `events_pYYYYMMDD` leaf tables are ever interpolated; every
 //! other value is bound or derived from `chrono::NaiveDate`. Legacy
-//! `ensure_event_partition` behavior is preserved; `PartitionMaintenance`
-//! implements the pre-creation horizon, DEFAULT-partition handling and safe
-//! retention drop gated by `events.partition_policy.cutover_enabled`.
+//! `PartitionMaintenance` implements the pre-creation horizon,
+//! DEFAULT-partition handling and safe retention drop.
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use serde_json::{json, Value};
@@ -14,16 +13,11 @@ use crate::{Result, StorageError};
 
 pub const DEFAULT_HORIZON_DAYS: i64 = 7;
 pub const DEFAULT_MAX_DEFAULT_MOVES: i64 = 7;
-pub const DEFAULT_MAX_DROPS: i64 = 7;
 
 const MIN_HORIZON_DAYS: i64 = 1;
 const MAX_HORIZON_DAYS: i64 = 90;
 const MIN_DEFAULT_MOVES: i64 = 0;
 const MAX_DEFAULT_MOVES: i64 = 30;
-const MIN_RETENTION_DAYS: i64 = 7;
-const MAX_RETENTION_DAYS: i64 = 90;
-const MIN_MAX_DROPS: i64 = 1;
-const MAX_MAX_DROPS: i64 = 90;
 
 /// Advisory transaction lock serialising partition maintenance across
 /// replicas (`hashtextextended('events.events', 0)`).
@@ -198,8 +192,6 @@ pub async fn ensure_event_partition(conn: &mut PgConnection, day: NaiveDate) -> 
 pub struct PartitionPolicyRecord {
     pub horizon_days: i64,
     pub max_default_moves: i64,
-    pub max_drops: i64,
-    pub cutover_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,13 +199,6 @@ pub struct HorizonPolicy {
     pub today: NaiveDate,
     pub horizon_days: i64,
     pub max_default_moves: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DropPolicy {
-    pub today: NaiveDate,
-    pub retention_days: i64,
-    pub max_drops: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,35 +222,10 @@ pub struct HorizonReport {
     pub default_alert: Option<DefaultPartitionAlert>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DropSkipReason {
-    NotPartition,
-    BoundMismatch,
-    Held,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkippedPartition {
-    pub partition: String,
-    pub reason: DropSkipReason,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DroppedPartition {
-    pub partition: String,
-    pub rows: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DropReport {
-    pub dropped: Vec<DroppedPartition>,
-    pub skipped: Vec<SkippedPartition>,
-}
-
 pub struct PartitionMaintenance;
 
-/// Retention hold preventing partition maintenance from dropping a source
-/// partition while backfill/verification is in progress. Holds always carry an
+/// Retention hold preventing retention/backfill deletion of a source partition
+/// while verification is in progress. Holds always carry an
 /// owner, reason and review date and are released once a window is verified.
 pub async fn partition_held(conn: &mut PgConnection, name: &str) -> Result<bool> {
     let held: bool = sqlx::query_scalar(
@@ -354,24 +314,6 @@ fn validate_max_default_moves(moves: i64) -> Result<()> {
     Ok(())
 }
 
-fn validate_retention_days(days: i64) -> Result<()> {
-    if !(MIN_RETENTION_DAYS..=MAX_RETENTION_DAYS).contains(&days) {
-        return Err(StorageError::Invalid(format!(
-            "partition_retention_out_of_range: {days} must be {MIN_RETENTION_DAYS}..={MAX_RETENTION_DAYS}"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_max_drops(max_drops: i64) -> Result<()> {
-    if !(MIN_MAX_DROPS..=MAX_MAX_DROPS).contains(&max_drops) {
-        return Err(StorageError::Invalid(format!(
-            "partition_max_drops_out_of_range: {max_drops} must be {MIN_MAX_DROPS}..={MAX_MAX_DROPS}"
-        )));
-    }
-    Ok(())
-}
-
 async fn log_action(
     conn: &mut PgConnection,
     action: &str,
@@ -395,21 +337,18 @@ async fn log_action(
 impl PartitionMaintenance {
     /// Read the singleton row-log partition policy created by migration 0016.
     pub async fn policy(pool: &PgPool) -> Result<PartitionPolicyRecord> {
-        let row: Option<(i32, i32, i32, bool)> = sqlx::query_as(
-            "SELECT horizon_days, max_default_moves, max_drops, cutover_enabled \
+        let row: Option<(i32, i32)> = sqlx::query_as(
+            "SELECT horizon_days, max_default_moves \
              FROM events.partition_policy WHERE table_name = 'events.events'",
         )
         .fetch_optional(pool)
         .await?;
-        let (horizon_days, max_default_moves, max_drops, cutover_enabled) =
-            row.ok_or_else(|| {
-                StorageError::NotFound("events.partition_policy row for events.events".to_string())
-            })?;
+        let (horizon_days, max_default_moves) = row.ok_or_else(|| {
+            StorageError::NotFound("events.partition_policy row for events.events".to_string())
+        })?;
         Ok(PartitionPolicyRecord {
             horizon_days: i64::from(horizon_days),
             max_default_moves: i64::from(max_default_moves),
-            max_drops: i64::from(max_drops),
-            cutover_enabled,
         })
     }
 
@@ -558,102 +497,5 @@ impl PartitionMaintenance {
             moved_from_default,
             default_alert,
         })
-    }
-
-    /// Drop at most `max_drops` expired `events_pYYYYMMDD` partitions older
-    /// than `today - retention_days`, one partition per transaction under the
-    /// advisory lock. Only exact children of `events.events` whose bound
-    /// matches their name are dropped; `events_default` is never a candidate.
-    pub async fn drop_expired(pool: &PgPool, policy: DropPolicy) -> Result<DropReport> {
-        validate_retention_days(policy.retention_days)?;
-        validate_max_drops(policy.max_drops)?;
-
-        let cutoff = policy.today - Duration::days(policy.retention_days);
-        let candidates: Vec<String> = sqlx::query_scalar(
-            "SELECT child.relname \
-               FROM pg_inherits i \
-               JOIN pg_class parent ON parent.oid = i.inhparent \
-               JOIN pg_class child ON child.oid = i.inhrelid \
-               JOIN pg_namespace ns ON ns.oid = child.relnamespace \
-              WHERE i.inhparent = 'events.events'::regclass \
-                AND ns.nspname = 'events' \
-                AND child.relname ~ '^events_p[0-9]{8}$' \
-              ORDER BY child.relname",
-        )
-        .fetch_all(pool)
-        .await?;
-
-        let mut expired: Vec<(NaiveDate, String)> = candidates
-            .into_iter()
-            .filter_map(|name| {
-                let day = partition_day(&name)?;
-                (day < cutoff).then_some((day, name))
-            })
-            .collect();
-        expired.sort();
-
-        let mut report = DropReport {
-            dropped: Vec::new(),
-            skipped: Vec::new(),
-        };
-
-        for (day, name) in expired {
-            if report.dropped.len() >= policy.max_drops as usize {
-                break;
-            }
-            let mut tx = pool.begin().await?;
-            lock_partitions(&mut tx).await?;
-            let bound = partition_bound(&mut tx, &name, day).await?;
-
-            let Some((actual, expected)) = bound else {
-                report.skipped.push(SkippedPartition {
-                    partition: name,
-                    reason: DropSkipReason::NotPartition,
-                });
-                tx.rollback().await?;
-                continue;
-            };
-            if actual != expected {
-                tracing::warn!(
-                    partition = %name,
-                    actual = %actual,
-                    expected = %expected,
-                    "refusing to drop misbounded event partition"
-                );
-                report.skipped.push(SkippedPartition {
-                    partition: name,
-                    reason: DropSkipReason::BoundMismatch,
-                });
-                tx.rollback().await?;
-                continue;
-            }
-
-            if partition_held(&mut tx, &name).await? {
-                tracing::info!(
-                    partition = %name,
-                    "refusing to drop held event partition"
-                );
-                report.skipped.push(SkippedPartition {
-                    partition: name,
-                    reason: DropSkipReason::Held,
-                });
-                tx.rollback().await?;
-                continue;
-            }
-
-            let rows: i64 =
-                sqlx::query_scalar(&format!("SELECT count(*)::bigint FROM events.{name}"))
-                    .fetch_one(&mut *tx)
-                    .await?;
-            crate::security::drop_event_partition(&mut tx, &name).await?;
-            log_action(&mut tx, "dropped", Some(&name), rows, json!({})).await?;
-            tx.commit().await?;
-            report.dropped.push(DroppedPartition {
-                partition: name,
-                rows,
-            });
-        }
-
-        Ok(report)
     }
 }

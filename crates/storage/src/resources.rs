@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::PgConnection;
 use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::PgConnection;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::Result;
@@ -58,9 +58,7 @@ pub async fn connect_with_budget(database_url: &str, budget: &PoolBudget) -> Res
     let pool = PgPoolOptions::new()
         .max_connections(budget.max_conns)
         .acquire_timeout(budget.acquire_timeout)
-        .after_connect(move |conn, _meta| {
-            Box::pin(async move { session.apply(conn).await })
-        })
+        .after_connect(move |conn, _meta| Box::pin(async move { session.apply(conn).await }))
         .connect(database_url)
         .await?;
     Ok(pool)
@@ -339,10 +337,13 @@ impl QueueBudget {
             });
         }
         let deadline = tokio::time::Instant::now() + timeout;
-        let item_permit = tokio::time::timeout_at(deadline, Arc::clone(&self.items).acquire_many_owned(permits))
-            .await
-            .map_err(|_| BudgetError::TimedOut)?
-            .map_err(|_| BudgetError::Busy)?;
+        let item_permit = tokio::time::timeout_at(
+            deadline,
+            Arc::clone(&self.items).acquire_many_owned(permits),
+        )
+        .await
+        .map_err(|_| BudgetError::TimedOut)?
+        .map_err(|_| BudgetError::Busy)?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let byte_permit = self.bytes.acquire(bytes, remaining).await?;
         Ok(QueuePermit {

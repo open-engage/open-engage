@@ -30,7 +30,7 @@ name = "openengage-analytics"
 path = "src/bin/openengage-analytics.rs"
 
 [dependencies]
-laravel-rust = { version = "0.7", features = ["database-postgres"] }
+laravel-rust = { version = "0.7", features = ["database-postgres", "opentelemetry"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
@@ -40,7 +40,7 @@ open-engage-contracts = { path = "../../crates/contracts" }
 open-engage-storage = { path = "../../crates/storage" }
 open-engage-analytics = { path = "../../crates/analytics" }
 open-engage-search = { path = "../../crates/search" }
-open-engage-engine = { path = "../../crates/engine" }
+open-engage-engine = { path = "../../crates/engine", features = ["opentelemetry"] }
 open-engage-migrators = { path = "../../crates/migrators" }
 open-engage-connectors = { path = "../../crates/connectors" }
 sqlx = { workspace = true }
@@ -59,10 +59,6 @@ rand = { workspace = true }
 ring = { workspace = true }
 reqwest = { workspace = true }
 arrow-json = { workspace = true }
-
-[dev-dependencies]
-reqwest = { workspace = true }
-open-engage-testkit = { path = "../../crates/testkit" }
 
 [lints]
 workspace = true

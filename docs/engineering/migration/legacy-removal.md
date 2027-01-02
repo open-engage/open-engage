@@ -1,15 +1,17 @@
 # Legacy removal
 
-Status: **Recommended for owner review** (not owner-approved). Date: 2026-12-31.
+Status: **Historical removal blueprint; current checklist is authoritative**. Updated: 2027-01-02.
 Repository state: HEAD `4606307`.
 Tasks: `LEG-001`..`LEG-004` (M12); dependencies `PROD-003`, `MIG-002`, `STO-005`, `ANA-003`,
 `SEG-006`, `WF-002`, `INT-003`, `DUR-*`; decisions ADR-017, ADR-022; matrix
 `FEATURE_PARITY_MATRIX.md`.
 
-Legacy removal is the **last** phase, never the mechanism for migration. It deletes code,
-schema objects and queues that have been replaced, verified and drained. No legacy code,
-table or trigger was removed while writing this blueprint; this document defines the
-ordered list, evidence required, verification, rollback posture and dead-code risks.
+This blueprint assumed a customer compatibility window and a future removal phase. OQ-14
+is resolved for the first public release: no external users exist, and obsolete code can be
+removed after callers are updated and development data is handled safely. Actual removals,
+remaining paths, and verified evidence live in the
+[pre-release checklist](../PRE_RELEASE_REFACTOR_CHECKLIST.md); do not use the old timing
+gates below as current release policy.
 
 ## 1. Preconditions (all must hold before any LEG task starts)
 

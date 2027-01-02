@@ -41,11 +41,7 @@ pub(super) async fn write_export(
     Ok((rows, file.metadata().await?.len() as i64))
 }
 
-pub(super) async fn process_export_jobs(
-    pool: &PgPool,
-    cfg: &Config,
-    batch: usize,
-) -> Result<()> {
+pub(super) async fn process_export_jobs(pool: &PgPool, cfg: &Config, batch: usize) -> Result<()> {
     let lease = Uuid::now_v7();
     let limit = batch.clamp(1, 5) as i64;
     let jobs = store::claim_jobs(pool, "export.csv", lease, limit).await?;

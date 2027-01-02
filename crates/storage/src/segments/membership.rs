@@ -21,7 +21,7 @@ pub async fn apply_membership(
         rule_version,
         expected_epoch: None,
     };
-    Ok(apply_evaluations(pool, &[row], None).await? != (0, 0))
+    Ok(apply_evaluations(pool, &[row]).await? != (0, 0))
 }
 
 pub async fn count_members<'e, E>(exec: E, segment_id: Uuid) -> Result<i64>

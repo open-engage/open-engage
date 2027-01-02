@@ -48,7 +48,12 @@ pub struct QueueAdapterConfig {
 }
 
 impl QueueAdapterConfig {
-    pub fn new(runtime: RuntimeConfig, lease_ttl: Duration, claim_batch: usize, bridge_batch: usize) -> RuntimeResult<Self> {
+    pub fn new(
+        runtime: RuntimeConfig,
+        lease_ttl: Duration,
+        claim_batch: usize,
+        bridge_batch: usize,
+    ) -> RuntimeResult<Self> {
         let config = Self {
             runtime,
             lease_ttl,
@@ -445,7 +450,11 @@ impl DeliveryQueueAdapter {
         for task in tasks {
             let Some(job_id) = payload_uuid(&task.payload, "job_id") else {
                 self.queue
-                    .fail(&mut tx, &task.lease, Failure::permanent("queue.invalid_payload"))
+                    .fail(
+                        &mut tx,
+                        &task.lease,
+                        Failure::permanent("queue.invalid_payload"),
+                    )
                     .await
                     .map_err(rt)?;
                 continue;
@@ -479,7 +488,8 @@ impl DeliveryQueueAdapter {
                     });
                 }
             } else {
-                self.release_or_complete(&mut tx, &task.lease, job_id).await?;
+                self.release_or_complete(&mut tx, &task.lease, job_id)
+                    .await?;
             }
         }
         tx.commit().await?;
@@ -547,10 +557,7 @@ impl DeliveryQueueAdapter {
                 .bind(job_id)
                 .fetch_optional(&mut *conn)
                 .await?;
-        if matches!(
-            status.as_deref(),
-            Some("pending" | "failed" | "processing")
-        ) {
+        if matches!(status.as_deref(), Some("pending" | "failed" | "processing")) {
             release_claimed_task(conn, lease).await
         } else {
             complete_claimed_task(&self.queue, conn, lease).await
@@ -843,7 +850,11 @@ impl ConnectorQueueAdapter {
         };
         let Some(job_id) = payload_uuid(&task.payload, "job_id") else {
             self.queue
-                .fail(&mut tx, &task.lease, Failure::permanent("queue.invalid_payload"))
+                .fail(
+                    &mut tx,
+                    &task.lease,
+                    Failure::permanent("queue.invalid_payload"),
+                )
                 .await
                 .map_err(rt)?;
             tx.commit().await?;
@@ -870,10 +881,12 @@ impl ConnectorQueueAdapter {
         .fetch_optional(&mut *tx)
         .await?;
         let claimed = if let Some(job_id) = updated {
-            crate::delivery::get_job(&mut *tx, job_id).await?.map(|job| ClaimedRuntimeJob {
-                job,
-                lease_id: task.lease.lease_id,
-            })
+            crate::delivery::get_job(&mut *tx, job_id)
+                .await?
+                .map(|job| ClaimedRuntimeJob {
+                    job,
+                    lease_id: task.lease.lease_id,
+                })
         } else {
             let status: Option<String> =
                 sqlx::query_scalar("SELECT status FROM delivery.jobs WHERE job_id = $1")
@@ -971,12 +984,11 @@ impl ConnectorQueueAdapter {
             let job_id: Uuid = row.try_get("job_id")?;
             let task_id: i64 = row.try_get("task_id")?;
             let _ = crate::delivery::connectors::recover_connector_row_tx(&mut tx, row).await?;
-            let (job_status, last_error): (String, Option<String>) = sqlx::query_as(
-                "SELECT status, last_error FROM delivery.jobs WHERE job_id = $1",
-            )
-            .bind(job_id)
-            .fetch_one(&mut *tx)
-            .await?;
+            let (job_status, last_error): (String, Option<String>) =
+                sqlx::query_as("SELECT status, last_error FROM delivery.jobs WHERE job_id = $1")
+                    .bind(job_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
             let task_status = match job_status.as_str() {
                 "completed" => "done",
                 "dead" => "dead",
@@ -1245,7 +1257,11 @@ impl ImportQueueAdapter {
         };
         let Some(job_id) = payload_uuid(&task.payload, "job_id") else {
             self.queue
-                .fail(&mut tx, &task.lease, Failure::permanent("queue.invalid_payload"))
+                .fail(
+                    &mut tx,
+                    &task.lease,
+                    Failure::permanent("queue.invalid_payload"),
+                )
                 .await
                 .map_err(rt)?;
             tx.commit().await?;
@@ -1523,11 +1539,79 @@ impl PrivacyQueueAdapter {
 
     pub async fn claim_step(&self, pool: &PgPool) -> Result<Option<ClaimedPrivacyStep>> {
         let mut tx = pool.begin().await?;
+        // Drain obsolete pending bridge rows on every pass, even while valid
+        // work is available. This prevents terminal/orphaned rows from being
+        // starved behind a continuously replenished eligible backlog.
+        sqlx::query(
+            "WITH stale AS ( \
+               SELECT t.id, s.request_id, s.step_name, s.status AS step_status, \
+                      r.status AS request_status, \
+                      CASE WHEN s.status IN ('completed', 'skipped') \
+                                OR (r.status = 'cancelled' \
+                                    AND s.status IN ('pending', 'in_progress')) \
+                           THEN 'done' ELSE 'dead' END AS task_status, \
+                      CASE WHEN s.status IN ('completed', 'skipped') \
+                                OR (r.status = 'cancelled' \
+                                    AND s.status IN ('pending', 'in_progress')) THEN NULL \
+                           WHEN r.status = 'completed' THEN \
+                             'privacy.completed_request_unfinished_step' \
+                           ELSE 'privacy.terminal_or_orphaned_step' END AS last_error \
+                 FROM ops.tasks t \
+                 LEFT JOIN identity.deletion_request_steps s \
+                   ON t.dedupe_key = 'privacy.step:' || s.request_id::text || ':' || s.step_name \
+                 LEFT JOIN identity.deletion_requests r ON r.request_id = s.request_id \
+                WHERE t.kind = 'privacy.erasure_step' AND t.status = 'pending' \
+                  AND (s.request_id IS NULL OR s.status IN ('completed', 'failed', 'skipped') \
+                       OR r.request_id IS NULL \
+                       OR r.status IN ('completed', 'failed', 'cancelled')) \
+                ORDER BY t.due_at, t.id LIMIT 100 FOR UPDATE OF t SKIP LOCKED \
+             ), reconciled_steps AS ( \
+               UPDATE identity.deletion_request_steps s \
+                  SET status = CASE WHEN stale.request_status = 'cancelled' THEN 'skipped' \
+                                    ELSE 'failed' END, \
+                      error = CASE WHEN stale.request_status = 'completed' \
+                                   THEN 'privacy.completed_request_unfinished_step' \
+                                   WHEN stale.request_status = 'failed' \
+                                   THEN 'privacy.request_terminal' \
+                                   ELSE 'privacy.terminal_or_orphaned_step' END, \
+                      completed_at = clock_timestamp(), updated_at = clock_timestamp() \
+                 FROM stale \
+                WHERE s.request_id = stale.request_id AND s.step_name = stale.step_name \
+                  AND stale.step_status IN ('pending', 'in_progress') \
+               RETURNING s.request_id \
+             ), failed_requests AS ( \
+               UPDATE identity.deletion_requests r \
+                  SET status = 'failed', completed_at = NULL, \
+                      error = 'privacy.completed_request_unfinished_step', \
+                      updated_at = clock_timestamp() \
+                 FROM (SELECT DISTINCT request_id FROM stale \
+                        WHERE request_status = 'completed' \
+                          AND step_status IN ('pending', 'in_progress', 'failed')) broken \
+                WHERE r.request_id = broken.request_id AND r.status = 'completed' \
+               RETURNING r.request_id \
+             ) \
+             UPDATE ops.tasks t \
+                SET status = stale.task_status, last_error = stale.last_error, \
+                    updated_at = clock_timestamp() \
+               FROM stale WHERE t.id = stale.id",
+        )
+        .execute(&mut *tx)
+        .await?;
+        // Only active requests can become newly failed due to retry exhaustion.
+        // Completed/cancelled requests were reconciled above, so this path must
+        // never overwrite their per-step state.
         let dead = sqlx::query(
             "WITH doomed AS ( \
                SELECT id FROM ops.tasks \
                WHERE kind = 'privacy.erasure_step' AND status = 'pending' \
                  AND attempts >= max_attempts \
+                 AND EXISTS ( \
+                   SELECT 1 FROM identity.deletion_request_steps s \
+                   JOIN identity.deletion_requests r ON r.request_id = s.request_id \
+                    WHERE ops.tasks.dedupe_key = \
+                          'privacy.step:' || s.request_id::text || ':' || s.step_name \
+                      AND s.status IN ('pending', 'in_progress') \
+                      AND r.status IN ('pending', 'in_progress')) \
                ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED \
              ) \
              UPDATE ops.tasks t SET status = 'dead', lease_id = NULL, lease_until = NULL, \
@@ -1545,11 +1629,43 @@ impl PrivacyQueueAdapter {
                     .await?;
             }
         }
-        let tasks = self
-            .queue
-            .claim(&mut tx, KIND_PRIVACY_STEP, self.config.lease_ttl, 1)
-            .await
-            .map_err(rt)?;
+        let eligible_task_id: Option<i64> = sqlx::query_scalar(
+            "SELECT t.id FROM ops.tasks t \
+             JOIN identity.deletion_request_steps s \
+               ON t.dedupe_key = 'privacy.step:' || s.request_id::text || ':' || s.step_name \
+             JOIN identity.deletion_requests r ON r.request_id = s.request_id \
+             WHERE t.kind = 'privacy.erasure_step' AND t.status = 'pending' \
+               AND t.due_at <= now() AND r.status IN ('pending', 'in_progress') \
+               AND (s.status = 'pending' OR (s.status = 'in_progress' \
+                    AND s.started_at < clock_timestamp() - interval '60 seconds')) \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM identity.deletion_request_steps previous \
+                 WHERE previous.request_id = s.request_id \
+                   AND previous.step_order < s.step_order \
+                   AND previous.status <> 'completed') \
+             ORDER BY t.priority DESC, t.due_at, t.id LIMIT 1 \
+             FOR UPDATE OF s SKIP LOCKED",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let tasks = if let Some(task_id) = eligible_task_id {
+            self.queue
+                .claim_selected(
+                    &mut tx,
+                    KIND_PRIVACY_STEP,
+                    self.config.lease_ttl,
+                    &[task_id],
+                )
+                .await
+                .map_err(rt)?
+        } else {
+            // Retain the invalid/stale-task cleanup path. Valid but later saga
+            // steps are released by the predecessor guard below.
+            self.queue
+                .claim(&mut tx, KIND_PRIVACY_STEP, self.config.lease_ttl, 1)
+                .await
+                .map_err(rt)?
+        };
         let Some(task) = tasks.into_iter().next() else {
             tx.commit().await?;
             return Ok(None);
@@ -1559,7 +1675,11 @@ impl PrivacyQueueAdapter {
             payload_step(&task.payload),
         ) else {
             self.queue
-                .fail(&mut tx, &task.lease, Failure::permanent("queue.invalid_payload"))
+                .fail(
+                    &mut tx,
+                    &task.lease,
+                    Failure::permanent("queue.invalid_payload"),
+                )
                 .await
                 .map_err(rt)?;
             tx.commit().await?;
@@ -1575,6 +1695,11 @@ impl PrivacyQueueAdapter {
                  SELECT 1 FROM identity.deletion_requests r \
                  WHERE r.request_id = s.request_id \
                    AND r.status IN ('pending', 'in_progress')) \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM identity.deletion_request_steps previous \
+                 WHERE previous.request_id = s.request_id \
+                   AND previous.step_order < s.step_order \
+                   AND previous.status <> 'completed') \
                AND EXISTS ( \
                  SELECT 1 FROM ops.tasks t \
                  WHERE t.kind = 'privacy.erasure_step' AND t.id = $3 \
@@ -1621,6 +1746,49 @@ impl PrivacyQueueAdapter {
             {
                 release_claimed_task(&mut tx, &task.lease).await?;
             }
+            Some((step_status, req_status))
+                if matches!(step_status.as_str(), "pending" | "in_progress")
+                    && req_status == "cancelled" =>
+            {
+                self.fail_legacy_step(&mut tx, request_id, &step_name, "privacy.request_cancelled")
+                    .await?;
+                complete_claimed_task(&self.queue, &mut tx, &task.lease).await?;
+            }
+            Some((step_status, req_status))
+                if matches!(step_status.as_str(), "pending" | "in_progress")
+                    && matches!(req_status.as_str(), "completed" | "failed") =>
+            {
+                self.fail_legacy_step(&mut tx, request_id, &step_name, "privacy.request_terminal")
+                    .await?;
+                self.queue
+                    .fail(
+                        &mut tx,
+                        &task.lease,
+                        Failure::permanent("privacy.terminal_request_unfinished_step"),
+                    )
+                    .await
+                    .map_err(rt)?;
+            }
+            Some((step_status, _)) if step_status == "failed" => {
+                self.queue
+                    .fail(
+                        &mut tx,
+                        &task.lease,
+                        Failure::permanent("privacy.step_already_failed"),
+                    )
+                    .await
+                    .map_err(rt)?;
+            }
+            None => {
+                self.queue
+                    .fail(
+                        &mut tx,
+                        &task.lease,
+                        Failure::permanent("privacy.orphaned_step_task"),
+                    )
+                    .await
+                    .map_err(rt)?;
+            }
             _ => {
                 complete_claimed_task(&self.queue, &mut tx, &task.lease).await?;
             }
@@ -1636,26 +1804,55 @@ impl PrivacyQueueAdapter {
         step_name: &str,
         error: &str,
     ) -> Result<()> {
-        let error = error.chars().take(2000).collect::<String>();
+        let request_status: Option<String> = sqlx::query_scalar(
+            "SELECT r.status FROM identity.deletion_requests r \
+             JOIN identity.deletion_request_steps s ON s.request_id = r.request_id \
+             WHERE r.request_id = $1 AND s.step_name = $2 \
+               AND s.status IN ('pending', 'in_progress') \
+             FOR UPDATE OF r, s",
+        )
+        .bind(request_id)
+        .bind(step_name)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(request_status) = request_status else {
+            return Ok(());
+        };
+        let cancelled = request_status == "cancelled";
+        let detail = if request_status == "completed" {
+            "privacy.completed_request_unfinished_step"
+        } else if cancelled {
+            "privacy.request_cancelled"
+        } else {
+            error
+        }
+        .chars()
+        .take(2000)
+        .collect::<String>();
         let res = sqlx::query(
-            "UPDATE identity.deletion_request_steps SET status = 'failed', error = $3, \
+            "UPDATE identity.deletion_request_steps \
+             SET status = CASE WHEN $3 THEN 'skipped' ELSE 'failed' END, \
+                 error = CASE WHEN $3 THEN NULL ELSE $4 END, \
              completed_at = clock_timestamp(), updated_at = clock_timestamp() \
              WHERE request_id = $1 AND step_name = $2 \
                AND status IN ('pending', 'in_progress')",
         )
         .bind(request_id)
         .bind(step_name)
-        .bind(&error)
+        .bind(cancelled)
+        .bind(&detail)
         .execute(&mut *conn)
         .await?;
-        if res.rows_affected() > 0 {
+        if res.rows_affected() > 0 && !cancelled && request_status != "failed" {
             sqlx::query(
-                "UPDATE identity.deletion_requests SET status = 'failed', error = $2, \
+                "UPDATE identity.deletion_requests SET status = 'failed', \
+                 completed_at = NULL, error = $2, \
                  updated_at = clock_timestamp() \
-                 WHERE request_id = $1 AND status IN ('pending', 'in_progress')",
+                 WHERE request_id = $1 \
+                   AND status IN ('pending', 'in_progress', 'completed')",
             )
             .bind(request_id)
-            .bind(&error)
+            .bind(&detail)
             .execute(&mut *conn)
             .await?;
         }
@@ -1825,10 +2022,9 @@ impl PrivacyQueueAdapter {
         };
         for row in &deleted {
             let payload: Value = row.try_get("payload")?;
-            let (Some(request_id), Some(step_name)) = (
-                payload_uuid(&payload, "request_id"),
-                payload_step(&payload),
-            ) else {
+            let (Some(request_id), Some(step_name)) =
+                (payload_uuid(&payload, "request_id"), payload_step(&payload))
+            else {
                 continue;
             };
             let res = sqlx::query(

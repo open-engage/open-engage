@@ -1,3 +1,5 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # BASE-001 completion evidence
 
 - **Task:** BASE-001 — Establish reproducible baseline environment and record current baseline
@@ -5,7 +7,7 @@
 - **Owner role:** performance-engineer
 - **Branch:** `desxz/base-001-baseline` (base commit `9887bf8`; product code identical to `4606307` — `4606307..9887bf8` is docs-only)
 - **Run ID:** `20261231T094230Z`
-- **Artifacts:** [`benchmarks/results/BASE-001/20261231T094230Z/`](../../../benchmarks/results/BASE-001/20261231T094230Z/README.md)
+- **Artifacts:** `benchmarks/results/BASE-001/20261231T094230Z/` (historical artifact or harness removed; not current evidence)
 
 ## Acceptance criteria
 
@@ -22,7 +24,7 @@
      - configured 1M run (`OPENENGAGE_SCALE_INGEST_EVENTS=1000000 OPENENGAGE_SCALE_USERS=10000 OPENENGAGE_SCALE_BULK_EVENTS=1000000`) passed in 171.90 s wall: 1,000,000 accepted, 0 duplicates, 0 rejected; **7,301.3 events/s** engine (7,125.2 wall); batch p50 32.81 / p95 41.52 / p99 61.85 ms (min 25.86, max 177.29); verified `events=1,000,000 dedupe=1,000,000 track_message_ids=1,000,000 orders=100,000 profiles=10,000 external_ids=10,000 journey_signals=1,000,000 dirty_users=10,000`; DB growth **1,153,794,048 B** (1,154 B/event); cluster WAL delta **3,375,169,568 B**; bulk SQL seed 19.043 s; reads: `dashboard_overview` p50 6.36 / p95 8.98 ms, `dashboard_profiles` p50 22.11 / p95 25.17 ms, `event_browser_profile_timeline` p50 0.70 / p95 1.15 ms, `profile_order_stats` p50 0.58 / p95 0.85 ms, `segment_catalog` p50 1.15 / p95 1.43 ms, `segment_evaluation_preview` p50 92.04 / p95 109.31 ms, `aggregate_sql` p50 533.44 / p95 854.57 ms, `pg_event_volume_24h` p50 0.75 / p95 1.36 ms.
      - Fixture-only quota override `app.limits=1,000,000,000` inside the disposable ingestion DB; deployment defaults unchanged.
 3. **Historical 2026-12-30 numbers either reproduced or explicitly marked unreproduced** — **met**.
-   - All 33 `Measured (historical)` numbers from `docs/engineering/benchmarks/baseline.md` §4.1–§4.4 classified in [baseline.md §7](../benchmarks/baseline.md#7-base-001-reproduction-results-measured-this-goal) and `summary.json`/`summary.md`, using the ±30% tolerance from §6 step 3 (same hardware/PG class): **25 reproduced**, **8 unreproduced**.
+   - All 33 `Measured (historical)` numbers from `docs/engineering/benchmarks/baseline.md` §4.1–§4.4 classified in baseline.md §7 (historical artifact or harness removed; not current evidence) and `summary.json`/`summary.md`, using the ±30% tolerance from §6 step 3 (same hardware/PG class): **25 reproduced**, **8 unreproduced**.
    - Unreproduced: 4 historical short-batch "before" numbers (uncommitted pre-set-based-ingestion worktree absent from `9887bf8`/`4606307`; reverting product code is out of BASE-001 scope); `segment_catalog` p95 1.43 vs 3.08 ms (−53.57%) and `aggregate_sql` p95 854.57 vs 634.69 ms (+34.64%) — both n=10 p95 equals the max sample; their p50s reproduced (+0.88% / +5.00%); 2 reporting `overview_metrics` numbers (1,043.0 / 327.2 ms) with no committed reporting harness/fixture.
    - Historical figures were preserved unchanged and remain labelled Measured (historical). Calculated/Verified workload-sizing tables were not reclassified.
 

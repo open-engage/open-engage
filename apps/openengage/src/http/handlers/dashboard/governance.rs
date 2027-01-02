@@ -2,10 +2,9 @@ use super::*;
 use chrono::{DateTime, Utc};
 use laravel::inertia::{self, props};
 use open_engage_engine::ingestion::{
-    DEFAULT_BATCH_REQUESTS_PER_MINUTE, DEFAULT_BATCH_REQUESTS_PER_SECOND,
-    DEFAULT_EVENTS_PER_HOUR, DEFAULT_EVENTS_PER_MINUTE, DEFAULT_EVENTS_PER_SECOND,
-    DEFAULT_INGEST_BYTES_PER_SECOND, DEFAULT_SINGLE_REQUESTS_PER_MINUTE,
-    DEFAULT_SINGLE_REQUESTS_PER_SECOND,
+    DEFAULT_BATCH_REQUESTS_PER_MINUTE, DEFAULT_BATCH_REQUESTS_PER_SECOND, DEFAULT_EVENTS_PER_HOUR,
+    DEFAULT_EVENTS_PER_MINUTE, DEFAULT_EVENTS_PER_SECOND, DEFAULT_INGEST_BYTES_PER_SECOND,
+    DEFAULT_SINGLE_REQUESTS_PER_MINUTE, DEFAULT_SINGLE_REQUESTS_PER_SECOND,
 };
 use open_engage_storage::accounts as acctstore;
 use open_engage_storage::dashboard as dashstore;
@@ -166,7 +165,7 @@ const MUTABLE_LIMIT_META: [(&str, &str, &str, i64, &str); 8] = [
     ),
 ];
 
-async fn limit_rows(svc: &super::Services) -> Vec<Value> {
+async fn limit_rows(svc: &super::Services, retention_days: i64) -> Vec<Value> {
     let overrides = secstore::list_limit_overrides(&svc.pool)
         .await
         .unwrap_or_default();
@@ -192,20 +191,17 @@ async fn limit_rows(svc: &super::Services) -> Vec<Value> {
             "updated_by": existing.and_then(|row| row.updated_by.clone()),
         }));
     }
-    let env_days_set = std::env::var("OPENENGAGE_RAW_RETENTION_DAYS")
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty());
     rows.push(json!({
         "key": "retention.raw_events_days",
         "group": "Retention",
         "label": "Raw event retention",
         "unit": "days",
         "default_value": open_engage_engine::ingestion::RETENTION_DAYS,
-        "value": open_engage_engine::ingestion::event_retention_days(),
-        "source": if env_days_set { "environment" } else { "contract default" },
+        "value": retention_days,
+        "source": "database policy",
         "mutable": false,
         "enforced": true,
-        "enforcement": "Ingestion parser/clamps event expiry; environment-owned and read-only.",
+        "enforcement": "The retention lifecycle cutoff and ingestion timestamp validation use this policy.",
         "min": open_engage_engine::ingestion::MIN_RETENTION_DAYS,
         "max": open_engage_engine::ingestion::MAX_RETENTION_DAYS,
     }));
@@ -338,9 +334,12 @@ async fn channel_rows(svc: &super::Services) -> Vec<Value> {
     }
 }
 
-pub(super) async fn privacy_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn privacy_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
@@ -361,13 +360,16 @@ pub(super) async fn privacy_index(request: Request) -> laravel::Result<Page> {
     ))
 }
 
-pub(super) async fn usage_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn usage_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };
-    let usage = usage_value(svc).await?;
+    let usage = usage_value(&svc).await?;
     let owner_metadata = owner_metadata_visible(&session);
     let own_user_id = session
         .user_id
@@ -528,17 +530,18 @@ pub(super) async fn usage_index(request: Request) -> laravel::Result<Page> {
         tracing::error!(%error, "dashboard audit read failed");
         laravel::abort(500)
     })?;
+    let retention_days = raw_event_retention_days(&svc.pool).await?;
     Ok(inertia::render(
         "Dashboard/Usage",
         props! {
             "usage" => usage,
-            "limits" => limits_value(),
-            "roles" => role_matrix_with_overrides(svc).await,
+            "limits" => limits_value_for_days(retention_days),
+            "roles" => role_matrix_with_overrides(&svc).await,
             "invitations" => invitations,
             "identity_providers" => identity_providers,
             "channel_limits" => channel_limits,
-            "limit_rows" => limit_rows(svc).await,
-            "channels" => channel_rows(svc).await,
+            "limit_rows" => limit_rows(&svc, retention_days).await,
+            "channels" => channel_rows(&svc).await,
             "team" => team,
             "api_keys" => api_keys,
             "api_key_policy" => json!({
@@ -556,9 +559,12 @@ pub(super) async fn usage_index(request: Request) -> laravel::Result<Page> {
     ))
 }
 
-pub(super) async fn audit_index(request: Request) -> laravel::Result<Page> {
-    let svc = svc_or_500().await?;
-    let session = match gate(&request, svc).await {
+pub(super) async fn audit_index(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> laravel::Result<Page> {
+    let svc = svc_or_500(&state).await?;
+    let session = match gate(&request, &state).await {
         Ok(s) => s,
         Err(_) => return Ok(inertia::render("Login", props! {}).with_status(401)),
     };

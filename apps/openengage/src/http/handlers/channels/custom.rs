@@ -1,4 +1,5 @@
 use super::common::*;
+use crate::services::ServiceState;
 
 use crate::http::handlers::common::field_err;
 use open_engage_connectors::channels::custom::{
@@ -268,9 +269,12 @@ fn validated_manifest(definition: &CustomProviderDefinition) -> Result<Value, Re
     Ok(manifest_json(&manifest))
 }
 
-pub(crate) async fn list_custom_providers(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
-    let svc = svc_or_internal().await?;
+pub(crate) async fn list_custom_providers(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
+    let svc = svc_or_internal(state).await?;
     let rows = cstore::list_custom_providers(&svc.pool)
         .await
         .map_err(|error| {
@@ -281,15 +285,18 @@ pub(crate) async fn list_custom_providers(request: &Request) -> Result<Response,
     Ok(json_resp(json!({"count": data.len(), "data": data}), 200))
 }
 
-pub(crate) async fn create_custom_provider(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn create_custom_provider(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let obj = body_object(request)?;
     if let Some(problem) = reject_unknown_fields(&obj, CREATE_FIELDS) {
         return Err(problem);
     }
     let definition = definition_from_create(&obj)?;
     validated_manifest(&definition)?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let created = cstore::create_custom_provider(
         &svc.pool,
         &NewCustomProvider {
@@ -336,10 +343,13 @@ pub(crate) async fn create_custom_provider(request: &Request) -> Result<Response
     ))
 }
 
-pub(crate) async fn get_custom_provider(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
+pub(crate) async fn get_custom_provider(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
     let provider_key = route_param(request, "provider_key");
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let provider = cstore::get_custom_provider(&svc.pool, provider_key)
         .await
         .map_err(|error| storage_error_response(error, "custom_provider_not_found"))?
@@ -357,14 +367,17 @@ pub(crate) async fn get_custom_provider(request: &Request) -> Result<Response, R
     ))
 }
 
-pub(crate) async fn patch_custom_provider(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn patch_custom_provider(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let provider_key = route_param(request, "provider_key");
     let obj = body_object(request)?;
     if let Some(problem) = reject_unknown_fields(&obj, PATCH_FIELDS) {
         return Err(problem);
     }
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = cstore::get_custom_provider(&svc.pool, provider_key)
         .await
         .map_err(|error| storage_error_response(error, "custom_provider_not_found"))?
@@ -409,10 +422,13 @@ pub(crate) async fn patch_custom_provider(request: &Request) -> Result<Response,
     ))
 }
 
-pub(crate) async fn delete_custom_provider(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn delete_custom_provider(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let provider_key = route_param(request, "provider_key");
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = cstore::get_custom_provider(&svc.pool, provider_key)
         .await
         .map_err(|error| storage_error_response(error, "custom_provider_not_found"))?;
@@ -448,8 +464,11 @@ pub(crate) async fn delete_custom_provider(request: &Request) -> Result<Response
     ))
 }
 
-pub(crate) async fn validate_draft(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn validate_draft(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Admin, state).await?;
     let obj = body_object(request)?;
     if let Some(problem) = reject_unknown_fields(&obj, CREATE_FIELDS) {
         return Err(problem);
@@ -459,10 +478,13 @@ pub(crate) async fn validate_draft(request: &Request) -> Result<Response, Respon
     Ok(json_resp(json!({"valid": true, "manifest": manifest}), 200))
 }
 
-pub(crate) async fn validate_existing(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
+pub(crate) async fn validate_existing(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
     let provider_key = route_param(request, "provider_key");
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = cstore::get_custom_provider(&svc.pool, provider_key)
         .await
         .map_err(|error| storage_error_response(error, "custom_provider_not_found"))?
@@ -472,11 +494,14 @@ pub(crate) async fn validate_existing(request: &Request) -> Result<Response, Res
     Ok(json_resp(json!({"valid": true, "manifest": manifest}), 200))
 }
 
-pub(crate) async fn validate_existing_post(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn validate_existing_post(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Admin, state).await?;
     let provider_key = route_param(request, "provider_key");
     let obj = body_object(request)?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = cstore::get_custom_provider(&svc.pool, provider_key)
         .await
         .map_err(|error| storage_error_response(error, "custom_provider_not_found"))?

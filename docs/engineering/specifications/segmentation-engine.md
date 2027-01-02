@@ -1,7 +1,9 @@
 # Segmentation engine specification
 
-Status: **Recommended** (ADR-011). Preserves the existing Rule IR v1 JSON contract [V];
-Roaring bitmap strategy is gated on `EXP-006`. Related:
+Status: **Recommended** (ADR-011). Preserves the existing Rule IR v1 JSON contract [V].
+Production uses the planned SQL/columnar/projection evaluator; the removed bitmap
+and legacy evaluator paths are not release gates. Segment freshness and capacity
+remain unverified deployment objectives. Related:
 [ARCHITECTURE.md](../ARCHITECTURE.md) §11, [ADR-011](../adr/ADR-011-segmentation-planner.md),
 [analytics-engine.md](analytics-engine.md), [customer-identity.md](customer-identity.md),
 [workflow-engine.md](workflow-engine.md), [search-engine.md](search-engine.md),
@@ -14,9 +16,9 @@ calculated, **[M]** modelled, **[A]** assumption, **[U]** unresolved.
 
 - Own segment definitions, membership materialisation, incremental dirty evaluation,
   reconcile, snapshots/static lists, and preview.
-- Preserve the rule language and dashboard builder contract exactly; backend evaluator
-  is replaced behind `RuleEvaluator` (legacy vs planned) for differential parity
-  (FEATURE_PARITY F3/F4).
+- Preserve the rule language and dashboard builder contract exactly; the canonical
+  planned SQL evaluator owns production evaluation, with frozen parity goldens
+  (`FEATURE_PARITY` F3/F4).
 - Segment data sources: `identity.profiles` (attributes), `identity.consents` (effective),
   events (log + blocks). Analytics projections/rollups may be used as acceleration with
   explicit freshness, never as authority.
@@ -26,9 +28,8 @@ calculated, **[M]** modelled, **[A]** assumption, **[U]** unresolved.
 | Rule definition/version | segments API | `segments.segment_defs` | no |
 | Dynamic membership | evaluator | derived from rule + inputs | yes |
 | Static membership / snapshots | segments | `segments.segment_membership` + snapshot rows + provenance | yes (captured copy is authoritative once frozen) |
-| Dirty queue | ingestion/evaluator | `segments.segment_dirty_users` | no (durable work) |
+| Dirty queue | ingestion/evaluator | `ops.tasks` (`segment.dirty_user`) | no (durable work) |
 | Membership move provenance | identity/segments | `segments.segment_identity_moves` | no |
-| Bitmap index (optional) | segments | derived | yes |
 
 ## 2. Rule AST / JSON contract (preserved, v1)
 
@@ -53,7 +54,7 @@ pub enum Rule {
 pub struct PropertyFilter { pub property: String, pub op: String, pub value: Value }
 ```
 
-Semantics (must match legacy evaluator `eval_rule` [V]): attribute missing vs null rules
+Semantics (frozen differential goldens [V]): attribute missing vs null rules
 (`eq null` matches absent, `neq` requires present, comparisons require numeric, `contains`
 substring for string/array element); event count over rolling window `(now - window, now]`
 on `occurred_at` with all filters ANDed; missing consent maps to not-matched; `and`
@@ -77,7 +78,6 @@ pub enum LogicalPlan {
 pub enum PhysicalStrategy {
     PgSql,                   // hot/small candidates, attributes, consent, bounded recent-log counts
     ColumnarScan,            // historical behavioral/sequence predicates over blocks (+ log union)
-    Bitmap,                  // optional Roaring bitmap intersection (EXP-006 gate)
     Projection,              // pre-aggregated counters/rollups with freshness metadata
 }
 pub trait SegmentPlanner: Send + Sync {
@@ -88,7 +88,7 @@ pub struct SegmentPlan { pub logical: LogicalPlan, pub steps: Vec<PlannedStep>, 
 
 Planner inputs (`PlanContext`): rule version, candidate cardinality estimates, hot log
 window boundaries vs event window, block manifest/stats, promoted properties, consent
-availability, projection availability/freshness, bitmap availability, per-query memory/
+availability, projection availability/freshness, per-query memory/
 time budget. Rules:
 
 1. Current-state predicates (attributes, consent) and small candidate sets → **PgSql**
@@ -100,10 +100,7 @@ time budget. Rules:
 3. Repeated predicates / intersections with matching fresh rollup → **Projection**
    (e.g. precomputed event counters); result carries freshness and falls back to raw scan
    if unacceptable.
-4. **Bitmap** only when `EXP-006` justified it for the workload/tenant: per-predicate
-   bitmap buckets over stable customer ids, materialised incrementally with dirty
-   updates, intersection via Roaring. Not enabled by default; planner feature flag.
-5. `Not`/`Or` combine evaluated candidate sets; `Not` is evaluated against the active
+4. `Not`/`Or` combine evaluated candidate sets; `Not` is evaluated against the active
    customer universe (never unbounded complement without a bounded universe).
 
 Selection must be explainable (`SegmentPlan` + explain endpoint/test helper) and stable
@@ -111,15 +108,14 @@ for identical inputs. Segmentation never uses Tantivy (ADR-010).
 
 ## 4. Incremental path: dirty users
 
-- Ingestion transaction upserts distinct users of the batch into
-  `segments.segment_dirty_users(user_id, segment_ids uuid[] /*empty = all dynamic*/, reason
-  event|profile|segment_rule_changed|reconcile|absence_sweep|static_import, due_at,
-  attempts, lease_id, lease_until, last_error)` [V]. Merge/unmerge mark both ids with
-  `reason='profile'` [V]; rule change marks relevant segments / all users as reconcile.
-- Worker claims due rows with `FOR UPDATE SKIP LOCKED`, sets `lease_id`/`lease_until`;
-  evaluates in bounded chunks (existing `DIRTY_EVAL_CHUNK = 100` [V]); applies membership
-  changes in one transaction per chunk/user fenced by lease and user epoch; deletes dirty
-  row on success or releases with incrementing attempts and backoff on error.
+- Ingestion transaction enqueues distinct users of the batch as durable
+  `ops.tasks` rows (`kind='segment.dirty_user'`, payload user/segment scope/reason
+  `event|profile|segment_rule_changed|reconcile|absence_sweep|static_import`) and
+  bumps `segment_user_epochs` in the same transaction [V]. Merge/unmerge mark both ids
+  with `reason='profile'` [V]; rule change marks relevant segments / all users.
+- Worker claims due tasks with durable leases/fencing, evaluates in bounded chunks
+  (`DIRTY_EVAL_CHUNK = 100` [V]), and settles membership changes atomically with task
+  completion, fenced by user epoch; failed claims retry with backoff or dead-letter.
 - Per-user epoch: `segments.segment_user_epochs(user_key bytea PK, generation bigint)` where
   `user_key = digest(user_id)` (keyed hash so erased ids are not retained) [V]; every input
   change bumps generation; applying an evaluation checks `expected_epoch` in the same
@@ -138,16 +134,11 @@ for identical inputs. Segmentation never uses Tantivy (ADR-010).
 Time-only membership changes happen when events age out of a rolling window, without any
 new event touching the user.
 
-- **Current/fallback:** rotating `segments.sweep_cursor(after_user_id)` keyset sweep over
-  active profiles, enqueue `absence_sweep` dirty rows in bounded pages (existing
-  `enqueue_absence_sweep(50)` per pass [V]); `absence_sweep` skips epoch fencing because
-  it only observes time [V]. Freshness depends on sweep cadence (known limitation;
-  PRODUCT_CAPABILITIES §4).
-- **Improved indexed due-time scheduler (evaluated, not assumed):** for rules with rolling
-  window event predicates, derive the next expiry `due_at = event.occurred_at + window` per
+- **Canonical indexed due-time scheduler:** for rules with rolling window event
+  predicates, derive the next expiry `due_at = event.occurred_at + window` per
   user/predicate and maintain `segments.segment_window_due(user_id, segment_id,
   predicate_key, due_at)` with index `(due_at) WHERE due_at IS NOT NULL`; a due-time worker
-  enqueues dirty users whose due_at passed and advances next due from the next qualifying
+  enqueues targeted `absence_sweep` tasks whose due_at passed and advances next due from the next qualifying
   event. Late events insert/advance due rows in the ingest transaction or via outbox.
   Adopt only after measurement shows sweep lag violates `freshness_slo`; expose both
   workers behind a flag during migration. `freshness_slo` (default 5s [V]) is a target,
@@ -240,8 +231,8 @@ pub trait MembershipStore: Send + Sync {
 Limits: rule size ≤1 MB JSONB in schema [V]; validation limits §2; evaluation chunk/batch
 sizes bounded; query memory/time/cancel per planner; one evaluator concurrency cap per
 role; no unbounded candidate loads (streaming/paged scans; reject plans exceeding memory
-budget with explicit error). Optional bitmap index memory budget is per-tenant and
-experiment-gated.
+budget with explicit error). The production evaluator uses the canonical planned path; the
+optional bitmap strategy is not shipped.
 
 Observability: `segment_dirty_queue_depth`, `segment_oldest_dirty_age_seconds`,
 `segment_evaluation_duration_seconds{strategy}`, `segment_membership_changes_total`,
@@ -267,31 +258,14 @@ apply + dirty completion + run counters + outbox signals in one short tx conditi
 fence; merge/unmerge static moves inside identity transaction. Idempotency: membership
 upsert/delete conditional; signal dedupe key; snapshot/list import retry safe.
 
-## 12. Testing
+## 12. Unit-test scope and unverified behavior
 
-- **Differential oracle (required):** legacy `eval_rule` vs planned evaluator on a fixture
-  corpus covering every node type/operator, nested and/or/not, rolling windows (inside/at
-  boundary/outside), max constraints, consent statuses, late events, merges/unmerges,
-  signed/static provenance. Membership must be identical (FEATURE_PARITY F3).
-- **Property tests:** De Morgan/associativity equivalence against a reference evaluator;
-  merge invariance (evaluating canonical customer equals union of pre-merge memberships
-  under identity resolution rules where applicable); unmerge restores; expiry sweep matches
-  event-window oracle.
-- **Planner equivalence:** every physical strategy (PgSql, ColumnarScan, Projection with
-  fresh data, Bitmap when enabled) yields the same member set for the same snapshot;
-  strategy selection explainable and deterministic.
-- **Concurrency/fencing:** stale evaluation with old epoch/version commits nothing; lease
-  expiry race; concurrent reconcile + dirty evaluation converges; snapshot capture vs
-  merge privacy gate serialization.
-- **Preview:** never writes rows, bounded to 500, flags `count_exact=false` when truncated,
-  reachability correctness.
-- **Late event and rolling expiry:** late event dirties only affected users; time-only
-  expiry changes membership via sweep/due scheduler within configured freshness.
-- **`EXP-006`:** bitmap index build/update memory, intersection latency and bytes per
-  customer vs SQL/columnar oracle; planner enables bitmap only if measured win; record
-  results in `benchmarks/`.
-- **Performance objectives:** set after `EXP-006` and capacity model; spec enforces bounded
-  work, dirty latency metrics, and no unbounded list loads.
+Keep deterministic unit coverage focused on rule validation, pure evaluation semantics,
+planner selection, window-boundary arithmetic and preview bounds. Runtime invariants such
+as durable task fencing, database transaction behavior, privacy enforcement and membership
+convergence remain product requirements; this repository does not maintain integration or
+performance harnesses to verify them. Segment freshness and capacity are unverified for a
+deployment.
 
 ## 13. Dependencies, limitations, acceptance criteria
 
@@ -301,9 +275,8 @@ outbox/tasks (`streaming-engine.md`), journey signals (`workflow-engine.md`), re
 roles (`resource-management.md`), erasure/retention.
 
 Limitations: `freshness_slo` cannot be promised at arbitrary profile counts (SYSTEM_INVARIANTS
-non-invariant); rolling-window freshness bounded by sweep/scheduler design; preview is a
-bounded sample; bitmap index optional and experiment-gated; legacy evaluator/trigger remain
-until parity + shadow + drain gates pass.
+non-invariant); rolling-window freshness is bounded by sweep/scheduler design; preview is a
+bounded sample; bitmap index and legacy evaluator are not part of the production runtime.
 
 Acceptance criteria:
 
@@ -316,6 +289,5 @@ Acceptance criteria:
 4. Snapshots/static lists preserve provenance across source deletion, identity merge and
    unmerge; erasure consistency passes.
 5. Preview is bounded, side-effect-free and reports partial coverage honestly.
-6. Differential oracle passes for fixture corpus (all node types/windows/late
-   events/merges); stale worker/lease tests pass; observability metrics exposed.
-7. `EXP-006` evidence recorded before enabling bitmap strategy by default.
+6. Rule validation and planner selection keep deterministic unit coverage; runtime
+   membership and durability behavior require deployment-specific evidence.

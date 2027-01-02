@@ -507,17 +507,20 @@ impl ChannelProviderAdapter for ApnsAdapter {
                     .await?;
                 let mut secrets = base_secrets.clone();
                 secrets.push(provider_token.clone());
-                let response = client
-                    .post(&url)
-                    .header(
-                        reqwest::header::AUTHORIZATION,
-                        format!("bearer {provider_token}"),
+                let response = ctx
+                    .traced_request(
+                        client
+                            .post(&url)
+                            .header(
+                                reqwest::header::AUTHORIZATION,
+                                format!("bearer {provider_token}"),
+                            )
+                            .header("apns-topic", &config.bundle_id)
+                            .header("apns-push-type", &push_type)
+                            .header("apns-priority", &priority)
+                            .header("apns-id", &apns_id)
+                            .json(&payload),
                     )
-                    .header("apns-topic", &config.bundle_id)
-                    .header("apns-push-type", &push_type)
-                    .header("apns-priority", &priority)
-                    .header("apns-id", &apns_id)
-                    .json(&payload)
                     .send()
                     .await
                     .map_err(|err| send_transport_error("APNs", err, &secrets))?;

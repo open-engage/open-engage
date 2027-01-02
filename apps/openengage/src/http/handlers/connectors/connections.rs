@@ -1,12 +1,16 @@
 use super::common::*;
+use crate::services::ServiceState;
 
 fn not_found() -> Response {
     prob(404, "not_found", "Not Found", "connection not found")
 }
 
-pub(crate) async fn list_connections(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
-    let svc = svc_or_internal().await?;
+pub(crate) async fn list_connections(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
+    let svc = svc_or_internal(state).await?;
     let rows = dstore::list_connections(&svc.pool).await.map_err(|e| {
         tracing::warn!(error=%e, "connector list_connections failed");
         internal()
@@ -17,10 +21,13 @@ pub(crate) async fn list_connections(request: &Request) -> Result<Response, Resp
     ))
 }
 
-pub(crate) async fn get_connection_detail(request: &Request) -> Result<Response, Response> {
-    let _principal = authorize_scope(request, Scope::Read).await?;
+pub(crate) async fn get_connection_detail(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let _principal = authorize_scope(request, Scope::Read, state).await?;
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let conn = dstore::get_connection(&svc.pool, id)
         .await
         .map_err(|e| {
@@ -43,8 +50,11 @@ pub(crate) async fn get_connection_detail(request: &Request) -> Result<Response,
     ))
 }
 
-pub(crate) async fn create_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn create_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
     let obj = body_object(request)?;
     if let Some(p) = reject_unknown_fields(
@@ -118,7 +128,7 @@ pub(crate) async fn create_connection(request: &Request) -> Result<Response, Res
     if let Err(msg) = validate_public_config(&public_config) {
         return Err(field_err("public_config", "invalid_public_config", &msg));
     }
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let (ct, nonce) =
         encrypt_credentials_json(&svc.config.master_key, &credentials).ok_or_else(internal)?;
     let audit_provider = provider.clone();
@@ -156,11 +166,14 @@ pub(crate) async fn create_connection(request: &Request) -> Result<Response, Res
     Ok(json_resp(conn_json(&record), 201))
 }
 
-pub(crate) async fn patch_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn patch_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = dstore::get_connection(&svc.pool, id)
         .await
         .map_err(|_| internal())?
@@ -286,11 +299,14 @@ pub(crate) async fn patch_connection(request: &Request) -> Result<Response, Resp
     Ok(json_resp(conn_json(&updated), 200))
 }
 
-pub(crate) async fn delete_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn delete_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let existing = dstore::get_connection(&svc.pool, id)
         .await
         .map_err(|_| internal())?
@@ -329,11 +345,14 @@ pub(crate) async fn delete_connection(request: &Request) -> Result<Response, Res
     Ok(json_resp(json!({"deleted": true}), 200))
 }
 
-pub(crate) async fn test_connection(request: &Request) -> Result<Response, Response> {
-    let principal = authorize_scope(request, Scope::Admin).await?;
+pub(crate) async fn test_connection(
+    request: &Request,
+    state: &ServiceState,
+) -> Result<Response, Response> {
+    let principal = authorize_scope(request, Scope::Admin, state).await?;
     let actor = actor_id_of(&principal);
     let id = parse_uuid_route(request, "connection_id")?;
-    let svc = svc_or_internal().await?;
+    let svc = svc_or_internal(state).await?;
     let conn = dstore::get_connection(&svc.pool, id)
         .await
         .map_err(|_| internal())?

@@ -150,7 +150,7 @@ different payload (mismatch → explicit error, never overwrite):
 | channel send | existing `message_id` (64-hex) / `(journey_id, run_id, node_id, journey_version)` [V] |
 | outbound webhook | `sha256(destination_id, dedupe_key)` (dedupe e.g. `journey.completed:<run_id>`) [V] |
 | connector operation | `sha256(flow_id, dedupe_key)` (existing unique flow/dedupe [V]) |
-| journey webhook step | `sha256(run_id, node_id, entry_epoch)` (`workflow-engine.md`) |
+| journey webhook step | `sha256(run_id, node_id, entry_epoch)` ([Journey execution specification](workflow-engine.md)) |
 | remote erasure | `sha256(request_id, provider_key, subject_hash, erasure_generation)` |
 
 Retries reuse the same key. A manual "resend" creates a **new** side effect with
@@ -330,7 +330,7 @@ Tests:
 
 ## 9. Dependencies, limitations, acceptance criteria
 
-Depends on: outbox/tasks (`streaming-engine.md`), workflow runtime, identity consent/merge groups
+Depends on: outbox/tasks (`streaming-engine.md`), journey orchestration, identity consent/merge groups
 and suppression, erasure saga, channel/connector adapters, resource roles. No global exactly-once
 external delivery; provider capabilities vary and are mostly unverified (OQ-15); reconciliation
 only where the provider proves outcomes.

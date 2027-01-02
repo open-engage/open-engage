@@ -356,12 +356,14 @@ impl ChannelProviderAdapter for PlivoAdapter {
             }
 
             let response = ctx
-                .client
-                .post(&config.endpoint)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .header(reqwest::header::ACCEPT, "application/json")
-                .header(reqwest::header::AUTHORIZATION, Self::basic_auth(&config))
-                .json(&payload)
+                .traced_request(
+                    ctx.client
+                        .post(&config.endpoint)
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .header(reqwest::header::ACCEPT, "application/json")
+                        .header(reqwest::header::AUTHORIZATION, Self::basic_auth(&config))
+                        .json(&payload),
+                )
                 .send()
                 .await
                 .map_err(|err| request_error("Plivo", err, &secrets))?;

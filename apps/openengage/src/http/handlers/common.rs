@@ -15,7 +15,8 @@ use open_engage_domain::Scope;
 use super::problem_response;
 use super::problem_response_with_errors;
 use crate::http::auth::{AuthError, Principal, authorize};
-use crate::services::Services;
+use crate::observability::{RequestContext, request_id_or_mint};
+use crate::services::{ServiceState, Services};
 
 // ---------------------------------------------------------------------------
 // Problem Details — `Response`-oriented handlers
@@ -119,18 +120,23 @@ pub fn auth_problem(err: AuthError) -> Response {
     }
 }
 
-pub async fn authorize_scope(request: &Request, scope: Scope) -> Result<Principal, Response> {
-    authorize(request, scope).await.map_err(auth_problem)
+pub async fn authorize_scope(
+    request: &Request,
+    scope: Scope,
+    state: &ServiceState,
+) -> Result<Principal, Response> {
+    authorize(request, scope, state).await.map_err(auth_problem)
 }
 
-pub async fn svc_or_internal() -> Result<&'static Services, Response> {
-    crate::services::services().await.map_err(|_| internal())
+pub async fn svc_or_internal(state: &ServiceState) -> Result<std::sync::Arc<Services>, Response> {
+    state.get().await.map_err(|_| internal())
 }
 
-pub async fn svc_or_unavailable(detail: &str) -> Result<&'static Services, Response> {
-    crate::services::services()
-        .await
-        .map_err(|_| service_unavailable(detail))
+pub async fn svc_or_unavailable(
+    state: &ServiceState,
+    detail: &str,
+) -> Result<std::sync::Arc<Services>, Response> {
+    state.get().await.map_err(|_| service_unavailable(detail))
 }
 
 pub fn route_param<'a>(request: &'a Request, name: &str) -> &'a str {
@@ -455,19 +461,18 @@ pub fn fmt_ts(d: DateTime<Utc>) -> String {
     d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// Consume an `x-request-id` header when it is safe (1..=128 ASCII
-/// alphanumerics or `._:-`), otherwise mint a UUIDv7.
+/// The normalized request context installed by `TraceMiddleware`, if this
+/// request passed through the application router.
+pub(crate) fn request_context(request: &Request) -> Option<&RequestContext> {
+    request.extension::<RequestContext>()
+}
+
+/// Reuse the middleware's validated request ID. The fallback keeps this helper
+/// usable for isolated handler tests and non-router call sites.
 pub fn request_id(request: &Request) -> String {
-    request
-        .header("x-request-id")
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 128
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
-        })
-        .map(str::to_string)
-        .unwrap_or_else(|| uuid::Uuid::now_v7().to_string())
+    request_context(request)
+        .map(|context| context.request_id().to_owned())
+        .unwrap_or_else(|| request_id_or_mint(request.header("x-request-id")))
 }
 
 pub use crate::http::auth::session_cookie;

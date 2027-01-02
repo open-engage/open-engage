@@ -10,22 +10,68 @@ migration chain**, preserves existing installations, and performs online schema 
 safely. Sections 2–7 remain the design contract; section 1 is retained as historical
 pre-MIG-002 context.
 
-Current implementation state:
+Current implementation state (pre-release baseline v1):
 
-- The runtime schema is the ordered, checksummed SQL chain
-  `crates/migrators/migrations/0001_initial_schema.sql` through
-  `0015_head_reconciliation.sql`, run by `crates/migrators/src/lib.rs::MigrationRunner`
-  with ledger `app.schema_migrations`, a dedicated advisory-lock session, bounded
-  lock/statement timeouts, checksum validation, and per-migration transaction handling.
-- `pub const DDL` and all 13 embedded `*_UPGRADE` SQL constants are removed.
-  `docs/specs/02-database-schema.sql` remains only as a legacy design reference until
-  `LEG-004`; it is not embedded, copied into the image, or used by runtime or readiness.
-- The 12 framework migrations under `apps/openengage/database/migrations/` were removed.
-  Existing framework installs are adopted after validating their `public.migrations`
-  prefix against structural probes; `public.migrations` is preserved through adoption and
-  pending migrations and dropped by `0015_head_reconciliation.sql` at head.
+- The runtime schema is the single ordered, checksummed baseline
+  `crates/migrators/migrations/0001_initial_schema.sql` (version 1), run by
+  `crates/migrators/src/lib.rs::MigrationRunner` with ledger `app.schema_migrations`,
+  a dedicated advisory-lock session, bounded lock/statement timeouts, checksum
+  validation, and per-migration transaction handling. The project is unreleased, so
+  former numbered migrations were folded into this baseline; future changes fold into
+  the baseline and do not bump the migration head.
+- `pub const DDL`, embedded `*_UPGRADE` constants, the legacy schema reference file,
+  framework migrations under `apps/openengage/database/migrations/`, and legacy
+  framework adoption code were removed (`LEG-004`).
 - Readiness (`crates/storage/src/lib.rs::schema_ready`, `/readyz`, `migrate:status`,
   `migrate --plan`/`--check`) derives from `MigrationRunner::status`.
+- **Generic WF-001 development-schema archive:** the first-release baseline omits the
+  prototype `workflow` schema. Before running the checksum-gated development-data upgrade
+  against an existing database, stop every old app, API and worker process using that
+  database. The upgrade takes a lock on the existing `workflow` schema and renames it to
+  `workflow_legacy`; it preserves the schema's tables, rows and dependent objects without
+  copying or dropping them. The new app does not read or write `workflow_legacy`. Keep the
+  archived schema until its contents have been reviewed and any needed export has been
+  completed. The populated archive rehearsal and schema-only comparison passed on
+  disposable PostgreSQL 18.7 on 2027-01-02; the exact scope and caveat are in the
+  [upgrade rehearsal record](../../operations/upgrade-notes-validation.md#first-release-generic-workflow-archive-rehearsal-pass).
+- **Preserving existing development data from the pre-release baseline v1**
+  (`HEAD e2653a6`, old baseline checksum
+  `02cac0438e8d093e3fafadc8438034e3e7dc1e786baae81965c70053efd82990`):
+  do not reset the database. Run
+  `scripts/migrate-baseline-v1-dev-data.sh` with `OPENENGAGE_DATABASE_URL` (and
+  `OPENENGAGE_PSQL` if needed). Stop all app/API/worker processes still using the
+  old schema for the whole delta. The script takes exclusive locks on both integration
+  bridge tables, custom provider definitions, channel connections/routes, the five
+  WF-002 journey bridge tables, scheduled fan-out progress and the legacy segment
+  dirty queue before changing or preserving their data, and locks the legacy
+  `workflow` schema before renaming it, so application writes cannot race
+  the preservation step. It refuses unless the recorded baseline v1
+  checksum is the known old checksum, then applies only the released delta
+  (refuse if `integration.delivery_bridge`/`integration.connector_bridge` contain
+  rows, then drop those empty obsolete tables; remove the obsolete custom-provider
+  error-text pointers and constrain response-mapping keys; move the five unused
+  `journeys.workflow_*` bridge tables to `journeys_legacy` without cascading on
+  later journey deletion; archive removed schedule cursor values to
+  `journeys_legacy.schedule_fanout_progress_v1` before dropping `after_ordinal` and
+  `completed`; schedule a reconcile for each active
+  dynamic segment so existing rolling-window memberships repopulate due-time rows; drop
+  `events.partition_policy.cutover_enabled`/`max_drops`, rename `workflow` to
+  `workflow_legacy` without dropping its contents, disable obsolete FCM
+  server-key/APNs bearer connections and routes while preserving their rows and
+  encrypted credentials, materialize pending legacy
+  `segments.segment_dirty_users` rows into `ops.tasks`, drop the legacy dirty queue
+  and `segments.sweep_cursor`, drop `segments.segment_defs.planner_mode`/`expiry_mode`,
+  update comments) and updates the ledger checksum from the checked-in baseline.
+  The non-workflow segment and integration portions were rehearsed on disposable PG18
+  with existing segment membership and event data before the workflow archive change;
+  the membership survived and a durable `segment.reconcile` job was queued to
+  rebuild `segments.segment_window_due`. Pending legacy dirty rows are materialized
+  into durable `segment.dirty_user` tasks before the queue table drop. A second
+  invocation refuses safely (wrong checksum); nonempty integration bridge tables
+  also cause an explicit refusal. Export and reconcile those mappings before
+  retrying. Back up and verify the backup first, then run the script only while
+  the non-production development database is quiesced. Disposable databases are
+  for rehearsal; do not run the script against production.
 
 ## 1. Pre-MIG-002 state (historical; verified at HEAD `4606307`)
 
@@ -219,7 +265,7 @@ production):
 | Test | Method | Pass condition |
 | --- | --- | --- |
 | Fresh install parity | Fresh DB → run full chain → dump normalized catalog (schemas, tables, columns/types/defaults/nullability, constraints, indexes, triggers, functions, partitions, owners relevant) | Catalog equals the expected head snapshot fixture |
-| Upgrade parity | Restore archived pre-chain schema fixture (baseline install shape) → run chain (baseline adoption + pending) → normalized catalog | Zero diff vs fresh install at head |
+| Upgrade parity | Restore archived pre-chain schema fixture (baseline install shape) → run the gated baseline upgrade → normalized catalog | Matches fresh install except documented `workflow_legacy` archive on databases that contained the retired generic WF-001 schema |
 | Existing-install variants | Fixtures for embedded-DDL-only, framework-path, and both-paths installs at current HEAD | Adopt correctly (history + catalog) without destructively re-running DDL |
 | Idempotence/concurrency | Run `up()` twice; run two migrators concurrently | One applies, other waits/returns current version; history has one row per version |
 | Checksum enforcement | Tamper an applied migration file / history row | Runner aborts before applying anything with a clear error |

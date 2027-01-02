@@ -162,25 +162,15 @@ queue/meta storage stays scoped by `apiHost` and `sourceNamespace`).
 Non-retryable `400`, `410`, `415` and `422` batch responses keep their
 remove/report semantics (counted `rejected`, `onError(problem, envelope)`).
 
-## Tests and evidence
+## Unit tests
 
 ```sh
 cd sdks/web-js
-npm test
-node scripts/browser-idb.mjs
+npm run test:unit
 ```
 
-`npm test` runs all `test/*.test.mjs` (unit + durable fake-IDB regression
-tests) without network or services. `test/conformance.test.mjs` applies the
-shared `sdks/conformance/` vectors (backoff/Retry-After, receipts, stable IDs,
-eviction/shutdown durability). `scripts/browser-idb.mjs` starts a local
-HTTP server and drives real headless Chrome IndexedDB for persistence,
-reload, multi-tab lease/stale-ACK, receipt-v2 and explicit v1 migration
-evidence. The capture-only pipeline smoke runs from the repo root:
-
-```sh
-node apps/openengage/tests/sdk_pipeline/web_sdk_smoke.mjs
-```
+The suite exercises client behavior and server-side inert initialization with
+deterministic in-memory storage and fetch adapters.
 
 ## Known limits
 

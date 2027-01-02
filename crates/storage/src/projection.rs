@@ -16,12 +16,10 @@ use sqlx::{Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use open_engage_domain::{canonicalize, EventType};
-use open_engage_formats::{ColumnProjection, PromotedType, PROMOTED_EVENT_TYPE_ANY};
 pub use open_engage_formats::CancellationToken;
+use open_engage_formats::{ColumnProjection, PromotedType, PROMOTED_EVENT_TYPE_ANY};
 
-use crate::durable::{
-    Failure, Outbox, RuntimeConfig, RuntimeError, MAX_BATCH_SIZE, MAX_LEASE_TTL,
-};
+use crate::durable::{Failure, Outbox, RuntimeConfig, RuntimeError, MAX_BATCH_SIZE, MAX_LEASE_TTL};
 use crate::hybrid::{
     self, EventQuery, FilterExpr, HybridError, HybridEventReader, HybridReaderOptions,
     ProjectedEvent,
@@ -563,8 +561,7 @@ fn definition_json(def: &ProjectionDef) -> Result<Value, ProjectionError> {
 }
 
 fn parse_stored_definition(value: Value) -> Result<ProjectionDef, ProjectionError> {
-    let def: ProjectionDef =
-        serde_json::from_value(value).map_err(|_| corrupt_definition())?;
+    let def: ProjectionDef = serde_json::from_value(value).map_err(|_| corrupt_definition())?;
     validate_definition(&def).map_err(|_| corrupt_definition())?;
     Ok(def)
 }
@@ -639,10 +636,12 @@ fn ceil_bucket(bucket: Bucket, time: DateTime<Utc>) -> Result<DateTime<Utc>, Pro
     from_micros(aligned)
 }
 
+type BucketRange = (DateTime<Utc>, DateTime<Utc>);
+
 fn bucket_range(
     bucket: Bucket,
     start: DateTime<Utc>,
-) -> Result<Option<(DateTime<Utc>, DateTime<Utc>)>, ProjectionError> {
+) -> Result<Option<BucketRange>, ProjectionError> {
     let Some(span) = span_micros(bucket) else {
         return Ok(None);
     };
@@ -772,7 +771,10 @@ impl MeasureAcc {
                 *count = count.checked_add(1).ok_or_else(count_overflow)?;
                 Ok(())
             }
-            Self::Sum { total, observations } => {
+            Self::Sum {
+                total,
+                observations,
+            } => {
                 let Some(field) = field else {
                     return Ok(());
                 };
@@ -787,7 +789,10 @@ impl MeasureAcc {
                 *observations = observations.checked_add(1).ok_or_else(count_overflow)?;
                 Ok(())
             }
-            Self::Avg { total, observations } => {
+            Self::Avg {
+                total,
+                observations,
+            } => {
                 let Some(field) = field else {
                     return Ok(());
                 };
@@ -851,7 +856,10 @@ impl MeasureAcc {
     fn finish(self) -> Result<Value, ProjectionError> {
         match self {
             Self::Count(count) => Ok(Value::from(count)),
-            Self::Sum { total, observations } => {
+            Self::Sum {
+                total,
+                observations,
+            } => {
                 if observations == 0 {
                     finite_number(0.0)
                 } else {
@@ -859,7 +867,10 @@ impl MeasureAcc {
                 }
             }
             Self::Min(value) | Self::Max(value) => value.map_or(Ok(Value::Null), finite_number),
-            Self::Avg { total, observations } => {
+            Self::Avg {
+                total,
+                observations,
+            } => {
                 if observations == 0 {
                     Ok(Value::Null)
                 } else {
@@ -908,8 +919,7 @@ pub fn compute_buckets(
                 continue;
             }
         }
-        let bucket_micros =
-            floor_bucket_micros(def.bucket, event.occurred_at.timestamp_micros())?;
+        let bucket_micros = floor_bucket_micros(def.bucket, event.occurred_at.timestamp_micros())?;
         let group_values: Vec<Value> = def
             .group_keys
             .iter()
@@ -931,34 +941,27 @@ pub fn compute_buckets(
                 .map(str::to_string);
             (canonical.as_str().to_string(), subject)
         };
-        let accumulator = groups
-            .entry((bucket_micros, group_key))
-            .or_insert_with(|| GroupAccumulator {
-                group_values,
-                subject_key,
-                source_rows: 0,
-                measures: def
-                    .measures
-                    .iter()
-                    .map(MeasureAcc::for_measure)
-                    .collect(),
-            });
+        let accumulator =
+            groups
+                .entry((bucket_micros, group_key))
+                .or_insert_with(|| GroupAccumulator {
+                    group_values,
+                    subject_key,
+                    source_rows: 0,
+                    measures: def.measures.iter().map(MeasureAcc::for_measure).collect(),
+                });
         accumulator.source_rows = accumulator
             .source_rows
             .checked_add(1)
             .ok_or_else(count_overflow)?;
-        for (acc, measure) in accumulator
-            .measures
-            .iter_mut()
-            .zip(def.measures.iter())
-        {
+        for (acc, measure) in accumulator.measures.iter_mut().zip(def.measures.iter()) {
             acc.observe(event, measure.field())?;
         }
     }
     let mut buckets = Vec::with_capacity(groups.len());
     for ((bucket_micros, group_key), accumulator) in groups {
         let mut measures = Map::new();
-        for (key, acc) in measure_keys.iter().zip(accumulator.measures.into_iter()) {
+        for (key, acc) in measure_keys.iter().zip(accumulator.measures) {
             measures.insert(key.clone(), acc.finish()?);
         }
         buckets.push(ComputedBucket {
@@ -1365,7 +1368,7 @@ pub async fn register_definition(
     validate_definition(definition)?;
     let definition_value = definition_json(definition)?;
     let mut tx = pool.begin().await?;
-    xact_lock(&mut *tx, &format!("projection-def:{name}")).await?;
+    xact_lock(&mut tx, &format!("projection-def:{name}")).await?;
     let existing_sql = format!(
         "SELECT {DEFINITION_COLUMNS} FROM analytics.projection_defs \
          WHERE name = $1 AND version = $2 FOR UPDATE"
@@ -1377,15 +1380,13 @@ pub async fn register_definition(
         .await?;
     if let Some(row) = existing {
         let existing_def = definition_from_row(&row)?;
-        if &existing_def.definition != definition
-            || existing_def.retention_days != retention_days
-        {
+        if &existing_def.definition != definition || existing_def.retention_days != retention_days {
             return Err(ProjectionError::Conflict {
                 code: "projection.immutable_definition",
             });
         }
         if activate && existing_def.status != ProjectionDefStatus::Active {
-            retire_other_active(&mut *tx, name, existing_def.projection_id, version).await?;
+            retire_other_active(&mut tx, name, existing_def.projection_id, version).await?;
             sqlx::query(
                 "UPDATE analytics.projection_defs SET status = 'active', updated_at = now() \
                  WHERE projection_id = $1 AND version = $2",
@@ -1395,7 +1396,7 @@ pub async fn register_definition(
             .execute(&mut *tx)
             .await?;
         }
-        ensure_state_row(&mut *tx, existing_def.projection_id, version).await?;
+        ensure_state_row(&mut tx, existing_def.projection_id, version).await?;
         let updated_sql = format!(
             "SELECT {DEFINITION_COLUMNS} FROM analytics.projection_defs \
              WHERE projection_id = $1 AND version = $2"
@@ -1418,7 +1419,7 @@ pub async fn register_definition(
     .await?;
     let projection_id = existing_id.unwrap_or_else(Uuid::now_v7);
     if activate {
-        retire_other_active(&mut *tx, name, projection_id, version).await?;
+        retire_other_active(&mut tx, name, projection_id, version).await?;
     }
     let status = if activate { "active" } else { "draft" };
     sqlx::query(
@@ -1436,7 +1437,7 @@ pub async fn register_definition(
     .bind(retention_days)
     .execute(&mut *tx)
     .await?;
-    ensure_state_row(&mut *tx, projection_id, version).await?;
+    ensure_state_row(&mut tx, projection_id, version).await?;
     let inserted_sql = format!(
         "SELECT {DEFINITION_COLUMNS} FROM analytics.projection_defs \
          WHERE projection_id = $1 AND version = $2"
@@ -1832,12 +1833,11 @@ async fn load_promoted_extractors(
         let event_type: String = row.try_get("event_type")?;
         let path: Vec<String> = row.try_get("property_path")?;
         let data_type_raw: String = row.try_get("data_type")?;
-        let data_type = PromotedType::from_db_name(&data_type_raw).ok_or_else(|| {
-            ProjectionError::Source {
+        let data_type =
+            PromotedType::from_db_name(&data_type_raw).ok_or_else(|| ProjectionError::Source {
                 code: "projection.promoted_registry_corrupt",
                 detail: "stored promoted property type is unsupported".to_string(),
-            }
-        })?;
+            })?;
         extractors.push(PromotedExtractor {
             name,
             event_type,
@@ -1904,9 +1904,10 @@ fn apply_promoted_values(events: &mut [ProjectedEvent], extractors: &[PromotedEx
             } else {
                 None
             };
-            event
-                .promoted
-                .insert(extractor.name.clone(), promoted_value(found, extractor.data_type));
+            event.promoted.insert(
+                extractor.name.clone(),
+                promoted_value(found, extractor.data_type),
+            );
         }
     }
 }
@@ -2149,8 +2150,7 @@ async fn load_active_defs(conn: &mut PgConnection) -> Result<Vec<ActiveDef>, Pro
     for row in rows {
         let projection_id: Uuid = row.try_get("projection_id")?;
         let version: i32 = row.try_get("version")?;
-        let sqlx::types::Json(value) =
-            row.try_get::<sqlx::types::Json<Value>, _>("definition")?;
+        let sqlx::types::Json(value) = row.try_get::<sqlx::types::Json<Value>, _>("definition")?;
         let definition = parse_stored_definition(value)?;
         defs.push(ActiveDef {
             projection_id,
@@ -2168,20 +2168,14 @@ async fn db_now(conn: &mut PgConnection) -> Result<DateTime<Utc>, ProjectionErro
     Ok(now)
 }
 
-fn min_instant(
-    left: Option<DateTime<Utc>>,
-    right: Option<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
+fn min_instant(left: Option<DateTime<Utc>>, right: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
     match (left, right) {
         (Some(left), Some(right)) => Some(if left < right { left } else { right }),
         (left, right) => left.or(right),
     }
 }
 
-fn max_instant(
-    left: Option<DateTime<Utc>>,
-    right: Option<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
+fn max_instant(left: Option<DateTime<Utc>>, right: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
     match (left, right) {
         (Some(left), Some(right)) => Some(if left > right { left } else { right }),
         (left, right) => left.or(right),
@@ -2195,13 +2189,12 @@ async fn rebuild_bounds(
         sqlx::query_as("SELECT MIN(occurred_at), MAX(occurred_at) FROM events.events")
             .fetch_one(&mut *conn)
             .await?;
-    let (blocks_min, blocks_max): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
-        sqlx::query_as(
-            "SELECT MIN(window_start), MAX(window_end) FROM events.event_blocks \
+    let (blocks_min, blocks_max): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT MIN(window_start), MAX(window_end) FROM events.event_blocks \
              WHERE state IN ('ready', 'retiring')",
-        )
-        .fetch_one(&mut *conn)
-        .await?;
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     Ok((
         min_instant(events_min, blocks_min),
         max_instant(events_max, blocks_max),
@@ -2219,10 +2212,7 @@ fn check_cancel(cancel: &CancellationToken) -> Result<(), ProjectionError> {
 }
 
 impl ProjectionRunner {
-    pub fn new(
-        pool: PgPool,
-        config: ProjectionRunnerConfig,
-    ) -> Result<Self, ProjectionError> {
+    pub fn new(pool: PgPool, config: ProjectionRunnerConfig) -> Result<Self, ProjectionError> {
         config.validate()?;
         let outbox = Outbox::new(RuntimeConfig {
             max_batch: config.batch_size,
@@ -2255,12 +2245,12 @@ impl ProjectionRunner {
         }
         let mut claim_tx = self.pool.begin().await?;
         self.outbox
-            .reclaim_expired(&mut *claim_tx, EVENT_INGESTED_TOPIC, limit)
+            .reclaim_expired(&mut claim_tx, EVENT_INGESTED_TOPIC, limit)
             .await?;
         let claimed = self
             .outbox
             .claim(
-                &mut *claim_tx,
+                &mut claim_tx,
                 EVENT_INGESTED_TOPIC,
                 self.config.lease_ttl,
                 limit,
@@ -2305,7 +2295,7 @@ impl ProjectionRunner {
     ) -> Result<RefreshOutcome, ProjectionError> {
         let (occurred_at, event_type) = parse_outbox_payload(&item.payload)?;
         let mut tx = self.pool.begin().await?;
-        let defs = load_active_defs(&mut *tx).await?;
+        let defs = load_active_defs(&mut tx).await?;
         let mut affected: Vec<(Uuid, i32, i64)> = Vec::new();
         for active in &defs {
             if !source_matches(&active.definition, &event_type) {
@@ -2328,7 +2318,7 @@ impl ProjectionRunner {
                 .copied()
                 .ok_or_else(corrupt_definition)?;
             let lock_key = format!("projection:{projection_id}:{version}:{bucket_micros}");
-            xact_lock(&mut *tx, &lock_key).await?;
+            xact_lock(&mut tx, &lock_key).await?;
             let bucket_start = from_micros(bucket_micros)?;
             let range = bucket_range(active.definition.bucket, bucket_start)?;
             let events = scan_events(
@@ -2344,11 +2334,11 @@ impl ProjectionRunner {
                 .into_iter()
                 .filter(|bucket| bucket.bucket_start == bucket_start)
                 .collect();
-            delete_bucket(&mut *tx, projection_id, version, bucket_start).await?;
-            insert_buckets(&mut *tx, projection_id, version, &computed).await?;
+            delete_bucket(&mut tx, projection_id, version, bucket_start).await?;
+            insert_buckets(&mut tx, projection_id, version, &computed).await?;
             recomputed += 1;
         }
-        self.outbox.complete(&mut *tx, &item.lease).await?;
+        self.outbox.complete(&mut tx, &item.lease).await?;
         let horizon_safe: bool = !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS ( \
                  SELECT 1 FROM ops.outbox \
@@ -2401,7 +2391,7 @@ impl ProjectionRunner {
         } else {
             Failure::transient(code)
         };
-        match self.outbox.fail(&mut *tx, &item.lease, failure).await {
+        match self.outbox.fail(&mut tx, &item.lease, failure).await {
             Ok(_) => {}
             Err(RuntimeError::StaleLease { .. }) => {
                 tx.rollback().await?;
@@ -2471,8 +2461,8 @@ impl ProjectionRunner {
         check_cancel(&cancel)?;
         let rebuild_lock_key = format!("projection-rebuild:{projection_id}");
         let mut init_tx = self.pool.begin().await?;
-        xact_lock(&mut *init_tx, &rebuild_lock_key).await?;
-        let def = lock_definition(&mut *init_tx, projection_id, version).await?;
+        xact_lock(&mut init_tx, &rebuild_lock_key).await?;
+        let def = lock_definition(&mut init_tx, projection_id, version).await?;
         if def.status == ProjectionDefStatus::Active {
             return Err(ProjectionError::Conflict {
                 code: "projection.already_active",
@@ -2483,9 +2473,9 @@ impl ProjectionRunner {
                 code: "projection.not_rebuildable",
             });
         }
-        ensure_state_row(&mut *init_tx, projection_id, version).await?;
-        let state = lock_state(&mut *init_tx, projection_id, version).await?;
-        let now = db_now(&mut *init_tx).await?;
+        ensure_state_row(&mut init_tx, projection_id, version).await?;
+        let state = lock_state(&mut init_tx, projection_id, version).await?;
+        let now = db_now(&mut init_tx).await?;
         let resumed = state.status == ProjectionStateStatus::Rebuilding
             && state.rebuild_token.is_some()
             && state.rebuild_cursor.is_some()
@@ -2500,7 +2490,7 @@ impl ProjectionRunner {
             (token, cursor, upper, started_at, rows)
         } else {
             let token = Uuid::now_v7();
-            let (earliest, latest) = rebuild_bounds(&mut *init_tx).await?;
+            let (earliest, latest) = rebuild_bounds(&mut init_tx).await?;
             let cursor = match def.definition.bucket {
                 Bucket::None => epoch_datetime()?,
                 bucket => floor_bucket(bucket, earliest.unwrap_or(now))?,
@@ -2599,7 +2589,7 @@ impl ProjectionRunner {
                 .collect();
             let inserted = computed.len() as u64;
             let mut chunk_tx = self.pool.begin().await?;
-            xact_lock(&mut *chunk_tx, &rebuild_lock_key).await?;
+            xact_lock(&mut chunk_tx, &rebuild_lock_key).await?;
             let updated = sqlx::query(
                 "UPDATE analytics.projection_state \
                  SET rebuild_cursor = $4, rebuild_rows = rebuild_rows + $5, updated_at = now() \
@@ -2645,10 +2635,12 @@ impl ProjectionRunner {
                     .await?;
                 }
             }
-            insert_buckets(&mut *chunk_tx, projection_id, version, &computed).await?;
+            insert_buckets(&mut chunk_tx, projection_id, version, &computed).await?;
             chunk_tx.commit().await?;
             cursor = chunk_end;
-            total_rows = total_rows.checked_add(inserted).ok_or_else(count_overflow)?;
+            total_rows = total_rows
+                .checked_add(inserted)
+                .ok_or_else(count_overflow)?;
         }
         // shortcut: events received after the tail scan but before activation can be missed; add a fenced catch-up loop when concurrent late writes become routine
         let started_filter = FilterExpr::Range {
@@ -2689,7 +2681,7 @@ impl ProjectionRunner {
                 .filter(|bucket| bucket.bucket_start == bucket_start)
                 .collect();
             let mut tail_tx = self.pool.begin().await?;
-            xact_lock(&mut *tail_tx, &rebuild_lock_key).await?;
+            xact_lock(&mut tail_tx, &rebuild_lock_key).await?;
             let guard = sqlx::query(
                 "UPDATE analytics.projection_state SET updated_at = now() \
                  WHERE projection_id = $1 AND version = $2 AND status = 'rebuilding' \
@@ -2706,16 +2698,16 @@ impl ProjectionRunner {
                     code: "projection.rebuild_fenced",
                 });
             }
-            delete_bucket(&mut *tail_tx, projection_id, version, bucket_start).await?;
-            insert_buckets(&mut *tail_tx, projection_id, version, &computed).await?;
+            delete_bucket(&mut tail_tx, projection_id, version, bucket_start).await?;
+            insert_buckets(&mut tail_tx, projection_id, version, &computed).await?;
             tail_tx.commit().await?;
             tail_buckets_replayed += 1;
         }
         check_cancel(&cancel)?;
         let mut finalize_tx = self.pool.begin().await?;
-        xact_lock(&mut *finalize_tx, &rebuild_lock_key).await?;
-        let def = lock_definition(&mut *finalize_tx, projection_id, version).await?;
-        let state = lock_state(&mut *finalize_tx, projection_id, version).await?;
+        xact_lock(&mut finalize_tx, &rebuild_lock_key).await?;
+        let def = lock_definition(&mut finalize_tx, projection_id, version).await?;
+        let state = lock_state(&mut finalize_tx, projection_id, version).await?;
         let complete = state.status == ProjectionStateStatus::Rebuilding
             && state.rebuild_token == Some(token)
             && state.rebuild_upper == Some(upper)
@@ -2866,7 +2858,10 @@ mod tests {
         assert_eq!(floor.to_rfc3339(), "2025-12-29T00:00:00+00:00");
         let monday: DateTime<Utc> = "2026-01-05T00:00:00Z".parse().unwrap();
         assert_eq!(floor_bucket(Bucket::Week, monday).unwrap(), monday);
-        assert_eq!(ceil_bucket(Bucket::Hour, thursday).unwrap().to_rfc3339(), "2026-01-01T16:00:00+00:00");
+        assert_eq!(
+            ceil_bucket(Bucket::Hour, thursday).unwrap().to_rfc3339(),
+            "2026-01-01T16:00:00+00:00"
+        );
         assert_eq!(
             floor_bucket(Bucket::None, thursday).unwrap(),
             epoch_datetime().unwrap()
@@ -2949,7 +2944,10 @@ mod tests {
         let buckets = compute_buckets(&def, &events).unwrap();
         assert_eq!(buckets.len(), 1);
         let bucket = &buckets[0];
-        assert_eq!(bucket.bucket_start.to_rfc3339(), "2026-01-01T10:00:00+00:00");
+        assert_eq!(
+            bucket.bucket_start.to_rfc3339(),
+            "2026-01-01T10:00:00+00:00"
+        );
         assert_eq!(bucket.group_values, vec![json!("usr_1")]);
         assert_eq!(bucket.subject_key.as_deref(), Some("usr_1"));
         assert_eq!(bucket.source_rows, 3);
@@ -2973,7 +2971,10 @@ mod tests {
         assert_eq!(recomputed.len(), 1);
         assert_eq!(recomputed[0].source_rows, 4);
         assert_eq!(recomputed[0].measures["count"], json!(4));
-        assert_eq!(recomputed[0].measures["count_distinct:property.sku"], json!(3));
+        assert_eq!(
+            recomputed[0].measures["count_distinct:property.sku"],
+            json!(3)
+        );
         let again = compute_buckets(&def, &with_late).unwrap();
         assert_eq!(recomputed, again);
     }
@@ -3051,20 +3052,26 @@ mod tests {
     #[test]
     fn runner_config_validation_bounds() {
         assert!(ProjectionRunnerConfig::default().validate().is_ok());
-        let mut config = ProjectionRunnerConfig::default();
-        config.batch_size = 0;
+        let config = ProjectionRunnerConfig {
+            batch_size: 0,
+            ..Default::default()
+        };
         assert_eq!(
             config.validate().unwrap_err().code(),
             "projection.invalid_batch_size"
         );
-        let mut config = ProjectionRunnerConfig::default();
-        config.max_scan_rows = hybrid::MAX_SCAN_LIMIT + 1;
+        let config = ProjectionRunnerConfig {
+            max_scan_rows: hybrid::MAX_SCAN_LIMIT + 1,
+            ..Default::default()
+        };
         assert_eq!(
             config.validate().unwrap_err().code(),
             "projection.invalid_scan_limit"
         );
-        let mut config = ProjectionRunnerConfig::default();
-        config.rebuild_chunk_secs = 0;
+        let config = ProjectionRunnerConfig {
+            rebuild_chunk_secs: 0,
+            ..Default::default()
+        };
         assert_eq!(
             config.validate().unwrap_err().code(),
             "projection.invalid_rebuild_chunk"

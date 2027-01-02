@@ -1,6 +1,15 @@
 # Migration strategy
 
-Status: **Recommended for owner review** (not owner-approved). Date: 2026-12-31.
+> Historical implementation plan. The generic WF-001 runtime step described in this
+> sequence was retired before first release. Customer Journeys remain active under
+> WF-002 on `JourneyRuntimeAdapter`, `journeys.*` and shared `ops.tasks`/`ops.outbox`;
+> see the active [Journey execution specification](../specifications/workflow-engine.md).
+> The earlier compatibility-window strategy is superseded for first release: OQ-14 is
+> resolved, there are no external users, and callers/contracts can be updated atomically.
+> Current subsystem evidence and remaining removal work are tracked in
+> [the pre-release checklist](../PRE_RELEASE_REFACTOR_CHECKLIST.md).
+
+Status: **Historical implementation plan; compatibility premise superseded**. Updated: 2027-01-02.
 Repository state: HEAD `4606307`.
 
 This document is the umbrella plan for moving Open-Engage from the current single binary
@@ -57,7 +66,7 @@ writing this research blueprint. Numbers quoted are **Verified** repo facts or l
 | 1 | Decisions, contracts, foundations, experiments | M01 | `GOV-001` (owner decisions), `CORE-001` (canonical event/domain contracts), `MIG-002` (single migration chain), `CORE-004` (storage traits/crate boundaries/role flags), `EXP-001`..`EXP-008` | ADRs updated with experiment evidence; schema chain single path; traits exist without breaking callers |
 | 2 | Event/block format foundations | M02 | `FMT-001`..`FMT-005`, `STO-001`, `STO-002` | Canonical encoding, Parquet writer/reader checksums, manifest state machine, schema evolution, block/log repositories |
 | 3 | Storage rollout, compaction, lifecycle | M03, M10 | `STO-003`..`STO-008` (`STO-005` backfill), `LIFE-001`..`LIFE-004` | Hybrid reader serves log + blocks; backfill verified; compaction crash-safe; retention/erasure/backup drills pass |
-| 4 | Subsystem cutovers | M04–M09 | `ING-001`..`ING-004`, `SDK-001`; `DUR-001`..`DUR-005`, `RES-001/002`, `OBS-001`; `SRCH-001`..`SRCH-004`; `ANA-001`..`ANA-005`; `ID-001`, `SEG-001`..`SEG-006`; `WF-001/002`, `INT-001`..`INT-004` | Each capability cut over behind flag with parity + shadow agreement; queues drained through adapters |
+| 4 | Subsystem cutovers | M04–M09 | `ING-001`..`ING-004`, `SDK-001`; `DUR-001`..`DUR-005`, `RES-001/002`, `OBS-001`; `SRCH-001`..`SRCH-004`; `ANA-001`..`ANA-005`; `ID-001`, `SEG-001`..`SEG-006`; `WF-002`, `INT-001`..`INT-004` | Capability-specific parity and recovery checks; durable consumer queues drained through their adapters |
 | 5 | Dashboard/API parity | M11 | `PROD-001` (API adapters/contracts), `PROD-002` (dashboard verification), `PROD-003` (F1–F16 parity acceptance) | All `/v1` groups and Inertia props unchanged; no visual redesign; F1–F16 acceptance passes |
 | 6 | Legacy elimination | M12 | `LEG-001`..`LEG-004` | Ordered removals complete with evidence; guards prevent reintroduction; no legacy writer/queue/evaluator/DDL bridge |
 | 7 | Hardening and readiness | M13–M15 | `PERF-001/002`, `SCALE-001`, `REL-001`, `SEC-001`, `OPS-001`, `ACC-001` | Measured capacity envelope, sharding path validated, fault/security drills, runbooks, final acceptance |
@@ -92,9 +101,9 @@ inside the workspace boundaries defined by `CORE-004` (SQL only in `storage`/`mi
 
 Rules:
 
-- Flags are per capability (`ingest`, `profiles/identity`, `segments`, `journeys`,
-  `delivery`, `connectors`, `privacy`, `imports`, `analytics`, `search`, `workflows`,
-  `dashboard-reads`) and resolved consistently per request. A request's read/write path is
+- Flags were planned per capability (`ingest`, `profiles/identity`, `segments`, `journeys`,
+  `delivery`, `connectors`, `privacy`, `imports`, `analytics`, `search`, `dashboard-reads`)
+  and resolved consistently per request. A request's read/write path is
   never split across modes (e.g. new write + legacy read) unless the shared storage contract
   guarantees it (`STO-004` hybrid reader does).
 - Shadow comparisons are read-only or isolated; they must never cause duplicate side
@@ -137,7 +146,7 @@ Dependency order (cannot be reordered without an ADR update):
    rollup (`ANA-003`), dashboard/usage reads (`ANA-004`) then trigger removal (`LEG-001`).
 7. **Identity/segmentation** (`ID-001`, `SEG-001`..`SEG-006`): planner strategies after
    oracle parity; bitmaps only if `EXP-006` shows a measured win.
-8. **Workflows/integrations** (`WF-001/002`, `INT-001`..`INT-004`) on durable runtime +
+8. **Customer journeys/integrations** (`WF-002`, `INT-001`..`INT-004`) on durable primitives +
    side-effect ledger; provider capability matrix before cutover.
 9. **Search** (`SRCH-001`..`SRCH-004`) and **privacy/erasure across blocks** (`LIFE-003`)
    before dashboard/API parity sign-off.

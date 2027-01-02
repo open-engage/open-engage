@@ -405,7 +405,7 @@ async fn apply_real_row(
             )
             .await
             .map_err(|e| RowOutcomeError::Fatal(e.into()))?;
-            open_engage_storage::segments::mark_dirty(&mut **tx, uid, &[], "profile")
+            open_engage_storage::segments::mark_dirty(tx, uid, &[], "profile")
                 .await
                 .map_err(|e| RowOutcomeError::Fatal(e.into()))?;
         }
@@ -448,7 +448,7 @@ async fn apply_real_row(
         // Dirty users are recorded even when triggers are suppressed (03 §6.4).
         // With suppress_triggers=false the journey runtime owns signalling;
         // import never writes sends itself.
-        open_engage_storage::segments::mark_dirty(&mut **tx, uid, &[], "event")
+        open_engage_storage::segments::mark_dirty(tx, uid, &[], "event")
             .await
             .map_err(|e| RowOutcomeError::Fatal(e.into()))?;
     }

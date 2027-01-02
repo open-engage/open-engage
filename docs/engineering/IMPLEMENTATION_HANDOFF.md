@@ -1,7 +1,10 @@
 # Implementation handoff contract
 
-Authoritative entry point for the next engineering goal. It must be able to start from this
-document plus the referenced blueprint files without rereading the full research corpus.
+Historical implementation blueprint. Its old integration, fault-injection, contract,
+benchmark, and release-gate instructions are superseded by the current repository policy in
+the root `AGENTS.md` and `implementation/TEST_STRATEGY.md`. Use `ARCHITECTURE.md` and the
+current subsystem specifications for product design; do not treat the historical task graph
+or validation commands below as active work instructions.
 
 ## 1. Mission summary
 
@@ -127,35 +130,24 @@ obsolete tables). See `migration/legacy-removal.md`.
 
 ## 13. Required development workflow
 
-1. Read this handoff, `ARCHITECTURE.md`, `SYSTEM_INVARIANTS.md`, relevant ADRs/spec/task doc.
-2. Confirm task `depends_on` complete and blocking questions resolved; do not skip gates.
-3. Follow TDD (test first incl. invariant/failure tests); update no unrelated scope.
-4. Run required checks before claiming completion; publish raw benchmark artifacts.
-5. Update observability/tests/docs touched by the change; record new decisions as ADR
-   updates/follow-up tasks rather than silently changing scope.
+Follow the root `AGENTS.md`: inspect current code and relevant specs, preserve product
+behavior, add only meaningful deterministic unit tests when they materially protect a rule,
+and run only affected unit tests or a targeted compile/static check when needed. Do not use
+the historical gates in this handoff.
 
-## 14. Required test commands
+## 14. Current validation policy
 
-```sh
-OPENENGAGE_TEST_DATABASE_URL=postgres://... ./scripts/check-quality.sh required
-./scripts/check-sdks.sh web      # + android / ios in SDK CI
-cargo test --locked -p openengage --test sdk_pipeline -- --ignored
-```
+Use `scripts/check-quality.sh` for formatting and dependency-boundary checks. For a
+relevant SDK change, select one SDK with `scripts/check-sdks.sh web|rust|android|ios`.
+There is no PostgreSQL test service or full-workspace test lane.
 
-New crate/test lanes must be added to CI; only PostgreSQL 18 may be required.
+## 15. Performance and recovery evidence
 
-## 15. Required benchmark commands
-
-```sh
-# Existing scale harness (disposable admin URL only)
-OPENENGAGE_SCALE_INGEST_EVENTS=1000000 OPENENGAGE_SCALE_USERS=10000 \
-OPENENGAGE_SCALE_BULK_EVENTS=1000000 \
-cargo run --release -p open-engage-engine --example engagement_scale
-```
-
-Experiment/capacity harnesses to be created by BASE-001/EXP-* under an isolated
-`experiments/` area excluded from production dependencies; publish source, config, dataset
-generation and raw results per `benchmarks/methodology.md`.
+The repository no longer contains benchmark, load, fault-injection, restore-drill, or
+integration harnesses. Capacity, restore, and distributed-recovery objectives without
+current direct evidence remain unverified; do not present historical measurements as
+current release guarantees. Preserve the production backup and restore procedures in the
+operator runbook.
 
 ## 16. Acceptance gates
 

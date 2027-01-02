@@ -27,21 +27,27 @@ Out of scope: erasure ([`customer-erasure.md`](customer-erasure.md)), compaction
 
 ## 2. Verified current baseline
 
-- Default raw-event retention is **30 days**, configurable `OPENENGAGE_RAW_RETENTION_DAYS`
-  in **7..=90**, default constant `RETENTION_DAYS = 30` [V: `crates/engine/src/security/retention.rs`,
-  `crates/engine/src/ingestion/types.rs`, `README.md`].
-- Current purge job drops `events_pYYYYMMDD` partitions older than the cutoff one transaction
-  per partition, deletes batched rows (10k) from fixed tables with hard-coded intervals, and
-  removes export files [V: `crates/storage/src/security/retention.rs`, `engine/.../retention.rs`].
-- Current table list and defaults are encoded in `retention_days_json`
-  (`ingest_dedupe: 1`, `provider_events: 30`, `journey_closed_runs: 90`, `jobs_done: 7`,
-  `jobs_dead: 14`, `send_ledger: 365`, `audit_log: 365`, `analytics_rollups: 180`,
-  `export_files: 7`, `deletion_requests: 365`) [V]; dedupe table default TTL 24 h [V schema].
+- Default raw-event retention is **30 whole days**, seeded in
+  `ops.retention_policies` and constrained by the storage policy boundary to **7–90 days**.
+  Ingestion, imports, segment and journey validation, dashboard limits, and lifecycle expiry
+  read this persisted policy; there is no separate raw-retention environment override [V:
+  baseline migration, `storage::retention::raw_event_retention_days`, engine and app callers].
+- The canonical purge path is the durable `ops.retention_jobs` lifecycle. It enforces policy,
+  legal holds, active windows and partition holds; it expires event partitions, derived blocks,
+  bounded row batches and export files according to each class's persisted policy [V:
+  `crates/storage/src/retention.rs`, `crates/engine/src/security/retention.rs`].
+- Legal-hold execution is deliberately conservative at data-class granularity: `subject_id`,
+  `window_start` and `window_end` are audited scope context, while any active hold blocks automatic
+  purge for its class. Candidate-level partial holds are not implemented, so the API and runbook
+  must not promise that those fields narrow the protected data [V: `storage::retention` guard].
+- Per-class defaults and mechanisms are seeded in `ops.retention_policies` in the initial
+  schema. Dedupe remains 1 day at the retention-policy layer and its separate runtime TTL is
+  validated not to exceed that policy [V: baseline migration and storage policy validation].
 - Audit is a SHA-256 hash chain; deleting the oldest rows leaves the first survivor's
   `prev_hash` unchecked by the verifier [V: `engine/src/security/audit.rs`].
-- Existing limitations: intervals are partly hard-coded; export row is deleted before the
-  file (file leak if `remove_file` fails) [V]; partition drop is not coordinated with
-  compaction/erasure; retention is a `delivery.jobs` row with a 60 s lease and no cursor [V].
+- Current operational limitations still requiring review: filesystem headroom checks do not
+  inspect the PostgreSQL data volume, and columnar codec work can run synchronously on an async
+  worker. These do not change policy ownership or retention safety [V: independent reviewer].
 
 ## 3. Data classes and defaults
 
@@ -123,6 +129,7 @@ CREATE TABLE ops.retention_runs (
   dry_run      boolean NOT NULL,
   started_at   timestamptz NOT NULL DEFAULT now(),
   finished_at  timestamptz,
+  preview_consumed_by uuid REFERENCES ops.retention_runs(run_id),
   policy_snapshot jsonb NOT NULL,
   summary      jsonb NOT NULL DEFAULT '{}'
 );
@@ -207,8 +214,16 @@ source only when they reference it; otherwise independent.
 Dry-run performs counts/listings only, writes no deletes, opens no destructive DDL, appends
 audit `privacy.retention.purge.dry_run` [V], and reports per-class candidates and estimated
 bytes. Execution appends `privacy.retention.purge.executed` with counts, bytes, duration,
-policy snapshot and job id [V]. Manual purge API keeps the existing contract: only `dry_run`
-accepted, default `true`; retention window is deployment config, not a request parameter [V].
+policy snapshot and job id [V]. The API returns one entry per processed job, including job id,
+data class, window, outcome and counts, plus a complete status summary; multiple windows for
+one class remain distinct. `dry_run` defaults to `true`; execution also requires
+`preview_run_id`. Retention windows are read from the persisted policy table, not from the
+request [V]. Execution requires the `run_id` of a complete dry-run preview for the same actor and policy snapshot.
+The preview expires after 15 minutes and can be consumed once. Policy changes, incomplete
+previews, expiration and replay return `409` without starting a destructive run [V]. The
+one-use relation is recorded in `ops.retention_runs.preview_consumed_by`; the worker also
+rechecks every policy field before each destructive batch so a change after request
+validation defers the job.
 
 ## 7. Backups, erasure and key destruction
 
@@ -238,8 +253,11 @@ retained source. Retention is always explicit and audited.
 
 ## 9. Durable jobs, scheduling, concurrency
 
-- Daily scheduler (existing `retention.purge` job cadence [V]) enqueues one job per data class
-  and due window; `dedupe` and usage counters run more frequently if backlog warrants.
+- The app polls retention every 60 seconds in compaction and all-in-one roles.
+  Scheduled work is disabled by default; enabling
+  `OPENENGAGE_RETENTION_ENABLED=true` still previews only because
+  `OPENENGAGE_RETENTION_DRY_RUN` defaults to true. Scheduled deletion requires both
+  settings to be enabled. Each poll enqueues due windows and claims bounded jobs.
 - Claim with `FOR UPDATE SKIP LOCKED`, lease `lease_ttl`, increment `fencing_token`; every
   state/cursor update checks `lease_id` and token (INV-R2). Expired leases are reclaimable;
   crash resumes from persisted cursor. Long jobs renew leases or process bounded units per claim.

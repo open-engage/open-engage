@@ -1,8 +1,6 @@
 //! ING-001 unified ingestion engine: bounded chunk planning, transactional
 //! chunk commits through `EventLogRepo`, explicit fast-path predicate with
 //! fallback, and per-record receipt v2 results. Routing defaults to unified;
-//! `OPENENGAGE_INGEST_LEGACY_ENDPOINTS` rolls an endpoint back to the retained
-//! legacy path until LEG-002 removes it.
 
 use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;
@@ -24,7 +22,7 @@ use super::batch::{
     fast_path_ineligible_reason, raw_message_id, try_fast_ingest_chunk_with_results,
     BatchItemResult, BatchOutcome, BatchRecordError, FastChunkAttempt,
 };
-use super::parsing::{event_retention_days, validate_parsed_record};
+use super::parsing::validate_parsed_record;
 use super::records::{
     process_record_via_repo, release_savepoint, rollback_savepoint, savepoint, set_tx_timeouts,
     stored_properties_for, RecordOutcome,
@@ -57,17 +55,11 @@ pub struct RequestCtx {
 }
 
 impl RequestCtx {
-    pub fn new() -> Self {
-        Self {
+    pub async fn from_pool(pool: &PgPool) -> Result<Self> {
+        Ok(Self {
             now: Utc::now(),
-            retention_days: event_retention_days(),
-        }
-    }
-}
-
-impl Default for RequestCtx {
-    fn default() -> Self {
-        Self::new()
+            retention_days: super::parsing::event_retention_days(pool).await?,
+        })
     }
 }
 
@@ -821,30 +813,4 @@ fn outcome_result(
             }],
         },
     }
-}
-
-// ---------------------------------------------------------------- routing flag
-
-/// Parse the comma-separated endpoint allowlist for the unified engine.
-pub fn parse_endpoint_flags(raw: &str) -> BTreeSet<String> {
-    raw.split(',')
-        .map(|endpoint| endpoint.trim().to_ascii_lowercase())
-        .filter(|endpoint| !endpoint.is_empty())
-        .collect()
-}
-
-pub fn endpoint_enabled_in(raw: &str, endpoint: &str) -> bool {
-    let endpoint = endpoint.trim().to_ascii_lowercase();
-    !endpoint.is_empty() && parse_endpoint_flags(raw).contains(&endpoint)
-}
-
-/// True unless `OPENENGAGE_INGEST_LEGACY_ENDPOINTS` lists `endpoint`.
-/// Unified is the default; the flag is the rollback to the legacy path.
-pub fn unified_endpoint_enabled(endpoint: &str) -> bool {
-    let endpoint = endpoint.trim().to_ascii_lowercase();
-    if endpoint.is_empty() {
-        return false;
-    }
-    let raw = std::env::var("OPENENGAGE_INGEST_LEGACY_ENDPOINTS").unwrap_or_default();
-    !endpoint_enabled_in(&raw, &endpoint)
 }

@@ -5,8 +5,7 @@ Production SQL belongs in crates/storage or crates/migrators. Any approved
 legacy exceptions outside those crates would be pinned by exact per-file
 counts in scripts/legacy-sql-allowlist.txt (empty since CORE-004); new sites,
 growth, or stale entries fail. Test-only code (inline #[cfg(test)] items,
-tests/examples dirs, tests.rs and *_tests.rs files) and the test-only
-crates/testkit fixture crate are excluded.
+tests/examples dirs, tests.rs and *_tests.rs files) is excluded.
 """
 
 from __future__ import annotations
@@ -51,7 +50,7 @@ IMPORT_NAME_PATTERN = re.compile(
 CFG_CALL = re.compile(r"#\s*\[\s*cfg\s*\(")
 
 SCAN_ROOTS = ("crates", "apps", "sdks")
-EXEMPT_PACKAGES = {("crates", "storage"), ("crates", "migrators"), ("crates", "testkit")}
+EXEMPT_PACKAGES = {("crates", "storage"), ("crates", "migrators")}
 SKIP_PARTS = {"tests", "examples", "target"}
 ITEM_KEYWORDS = {
     "mod",

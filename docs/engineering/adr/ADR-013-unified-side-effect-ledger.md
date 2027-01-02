@@ -112,7 +112,7 @@ The ledger is the durable evidence/receipt layer and dispatch orchestration sits
 - **OQ-19:** retention/compliance policy for ledger attempts, receipts and dispositions.
 - **OQ-18:** erasure remote-action SLA and what evidence must be retained.
 - Exact retry policies per provider/channel and whether any provider can safely auto-retry unknown outcomes.
-- Frequency-cap/quiet-hours ownership between workflow runtime and ledger dispatch.
+- Frequency-cap/quiet-hours ownership between journey orchestration and ledger dispatch.
 - Whether some connector flows need batch idempotency distinct from per-record effects.
 
 ## References

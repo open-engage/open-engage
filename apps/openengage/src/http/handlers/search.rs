@@ -5,9 +5,10 @@
 //! stable response envelope: `{data:{hits,next_cursor,freshness,strategy}}`.
 
 use chrono::{DateTime, Utc};
+use laravel::container::Inject;
 use laravel::prelude::*;
 use open_engage_domain::Scope;
-use open_engage_engine::search_service::{self, search_engine_enabled};
+use open_engage_engine::search_service;
 use open_engage_search::{EntityKind, SearchFilter, SearchHit, SearchQuery};
 use open_engage_storage::hybrid::{ColumnProjection, EventQuery, HybridEventReader};
 use open_engage_storage::search_segments;
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use super::common::json_resp;
 use super::problem_response;
 use crate::http::auth::authorize;
-use crate::services::services;
+use crate::services::ServiceState;
 
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 200;
@@ -47,7 +48,9 @@ fn parse_ts(raw: Option<&str>, field: &str) -> Result<Option<DateTime<Utc>>, Str
         .map_err(|_| format!("{field} must be an RFC3339 timestamp"))
 }
 
-fn query_from_params(params: &std::collections::HashMap<String, String>) -> Result<SearchQuery, String> {
+fn query_from_params(
+    params: &std::collections::HashMap<String, String>,
+) -> Result<SearchQuery, String> {
     let get = |key: &str| params.get(key).map(String::as_str);
     let limit = parse_limit(get("limit"))?;
     let fields = get("fields").map(|raw| {
@@ -82,7 +85,10 @@ fn query_from_params(params: &std::collections::HashMap<String, String>) -> Resu
         }
     };
     Ok(SearchQuery {
-        text: get("q").map(str::trim).filter(|q| !q.is_empty()).map(str::to_string),
+        text: get("q")
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_string),
         fields,
         filters,
         time_range,
@@ -92,15 +98,28 @@ fn query_from_params(params: &std::collections::HashMap<String, String>) -> Resu
 }
 
 fn auth_error() -> Response {
-    problem_response(401, "unauthorized", "Unauthorized", "authentication required")
+    problem_response(
+        401,
+        "unauthorized",
+        "Unauthorized",
+        "authentication required",
+    )
 }
 
-async fn search_events(request: Request) -> Result<Response, Response> {
-    if authorize(&request, Scope::Read).await.is_err() {
+async fn search_events(
+    state: Inject<ServiceState>,
+    request: Request,
+) -> Result<Response, Response> {
+    if authorize(&request, Scope::Read, &state).await.is_err() {
         return Err(auth_error());
     }
-    let svc = services().await.map_err(|_| {
-        problem_response(503, "service_unavailable", "Service Unavailable", "unavailable")
+    let svc = state.get().await.map_err(|_| {
+        problem_response(
+            503,
+            "service_unavailable",
+            "Service Unavailable",
+            "unavailable",
+        )
     })?;
     let params = collect_params(&request);
     let query = match query_from_params(&params) {
@@ -111,7 +130,7 @@ async fn search_events(request: Request) -> Result<Response, Response> {
                 "search.invalid_query",
                 "Unprocessable Entity",
                 &detail,
-            ))
+            ));
         }
     };
     let indexed_through = search_segments::index_state(&svc.pool, EntityKind::Event)
@@ -119,57 +138,53 @@ async fn search_events(request: Request) -> Result<Response, Response> {
         .ok()
         .flatten()
         .and_then(|state| state.indexed_through);
-    if search_engine_enabled() {
-        match search_service::search_events(&svc.pool, query.clone()).await {
-            Ok(response) => {
-                let lag_ms = search_service::lag_ms(response.indexed_through);
-                return Ok(json_resp(
-                    json!({
-                        "data": {
-                            "hits": response.hits,
-                            "next_cursor": response.next_cursor,
-                            "freshness": {
-                                "indexed_through": response.indexed_through,
-                                "lag_ms": lag_ms,
-                                "degraded": response.degraded,
-                                "source": response.source,
-                            },
-                            "strategy": "segment",
-                        }
-                    }),
-                    200,
-                ));
-            }
-            Err(open_engage_engine::EngineError::Conflict(code))
-                if code.starts_with("search.disabled") => {}
-            Err(open_engage_engine::EngineError::NotFound(code))
-                if code == "search.no_visible_segments" => {}
-            Err(open_engage_engine::EngineError::InvalidInput(detail)) => {
-                return Err(problem_response(
-                    422,
-                    "search.invalid_query",
-                    "Unprocessable Entity",
-                    &detail,
-                ))
-            }
-            Err(open_engage_engine::EngineError::Internal(detail)) => {
-                tracing::error!(%detail, "search engine query failed");
-                return Err(problem_response(
-                    500,
-                    "search.internal_error",
-                    "Internal Server Error",
-                    "search query failed",
-                ));
-            }
-            Err(other) => {
-                tracing::error!(%other, "search engine query failed");
-                return Err(problem_response(
-                    500,
-                    "search.internal_error",
-                    "Internal Server Error",
-                    "search query failed",
-                ));
-            }
+    match search_service::search_events(&svc.pool, query.clone()).await {
+        Ok(response) => {
+            let lag_ms = search_service::lag_ms(response.indexed_through);
+            return Ok(json_resp(
+                json!({
+                    "data": {
+                        "hits": response.hits,
+                        "next_cursor": response.next_cursor,
+                        "freshness": {
+                            "indexed_through": response.indexed_through,
+                            "lag_ms": lag_ms,
+                            "degraded": response.degraded,
+                            "source": response.source,
+                        },
+                        "strategy": "segment",
+                    }
+                }),
+                200,
+            ));
+        }
+        Err(open_engage_engine::EngineError::NotFound(code))
+            if code == "search.no_visible_segments" => {}
+        Err(open_engage_engine::EngineError::InvalidInput(detail)) => {
+            return Err(problem_response(
+                422,
+                "search.invalid_query",
+                "Unprocessable Entity",
+                &detail,
+            ));
+        }
+        Err(open_engage_engine::EngineError::Internal(detail)) => {
+            tracing::error!(%detail, "search engine query failed");
+            return Err(problem_response(
+                500,
+                "search.internal_error",
+                "Internal Server Error",
+                "search query failed",
+            ));
+        }
+        Err(other) => {
+            tracing::error!(%other, "search engine query failed");
+            return Err(problem_response(
+                500,
+                "search.internal_error",
+                "Internal Server Error",
+                "search query failed",
+            ));
         }
     }
     // Explicit fallback to columnar/SQL scan: degraded=true and source named,
@@ -246,21 +261,21 @@ async fn fallback_search(
         limit: Some(FALLBACK_SCAN_LIMIT),
         ..EventQuery::default()
     };
-    let stream = reader
-        .scan(eq)
-        .await
-        .map_err(|error| error.to_string())?;
+    let stream = reader.scan(eq).await.map_err(|error| error.to_string())?;
     let source_filter = param(query, "source");
     let needle = query.text.as_ref().map(|text| text.to_lowercase());
     let mut hits = Vec::new();
     for event in stream.events() {
-        if let Some(source) = source_filter {
-            if event.source.as_deref() != Some(source) {
-                continue;
-            }
+        if let Some(source) = source_filter
+            && event.source.as_deref() != Some(source)
+        {
+            continue;
         }
         if query.filters.iter().any(|filter| {
-            !matches!(filter.field.as_str(), "event_type" | "source" | "customer_id")
+            !matches!(
+                filter.field.as_str(),
+                "event_type" | "source" | "customer_id"
+            )
         }) {
             return Err(format!(
                 "search.unsupported_field: {}",
@@ -285,7 +300,10 @@ async fn fallback_search(
                     .unwrap_or_default()
             )
             .to_lowercase();
-            if !needle.split_whitespace().all(|token| haystack.contains(token)) {
+            if !needle
+                .split_whitespace()
+                .all(|token| haystack.contains(token))
+            {
                 continue;
             }
         }
@@ -330,11 +348,13 @@ mod tests {
         assert_eq!(query.fields.unwrap(), vec!["event_type", "note"]);
         assert!(query_from_params(&params(&[("limit", "0")])).is_err());
         assert!(query_from_params(&params(&[("limit", "201")])).is_err());
-        assert!(query_from_params(&params(&[
-            ("from", "2026-12-02T00:00:00Z"),
-            ("to", "2026-12-01T00:00:00Z"),
-        ]))
-        .is_err());
+        assert!(
+            query_from_params(&params(&[
+                ("from", "2026-12-02T00:00:00Z"),
+                ("to", "2026-12-01T00:00:00Z"),
+            ]))
+            .is_err()
+        );
         assert!(query_from_params(&params(&[("from", "not-a-time")])).is_err());
     }
 }

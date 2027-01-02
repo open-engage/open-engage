@@ -1,9 +1,0 @@
-# Reproduce in a fresh shell from the repository root. Existing run directories are never overwritten; use a new RUN_ID.
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
-VENV="${TMPDIR:-/tmp}/exp001-venv"
-python3 -m venv "$VENV"
-"$VENV/bin/python" -m pip install datafusion==56.0.0 duckdb==1.5.2 pyarrow==24.0.0
-cd experiments/EXP-001
-"$VENV/bin/python" -m unittest discover -s tests -v
-"$VENV/bin/python" run_exp001.py --rows 1000000 --seed 20261201 --row-group-size 65536 --runs 5 --warmup 1 --samples 4 --run-id "$RUN_ID" --require-quiet 30 --quiet-timeout 420
-cd ../.. && (cd benchmarks/results/EXP-001/"$RUN_ID" && shasum -a 256 -c SHA256SUMS)

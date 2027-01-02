@@ -14,9 +14,7 @@ pub use block_codec::{
     ColumnStats, PromotedColumn, PromotedSchema, PromotedType, RowGroupStats,
     BLOCK_FORMAT_VERSION_V1, MAX_BLOCK_BYTES,
 };
-pub use block_rows::{
-    decode_block_batch, DecodedBlockRow, ProjectedBlockKey, ProjectedBlockRows,
-};
+pub use block_rows::{decode_block_batch, DecodedBlockRow, ProjectedBlockKey, ProjectedBlockRows};
 pub use event_codec::{
     CodecError, EncodedEvent, EventCodec, EventCodecV1, EventFormatVersion, EVENT_V1_HEADER_LEN,
     EVENT_V1_MAGIC, MAX_ENCODED_EVENT_BYTES,

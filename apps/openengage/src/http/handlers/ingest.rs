@@ -8,6 +8,7 @@
 //! bodies are preserved exactly: auth first, then `415`, then `413`, then
 //! `400 invalid_json`.
 
+use laravel::container::Inject;
 use laravel::prelude::*;
 use open_engage_contracts::FieldError;
 use open_engage_domain::Scope;
@@ -22,7 +23,7 @@ use super::common::{
     fmt_ts, identity_keys, req_auth_problem, req_internal, req_problem, request_id,
 };
 use crate::http::auth::{Principal, authorize};
-use crate::services::services;
+use crate::services::ServiceState;
 
 mod decompress;
 mod financial;
@@ -43,8 +44,12 @@ fn financial_source_forbidden(req: &str) -> Response {
     )
 }
 
-async fn require_ingest(request: &Request, req: &str) -> Result<Principal, Response> {
-    authorize(request, Scope::IngestWrite)
+async fn require_ingest(
+    request: &Request,
+    req: &str,
+    state: &ServiceState,
+) -> Result<Principal, Response> {
+    authorize(request, Scope::IngestWrite, state)
         .await
         .map_err(|e| req_auth_problem(&e, req))
 }
@@ -140,9 +145,12 @@ fn check_content_type(request: &Request, req: &str) -> Result<(), Response> {
 
 fn decompression_problem(error: &decompress::DecompressionError, req: &str) -> Response {
     let (status, code, title, message) = match error {
-        decompress::DecompressionError::Unsupported(message) => {
-            (415, "unsupported_media_type", "Unsupported Media Type", message)
-        }
+        decompress::DecompressionError::Unsupported(message) => (
+            415,
+            "unsupported_media_type",
+            "Unsupported Media Type",
+            message,
+        ),
         decompress::DecompressionError::TooLarge(message) => {
             (413, "payload_too_large", "Payload Too Large", message)
         }
@@ -217,18 +225,27 @@ fn parse_json(bytes: &[u8], req: &str) -> Result<Value, Response> {
     })
 }
 
-async fn handle_single(request: Request, forced: CallType) -> Response {
+async fn handle_single(
+    request: Request,
+    forced: CallType,
+    state: Inject<ServiceState>,
+) -> Response {
     let started = std::time::Instant::now();
     let endpoint = forced.as_str();
-    let response = handle_single_inner(request, forced, endpoint).await;
+    let response = handle_single_inner(request, forced, endpoint, &state).await;
     crate::metrics::record_ingest_request(endpoint, response.status().as_u16());
     crate::metrics::observe_ingest_ack(started.elapsed());
     response
 }
 
-async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str) -> Response {
+async fn handle_single_inner(
+    request: Request,
+    forced: CallType,
+    endpoint: &str,
+    state: &ServiceState,
+) -> Response {
     let req_id = request_id(&request);
-    let principal = match require_ingest(&request, &req_id).await {
+    let principal = match require_ingest(&request, &req_id, state).await {
         Ok(principal) => principal,
         Err(resp) => return resp,
     };
@@ -236,13 +253,11 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
         return resp;
     }
     let decompression = decompress::DecompressionConfig::from_env();
-    let encoding = match decompress::parse_encoding(
-        request.header("content-encoding"),
-        decompression,
-    ) {
-        Ok(encoding) => encoding,
-        Err(error) => return decompression_problem(&error, &req_id),
-    };
+    let encoding =
+        match decompress::parse_encoding(request.header("content-encoding"), decompression) {
+            Ok(encoding) => encoding,
+            Err(error) => return decompression_problem(&error, &req_id),
+        };
     let declared = content_length(&request);
     if let Some(cl) = declared
         && cl > SINGLE_MAX_BYTES
@@ -255,7 +270,7 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
         Ok(permit) => permit,
         Err(limited) => return map_ingest_error(&IngestError::from(limited), &req_id),
     };
-    let svc = match services().await {
+    let svc = match state.get().await {
         Ok(svc) => svc,
         Err(_) => return req_internal(&req_id),
     };
@@ -281,7 +296,7 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
     }
     let commit_started = std::time::Instant::now();
     let result =
-        ingestion::ingest_single(&svc.pool, &identity_keys(svc).await, forced, &value).await;
+        ingestion::ingest_single(&svc.pool, &identity_keys(&svc).await, forced, &value).await;
     crate::metrics::observe_db_commit_latency("api", commit_started.elapsed());
     match result {
         Ok(ack) => {
@@ -291,10 +306,7 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
                 crate::metrics::record_ingest_events(endpoint, "quarantined", 1);
             }
             if !ack.errors.is_empty() {
-                crate::metrics::record_ingest_rejected(
-                    "schema_violation",
-                    ack.errors.len() as u64,
-                );
+                crate::metrics::record_ingest_rejected("schema_violation", ack.errors.len() as u64);
             }
             let mut body_json = serde_json::json!({
                 "accepted": ack.accepted,
@@ -344,18 +356,18 @@ async fn handle_single_inner(request: Request, forced: CallType, endpoint: &str)
     }
 }
 
-async fn handle_batch(request: Request) -> Response {
+async fn handle_batch(state: Inject<ServiceState>, request: Request) -> Response {
     let started = std::time::Instant::now();
-    let response = handle_batch_inner(request).await;
+    let response = handle_batch_inner(request, &state).await;
     crate::metrics::record_ingest_request("batch", response.status().as_u16());
     crate::metrics::observe_ingest_ack(started.elapsed());
     response
 }
 
-async fn handle_batch_inner(request: Request) -> Response {
+async fn handle_batch_inner(request: Request, state: &ServiceState) -> Response {
     let req_id = request_id(&request);
     let protocol = Negotiation::parse(request.header("x-openengage-receipt-version"));
-    let principal = match require_ingest(&request, &req_id).await {
+    let principal = match require_ingest(&request, &req_id, state).await {
         Ok(principal) => principal,
         Err(resp) => return resp,
     };
@@ -363,13 +375,11 @@ async fn handle_batch_inner(request: Request) -> Response {
         return resp;
     }
     let decompression = decompress::DecompressionConfig::from_env();
-    let encoding = match decompress::parse_encoding(
-        request.header("content-encoding"),
-        decompression,
-    ) {
-        Ok(encoding) => encoding,
-        Err(error) => return decompression_problem(&error, &req_id),
-    };
+    let encoding =
+        match decompress::parse_encoding(request.header("content-encoding"), decompression) {
+            Ok(encoding) => encoding,
+            Err(error) => return decompression_problem(&error, &req_id),
+        };
     let declared = content_length(&request);
     if let Some(cl) = declared
         && cl > BATCH_MAX_BYTES
@@ -382,7 +392,7 @@ async fn handle_batch_inner(request: Request) -> Response {
         Ok(permit) => permit,
         Err(limited) => return map_ingest_error(&IngestError::from(limited), &req_id),
     };
-    let svc = match services().await {
+    let svc = match state.get().await {
         Ok(svc) => svc,
         Err(_) => return req_internal(&req_id),
     };
@@ -452,32 +462,22 @@ async fn handle_batch_inner(request: Request) -> Response {
     if financial::rejects_batch(principal.api_key_id, items) {
         return financial_source_forbidden(&req_id);
     }
-    let keys = identity_keys(svc).await;
-    let commit_started = std::time::Instant::now();
-    let outcome_with_telemetry = if ingestion::unified_endpoint_enabled("batch") {
-        let ingestor = PgIngestor::new(svc.pool.clone(), keys);
-        ingestor
-            .ingest(
-                &RequestCtx::new(),
-                IngestBatch::new(items.to_vec(), protocol),
-            )
-            .await
-            .map(|receipt| {
-                let telemetry = receipt.telemetry.clone();
-                (receipt.into_batch_outcome(), Some(telemetry))
-            })
-    } else {
-        ingestion::ingest_batch_versioned(
-            &svc.pool,
-            &keys,
-            items,
-            matches!(protocol, ProtocolVersion::V2),
-        )
-        .await
-        .map(|outcome| (outcome, None))
+    let keys = identity_keys(&svc).await;
+    let ctx = match RequestCtx::from_pool(&svc.pool).await {
+        Ok(ctx) => ctx,
+        Err(error) => return map_ingest_error(&error, &req_id),
     };
+    let commit_started = std::time::Instant::now();
+    let ingestor = PgIngestor::new(svc.pool.clone(), keys);
+    let outcome_with_telemetry = ingestor
+        .ingest(&ctx, IngestBatch::new(items.to_vec(), protocol))
+        .await
+        .map(|receipt| {
+            let telemetry = receipt.telemetry.clone();
+            (receipt.into_batch_outcome(), telemetry)
+        });
     crate::metrics::observe_db_commit_latency("api", commit_started.elapsed());
-    if let Ok((_, Some(telemetry))) = &outcome_with_telemetry {
+    if let Ok((_, telemetry)) = &outcome_with_telemetry {
         for chunk in &telemetry.chunks {
             crate::metrics::record_ingest_chunk(
                 chunk.fast_path,
@@ -546,25 +546,46 @@ async fn handle_batch_inner(request: Request) -> Response {
 }
 
 pub fn register(route: &mut Router) {
-    route.post("/identify", |request: Request| async move {
-        handle_single(request, CallType::Identify).await
-    });
-    route.post("/track", |request: Request| async move {
-        handle_single(request, CallType::Track).await
-    });
-    route.post("/page", |request: Request| async move {
-        handle_single(request, CallType::Page).await
-    });
-    route.post("/screen", |request: Request| async move {
-        handle_single(request, CallType::Screen).await
-    });
-    route.post("/group", |request: Request| async move {
-        handle_single(request, CallType::Group).await
-    });
-    route.post("/alias", |request: Request| async move {
-        handle_single(request, CallType::Alias).await
-    });
-    route.post("/batch", |request: Request| async move {
-        handle_batch(request).await
-    });
+    route.post(
+        "/identify",
+        |state: Inject<ServiceState>, request: Request| async move {
+            handle_single(request, CallType::Identify, state).await
+        },
+    );
+    route.post(
+        "/track",
+        |state: Inject<ServiceState>, request: Request| async move {
+            handle_single(request, CallType::Track, state).await
+        },
+    );
+    route.post(
+        "/page",
+        |state: Inject<ServiceState>, request: Request| async move {
+            handle_single(request, CallType::Page, state).await
+        },
+    );
+    route.post(
+        "/screen",
+        |state: Inject<ServiceState>, request: Request| async move {
+            handle_single(request, CallType::Screen, state).await
+        },
+    );
+    route.post(
+        "/group",
+        |state: Inject<ServiceState>, request: Request| async move {
+            handle_single(request, CallType::Group, state).await
+        },
+    );
+    route.post(
+        "/alias",
+        |state: Inject<ServiceState>, request: Request| async move {
+            handle_single(request, CallType::Alias, state).await
+        },
+    );
+    route.post(
+        "/batch",
+        |state: Inject<ServiceState>, request: Request| async move {
+            handle_batch(state, request).await
+        },
+    );
 }

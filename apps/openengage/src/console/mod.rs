@@ -36,7 +36,8 @@ fn friendly(e: &EngineError) -> String {
         | EngineError::Compaction(_)
         | EngineError::Backfill(_)
         | EngineError::Lifecycle(_)
-        | EngineError::Projection(_) => "internal error".to_string(),
+        | EngineError::Projection(_)
+        | EngineError::Retention(_) => "internal error".to_string(),
     }
 }
 
@@ -607,13 +608,11 @@ impl CompactionCli {
             Ok(config) => config,
             Err(error) => return fail(console, error.to_string()),
         };
-        let scheduler = match open_engage_storage::lifecycle::PgCompactionScheduler::new(
-            pool,
-            config,
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => return fail(console, error.to_string()),
-        };
+        let scheduler =
+            match open_engage_storage::lifecycle::PgCompactionScheduler::new(pool, config) {
+                Ok(scheduler) => scheduler,
+                Err(error) => return fail(console, error.to_string()),
+            };
         let actor = match open_engage_storage::lifecycle::ActorId::new("user:cli") {
             Ok(actor) => actor,
             Err(error) => return fail(console, error.to_string()),
@@ -644,16 +643,17 @@ impl CompactionCli {
                 }
                 Err(error) => fail(console, format!("compaction resume failed: {error}")),
             },
-            CompactionCommand::Status => match scheduler.status().await {
-                Ok(status) => {
-                    console.line(
-                        serde_json::to_string_pretty(&status)
-                            .unwrap_or_else(|_| "{\"error\":\"status serialization failed\"}".into()),
-                    );
-                    Ok(EXIT_OK)
+            CompactionCommand::Status => {
+                match scheduler.status().await {
+                    Ok(status) => {
+                        console.line(serde_json::to_string_pretty(&status).unwrap_or_else(|_| {
+                            "{\"error\":\"status serialization failed\"}".into()
+                        }));
+                        Ok(EXIT_OK)
+                    }
+                    Err(error) => fail(console, format!("compaction status failed: {error}")),
                 }
-                Err(error) => fail(console, format!("compaction status failed: {error}")),
-            },
+            }
         }
     }
 }
@@ -721,8 +721,12 @@ pub struct StatusCli;
 
 #[laravel::console::command]
 impl StatusCli {
-    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
-        let role = crate::config::role::Role::process_role();
+    async fn handle(
+        self,
+        console: &mut Console,
+        role: laravel::container::Inject<crate::config::role::Role>,
+    ) -> laravel::Result<u8> {
+        let role = *role;
         let config = match crate::config::runtime::from_env() {
             Ok(config) => config,
             Err(error) => {
@@ -757,7 +761,9 @@ impl StatusCli {
         };
         let postgres = pool.is_some();
         let migration_status = match &pool {
-            Some(pool) => open_engage_migrators::MigrationRunner::status(pool).await.ok(),
+            Some(pool) => open_engage_migrators::MigrationRunner::status(pool)
+                .await
+                .ok(),
             None => None,
         };
         let queues = match &pool {
@@ -788,7 +794,7 @@ impl StatusCli {
             },
             Err(_) => serde_json::Value::Null,
         };
-        let workers: Vec<serde_json::Value> = crate::app::worker_statuses()
+        let workers: Vec<serde_json::Value> = crate::app::worker_statuses(role)
             .into_iter()
             .map(|status| {
                 serde_json::json!({
@@ -844,12 +850,7 @@ impl StatusCli {
 )]
 pub struct DoctorCli;
 
-fn doctor_check(
-    checks: &mut Vec<serde_json::Value>,
-    name: &str,
-    status: &str,
-    detail: &str,
-) {
+fn doctor_check(checks: &mut Vec<serde_json::Value>, name: &str, status: &str, detail: &str) {
     checks.push(serde_json::json!({
         "name": name,
         "status": status,
@@ -859,8 +860,12 @@ fn doctor_check(
 
 #[laravel::console::command]
 impl DoctorCli {
-    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
-        let role = crate::config::role::Role::process_role();
+    async fn handle(
+        self,
+        console: &mut Console,
+        role: laravel::container::Inject<crate::config::role::Role>,
+    ) -> laravel::Result<u8> {
+        let role = *role;
         let mut checks = Vec::new();
         let config = match crate::config::runtime::from_env() {
             Ok(config) => {
@@ -924,12 +929,7 @@ impl DoctorCli {
                     &detail,
                 );
             }
-            Err(_) => doctor_check(
-                &mut checks,
-                "privileges",
-                "fail",
-                "privilege query failed",
-            ),
+            Err(_) => doctor_check(&mut checks, "privileges", "fail", "privilege query failed"),
         }
         match open_engage_migrators::MigrationRunner::status(&pool).await {
             Ok(status) => {
@@ -948,7 +948,12 @@ impl DoctorCli {
         }
         match open_engage_engine::maintenance::compaction_config() {
             Ok(compaction) => {
-                doctor_check(&mut checks, "compaction_config", "ok", "configuration valid");
+                doctor_check(
+                    &mut checks,
+                    "compaction_config",
+                    "ok",
+                    "configuration valid",
+                );
                 match open_engage_storage::compaction::headroom(&compaction.headroom_path) {
                     Ok(h) => doctor_check(
                         &mut checks,

@@ -2,7 +2,8 @@
 
 Status: **Recommended for owner review** (not owner-approved). This document is the single
 authoritative system-wide overview. Subsystem details live in `specifications/`; decisions
-in `adr/` and `TECHNOLOGY_DECISIONS.md`; numbers in `benchmarks/`.
+in `adr/` and `TECHNOLOGY_DECISIONS.md`. Capacity and storage numbers are unverified design
+estimates; generated benchmark artifacts and harnesses are no longer maintained.
 
 Evidence labels: **[V]** verified in repo, **[H]** historical measurement requiring
 reproduction, **[C]** calculated, **[M]** modelled, **[A]** assumption, **[U]** unresolved.
@@ -61,12 +62,12 @@ hosted/sharded deployments but not required for the default install.
 | `openengage` app (roles) | HTTP API, console, ingest, worker loops, compaction, analytics serving | stateless process | role-selectable binaries/flags; default one process runs all roles |
 | PostgreSQL | durable event log, blocks, manifests, identity, segments, journeys, delivery, outbox, projections, audit | all durable state | single mandatory dependency |
 | Event store | canonical append log + immutable Parquet blocks + manifest | `events.event_log`, `events.event_blocks`, `events.block_manifest` | replaces row-only history; row log name may alias existing `events.events` during migration |
-| Durable runtime | outbox, task queue with leases/fencing, timers, checkpoints, idempotency/receipt ledger, workflows | `ops.*` tables (design) | replaces per-subsystem bespoke queues incrementally |
+| Durable runtime primitives | outbox, task queue with leases/fencing, timers, checkpoints, idempotency/receipt ledger | `ops.*` tables | shared infrastructure used by consumer-specific runtimes |
 | Search | transactional entity search in PG; historical event search via immutable Tantivy segments stored in PG | PG + `search.segment_blocks` | derived, rebuildable |
 | Analytics | embedded DataFusion over Parquet blocks + PG table scans; projections/rollups | blocks + `analytics.*` projections | provisional engine choice; experiment gate |
 | Segmentation | rule AST → planner (SQL / bitmap / columnar scan / rollup) → membership | `segments.*` | differential parity with old evaluator |
 | Identity | profiles, identifiers, merge/unmerge, consent, PII vault | `identity.*` | stable internal ID |
-| Workflow/journeys | versioned definitions, deterministic runs, durable timers/signals | `journeys.*`/`workflow.*` | Temporal-inspired on PostgreSQL |
+| Customer journeys | versioned definitions, durable runs, waiters/signals and bounded fan-out | `journeys.*` + `ops.tasks`/`ops.outbox` | PostgreSQL-backed `JourneyRuntimeAdapter` |
 | Integration execution | provider adapters, connector flows, outbound webhooks, side-effect ledger | `delivery.*` | at-least-once + idempotency + unknown-outcome review |
 | Storage lifecycle | compaction, retention, erasure across log/blocks/search/projections, backup drills | manifests + lifecycle jobs | first-class subsystem |
 | Resource management | role pools/queues, per-tenant quotas, admission, timeouts/cancel, fairness | config + runtime | prevents analytics/compaction starving ingest |
@@ -131,10 +132,9 @@ Hybrid log + immutable columnar blocks (ADR-002/003/004/006; specs `storage-engi
 6. **Erasure** (spec `customer-erasure.md`): tombstone the subject, rewrite affected blocks
    (and search segments) into new generations excluding/masking the subject's rows, destroy
    vault keys, record completion evidence; resumable and idempotent.
-7. **Physical estimates** (modelled; see `benchmarks/storage-cost-model.md`): Parquet+Zstd on
-   event-like data typically compresses 512-byte JSON payloads materially better than heap
-   rows; a **hypothesis to measure**, not assumed. Historical current-state growth is
-   ≈1,124 B/event [H] for synthetic small payloads.
+7. **Physical estimates** are deployment-specific. Parquet+Zstd may reduce storage for
+   event-like data compared with heap rows, but no compression, bytes-per-event, or capacity
+   guarantee is claimed here.
 
 Why not row-only PostgreSQL (current): heap tuple + JSONB + 2 B-trees + TOAST dedupe/signals
 grow linearly and analytical scans read whole rows/JSONB; WAL bytes per event stay high.
@@ -176,8 +176,8 @@ maintenance risk.
 
 ## 7. Event consumption and durable processing
 
-PostgreSQL-backed durable execution primitives (`specifications/streaming-engine.md`,
-`workflow-engine.md`, ADR-012):
+PostgreSQL-backed durable processing primitives (`specifications/streaming-engine.md`,
+ADR-013):
 
 - **Transactional outbox:** domain transactions write outbox rows; consumers claim with
   `FOR UPDATE SKIP LOCKED` and leases; local effects + checkpoint/ack commit atomically.
@@ -190,9 +190,9 @@ PostgreSQL-backed durable execution primitives (`specifications/streaming-engine
 - **Tasks/leases/fencing:** task table (`kind, payload, due_at, attempts, lease_id, lease_until,
   fencing_token`); every state mutation validates fencing token in the same statement.
 - **Timers:** rows with `due_at`; indexed claim; tick/wake via `NOTIFY` optimization only.
-- **Workflows:** versioned definitions; run state + append-only history; deterministic replay
-  of recorded decisions; activities idempotent with idempotency keys; retry policy with
-  backoff; manual disposition for ambiguous external outcomes.
+- **Customer journeys:** `JourneyRuntimeAdapter` owns journey transitions over `journeys.*`
+  and shared task/outbox primitives. Journey state remains in its domain tables; there is no
+  generic workflow-definition runtime in the first-release product.
 - **Consumers:** analytics projections, search segment builder, customer projections,
   segmentation dirty users, journeys, delivery, integrations. Each has an explicit guarantee
   (at-least-once + idempotent effect) and lag/freshness metric.
@@ -272,13 +272,13 @@ Workload split (`specifications/search-engine.md`, ADR-010):
   identity moves. Preview remains bounded (documented) and side-effect-free.
 - Late events: cause re-evaluation of affected window/users (dirty user) not whole rebuild.
 
-## 12. Durable workflows and integration execution
+## 12. Customer journey and integration execution
 
-- **Workflows/journeys:** definitions + immutable revisions; runs with state machine, history,
-  waiters/timers/signals; deterministic transitions; re-entry rules, frequency caps, quiet
-  hours, goal exits, exit-while-waiting; scheduled fan-out via bounded paged snapshots
-  (no full-list loads); retries/backoff; fencing. Migrate existing journey tables behind
-  runtime primitives; preserve semantics.
+- **Customer journeys:** definitions and revisions, durable runs, waiters, timers and signals
+  remain in `journeys.*`; `JourneyRuntimeAdapter` uses shared `ops.tasks` and `ops.outbox`
+  primitives for fenced execution. It preserves deterministic transitions, re-entry rules,
+  frequency caps, quiet hours, goal exits, exit-while-waiting and bounded paged scheduled
+  fan-out. No separate generic workflow runtime is shipped.
 - **Integrations/delivery:** outbound side effects through a unified **side-effect ledger**:
   durable intent → claim → attempt with idempotency key → receipt (accepted/processed/failed/
   unknown) → retry only when retryable and not ambiguous. Provider adapters remain in
@@ -304,10 +304,10 @@ Workload split (`specifications/search-engine.md`, ADR-010):
 Hot log window → sealed Parquet blocks (warm) → optional cold tier (object storage offload
 of old blocks; never mandatory) → retention expiry. Compaction uses size-tiered within a
 time window and leveled merges across levels; headroom reserve for peak disk. Erasure rewrites
-blocks. Model in `benchmarks/storage-cost-model.md` covers payload, compression, heap/WAL,
-blocks, indexes, dedupe, projections, WAL, replicas, backups, compaction headroom; distinguishes
-lossless compression vs lossy reduction/sampling/aggregation/retention. Costs per billion
-ingested/retained events computed with explicit equations and assumptions.
+blocks. Capacity estimates must include payload, compression, heap/WAL, blocks, indexes,
+dedupe, projections, replicas, backups, and compaction headroom. No per-event or per-tier
+cost model is maintained here; operators must measure their workload before making capacity
+claims.
 
 ## 15. Scaling architecture
 
@@ -324,8 +324,8 @@ Progressive modes (ADR-015, `specifications/distributed-execution.md`):
    transactions avoided (single-shard ownership per tenant).
 5. **Optional advanced storage tiers** (read replicas, object storage cold blocks).
 
-Single-instance limits and when sharding is necessary are quantified in
-`benchmarks/capacity-model.md` (with explicit assumptions and measured gaps).
+Single-instance limits and when sharding is necessary are deployment-specific and have not
+been quantified by a maintained repository benchmark.
 
 ## 16. Security, failure, recovery
 
@@ -340,9 +340,8 @@ Single-instance limits and when sharding is necessary are quantified in
   interrupted compaction/migration, tenant isolation violation, compression bomb, query
   exhaustion, credential leakage; each maps to detection, recovery, invariant preserved.
 - **Recovery model:** transactional commits + WAL PITR; manifest crash safety; idempotent
-  resumable sagas (erasure, imports, compaction, migration); restore drills; explicit RPO=0
-  for acknowledged commits on primary (with synchronous commit) and operator-configured
-  replica/backup RPO for disaster; RTO measured per tier in benchmarks.
+  resumable sagas (erasure, imports, compaction, migration); and operator-owned backup
+  restoration. RPO/RTO and restore readiness are deployment-specific and unverified here.
 
 ## 17. Repository architecture (target)
 
@@ -357,13 +356,11 @@ crates/
                   security, imports, maintenance (workers call these)
   analytics/      (new) DataFusion integration, projection definitions/refresh
   search/         (new) Tantivy segment build/query, segment store integration
-  durable/        (new) outbox/task/lease/fencing/timer/idempotency primitives + workflow runtime
+  durable/        outbox/task/lease/fencing/timer/idempotency primitives used by active consumers
   connectors/     provider adapters, OAuth, webhook/channel clients (no storage)
   migrators/      ordered versioned migrations (replaces embedded DDL)
-  testkit/        disposable PostgreSQL, fixtures, fault-injection helpers
 apps/openengage/  HTTP/Inertia app, CLI, role binaries (serve/worker/compact/etc.)
 sdks/             web-js, ios, android, server-rust
-experiments/      (isolated, excluded from workspace) benchmark/POC harnesses
 ```
 
 Dependency direction: domain ← contracts ← storage/formats/durable/analytics/search ← engine ←

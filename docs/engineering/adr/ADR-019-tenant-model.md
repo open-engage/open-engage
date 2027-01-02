@@ -1,3 +1,5 @@
+> **Historical validation note:** Commands and results in this record describe earlier work. Integration, database, contract, fault-injection, benchmark, and load harnesses/artifacts are no longer maintained. These notes are not current-tree verification or active requirements; follow the root `AGENTS.md` for current validation. Performance and recovery objectives remain unverified without current deployment-specific evidence.
+
 # ADR-019: Tenant model — deployment-scoped default with optional shared multi-tenant design
 
 - **Decision ID / Title:** ADR-019 — Default deployment-scoped tenancy (one organization per database); optional shared multi-tenant mode with `tenant_id` + RLS designed but not required

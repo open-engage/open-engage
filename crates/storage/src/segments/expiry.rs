@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::Result;
 
-use super::evaluation::{Candidates, EventPredicate, push_candidates_cte, push_property_filter};
+use super::evaluation::{push_candidates_cte, push_property_filter, Candidates, EventPredicate};
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -121,8 +121,10 @@ async fn refresh_window_due_conn(
            AND e.occurred_at > transaction_timestamp() - ",
     )
     .push_bind(max_window)
-    .push("::bigint * interval '1 second') d \
-         CROSS JOIN LATERAL unnest(")
+    .push(
+        "::bigint * interval '1 second') d \
+         CROSS JOIN LATERAL unnest(",
+    )
     .push_bind(keys.clone())
     .push(
         "::text[], d.due) AS k(key, due_at) \
@@ -149,13 +151,9 @@ pub async fn refresh_window_due_for_users(
         if current_rule_version(&mut tx, segment.segment_id).await? != Some(segment.rule_version) {
             continue;
         }
-        refreshed += refresh_window_due_conn(
-            &mut tx,
-            segment.segment_id,
-            users,
-            &segment.predicates,
-        )
-        .await?;
+        refreshed +=
+            refresh_window_due_conn(&mut tx, segment.segment_id, users, &segment.predicates)
+                .await?;
     }
     tx.commit().await?;
     Ok(refreshed)
@@ -167,12 +165,11 @@ pub async fn clear_window_due_for_segments(pool: &PgPool, segments: &[Uuid]) -> 
     if segments.is_empty() {
         return Ok(0);
     }
-    let res = sqlx::query(
-        "DELETE FROM segments.segment_window_due WHERE segment_id = ANY($1::uuid[])",
-    )
-    .bind(segments)
-    .execute(pool)
-    .await?;
+    let res =
+        sqlx::query("DELETE FROM segments.segment_window_due WHERE segment_id = ANY($1::uuid[])")
+            .bind(segments)
+            .execute(pool)
+            .await?;
     Ok(res.rows_affected())
 }
 
@@ -181,7 +178,6 @@ pub async fn clear_window_due_for_segments(pool: &PgPool, segments: &[Uuid]) -> 
 pub async fn sweep_window_due(
     pool: &PgPool,
     segments: &[DueSegment],
-    runtime: SegmentRuntime,
     limit: i64,
 ) -> Result<WindowDueOutcome> {
     let limit = limit.max(1);
@@ -207,10 +203,7 @@ pub async fn sweep_window_due(
     }
     let mut enqueued = 0_u64;
     let mut advanced = 0_u64;
-    let adapter = match runtime {
-        SegmentRuntime::Legacy => None,
-        SegmentRuntime::Durable => Some(DirtyUsers::new(DirtyUsersConfig::default())?),
-    };
+    let adapter = DirtyUsers::new(DirtyUsersConfig::default())?;
     for (segment_id, user_set) in grouped {
         let users: Vec<String> = user_set.into_iter().collect();
         let spec = segments
@@ -218,17 +211,9 @@ pub async fn sweep_window_due(
             .find(|segment| segment.segment_id == segment_id);
         let current = current_rule_version(&mut tx, segment_id).await?;
         match spec {
-            Some(spec)
-                if !spec.predicates.is_empty()
-                    && current == Some(spec.rule_version) =>
-            {
-                advanced += refresh_window_due_conn(
-                    &mut tx,
-                    segment_id,
-                    &users,
-                    &spec.predicates,
-                )
-                .await?;
+            Some(spec) if !spec.predicates.is_empty() && current == Some(spec.rule_version) => {
+                advanced +=
+                    refresh_window_due_conn(&mut tx, segment_id, &users, &spec.predicates).await?;
             }
             _ => {
                 sqlx::query(
@@ -241,35 +226,9 @@ pub async fn sweep_window_due(
                 .await?;
             }
         }
-        match &adapter {
-            None => {
-                sqlx::query(
-                    "INSERT INTO segments.segment_dirty_users \
-                       (user_id, segment_ids, reason, due_at) \
-                     SELECT DISTINCT u, ARRAY[$2::uuid], 'absence_sweep', clock_timestamp() \
-                     FROM unnest($1::text[]) AS u \
-                     ON CONFLICT (user_id) DO UPDATE SET \
-                       segment_ids = CASE \
-                         WHEN cardinality(segments.segment_dirty_users.segment_ids) = 0 \
-                           THEN '{}'::uuid[] \
-                         WHEN $2::uuid = ANY(segments.segment_dirty_users.segment_ids) \
-                           THEN segments.segment_dirty_users.segment_ids \
-                         ELSE array_append(segments.segment_dirty_users.segment_ids, $2::uuid) \
-                       END, \
-                       due_at = LEAST(segments.segment_dirty_users.due_at, clock_timestamp())",
-                )
-                .bind(&users)
-                .bind(segment_id)
-                .execute(&mut *tx)
-                .await?;
-                enqueued += users.len() as u64;
-            }
-            Some(adapter) => {
-                enqueued += adapter
-                    .enqueue_without_epoch(&mut tx, &users, &[segment_id], "absence_sweep")
-                    .await?;
-            }
-        }
+        enqueued += adapter
+            .enqueue_without_epoch(&mut tx, &users, &[segment_id], "absence_sweep")
+            .await?;
     }
     tx.commit().await?;
     Ok(WindowDueOutcome {
